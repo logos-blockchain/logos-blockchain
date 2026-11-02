@@ -60,8 +60,9 @@ use lb_utils::noop_service::NoService;
 use logos_blockchain_tx_service::{
     MempoolMsg, TxMempoolSettings,
     backend::{
-        AdmissionLimits, AdmissionTime, MemPool as _, Mempool, MempoolError, MempoolSettings,
-        PoolRecoveryState, PowClaimEvictionSettings, RecoverableMempool as _, Status, TtlSettings,
+        AdmissionLimits, AdmissionTime, DEFAULT_TX_MATURITY, MemPool as _, Mempool, MempoolError,
+        MempoolSettings, PoolRecoveryState, PowClaimEvictionSettings, RecoverableMempool as _,
+        Status, TtlSettings,
     },
     network::adapters::mock::{MOCK_TX_CONTENT_TOPIC, MockAdapter, mock_message},
     storage::{BlockSlotLookup, MempoolStorageAdapter, adapters::rocksdb::RocksStorageAdapter},
@@ -471,6 +472,7 @@ fn default_settings() -> MempoolSettings {
 fn ttl_settings(tx_ttl: Duration) -> MempoolSettings {
     MempoolSettings {
         ttl: ttl_schedule(tx_ttl),
+        tx_maturity: Duration::ZERO,
         pow_claim: None,
         accepted_fork_digests: accepted_fork_digests(),
         era_timing: None,
@@ -527,6 +529,7 @@ const TEST_SLOT_WINDOW: u64 = 10;
 fn pow_claim_settings() -> MempoolSettings {
     MempoolSettings {
         ttl: ttl_schedule(NO_EXPIRY),
+        tx_maturity: Duration::ZERO,
         pow_claim: Some(era_schedule().map(|_| PowClaimEvictionSettings {
             slot_window: NonZeroU64::new(TEST_SLOT_WINDOW).expect("non-zero"),
         })),
@@ -777,6 +780,7 @@ async fn the_pool_admits_under_the_era_it_is_in() {
             tx_ttl: TEST_TX_TTL,
             retirement_grace: TEST_RETIREMENT_GRACE,
         }),
+        tx_maturity: Duration::ZERO,
         pow_claim: None,
         accepted_fork_digests: eras.map(|_| AcceptedForkDigests::new(vec![FORK_DIGEST])),
         era_timing: None,
@@ -1477,6 +1481,30 @@ async fn never_held_reorged_tx_is_dated_by_its_block_slot() {
     assert_eq!(readmitted, vec![recent]);
 }
 
+/// The view offers only mature txs, which have had time to reach every node.
+#[tokio::test]
+async fn view_offers_only_mature_txs() {
+    let (mature, immature) = (tx("mature"), tx("immature"));
+    let pool = pool_with_admission_times(
+        MempoolSettings {
+            tx_maturity: DEFAULT_TX_MATURITY,
+            ..default_settings()
+        },
+        InMemoryStorageAdapter::default(),
+        &[(&mature, minutes_ago(1)), (&immature, minutes_ago(0))],
+    )
+    .await;
+
+    let view = pool
+        .view([0; 32].into())
+        .await
+        .expect("view should load")
+        .collect::<Vec<_>>()
+        .await;
+
+    assert_eq!(view, vec![mature]);
+}
+
 /// A retired tx admitted again keeps its first admission time, and so its
 /// position among the pending txs.
 #[tokio::test]
@@ -1641,6 +1669,7 @@ fn minutes_ago(minutes: u64) -> AdmissionTime {
 fn no_eviction_settings() -> MempoolSettings {
     MempoolSettings {
         ttl: ttl_schedule(NO_EXPIRY),
+        tx_maturity: Duration::ZERO,
         pow_claim: None,
         accepted_fork_digests: accepted_fork_digests(),
         era_timing: None,
