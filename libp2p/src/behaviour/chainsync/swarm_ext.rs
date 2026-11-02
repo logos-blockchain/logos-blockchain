@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use lb_cryptarchia_sync::{BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse};
+use lb_cryptarchia_sync::{BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, Tip};
 use libp2p::PeerId;
 use rand_010::SeedableRng;
 use tokio::sync::oneshot;
@@ -33,7 +33,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     pub fn request_tip(
         &self,
         peer_id: PeerId,
-        reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
+        reply_sender: oneshot::Sender<Result<Tip, ChainSyncError>>,
     ) -> Result<(), BehaviourError> {
         let chain_sync = &self.swarm.behaviour().chain_sync;
 
