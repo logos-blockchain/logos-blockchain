@@ -88,6 +88,7 @@ use crate::{
     api::{ApiError, apply_block_api_error},
     relays::CryptarchiaConsensusRelays,
     service::{get_block_ids, go_online, process_block, store_immutable_blocks_index},
+    verified::StoredBlock,
 };
 
 /// A bootstrapping chain `G -- B1 -- B2 -- B3` with `k = 1`, and the slots and
@@ -545,9 +546,7 @@ fn future_block_is_rejected_only_from_network() {
 
     let mut cryptarchia = cryptarchia;
     cryptarchia
-        .try_apply_block_with_state_retention(&BlockWithVerifiedHeader::new_unchecked(
-            block.clone(),
-        ))
+        .try_apply_block_with_state_retention(&StoredBlock::new_unchecked(block.clone()))
         .expect("a stored block should be replayed regardless of the current slot");
     assert_eq!(cryptarchia.tip(), block.header().id());
 }

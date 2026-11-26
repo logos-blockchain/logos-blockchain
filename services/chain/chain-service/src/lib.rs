@@ -87,6 +87,7 @@ use crate::{
         persist_recovery_state, process_block, store_immutable_blocks_index,
     },
     sync::block_provider::BlockProvider,
+    verified::{BlockToApply, StoredBlock},
 };
 
 // Limit the number of blocks returned by GetHeaders
@@ -172,7 +173,7 @@ struct InitializedCryptarchia {
 }
 
 struct RecoveryBlocks<Tx> {
-    blocks: Vec<BlockWithVerifiedHeader<Tx>>,
+    blocks: Vec<StoredBlock<Tx>>,
     fell_back_to_lib: bool,
 }
 
@@ -631,14 +632,15 @@ impl Cryptarchia {
 
     /// Apply a block while retaining pruned ledger states until the caller has
     /// observed any canonical transition represented by the result.
-    pub(crate) fn try_apply_block_with_state_retention<Tx>(
+    pub(crate) fn try_apply_block_with_state_retention<Tx, Block>(
         &mut self,
-        block: &BlockWithVerifiedHeader<Tx>,
+        block: &Block,
     ) -> Result<TryApplyBlockOutcome, Error>
     where
         Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+        Block: BlockToApply<Tx>,
     {
-        let header = block.header();
+        let header = block.as_block().header();
         let id = header.id();
         let parent = header.parent();
         let slot = header.slot();
@@ -647,33 +649,12 @@ impl Cryptarchia {
             return Err(Error::AlreadyApplied(id));
         }
 
-        let block_uncle_headers_slots = block.uncle_headers().slots();
-        let leader_proof = header.leader_proof();
+        let block_uncle_headers_slots = block.as_block().uncle_headers().slots();
 
-        // Apply the block to the ledger, and batch-verify ZK proofs.
-        // This ledger update is not finalized yet, and will be committed only
-        // after checking if the block is accepted by the consensus
-        // engine.
-        let update = self
-            .ledger
-            .prepare_update(
-                id,
-                parent,
-                slot,
-                &leader_proof.entropy(),
-                leader_proof.reward_commitment(),
-                leader_proof.reward_value(),
-                &block_uncle_headers_slots,
-                block.transactions_iter().cloned(),
-            )
-            .map_err(|err| match err {
-                LedgerError::ParentNotFound(parent) => Error::ParentMissing {
-                    parent,
-                    info: Box::new(self.info()),
-                },
-                err => Error::Ledger(err),
-            })?
-            .verify_batch_proofs()?;
+        // Apply the block to the ledger. This ledger update is not finalized
+        // yet, and will be committed only after checking if the block is
+        // accepted by the consensus engine.
+        let update = block.prepare_verified_update(self)?;
 
         let outcome = self
             .consensus
@@ -1135,7 +1116,7 @@ where
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> Result<Vec<BlockWithVerifiedHeader<Tx>>, Error> {
+    ) -> Result<Vec<StoredBlock<Tx>>, Error> {
         let ids = load_block_ids_from_storage(tip, lib, storage.clone())
             .try_collect::<Vec<_>>()
             .await?;
@@ -1145,8 +1126,10 @@ where
         // LIB. Replay recovery blocks in LIB->tip order, skipping LIB
         // because Cryptarchia is already initialized from it.
         for id in ids.into_iter().rev().skip(1) {
-            let block = BlockWithVerifiedHeader::load_stored(&storage, &id)
+            let block = StoredBlock::load(&storage, &id)
                 .await
+                .ok()
+                .flatten()
                 .ok_or(Error::HeaderIdNotFound(id))?;
             blocks.push(block);
         }
@@ -1294,7 +1277,7 @@ where
         // Phase 2: Apply each block in lib->tip order.
         let mut pruned_blocks = PrunedBlocks::new();
         for (i, block) in blocks.into_iter().enumerate() {
-            let block_id = block.header().id();
+            let block_id = block.as_block().header().id();
             let outcome = process_block(
                 &mut cryptarchia,
                 block,

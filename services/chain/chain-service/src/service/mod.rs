@@ -53,6 +53,7 @@ use crate::{
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
+    verified::BlockToApply,
 };
 
 pub struct ProcessBlockOutcome<Tx> {
@@ -1105,9 +1106,9 @@ fn log_canonical_blend_snapshots<Tx>(cryptarchia: &Cryptarchia, block: &Block<Tx
 ///
 /// A [`Block`] is only added if it's valid.
 /// Otherwise, the [`Cryptarchia`] is unchanged and an error is returned.
-pub async fn process_block<Tx>(
+pub async fn process_block<Tx, Block>(
     cryptarchia: &mut Cryptarchia,
-    block: BlockWithVerifiedHeader<Tx>,
+    block: Block,
     relays: &CryptarchiaConsensusRelays<Tx>,
     new_block_subscription_sender: &broadcast::Sender<ProcessedBlockEvent>,
     lib_broadcaster: &broadcast::Sender<LibUpdate>,
@@ -1127,6 +1128,7 @@ where
         + Sync
         + Unpin
         + 'static,
+    Block: BlockToApply<Tx> + Send + 'static,
 {
     let prepared = prepare_block(cryptarchia.clone(), block, relays.storage()).await?;
     Ok(commit_block(
@@ -1147,18 +1149,19 @@ where
     target = LOG_TARGET,
     level = "debug",
     skip(candidate, block),
-    fields(block_id = %block.header().id(), tx_count = block.transactions_iter().count())
+    fields(block_id = %block.as_block().header().id(), tx_count = block.as_block().transactions_iter().count())
 )]
-fn verify_block<Tx>(
+fn verify_block<Tx, Block>(
     mut candidate: Cryptarchia,
-    block: BlockWithVerifiedHeader<Tx>,
+    block: Block,
 ) -> Result<VerifiedBlock<Tx>, Error>
 where
     Tx: PreverifiedMantleTransaction + StorageSize + Clone + BinaryEncode + Hashable<Hash = TxHash>,
+    Block: BlockToApply<Tx>,
 {
-    debug!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.header().id());
+    debug!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.as_block().header().id());
     let mut applied = candidate.try_apply_block_with_state_retention(&block)?;
-    let block = Block::from(block);
+    let block: lb_core::block::Block<Tx> = block.into();
     // What storing and committing the block take is worked out here too, off
     // the service's task: the block and its events encoded, and the hashes of
     // its transactions.
@@ -1182,11 +1185,11 @@ where
     target = LOG_TARGET,
     level = "debug",
     skip(candidate, block, storage),
-    fields(block_id = %block.header().id(), tx_count = block.transactions_iter().count())
+    fields(block_id = %block.as_block().header().id(), tx_count = block.as_block().transactions_iter().count())
 )]
-async fn prepare_block<Tx>(
+async fn prepare_block<Tx, Block>(
     candidate: Cryptarchia,
-    block: BlockWithVerifiedHeader<Tx>,
+    block: Block,
     storage: &StorageApi<Tx>,
 ) -> Result<PreparedBlock<Tx>, Error>
 where
@@ -1204,6 +1207,7 @@ where
         + Sync
         + Unpin
         + 'static,
+    Block: BlockToApply<Tx> + Send + 'static,
 {
     let prev_lib = candidate.lib();
     let VerifiedBlock {

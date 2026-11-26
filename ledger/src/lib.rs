@@ -65,12 +65,12 @@ use nullifier_storage::{
 };
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use thiserror::Error;
+pub use update::{PreparedUpdate, VerifiedUpdate};
 
 use crate::{
     block_rewards::BlockRewardsError,
     config::{EraScheduledConfig, ExecutionMarketConfig, config_for_slot},
     mantle::{helpers::MantleOperationVerificationHelper, pow::PowState, sdp::SdpLedger},
-    update::{BatchVerifiedUpdate, PreparedUpdate},
 };
 
 const LOG_TARGET: &str = ledger::ROOT;
@@ -537,14 +537,11 @@ where
 
     /// Commits a new [`LedgerState`] created by [`Self::prepare_update`]: its
     /// nullifier trees are written in the store before it is kept.
-    pub fn commit_update(
-        &mut self,
-        update: BatchVerifiedUpdate<Id>,
-    ) -> Result<Events, LedgerError<Id>>
+    pub fn commit_update(&mut self, update: VerifiedUpdate<Id>) -> Result<Events, LedgerError<Id>>
     where
         Id: Into<BlockHash>,
     {
-        let BatchVerifiedUpdate {
+        let VerifiedUpdate {
             id,
             mut state,
             events,
