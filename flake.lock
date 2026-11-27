@@ -74,17 +74,17 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1795701827,
-        "narHash": "sha256-fl8XYl9HtfTfUEd6yZnZkWQv+3Lqsc72d6A0lNORJ0w=",
+        "lastModified": 1797343176,
+        "narHash": "sha256-D3ceYrtTesfq/ROgsfYLexCFNr/xRLs0KwWaHovco8M=",
         "owner": "logos-blockchain",
         "repo": "logos-blockchain-circuits",
-        "rev": "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63",
+        "rev": "262aeda8a51f26fa3f32d979348183b102a3eb1d",
         "type": "github"
       },
       "original": {
         "owner": "logos-blockchain",
-        "ref": "v0.8.0-rc.1+putxos.2",
         "repo": "logos-blockchain-circuits",
+        "rev": "262aeda8a51f26fa3f32d979348183b102a3eb1d",
         "type": "github"
       }
     },
