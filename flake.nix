@@ -11,9 +11,9 @@
 
     crane.url = "github:ipetkov/crane";
 
-    # Must stay in sync with the lbc-* tags in Cargo.toml.
+    # Must stay in sync with the lbc-* revs in Cargo.toml.
     logos-blockchain-circuits = {
-      url = "github:logos-blockchain/logos-blockchain-circuits/v0.8.0-rc.1+putxos.2";
+      url = "github:logos-blockchain/logos-blockchain-circuits/262aeda8a51f26fa3f32d979348183b102a3eb1d"; # v0.8.0-rc.3
     };
 
     # Must stay in sync with the rust-rapidsnark rev in Cargo.toml.
@@ -37,7 +37,6 @@
         "x86_64-linux"
         "aarch64-linux"
         "aarch64-darwin"
-        "x86_64-darwin"
       ];
 
       forAll = nixpkgs.lib.genAttrs systems;
