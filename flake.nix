@@ -16,10 +16,8 @@
       url = "github:logos-blockchain/logos-blockchain-circuits/262aeda8a51f26fa3f32d979348183b102a3eb1d"; # v0.8.0-rc.3
     };
 
-    # Must stay in sync with the rust-rapidsnark rev in Cargo.toml.
-    rust-rapidsnark = {
-      url = "github:logos-blockchain/logos-blockchain-rust-rapidsnark/e91187f8ccb5bbfc7bb00dac88169112428da78f";
-    };
+    # Uses the same rapidsnark as the circuits
+    logos-blockchain-rapidsnark.follows = "logos-blockchain-circuits/logos-blockchain-rapidsnark";
   };
 
   outputs =
@@ -29,7 +27,7 @@
       rust-overlay,
       crane,
       logos-blockchain-circuits,
-      rust-rapidsnark,
+      logos-blockchain-rapidsnark,
       ...
     }:
     let
@@ -104,7 +102,7 @@
             '';
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             LBC_ROOT_DIR = logos-blockchain-circuits.packages.${system}.default;
-            RAPIDSNARK_LIB_DIR = rust-rapidsnark.packages.${system}.rapidsnark;
+            RAPIDSNARK_LIB_DIR = "${logos-blockchain-rapidsnark.packages.${system}.default}/lib";
           } // pkgs.lib.optionalAttrs pkgs.stdenv.isDarwin {
             RUSTFLAGS = "-L ${pkgs.libiconv}/lib";
           };
@@ -149,7 +147,7 @@
             shellHook = ''
               export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
               export LBC_ROOT_DIR=${logos-blockchain-circuits.packages.${system}.default}
-              export RAPIDSNARK_LIB_DIR=${rust-rapidsnark.packages.${system}.rapidsnark}
+              export RAPIDSNARK_LIB_DIR=${logos-blockchain-rapidsnark.packages.${system}.default}/lib
             '';
           };
         }
