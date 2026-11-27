@@ -7530,8 +7530,8 @@ dependencies = [
 
 [[package]]
 name = "rust-rapidsnark"
-version = "0.1.3"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git?rev=e91187f8ccb5bbfc7bb00dac88169112428da78f#e91187f8ccb5bbfc7bb00dac88169112428da78f"
+version = "0.1.4"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git?rev=516a603beac0b0c3aa1d7f36897bb472fb8fd552#516a603beac0b0c3aa1d7f36897bb472fb8fd552"
 dependencies = [
  "anyhow",
  "cc",

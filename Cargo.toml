@@ -291,8 +291,8 @@ rpds                               = { default-features = false, version = "1" }
 rs-merkle-tree                     = { default-features = false, version = "0.1" }
 rustix                             = { default-features = false, version = "1.1" }
 tar                                = { default-features = false, version = "0.4.46" }
-# Must stay in sync with the rust-rapidsnark flake input in flake.nix.
-rust-rapidsnark       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git", rev = "e91187f8ccb5bbfc7bb00dac88169112428da78f" } # feat/nixify
+# Must use the same rapidsnark release as the logos-blockchain-circuits flake input in flake.nix.
+rust-rapidsnark       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git", rev = "516a603beac0b0c3aa1d7f36897bb472fb8fd552" } # v0.1.4-logos.1-rc.3
 serde                 = { default-features = false, version = "1.0" }
 serde_ignored         = { default-features = false, version = "0.1" }
 serde_json            = { default-features = false, version = "1.0" }
