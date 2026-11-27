@@ -129,6 +129,36 @@ jobs:
           path: logos-blockchain-node-${{ matrix.platform.os }}-${{ matrix.platform.arch }}-${{ needs.configure-version.outputs.version }}.tar.gz
           if-no-files-found: error
 
+  build-windows:
+    name: Build and tar binaries for Windows (x86_64)
+    needs: configure-version
+    runs-on: ubuntu-24.04
+    env:
+      BINARY_NAME: logos-blockchain-node-windows-x86_64-${{ needs.configure-version.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086  # Version 31.11.5
+
+      # Windows is cross-built from Linux with the Logos toolchain.
+      - name: Build node binary
+        run: nix build .#logos-blockchain-node-windows-x86_64
+
+      - name: Tar node binary
+        run: tar -czf ${{ env.BINARY_NAME }}.tar.gz -C result/bin logos-blockchain-node.exe
+
+      - name: Upload binary tar (x86_64)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.BINARY_NAME }}
+          path: ${{ env.BINARY_NAME }}.tar.gz
+          if-no-files-found: error
+
   # Puts the archives that `build` made into a draft release, with their `SHA256SUMS` and build provenance. It builds
   # nothing, so its write permissions never share a job with compiled code.
   create-draft-release:
