@@ -159,13 +159,14 @@ jobs:
           path: ${{ env.BINARY_NAME }}.tar.gz
           if-no-files-found: error
 
-  # Puts the archives that `build` made into a draft release, with their `SHA256SUMS` and build provenance. It builds
-  # nothing, so its write permissions never share a job with compiled code.
+  # Puts the archives that `build` and `build-windows` made into a draft release, with their `SHA256SUMS` and build
+  # provenance. It builds nothing, so its write permissions never share a job with compiled code.
   create-draft-release:
     name: Create draft release
     needs:
       - configure-version
       - build
+      - build-windows
     runs-on: ubuntu-latest
     permissions:
       # Creates the draft release and uploads its assets.
