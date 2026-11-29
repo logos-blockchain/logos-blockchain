@@ -16,7 +16,10 @@
 //! `LB_EXPERIMENT_MAX_BATCH` (blocks per verifier batch, default = in-flight
 //! bound), `LB_EXPERIMENT_MAX_BLOCKS` (replay only a prefix),
 //! `LB_EXPERIMENT_CORRUPT_POL_AT_HEIGHT` (pipelined: verify the `PoL` of the
-//! block at that height against wrong public inputs).
+//! block at that height against wrong public inputs),
+//! `LB_EXPERIMENT_PUBLIC_IN_VERIFIER=1` (pipelined: the verifier, not the
+//! ordered stage, computes each block's `PoL` public inputs from the parent's
+//! pending ledger).
 
 use core::fmt::Debug;
 use std::{
@@ -41,7 +44,9 @@ use lb_core::{
 use lb_cryptarchia_engine::{PrunedBlocks, Slot};
 use lb_key_management_system_keys::keys::Ed25519Signature;
 use lb_ledger::LedgerState;
-use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
+use rayon::iter::{
+    IntoParallelRefIterator as _, IntoParallelRefMutIterator as _, ParallelIterator as _,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
@@ -206,7 +211,14 @@ struct VerifyJob {
     seq: usize,
     header: Header,
     signature: Ed25519Signature,
-    leader_public: LeaderPublic,
+    /// `None` until computed: by the ordered stage, or by the verifier from
+    /// `parent_ledger` with `LB_EXPERIMENT_PUBLIC_IN_VERIFIER=1`.
+    leader_public: Option<LeaderPublic>,
+    /// The pending ledger before this block was applied (a cheap persistent
+    /// clone), for the verifier to compute `leader_public` from.
+    parent_ledger: Option<lb_ledger::Ledger<HeaderId>>,
+    /// Negative test: verify the `PoL` against wrong public inputs.
+    corrupt: bool,
     /// Each uncle with the public inputs of its `PoL`.
     uncles: Vec<(SignedHeader, LeaderPublic)>,
     proofs: DeferredProofs,
@@ -231,7 +243,10 @@ struct VerifierStats {
 
 fn verify_one(job: &VerifyJob) -> Result<(), String> {
     verify_header_signature(&job.header, &job.signature).map_err(|e| format!("signature: {e}"))?;
-    if !job.header.leader_proof().verify(&job.leader_public) {
+    let Some(leader_public) = &job.leader_public else {
+        return Err("PoL public inputs unavailable".into());
+    };
+    if !job.header.leader_proof().verify(leader_public) {
         return Err("invalid proof of leadership".into());
     }
     for (uncle, public) in &job.uncles {
@@ -260,16 +275,22 @@ fn verify_batch(batch: &[VerifyJob]) -> bool {
         || {
             rayon::join(
                 || {
-                    let pols: Vec<(&Groth16LeaderProof, LeaderPublic)> = batch
-                        .iter()
-                        .flat_map(|job| {
-                            std::iter::once((job.header.leader_proof(), job.leader_public)).chain(
-                                job.uncles.iter().map(|(uncle, public)| {
-                                    (uncle.header().leader_proof(), *public)
-                                }),
-                            )
-                        })
-                        .collect();
+                    if batch.iter().any(|job| job.leader_public.is_none()) {
+                        return false;
+                    }
+                    let pols: Vec<(&Groth16LeaderProof, LeaderPublic)> =
+                        batch
+                            .iter()
+                            .flat_map(|job| {
+                                std::iter::once((
+                                    job.header.leader_proof(),
+                                    job.leader_public.expect("checked above"),
+                                ))
+                                .chain(job.uncles.iter().map(
+                                    |(uncle, public)| (uncle.header().leader_proof(), *public),
+                                ))
+                            })
+                            .collect();
                     Groth16LeaderProof::experimental_batch_verify(&pols)
                 },
                 || {
@@ -300,6 +321,22 @@ fn verifier_thread(
             }
         }
         let t = Instant::now();
+        // The PoL public inputs the ordered stage left to the verifier, from
+        // the parent's pending ledger: mostly the lazily hashed UTXO tree
+        // roots, shared with the pending view through the persistent nodes.
+        batch.par_iter_mut().for_each(|job| {
+            if let Some(ledger) = job.parent_ledger.take() {
+                job.leader_public = ledger
+                    .leader_public(job.header.parent(), job.header.slot())
+                    .ok()
+                    .map(|mut public| {
+                        if job.corrupt {
+                            public.epoch_nonce += lb_groth16::Fr::from(1u64);
+                        }
+                        public
+                    });
+            }
+        });
         let verdict = if verify_batch(&batch) {
             Verdict::Verified {
                 last_seq: batch.last().expect("non-empty").seq,
@@ -388,6 +425,7 @@ where
     let max_in_flight = env_usize("LB_EXPERIMENT_MAX_IN_FLIGHT").unwrap_or(64);
     let max_batch = env_usize("LB_EXPERIMENT_MAX_BATCH").unwrap_or(max_in_flight);
     let corrupt_at = env_usize("LB_EXPERIMENT_CORRUPT_POL_AT_HEIGHT").map(|h| h as u64);
+    let public_in_verifier = env_usize("LB_EXPERIMENT_PUBLIC_IN_VERIFIER") == Some(1);
 
     let (job_tx, job_rx) = std_mpsc::channel::<VerifyJob>();
     let (verdict_tx, mut verdict_rx) = mpsc::unbounded_channel::<Verdict>();
@@ -471,9 +509,18 @@ where
                 info: Box::new(pending_view.info()),
             });
         }
-        let mut leader_public = pending_view
-            .ledger
-            .leader_public(header.parent(), header.slot())?;
+        let (mut leader_public, parent_ledger) = if public_in_verifier {
+            (None, Some(pending_view.ledger.clone()))
+        } else {
+            (
+                Some(
+                    pending_view
+                        .ledger
+                        .leader_public(header.parent(), header.slot())?,
+                ),
+                None,
+            )
+        };
         // Uncle rules that need the block tree run here; each uncle's
         // signature and PoL go to the verifier with the PoL's public inputs
         // from the pending state of the uncle's parent.
@@ -509,9 +556,12 @@ where
         let snapshot = pending_view.clone();
         st.snapshot += t.elapsed();
 
-        if corrupt_at == Some(height) {
+        let corrupt = corrupt_at == Some(height);
+        if corrupt {
             tracing::warn!(target: crate::LOG_TARGET, height, "EXPERIMENT: corrupting the PoL public inputs of this block");
-            leader_public.epoch_nonce += lb_groth16::Fr::from(1u64);
+            if let Some(public) = &mut leader_public {
+                public.epoch_nonce += lb_groth16::Fr::from(1u64);
+            }
         }
         let block = Block::from(block);
         // The verifier stops after its first failed verdict, which is then
@@ -522,6 +572,8 @@ where
                 header,
                 signature: *block.signature(),
                 leader_public,
+                parent_ledger,
+                corrupt,
                 uncles,
                 proofs,
             })
@@ -550,7 +602,7 @@ where
     let vstats = verifier.join().expect("verifier thread");
 
     *stats_out = format!(
-        "max_in_flight_bound={max_in_flight} max_batch_bound={max_batch} \
+        "max_in_flight_bound={max_in_flight} max_batch_bound={max_batch} public_in_verifier={public_in_verifier} \
          t_checks_s={:.3} t_apply_s={:.3} t_snapshot_s={:.3} t_commit_s={:.3} \
          t_backpressure_wait_s={:.3} stalls={} t_final_drain_s={:.3} max_in_flight={} uncles={} committed={} \
          verifier_batches={} verifier_blocks={} verifier_avg_batch={:.1} verifier_max_batch={} verifier_busy_s={:.3} zk_sigs={} leader_claims={}",
