@@ -7,7 +7,7 @@ pub trait DeferrableProof {
 }
 
 /// A deferred proof verification while processing an operation
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeferredProof<Proof, Inputs> {
     proof: Proof,
     inputs: Inputs,
@@ -49,7 +49,7 @@ impl DeferrableProof for DeferredLeaderClaim {
 }
 
 /// A group of deferred proof verifications while applying a block
-#[derive(Default)]
+#[derive(Default, Clone)]
 #[must_use]
 pub struct DeferredProofs {
     zk_sigs: Vec<DeferredZkSig>,
@@ -64,6 +64,13 @@ impl DeferredProofs {
     pub fn extend(&mut self, other: Self) {
         self.zk_sigs.extend(other.zk_sigs);
         self.leader_claims.extend(other.leader_claims);
+    }
+
+    /// EXPERIMENT (pipelined IBD): the number of deferred `ZkSig` and leader
+    /// claim proofs.
+    #[must_use]
+    pub const fn experimental_counts(&self) -> (usize, usize) {
+        (self.zk_sigs.len(), self.leader_claims.len())
     }
 
     pub fn verify(self) -> Result<(), Error> {

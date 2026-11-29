@@ -129,6 +129,26 @@ pub fn verify(proof: &PoLProof, public_inputs: &PolVerifierInput) -> Result<bool
         .map_err(|e| VerifyError::ProofVerify(Box::new(e)))
 }
 
+/// EXPERIMENT (pipelined IBD): verifies `proofs` as one Groth16 batch, on the
+/// threads of the global `rayon` pool, as `lb_poc::batch_verify` does.
+pub fn batch_verify(proofs: &[(PoLProof, PolVerifierInput)]) -> Result<bool, VerifyError> {
+    use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
+    let inputs: Vec<Vec<_>> = proofs
+        .iter()
+        .map(|(_, pi)| pi.to_inputs().to_vec())
+        .collect();
+    let expanded_proofs: Vec<Groth16Proof> = proofs
+        .par_iter()
+        .map(|(p, _)| Groth16Proof::try_from(p))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| VerifyError::Expansion)?;
+    Ok(lb_groth16::groth16_batch_verify(
+        verification_key::POL_VK.as_ref(),
+        &expanded_proofs,
+        &inputs,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use std::str::FromStr as _;

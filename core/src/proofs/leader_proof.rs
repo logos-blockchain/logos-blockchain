@@ -179,23 +179,39 @@ pub trait LeaderProof {
     fn voucher_cm(&self) -> &VoucherCm;
 }
 
+impl Groth16LeaderProof {
+    fn verifier_input(&self, public_inputs: &LeaderPublic) -> lb_pol::PolVerifierInput {
+        let leader_pk = ed25519_pk_to_fr_tuple(self.leader_key());
+        lb_pol::PolVerifierInput::new(
+            self.entropy(),
+            public_inputs.slot,
+            public_inputs.epoch_nonce,
+            public_inputs.aged_root,
+            public_inputs.latest_root,
+            public_inputs.lottery_0,
+            public_inputs.lottery_1,
+            leader_pk,
+        )
+    }
+
+    /// EXPERIMENT (pipelined IBD): verifies the proofs of leadership of many
+    /// blocks as one Groth16 batch. `true` only if all of them are valid.
+    #[must_use]
+    pub fn experimental_batch_verify(proofs: &[(&Self, LeaderPublic)]) -> bool {
+        if proofs.is_empty() {
+            return true;
+        }
+        let parts: Vec<_> = proofs
+            .iter()
+            .map(|(proof, public)| (proof.proof.clone(), proof.verifier_input(public)))
+            .collect();
+        lb_pol::batch_verify(&parts).unwrap_or(false)
+    }
+}
+
 impl LeaderProof for Groth16LeaderProof {
     fn verify(&self, public_inputs: &LeaderPublic) -> bool {
-        let leader_pk = ed25519_pk_to_fr_tuple(self.leader_key());
-        lb_pol::verify(
-            &self.proof,
-            &lb_pol::PolVerifierInput::new(
-                self.entropy(),
-                public_inputs.slot,
-                public_inputs.epoch_nonce,
-                public_inputs.aged_root,
-                public_inputs.latest_root,
-                public_inputs.lottery_0,
-                public_inputs.lottery_1,
-                leader_pk,
-            ),
-        )
-        .unwrap_or_else(|e| {
+        lb_pol::verify(&self.proof, &self.verifier_input(public_inputs)).unwrap_or_else(|e| {
             error!(target: LOG_TARGET, "LeaderProof verification failed: {e:?}");
             false
         })

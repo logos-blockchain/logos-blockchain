@@ -36,6 +36,23 @@ impl<Id> PreparedUpdate<Id> {
             events: self.events,
         })
     }
+
+    /// EXPERIMENT (pipelined IBD): splits the update into the state transition
+    /// and its deferred proofs, WITHOUT verifying the proofs.
+    ///
+    /// The returned update must not be committed to a ledger that is trusted
+    /// until the returned proofs verified. Only for the pipelined block
+    /// processing experiment, which commits it to a pending view.
+    pub fn experimental_into_unverified_parts(self) -> (BatchVerifiedUpdate<Id>, DeferredProofs) {
+        (
+            BatchVerifiedUpdate {
+                id: self.id,
+                state: self.state,
+                events: self.events,
+            },
+            self.deferred_proofs,
+        )
+    }
 }
 
 pub struct BatchVerifiedUpdate<Id> {

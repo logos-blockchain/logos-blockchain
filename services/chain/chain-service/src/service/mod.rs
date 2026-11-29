@@ -1006,12 +1006,65 @@ where
         + 'static,
 {
     debug!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.header().id());
-    let header = block.header().clone();
     let prev_lib = cryptarchia.lib();
 
     let mut candidate = cryptarchia.clone();
     let applied = candidate.try_apply_block_with_state_retention(&block)?;
-    let block = Block::from(block);
+    finish_processed_block(
+        cryptarchia,
+        candidate,
+        applied,
+        Block::from(block),
+        prev_lib,
+        relays,
+        new_block_subscription_sender,
+        lib_broadcaster,
+        recovery,
+        true,
+    )
+    .await
+}
+
+/// The part of [`process_block`] after the block was applied to `candidate`:
+/// stores the block, makes `candidate` the chain and notifies subscribers.
+///
+/// `prune` is false when the ledger states of the pruned blocks were already
+/// pruned from `candidate` (the pipelined IBD experiment does it when it
+/// applies the block to its pending view).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "experiment: split of process_block"
+)]
+#[expect(clippy::fn_params_excessive_bools, reason = "experiment")]
+pub(crate) async fn finish_processed_block<Tx>(
+    cryptarchia: &mut Cryptarchia,
+    mut candidate: Cryptarchia,
+    applied: crate::TryApplyBlockOutcome,
+    block: Block<Tx>,
+    prev_lib: HeaderId,
+    relays: &CryptarchiaConsensusRelays<Tx>,
+    new_block_subscription_sender: &broadcast::Sender<ProcessedBlockEvent>,
+    lib_broadcaster: &broadcast::Sender<LibUpdate>,
+    recovery: Option<(&mut RecoveryRecorder, &HashSet<HeaderId>)>,
+    prune: bool,
+) -> Result<ProcessBlockOutcome<Tx>, Error>
+where
+    Tx: PreverifiedMantleTransaction
+        + SignedMantleTx<Preverified, StandardMode>
+        + StorageSize
+        + Debug
+        + Clone
+        + Eq
+        + Serialize
+        + DeserializeOwned
+        + BinaryEncode
+        + BinaryDecode<Context = lb_core::mantle::transactions::TxDecodeContext>
+        + Send
+        + Sync
+        + Unpin
+        + 'static,
+{
+    let header = block.header().clone();
     let new_lib = candidate.lib();
 
     let tx_count = block.transactions_iter().count();
@@ -1057,7 +1110,9 @@ where
         relays.storage(),
     )
     .await;
-    candidate.prune_ledger_states(applied.pruned_blocks.all());
+    if prune {
+        candidate.prune_ledger_states(applied.pruned_blocks.all());
+    }
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
 

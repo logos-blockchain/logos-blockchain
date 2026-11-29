@@ -57,6 +57,25 @@ impl Cryptarchia {
         header: &Header,
         uncle_headers: &UncleHeaders,
     ) -> Result<(), Error> {
+        self.verify_uncles_inner(header, uncle_headers, true)
+    }
+
+    /// EXPERIMENT (pipelined IBD): the rules of [`Self::verify_uncles`] except
+    /// each uncle's signature and `PoL`, which the caller verifies later.
+    pub(crate) fn experimental_verify_uncles_without_proofs(
+        &self,
+        header: &Header,
+        uncle_headers: &UncleHeaders,
+    ) -> Result<(), Error> {
+        self.verify_uncles_inner(header, uncle_headers, false)
+    }
+
+    fn verify_uncles_inner(
+        &self,
+        header: &Header,
+        uncle_headers: &UncleHeaders,
+        check_proofs: bool,
+    ) -> Result<(), Error> {
         if uncle_headers.is_empty() {
             return Ok(());
         }
@@ -100,6 +119,9 @@ impl Cryptarchia {
             .uncle_reference_window_in_slot();
         let window_start = slot.into_inner().saturating_sub(uncle_reference_window);
         self.verify_uncles_ancestry(uncle_headers, parent, window_start)?;
+        if !check_proofs {
+            return Ok(());
+        }
 
         // Each uncle's header (including its signature) must be valid,
         // and its `PoL` must be valid.
