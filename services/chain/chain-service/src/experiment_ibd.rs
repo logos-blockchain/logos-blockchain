@@ -514,7 +514,9 @@ where
             leader_public.epoch_nonce += lb_groth16::Fr::from(1u64);
         }
         let block = Block::from(block);
-        job_tx
+        // The verifier stops after its first failed verdict, which is then
+        // waiting in `verdict_rx`.
+        let verifier_stopped = job_tx
             .send(VerifyJob {
                 seq,
                 header,
@@ -523,7 +525,7 @@ where
                 uncles,
                 proofs,
             })
-            .expect("verifier alive");
+            .is_err();
         queue.push_back(PendingBlock {
             seq,
             height,
@@ -533,6 +535,9 @@ where
             prev_lib,
         });
         st.max_in_flight = st.max_in_flight.max(queue.len());
+        if verifier_stopped {
+            break;
+        }
     }
     drop(job_tx);
 
