@@ -1,4 +1,6 @@
-use lb_sdp_service::{ActiveMessageTrackerConfig, SdpSettings, wallet::SdpWalletConfig};
+use lb_sdp_service::{
+    ActiveMessageTrackerConfig, ProviderIdentity, SdpSettings, wallet::SdpWalletConfig,
+};
 use lb_services_utils::overwatch::RecoveryData;
 
 use crate::config::sdp::serde::Config;
@@ -11,9 +13,14 @@ pub struct ServiceConfig {
 
 impl ServiceConfig {
     #[must_use]
-    pub fn into_sdp_service_settings(self, recovery_data: RecoveryData) -> SdpSettings {
+    pub fn into_sdp_service_settings(
+        self,
+        own_provider: Option<ProviderIdentity>,
+        recovery_data: RecoveryData,
+    ) -> SdpSettings {
         SdpSettings {
             declaration: self.user.declaration.map(Into::into),
+            own_provider,
             wallet_config: SdpWalletConfig {
                 funding_pk: self.user.wallet.funding_pk,
                 max_tx_fee: self.user.wallet.max_tx_fee,
