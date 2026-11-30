@@ -25,7 +25,8 @@ pub struct NtpSettings {
     #[serde_as(as = "MinimalBoundedDuration<1, NANO>")]
     pub update_interval: Duration,
     /// The furthest the NTP servers' time may be from the system clock for the
-    /// node to follow it
+    /// node to follow it. Beyond it, or when the servers do not agree on a
+    /// time, the node follows the system clock.
     #[serde_as(as = "MinimalBoundedDuration<1, NANO>")]
     pub max_offset: Duration,
 }

@@ -37,7 +37,8 @@ pub struct NtpTimeBackendSettings {
     #[serde_as(as = "MinimalBoundedDuration<1, NANO>")]
     pub update_interval: Duration,
     /// The furthest the servers' time may be from the system clock for the
-    /// backend to follow it
+    /// backend to follow it. Beyond it, or when the servers do not agree on a
+    /// time, the backend follows the system clock.
     #[serde_as(as = "MinimalBoundedDuration<1, NANO>")]
     pub max_offset: Duration,
 }
@@ -88,14 +89,15 @@ impl TimeBackend for NtpTimeBackend {
     }
 }
 
-/// The time a round of NTP requests settled on, as an offset from the system
-/// clock.
+/// What a round of NTP requests told about the time, as an offset from the
+/// system clock.
 #[derive(Clone, Copy, Debug)]
 struct NtpReading {
     /// The system clock when the round ended.
     system_time: OffsetDateTime,
-    /// How far ahead of the system clock the servers' time was.
-    offset: time::Duration,
+    /// How far ahead of the system clock the servers' time was, or `None` if
+    /// they did not agree on a time.
+    offset: Option<time::Duration>,
 }
 
 type NtpReadingStream = Pin<Box<dyn Stream<Item = NtpReading> + Send + Sync + Unpin>>;
@@ -111,20 +113,21 @@ fn ntp_readings(client: AsyncNTPClient, settings: &NtpTimeBackendSettings) -> Nt
     Pin::new(Box::new(
         IntervalStream::new(update_interval)
             .zip(futures::stream::repeat((client, ntp_server)))
-            .filter_map(move |(_, (client, ntp_server))| {
+            .then(move |(_, (client, ntp_server))| {
                 Box::pin(async move {
-                    match client.request_offset(ntp_server.clone()).await {
-                        Ok(offset) => Some(NtpReading {
-                            system_time: OffsetDateTime::now_utc(),
-                            offset,
-                        }),
-                        Err(e) => {
+                    let offset = client
+                        .request_offset(ntp_server.clone())
+                        .await
+                        .inspect_err(|e| {
                             tracing::warn!(
                                 target: LOG_TARGET,
-                                "NTP sync failed from {ntp_server}: {e}"
+                                "NTP sync failed from {ntp_server}, following the system clock: {e}"
                             );
-                            None
-                        }
+                        })
+                        .ok();
+                    NtpReading {
+                        system_time: OffsetDateTime::now_utc(),
+                        offset,
                     }
                 })
             }),
@@ -144,7 +147,8 @@ pub struct NtpStream {
     /// corrections, including backward corrections that must pause emission
     /// until corrected time catches up.
     last_emitted_slot: Slot,
-    /// The furthest a reading may be from the system clock to be followed.
+    /// The furthest a reading may be from the system clock to be followed,
+    /// rather than the system clock.
     max_offset: Duration,
 }
 impl Stream for NtpStream {
@@ -162,10 +166,12 @@ impl NtpStream {
     /// Rebase the internal slot timer to the most recent NTP-derived slot.
     ///
     /// Policy:
-    /// - A reading further than `max_offset` from the system clock is skipped
-    ///   and leaves the timer as it is. No reading can then take the clock far
-    ///   from the system clock, nor pause it for long once a backward
-    ///   correction undoes a forward one.
+    /// - Every round re-anchors the timer on the system clock, offset by the
+    ///   servers' time when they agree on one within `max_offset` of it. A
+    ///   round further from the system clock, or without agreement, re-anchors
+    ///   the timer on the system clock itself. The timer then never strays
+    ///   further than `max_offset` from the system clock, not even after the
+    ///   host was suspended or its clock was corrected.
     /// - Backward NTP corrections never move `last_emitted_slot` backwards. We
     ///   replace the synthetic timer and pause emission until corrected time
     ///   reaches a slot strictly greater than the last emitted one.
@@ -186,17 +192,21 @@ impl NtpStream {
         else {
             return;
         };
-        let Some(date) = system_time
-            .checked_add(offset)
-            .filter(|_| offset.unsigned_abs() <= this.max_offset)
-        else {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "Skipping NTP time {offset} off the system clock, more than the {:?} allowed",
-                this.max_offset
-            );
-            return;
+        let offset = match offset {
+            Some(offset) if offset.unsigned_abs() <= this.max_offset => offset,
+            Some(offset) => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "Following the system clock, as the NTP time is {offset} off it, more than the \
+                     {:?} allowed",
+                    this.max_offset
+                );
+                time::Duration::ZERO
+            }
+            // The round that failed was reported where it ran.
+            None => time::Duration::ZERO,
         };
+        let date = system_time.checked_add(offset).unwrap_or(system_time);
 
         let current_slot = this.era_schedules.slot_at(date).unwrap_or(Slot::genesis());
         let (current_slot_tick, new_slot_timer) =
@@ -277,7 +287,7 @@ mod tests {
     fn reading_at(seconds: f64) -> NtpReading {
         NtpReading {
             system_time: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds_f64(seconds),
-            offset: time::Duration::ZERO,
+            offset: Some(time::Duration::ZERO),
         }
     }
 
@@ -506,27 +516,28 @@ mod tests {
         ));
     }
 
-    /// A reading far from the system clock, such as a forged one 50 years
-    /// ahead, is skipped. The servers that tell the time after it set the
-    /// clock, rather than the clock freezing until real time reaches the
-    /// forged one.
+    /// A round far from the system clock, such as a forged one 50 years ahead,
+    /// or one whose servers did not agree on a time, re-anchors the timer on
+    /// the system clock. The timer neither freezes until real time reaches a
+    /// forged time, nor keeps lagging behind the system clock, as it does
+    /// once the host resumes from a suspension.
     #[tokio::test(start_paused = true)]
-    async fn a_reading_far_from_the_system_clock_is_skipped() {
-        let system_time = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(10);
+    async fn a_rejected_or_failed_round_follows_the_system_clock() {
         let mut stream = NtpStream {
             readings: Box::pin(futures::stream::iter([
                 NtpReading {
-                    system_time,
-                    offset: time::Duration::days(50 * 365),
+                    system_time: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(20),
+                    offset: Some(time::Duration::days(50 * 365)),
                 },
                 NtpReading {
-                    system_time,
-                    offset: time::Duration::SECOND,
+                    system_time: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(30),
+                    offset: None,
                 },
             ])),
             era_schedules: Arc::new(test_eras()),
+            // The timer lags behind the system clock, which is at slot 20.
             slot_timer: Box::pin(MockSlotTimerSequence {
-                slots: vec![],
+                slots: vec![Slot::new(11)],
                 idx: 0,
             }),
             last_emitted_slot: Slot::new(10),
@@ -534,21 +545,25 @@ mod tests {
         };
 
         // Step 1: consume the reading 50 years ahead.
-        // Expected: it is skipped, so nothing is emitted.
-        assert!(matches!(futures::poll!(stream.next()), Poll::Pending));
-
-        // Step 2: consume a reading a second ahead of the system clock.
-        // Expected: the corrected slot 11 is emitted at once.
+        // Expected: the system clock's slot 20 is emitted, not the forged
+        // time's nor the lagging timer's 11.
         assert!(matches!(
             futures::poll!(stream.next()),
-            Poll::Ready(Some(SlotTick { slot, .. })) if slot == Slot::new(11)
+            Poll::Ready(Some(SlotTick { slot, .. })) if slot == Slot::new(20)
         ));
 
-        // Step 3: one slot later, the rebased timer reaches slot 12.
+        // Step 2: consume a failed round, with the system clock at slot 30.
+        // Expected: the system clock's slot 30 is emitted.
+        assert!(matches!(
+            futures::poll!(stream.next()),
+            Poll::Ready(Some(SlotTick { slot, .. })) if slot == Slot::new(30)
+        ));
+
+        // Step 3: one slot later, the rebased timer reaches slot 31.
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(matches!(
             futures::poll!(stream.next()),
-            Poll::Ready(Some(SlotTick { slot, .. })) if slot == Slot::new(12)
+            Poll::Ready(Some(SlotTick { slot, .. })) if slot == Slot::new(31)
         ));
     }
 

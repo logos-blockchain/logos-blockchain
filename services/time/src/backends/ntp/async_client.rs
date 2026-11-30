@@ -13,15 +13,21 @@ use tokio::{
     time::sleep,
 };
 
+/// How far from their median the offsets that make up a majority may be.
+/// Servers that tell the time agree to within milliseconds, and asymmetric
+/// network paths rarely add more than a tenth of a second.
+const AGREEMENT: Duration = Duration::from_millis(250);
+
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
     #[error(transparent)]
     Io(std::io::Error),
     #[error(
         "{replies} of the {addresses} NTP server addresses of the listening interface's IP \
-         version replied, not a majority"
+         version replied, but not a majority within {:?} of their median",
+        AGREEMENT
     )]
-    TooFewReplies { replies: usize, addresses: usize },
+    NoMajority { replies: usize, addresses: usize },
 }
 
 #[serde_with::serde_as]
@@ -65,8 +71,8 @@ impl AsyncNTPClient {
     }
 
     /// How far ahead of the system clock the time of the NTP servers at `pool`
-    /// is: the median of the offsets they reply within the timeout, if most of
-    /// them reply.
+    /// is: the median of the offsets they reply within the timeout, if a
+    /// majority of them agree on it (see [`majority_offset`]).
     ///
     /// Only the addresses of the listening interface's IP version are asked,
     /// as the others are out of its reach.
@@ -89,9 +95,9 @@ impl AsyncNTPClient {
             .collect()
             .await;
         let replies = offsets.len();
-        median_of_majority(offsets, hosts.len())
+        majority_offset(offsets, hosts.len())
             .map(time::Duration::microseconds)
-            .ok_or(Error::TooFewReplies {
+            .ok_or(Error::NoMajority {
                 replies,
                 addresses: hosts.len(),
             })
@@ -99,18 +105,16 @@ impl AsyncNTPClient {
 }
 
 /// The median of `offsets`, if more than half of the `addresses` asked replied
-/// with them.
-fn median_of_majority(mut offsets: Vec<i64>, addresses: usize) -> Option<i64> {
-    if offsets.len() <= addresses / 2 {
-        return None;
-    }
+/// within [`AGREEMENT`] of it. A server alone can then take the result at most
+/// [`AGREEMENT`] away from the others' replies.
+fn majority_offset(mut offsets: Vec<i64>, addresses: usize) -> Option<i64> {
     offsets.sort_unstable();
-    let middle = offsets.len() / 2;
-    Some(if offsets.len().is_multiple_of(2) {
-        offsets[middle - 1].midpoint(offsets[middle])
-    } else {
-        offsets[middle]
-    })
+    let median = *offsets.get(offsets.len() / 2)?;
+    let agreeing = offsets
+        .iter()
+        .filter(|offset| Duration::from_micros(offset.abs_diff(median)) <= AGREEMENT)
+        .count();
+    (agreeing > addresses / 2).then_some(median)
 }
 
 #[cfg(test)]
@@ -135,17 +139,39 @@ mod tests {
         Ok(())
     }
 
+    /// A second, in microseconds.
+    const SECOND: i64 = 1_000_000;
+
     #[test]
-    fn a_minority_of_replies_does_not_move_the_median() {
-        // 50 years, in microseconds.
-        let far_ahead = 50 * 365 * 24 * 3_600 * 1_000_000;
-        assert_eq!(median_of_majority(vec![far_ahead, 2, 1], 4), Some(2));
-        assert_eq!(median_of_majority(vec![1, far_ahead, 4, 2], 4), Some(3));
+    fn one_server_cannot_set_the_time_alone() {
+        // Two of three addresses reply, 40 s apart: neither reply has another
+        // that agrees with it, so there is no majority to follow.
+        assert_eq!(majority_offset(vec![0, 40 * SECOND], 3), None);
     }
 
     #[test]
-    fn fewer_replies_than_a_majority_give_no_median() {
-        assert_eq!(median_of_majority(vec![1, 2], 4), None);
-        assert_eq!(median_of_majority(vec![], 0), None);
+    fn servers_far_from_the_majority_are_outvoted() {
+        let far_ahead = 50 * 365 * 24 * 3_600 * SECOND;
+        assert_eq!(
+            majority_offset(vec![far_ahead, SECOND, SECOND, SECOND], 4),
+            Some(SECOND)
+        );
+        assert_eq!(
+            majority_offset(vec![-far_ahead, SECOND, SECOND, SECOND, far_ahead], 5),
+            Some(SECOND)
+        );
+    }
+
+    #[test]
+    fn a_server_moves_the_time_by_the_agreement_at_most() {
+        let agreement = i64::try_from(AGREEMENT.as_micros()).unwrap();
+        assert_eq!(majority_offset(vec![0, agreement], 3), Some(agreement));
+        assert_eq!(majority_offset(vec![0, agreement + 1], 3), None);
+    }
+
+    #[test]
+    fn fewer_agreeing_replies_than_a_majority_give_no_offset() {
+        assert_eq!(majority_offset(vec![SECOND, SECOND], 4), None);
+        assert_eq!(majority_offset(vec![], 0), None);
     }
 }
