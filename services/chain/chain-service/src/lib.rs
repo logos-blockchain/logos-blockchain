@@ -1,5 +1,6 @@
 pub mod api;
 mod bootstrap;
+mod experiment_ibd;
 mod metrics;
 mod notifier;
 mod relays;
@@ -597,6 +598,39 @@ impl Cryptarchia {
     where
         Tx: PreverifiedMantleTransaction + StorageSize + Clone,
     {
+        self.try_apply_block_inner(block, false)
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// EXPERIMENT (pipelined IBD): applies `block` like
+    /// [`Self::try_apply_block_with_state_retention`], but WITHOUT verifying
+    /// its deferred transaction proofs, which are returned instead. Only for a
+    /// pending view whose blocks are verified later.
+    pub(crate) fn experimental_try_apply_block_deferring_proofs<Tx>(
+        &mut self,
+        block: &BlockWithVerifiedHeader<Tx>,
+    ) -> Result<(TryApplyBlockOutcome, lb_core::mantle::batch::DeferredProofs), Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        self.try_apply_block_inner(block, true)
+            .map(|(outcome, proofs)| (outcome, proofs.expect("deferred proofs are returned")))
+    }
+
+    fn try_apply_block_inner<Tx>(
+        &mut self,
+        block: &BlockWithVerifiedHeader<Tx>,
+        defer_proofs: bool,
+    ) -> Result<
+        (
+            TryApplyBlockOutcome,
+            Option<lb_core::mantle::batch::DeferredProofs>,
+        ),
+        Error,
+    >
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
         let header = block.header();
         let id = header.id();
         let parent = header.parent();
@@ -630,8 +664,13 @@ impl Cryptarchia {
                     info: Box::new(self.info()),
                 },
                 err => Error::Ledger(err),
-            })?
-            .verify_batch_proofs()?;
+            })?;
+        let (update, deferred) = if defer_proofs {
+            let (update, proofs) = update.experimental_into_unverified_parts();
+            (update, Some(proofs))
+        } else {
+            (update.verify_batch_proofs()?, None)
+        };
 
         let outcome = self
             .consensus
@@ -648,12 +687,15 @@ impl Cryptarchia {
 
         metrics::emit_consensus_metrics(&self.consensus, &self.ledger);
         metrics::emit_block_imported_metric();
-        Ok(TryApplyBlockOutcome {
-            pruned_blocks: outcome.pruned_blocks,
-            reorged_blocks: outcome.reorged_blocks,
-            newly_canonical_blocks: outcome.newly_canonical_blocks,
-            events,
-        })
+        Ok((
+            TryApplyBlockOutcome {
+                pruned_blocks: outcome.pruned_blocks,
+                reorged_blocks: outcome.reorged_blocks,
+                newly_canonical_blocks: outcome.newly_canonical_blocks,
+                events,
+            },
+            deferred,
+        ))
     }
 
     fn epoch_state_for_slot(&self, slot: Slot) -> Result<EpochState, Error> {
@@ -1172,6 +1214,29 @@ where
             "found {} stored blocks to replay during chain recovery",
             blocks.len()
         );
+
+        // EXPERIMENT (pipelined IBD): replay in the mode of
+        // `LB_EXPERIMENT_IBD`, print a summary and exit. Unset: the
+        // normal replay below.
+        let mut blocks = blocks;
+        if let Some(max) = experiment_ibd::max_blocks() {
+            blocks.truncate(max);
+        }
+        if let Some(mode) = experiment_ibd::Mode::from_env() {
+            let result = experiment_ibd::replay(
+                mode,
+                &mut cryptarchia,
+                blocks,
+                relays,
+                new_block_subscription_sender,
+                lib_subscription_sender,
+            )
+            .await;
+            if let Err(error) = &result {
+                error!(target: LOG_TARGET, ?error, "EXPERIMENT replay failed");
+            }
+            std::process::exit(i32::from(result.is_err()));
+        }
 
         // Phase 2: Apply each block in lib->tip order.
         let mut pruned_blocks = PrunedBlocks::new();

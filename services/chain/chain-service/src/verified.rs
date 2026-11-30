@@ -163,6 +163,11 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
         self.0.uncle_headers()
     }
 
+    /// EXPERIMENT (pipelined IBD): the header signature.
+    pub(crate) const fn experimental_signature(&self) -> &Ed25519Signature {
+        self.0.signature()
+    }
+
     pub fn transactions_iter(&self) -> impl ExactSizeIterator<Item = &Tx> + '_ {
         self.0.transactions_iter()
     }
