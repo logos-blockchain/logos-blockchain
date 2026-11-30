@@ -149,6 +149,8 @@ pub fn run_node_from_config(
     let eras = config.deployment.era_schedule();
 
     report_unused_state(&config.user);
+    // Read before the user settings are consumed piecewise below.
+    let own_blend_provider = config.user.blend_provider_identity();
     let storage_config = StorageConfig {
         user: config.user.storage,
     }
@@ -211,7 +213,7 @@ pub fn run_node_from_config(
     let sdp_config = SdpConfig {
         user: config.user.sdp,
     }
-    .into_sdp_service_settings(recovery_data.clone());
+    .into_sdp_service_settings(own_blend_provider, recovery_data.clone());
 
     let pow_config = PoWConfig {
         user: config.user.pow,

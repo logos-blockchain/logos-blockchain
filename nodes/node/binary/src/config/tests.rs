@@ -279,7 +279,7 @@ fn service_settings_receive_recovery_data() {
     let sdp_service_settings = SdpServiceConfig {
         user: user_config.sdp.clone(),
     }
-    .into_sdp_service_settings(recovery_data);
+    .into_sdp_service_settings(None, recovery_data);
     assert_eq!(
         sdp_service_settings
             .recovery_data

@@ -24,8 +24,8 @@ use lb_core::{
         transactions::{MantleTxBuilder, TxHash, states::Preverified},
     },
     sdp::{
-        ActiveMessage, ActivityMetadata, DeclarationId, DeclarationMessage, Locators, Nonce,
-        ProviderId, ServiceType, WithdrawMessage,
+        ActiveMessage, ActivityMetadata, Declaration, DeclarationId, DeclarationMessage, Locators,
+        Nonce, ProviderId, ServiceType, WithdrawMessage,
     },
 };
 use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -78,9 +78,72 @@ pub struct DeclarationConfig {
 }
 
 impl DeclarationConfig {
+    /// The ID a declaration of this provider gets under the rules in force
+    /// today. A declaration made under the rules of releases 0.3.1 to 0.3.6
+    /// keeps the ID those gave it, so this is only what the ledger keys the
+    /// declaration by if it was not made under them:
+    /// [`ProviderIdentity::find_on_ledger`] tells.
     #[must_use]
     pub fn id(&self) -> DeclarationId {
         DeclarationId::derive(self.service_type, self.zk_id)
+    }
+
+    /// Who this provider is, whatever its locators.
+    #[must_use]
+    pub const fn identity(&self) -> ProviderIdentity {
+        ProviderIdentity {
+            service_type: self.service_type,
+            provider_id: self.provider_id,
+            zk_id: self.zk_id,
+        }
+    }
+}
+
+/// Who a provider of a service is.
+///
+/// It is what a declaration of the provider keeps for as long as it lives,
+/// whichever rules it was made under and whatever ID they gave it. The
+/// locators are not part of it: a provider may change them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderIdentity {
+    pub service_type: ServiceType,
+    pub provider_id: ProviderId,
+    pub zk_id: ZkPublicKey,
+}
+
+impl ProviderIdentity {
+    /// The ID the ledger keys this provider's declaration by, among
+    /// `declarations`, which are those of its service: the declaration with
+    /// its provider ID and its `zk_id`.
+    ///
+    /// Several declarations of one provider are told apart by a scheduled
+    /// withdrawal and by their locators: a declaration that is not being
+    /// withdrawn comes first, then one with the `preferred_locators`, then
+    /// the latest one. With `live_only`, a declaration being withdrawn is not
+    /// found at all.
+    #[must_use]
+    pub fn find_on_ledger<'a>(
+        &self,
+        declarations: impl IntoIterator<Item = (&'a DeclarationId, &'a Declaration)>,
+        preferred_locators: Option<&Locators>,
+        live_only: bool,
+    ) -> Option<DeclarationId> {
+        declarations
+            .into_iter()
+            .filter(|(_, declaration)| {
+                declaration.service_type == self.service_type
+                    && declaration.provider_id == self.provider_id
+                    && declaration.zk_id == self.zk_id
+                    && !(live_only && declaration.withdraw_at.is_some())
+            })
+            .max_by_key(|(_, declaration)| {
+                (
+                    declaration.withdraw_at.is_none(),
+                    preferred_locators.is_some_and(|locators| declaration.locators == *locators),
+                    declaration.created,
+                )
+            })
+            .map(|(id, _)| *id)
     }
 }
 
@@ -98,6 +161,11 @@ impl From<&DeclarationMessage> for DeclarationConfig {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SdpSettings {
     pub declaration: Option<DeclarationConfig>,
+    /// Who the node is as a provider, from the keys it holds, when it holds
+    /// them: a node with no `declaration` then finds the one it made through
+    /// the API of an earlier release, whose recovery state is not read.
+    #[serde(skip)]
+    pub own_provider: Option<ProviderIdentity>,
     pub wallet_config: SdpWalletConfig,
     pub active_message_tracker: intent::Config,
     #[serde(skip)]
@@ -220,6 +288,17 @@ where
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     participation: Option<Participation>,
+    /// The provider whose declaration the live participation was guessed
+    /// from, by [`DeclarationConfig::id`]: the configured one, or the one
+    /// last declared through this service. The ledger may key its
+    /// declaration by another ID, which is then read from the ledger.
+    declared_provider: Option<DeclarationConfig>,
+    /// Who the node is as a provider, from the keys it holds.
+    own_provider: Option<ProviderIdentity>,
+    /// Whether a node with no participation takes up the live declaration of
+    /// [`Self::own_provider`] it finds in the ledger. Not once the operator
+    /// has cleared the participation.
+    adopt_own_declaration: bool,
     wallet_config: SdpWalletConfig,
     active_message_tracker_config: intent::Config,
     active_message_tracker: Option<IntentTracker<Activity, CryptarchiaServiceApi<ChainService>>>,
@@ -281,6 +360,9 @@ where
 
         Ok(Self {
             participation,
+            declared_provider: settings.declaration,
+            own_provider: settings.own_provider,
+            adopt_own_declaration: true,
             service_resources_handle,
             wallet_config: settings.wallet_config,
             active_message_tracker_config: settings.active_message_tracker,
@@ -312,6 +394,9 @@ where
         )
         .await;
 
+        // The stored blocks only: the chain may still be far behind, so the
+        // declaration is looked for again whenever it is needed.
+        self.resolve_declared_provider(&chain_api).await;
         self.validate_initial_declaration_status(&chain_api).await?;
         self.restore_active_message_tracker(&chain_api).await;
 
@@ -418,11 +503,13 @@ where
                 .await;
             }
             SdpMessage::GetStatus { reply_channel } => {
+                self.resolve_declared_provider(chain_api).await;
                 if reply_channel.send(self.status()).is_err() {
                     error!(target: LOG_TARGET, "Failed to send status response.");
                 }
             }
             SdpMessage::GetBlendStatus { reply_channel } => {
+                self.resolve_declared_provider(chain_api).await;
                 let status = self.blend_status(chain_api).await;
                 if reply_channel.send(status).is_err() {
                     error!(target: LOG_TARGET, "Failed to send Blend status response.");
@@ -542,6 +629,109 @@ where
                 trace!(target: LOG_TARGET, "active message status: applied in the tip ledger: keep tracking it");
             }
         }
+    }
+
+    /// Points the participation at the ID the ledger keys the node's
+    /// declaration by, when the node cannot know it otherwise.
+    ///
+    /// That is in two cases:
+    /// - The live participation is a guess, [`DeclarationConfig::id`], from the
+    ///   declared provider. The guess is the ID of a declaration made under the
+    ///   rules in force today, but a declaration made under the rules of
+    ///   releases 0.3.1 to 0.3.6 keeps the ID those gave it, which covers the
+    ///   locators it was made with.
+    /// - The node has no participation, but holds the keys of a provider: it
+    ///   may have declared through the API of an earlier release, whose
+    ///   recovery state is not read.
+    ///
+    /// In both, the declaration is found in the ledger at the tip by the
+    /// identity of its provider. Once found, the participation is neither a
+    /// guess nor missing, and the ledger is not searched again.
+    ///
+    /// Nothing changes while the ledger at the tip holds no such declaration:
+    /// the node may still be syncing, the declaration may not be in a block
+    /// yet, or the node may not be a provider.
+    async fn resolve_declared_provider(&mut self, chain_api: &CryptarchiaServiceApi<ChainService>) {
+        let (identity, locators, guessed_id) = match self.participation {
+            Some(Participation::Live(guessed_id)) => {
+                let Some(provider) = self
+                    .declared_provider
+                    .as_ref()
+                    .filter(|provider| provider.id() == guessed_id)
+                else {
+                    return;
+                };
+                (
+                    provider.identity(),
+                    Some(provider.locators.clone()),
+                    Some(guessed_id),
+                )
+            }
+            None if self.adopt_own_declaration => {
+                let Some(identity) = self.own_provider else {
+                    return;
+                };
+                (identity, None, None)
+            }
+            Some(Participation::Withdrawn(_)) | None => return,
+        };
+
+        let found = match Self::find_declaration(
+            &identity,
+            locators.as_ref(),
+            guessed_id,
+            chain_api,
+        )
+        .await
+        {
+            Ok(found) => found,
+            Err(err) => {
+                warn!(target: LOG_TARGET, %err, "Could not look for the node's declaration in the ledger");
+                return;
+            }
+        };
+        let Some(declaration_id) = found.filter(|id| Some(*id) != guessed_id) else {
+            return;
+        };
+
+        info!(
+            target: LOG_TARGET,
+            provider_id = ?identity.provider_id,
+            zk_id = ?identity.zk_id,
+            ?guessed_id,
+            ?declaration_id,
+            "Found the node's declaration in the ledger by the identity of its provider: using the ID the ledger keys it by"
+        );
+        self.participation = Some(Participation::Live(declaration_id));
+        self.update_state();
+    }
+
+    /// The ID the ledger at the tip keys the declaration of `identity` by:
+    /// `guessed_id` if there is one and the ledger has it, else that of the
+    /// declaration with that identity, if any. With no guess, the node is
+    /// not known to take part, and only a declaration that is not being
+    /// withdrawn is found.
+    async fn find_declaration(
+        identity: &ProviderIdentity,
+        preferred_locators: Option<&Locators>,
+        guessed_id: Option<DeclarationId>,
+        chain_api: &CryptarchiaServiceApi<ChainService>,
+    ) -> Result<Option<DeclarationId>, DynError> {
+        let tip = chain_api.info().await?.cryptarchia_info.tip;
+        let Some(ledger_state) = chain_api.get_ledger_state(tip).await? else {
+            return Err(format!("Ledger state not found for tip {tip:?}").into());
+        };
+        let sdp_ledger = ledger_state.mantle_ledger().sdp_ledger();
+        if let Some(guessed_id) = guessed_id
+            && sdp_ledger.get_declaration(&guessed_id).is_some()
+        {
+            return Ok(Some(guessed_id));
+        }
+        Ok(sdp_ledger
+            .get_declarations_by_service(identity.service_type)
+            .and_then(|declarations| {
+                identity.find_on_ledger(declarations, preferred_locators, guessed_id.is_none())
+            }))
     }
 
     /// Attempt to restore declaration state from the ledger on startup.
@@ -678,6 +868,7 @@ where
         let declaration_id = declaration.id();
         let provider_id = declaration.provider_id;
         let zk_id = declaration.zk_id;
+        let declared_provider = DeclarationConfig::from(declaration.as_ref());
 
         debug!(
             target: LOG_TARGET,
@@ -740,6 +931,7 @@ where
         );
 
         self.participation = Some(Participation::Live(declaration_id));
+        self.declared_provider = Some(declared_provider);
         self.update_state();
     }
 
@@ -751,6 +943,7 @@ where
         chain_api: &CryptarchiaServiceApi<ChainService>,
         reply_channel: Option<oneshot::Sender<Result<SdpSubmission, DynError>>>,
     ) {
+        self.resolve_declared_provider(chain_api).await;
         let Some(Participation::Live(declaration_id)) = self.participation else {
             tracing::error!(target: LOG_TARGET, "No declaration_id set. Cannot post activity without declaration.");
             Self::reply(
@@ -1075,6 +1268,9 @@ where
         };
 
         self.participation = validated_declaration_id.map(Participation::Live);
+        // An operator who cleared the participation does not want the node's
+        // own declaration taken up again behind their back.
+        self.adopt_own_declaration = validated_declaration_id.is_some();
         self.update_state();
 
         Ok(())
@@ -1285,6 +1481,149 @@ mod tests {
             next_message_nonce(Nonce::new(Epoch::new(10), 41)),
             Some(Nonce::new(Epoch::new(10), 42))
         );
+    }
+
+    #[test]
+    fn declaration_of_earlier_releases_is_found_by_the_identity_of_its_provider() {
+        let message = DeclarationMessage::sample();
+        let provider = DeclarationConfig::from(&message);
+        let declaration = Declaration::new_legacy(Epoch::new(3), &message);
+        let ledger_id = declaration.id();
+        assert_ne!(ledger_id, provider.id());
+
+        assert_eq!(
+            provider.identity().find_on_ledger(
+                [(&ledger_id, &declaration)],
+                Some(&provider.locators),
+                false
+            ),
+            Some(ledger_id)
+        );
+    }
+
+    #[test]
+    fn declaration_is_found_from_the_keys_of_its_provider_alone() {
+        let message = DeclarationMessage::sample();
+        let declaration = Declaration::new_legacy(Epoch::new(3), &message);
+        let ledger_id = declaration.id();
+        let identity = ProviderIdentity {
+            service_type: message.service_type,
+            provider_id: message.provider_id,
+            zk_id: message.zk_id,
+        };
+
+        assert_eq!(
+            identity.find_on_ledger([(&ledger_id, &declaration)], None, true),
+            Some(ledger_id)
+        );
+    }
+
+    #[test]
+    fn declaration_being_withdrawn_is_not_taken_up_by_a_node_that_does_not_take_part() {
+        let message = DeclarationMessage::sample();
+        let provider = DeclarationConfig::from(&message);
+        let withdrawing = Declaration {
+            withdraw_at: Some(Epoch::new(9)),
+            ..Declaration::new_legacy(Epoch::new(3), &message)
+        };
+        let ledger_id = withdrawing.id();
+
+        assert_eq!(
+            provider
+                .identity()
+                .find_on_ledger([(&ledger_id, &withdrawing)], None, true),
+            None
+        );
+        assert_eq!(
+            provider
+                .identity()
+                .find_on_ledger([(&ledger_id, &withdrawing)], None, false),
+            Some(ledger_id)
+        );
+    }
+
+    #[test]
+    fn declaration_is_found_whatever_the_configured_locators() {
+        let message = DeclarationMessage::sample();
+        let declaration = Declaration::new_legacy(Epoch::new(3), &message);
+        let ledger_id = declaration.id();
+        let provider = DeclarationConfig {
+            locators: other_locators(),
+            ..DeclarationConfig::from(&message)
+        };
+
+        assert_eq!(
+            provider.identity().find_on_ledger(
+                [(&ledger_id, &declaration)],
+                Some(&provider.locators),
+                false
+            ),
+            Some(ledger_id)
+        );
+    }
+
+    #[test]
+    fn declaration_of_another_provider_is_not_found() {
+        let message = DeclarationMessage::sample();
+        let provider = DeclarationConfig::from(&message);
+
+        let another_provider_id = DeclarationMessage {
+            provider_id: ProviderId(Ed25519Key::from_bytes(&[7; 32]).public_key()),
+            ..message.clone()
+        };
+        let another_zk_id = DeclarationMessage {
+            zk_id: ZkPublicKey::zero(),
+            ..message
+        };
+        for other in [another_provider_id, another_zk_id] {
+            let declaration = Declaration::new_legacy(Epoch::new(3), &other);
+            assert_eq!(
+                provider.identity().find_on_ledger(
+                    [(&declaration.id(), &declaration)],
+                    Some(&provider.locators),
+                    false
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn declaration_that_is_not_being_withdrawn_is_preferred() {
+        let message = DeclarationMessage::sample();
+        let provider = DeclarationConfig::from(&message);
+
+        // Declared with the configured locators, and being withdrawn.
+        let withdrawing = Declaration {
+            withdraw_at: Some(Epoch::new(9)),
+            ..Declaration::new_legacy(Epoch::new(3), &message)
+        };
+        // Declared again since, with other locators.
+        let live = Declaration::new_legacy(
+            Epoch::new(5),
+            &DeclarationMessage {
+                locators: other_locators(),
+                ..message
+            },
+        );
+        let (withdrawing_id, live_id) = (withdrawing.id(), live.id());
+        assert_ne!(withdrawing_id, live_id);
+
+        assert_eq!(
+            provider.identity().find_on_ledger(
+                [(&withdrawing_id, &withdrawing), (&live_id, &live)],
+                Some(&provider.locators),
+                false
+            ),
+            Some(live_id)
+        );
+    }
+
+    fn other_locators() -> Locators {
+        "/ip4/127.0.0.1/udp/3999/quic-v1"
+            .parse::<lb_core::sdp::Locator>()
+            .unwrap()
+            .into()
     }
 
     fn activity(proof_epoch: u32) -> Activity {
