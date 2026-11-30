@@ -35,7 +35,6 @@ openapi = ["dep:utoipa", "lb-core/openapi"]
 
 [dev-dependencies]
 lb-blend-proofs       = { workspace = true }
-lb-core               = { features = ["test-utils"], workspace = true }
 lb-cryptarchia-engine = { workspace = true }
 lb-utils              = { workspace = true }
 tokio                 = { features = ["macros", "rt"], workspace = true }

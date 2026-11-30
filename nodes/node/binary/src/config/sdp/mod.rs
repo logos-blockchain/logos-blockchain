@@ -1,6 +1,6 @@
-use lb_sdp_service::{
-    ActiveMessageTrackerConfig, ProviderIdentity, SdpSettings, wallet::SdpWalletConfig,
-};
+use lb_core::sdp::ProviderId;
+use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_sdp_service::{ActiveMessageTrackerConfig, SdpSettings, wallet::SdpWalletConfig};
 use lb_services_utils::overwatch::RecoveryData;
 
 use crate::config::sdp::serde::Config;
@@ -15,7 +15,7 @@ impl ServiceConfig {
     #[must_use]
     pub fn into_sdp_service_settings(
         self,
-        own_provider: Option<ProviderIdentity>,
+        own_provider: Option<(ProviderId, ZkPublicKey)>,
         recovery_data: RecoveryData,
     ) -> SdpSettings {
         SdpSettings {
