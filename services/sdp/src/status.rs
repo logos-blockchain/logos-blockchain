@@ -14,17 +14,15 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeclarationState {
-    /// No declaration posted.
+    /// Not in the ledger.
     NotDeclared,
-    /// Posted, but not in the ledger yet.
-    Pending,
     /// In the ledger, but not in an epoch snapshot yet.
     Activating,
     /// In the current epoch's snapshot.
     Active,
     /// Past `first_epoch_in_snapshot`, but not in the current epoch's snapshot.
     Inactive,
-    /// Withdrawal posted. Once it lands, the declaration is withdrawn at
+    /// Withdrawal in the ledger: the declaration is withdrawn at
     /// `withdraw_at`, and the locked note unlocks the epoch after.
     Withdrawn,
 }
@@ -32,36 +30,23 @@ pub enum DeclarationState {
 impl DeclarationState {
     /// # Arguments
     ///
-    /// - `declared`: Whether the SDP service holds a live declaration ID.
     /// - `declaration`: The declaration in the ledger, if any.
     /// - `current_epoch`: The epoch of the chain tip.
     /// - `is_in_snapshot`: Whether the declaration is in the current epoch's
     ///   snapshot.
     #[must_use]
-    fn new(
-        declared: bool,
-        declaration: Option<&Declaration>,
-        current_epoch: Epoch,
-        is_in_snapshot: bool,
-    ) -> Self {
-        declaration.map_or(
-            if declared {
-                Self::Pending
+    fn new(declaration: Option<&Declaration>, current_epoch: Epoch, is_in_snapshot: bool) -> Self {
+        declaration.map_or(Self::NotDeclared, |declaration| {
+            if declaration.withdraw_at.is_some() {
+                Self::Withdrawn
+            } else if is_in_snapshot {
+                Self::Active
+            } else if current_epoch < declaration.first_epoch_in_snapshot() {
+                Self::Activating
             } else {
-                Self::NotDeclared
-            },
-            |declaration| {
-                if !declared || declaration.withdraw_at.is_some() {
-                    Self::Withdrawn
-                } else if is_in_snapshot {
-                    Self::Active
-                } else if current_epoch < declaration.first_epoch_in_snapshot() {
-                    Self::Activating
-                } else {
-                    Self::Inactive
-                }
-            },
-        )
+                Self::Inactive
+            }
+        })
     }
 }
 
@@ -278,7 +263,6 @@ impl SdpBlendStatus {
         } = chain_status;
 
         let declaration_state = DeclarationState::new(
-            matches!(participation, Some(Participation::Live(_))),
             declaration_status
                 .as_ref()
                 .map(|status| &status.declaration),
@@ -348,45 +332,32 @@ mod tests {
     fn withdrawn_declaration_stays_withdrawn_until_the_ledger_drops_it() {
         let current_epoch = Epoch::new(5);
         let withdrawing = declaration(Epoch::new(0), Some(Epoch::new(6)));
-        let withdrawal_not_landed = declaration(Epoch::new(0), None);
 
         assert_eq!(
-            DeclarationState::new(false, Some(&withdrawing), current_epoch, true),
+            DeclarationState::new(Some(&withdrawing), current_epoch, true),
             DeclarationState::Withdrawn
         );
         assert_eq!(
-            DeclarationState::new(false, Some(&withdrawal_not_landed), current_epoch, true),
-            DeclarationState::Withdrawn
-        );
-        assert_eq!(
-            DeclarationState::new(true, Some(&withdrawing), current_epoch, true),
-            DeclarationState::Withdrawn
-        );
-        assert_eq!(
-            DeclarationState::new(false, None, current_epoch, false),
+            DeclarationState::new(None, current_epoch, false),
             DeclarationState::NotDeclared
         );
     }
 
     #[test]
-    fn live_declaration_moves_from_pending_to_active() {
+    fn live_declaration_moves_from_activating_to_active() {
         let current_epoch = Epoch::new(1);
         let landed = declaration(Epoch::new(0), None);
 
         assert_eq!(
-            DeclarationState::new(true, None, current_epoch, false),
-            DeclarationState::Pending
-        );
-        assert_eq!(
-            DeclarationState::new(true, Some(&landed), current_epoch, false),
+            DeclarationState::new(Some(&landed), current_epoch, false),
             DeclarationState::Activating
         );
         assert_eq!(
-            DeclarationState::new(true, Some(&landed), current_epoch, true),
+            DeclarationState::new(Some(&landed), current_epoch, true),
             DeclarationState::Active
         );
         assert_eq!(
-            DeclarationState::new(true, Some(&landed), Epoch::new(2), false),
+            DeclarationState::new(Some(&landed), Epoch::new(2), false),
             DeclarationState::Inactive
         );
     }

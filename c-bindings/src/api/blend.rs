@@ -563,18 +563,16 @@ pub unsafe extern "C" fn blend_rewards(node: *const LogosBlockchainNode) -> FfiB
 #[repr(C)]
 #[derive(Default)]
 pub enum DeclarationState {
-    /// No declaration posted.
+    /// Not in the ledger.
     #[default]
     NotDeclared,
-    /// Posted, but not in the ledger yet.
-    Pending,
     /// In the ledger, but not in an epoch snapshot yet.
     Activating,
     /// In the current epoch's snapshot.
     Active,
     /// Past `first_epoch_in_snapshot`, but not in the current epoch's snapshot.
     Inactive,
-    /// Withdrawal posted. Once it lands, the declaration is withdrawn at
+    /// Withdrawal in the ledger: the declaration is withdrawn at
     /// `withdraw_at`, and the locked note unlocks the epoch after.
     Withdrawn,
 }
@@ -583,7 +581,6 @@ impl From<status::DeclarationState> for DeclarationState {
     fn from(state: status::DeclarationState) -> Self {
         match state {
             status::DeclarationState::NotDeclared => Self::NotDeclared,
-            status::DeclarationState::Pending => Self::Pending,
             status::DeclarationState::Activating => Self::Activating,
             status::DeclarationState::Active => Self::Active,
             status::DeclarationState::Inactive => Self::Inactive,

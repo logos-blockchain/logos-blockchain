@@ -24,8 +24,8 @@ use lb_core::{
         transactions::{MantleTxBuilder, TxHash, states::Preverified},
     },
     sdp::{
-        ActiveMessage, ActivityMetadata, DeclarationId, DeclarationMessage, Locators, Nonce,
-        ProviderId, ServiceType, WithdrawMessage,
+        ActiveMessage, ActivityMetadata, Declaration, DeclarationId, DeclarationMessage, Locators,
+        Nonce, ProviderId, ServiceType, WithdrawMessage,
     },
 };
 use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -95,20 +95,22 @@ impl From<&DeclarationMessage> for DeclarationConfig {
     }
 }
 
+/// A provider's ID and `zk_id` in a service.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderIdentity {
+    pub service_type: ServiceType,
+    pub provider_id: ProviderId,
+    pub zk_id: ZkPublicKey,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SdpSettings {
-    pub declaration: Option<DeclarationConfig>,
+    /// The node's provider identity, from its keys.
+    pub provider_identity: ProviderIdentity,
     pub wallet_config: SdpWalletConfig,
     pub active_message_tracker: intent::Config,
     #[serde(skip)]
     pub recovery_data: RecoveryData,
-}
-
-impl SdpSettings {
-    #[must_use]
-    pub fn declaration_id(&self) -> Option<DeclarationId> {
-        self.declaration.as_ref().map(DeclarationConfig::id)
-    }
 }
 
 impl StorageRecoverySettings for SdpSettings {
@@ -184,10 +186,6 @@ pub enum SdpMessage {
     GetBlendStatus {
         reply_channel: oneshot::Sender<Result<SdpBlendStatus, DynError>>,
     },
-    SetCurrentDeclarationId {
-        declaration_id: Option<DeclarationId>,
-        reply_channel: oneshot::Sender<Result<(), SdpError>>,
-    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -197,6 +195,14 @@ pub enum Participation {
 }
 
 impl Participation {
+    const fn of(id: DeclarationId, declaration: &Declaration) -> Self {
+        if declaration.withdraw_at.is_some() {
+            Self::Withdrawn(id)
+        } else {
+            Self::Live(id)
+        }
+    }
+
     #[must_use]
     pub const fn declaration_id(&self) -> DeclarationId {
         match self {
@@ -219,7 +225,7 @@ where
     StateStorage: SdpStateStorage<RuntimeServiceId>,
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
-    participation: Option<Participation>,
+    provider_identity: ProviderIdentity,
     wallet_config: SdpWalletConfig,
     active_message_tracker_config: intent::Config,
     active_message_tracker: Option<IntentTracker<Activity, CryptarchiaServiceApi<ChainService>>>,
@@ -274,13 +280,8 @@ where
             .notifier()
             .get_updated_settings();
 
-        let participation = initial_state
-            .updated
-            .and(initial_state.participation)
-            .or_else(|| settings.declaration_id().map(Participation::Live));
-
         Ok(Self {
-            participation,
+            provider_identity: settings.provider_identity,
             service_resources_handle,
             wallet_config: settings.wallet_config,
             active_message_tracker_config: settings.active_message_tracker,
@@ -312,7 +313,6 @@ where
         )
         .await;
 
-        self.validate_initial_declaration_status(&chain_api).await?;
         self.restore_active_message_tracker(&chain_api).await;
 
         // Wrapped so that lag on the broadcast channel surfaces as an item
@@ -418,7 +418,11 @@ where
                 .await;
             }
             SdpMessage::GetStatus { reply_channel } => {
-                if reply_channel.send(self.status()).is_err() {
+                let status = SdpStatus {
+                    participation: self.participation(chain_api).await,
+                    last_activity_proof_report: self.last_activity_proof_report,
+                };
+                if reply_channel.send(status).is_err() {
                     error!(target: LOG_TARGET, "Failed to send status response.");
                 }
             }
@@ -428,13 +432,6 @@ where
                     error!(target: LOG_TARGET, "Failed to send Blend status response.");
                 }
             }
-            SdpMessage::SetCurrentDeclarationId {
-                declaration_id,
-                reply_channel,
-            } => {
-                self.handle_set_current_declaration_id(declaration_id, reply_channel, chain_api)
-                    .await;
-            }
         }
     }
 
@@ -442,26 +439,61 @@ where
         &self,
         chain_api: &CryptarchiaServiceApi<ChainService>,
     ) -> Result<SdpBlendStatus, DynError> {
-        let declaration_id = self
-            .participation
-            .map(|participation| participation.declaration_id());
+        let participation = self.participation(chain_api).await;
+        let declaration_id = participation.map(|participation| participation.declaration_id());
         let Some(chain_status) = chain_api.get_blend_status(declaration_id).await? else {
             return Err("Ledger state not found for the tip".into());
         };
         Ok(SdpBlendStatus::new(
-            self.participation,
+            participation,
             self.last_activity_proof_report,
             self.last_activity_fee,
             chain_status,
         ))
     }
 
-    #[must_use]
-    const fn status(&self) -> SdpStatus {
-        SdpStatus {
-            participation: self.participation,
-            last_activity_proof_report: self.last_activity_proof_report,
+    /// The node's declaration in the ledger at the tip, if any.
+    async fn participation(
+        &self,
+        chain_api: &CryptarchiaServiceApi<ChainService>,
+    ) -> Option<Participation> {
+        self.find_declaration(chain_api)
+            .await
+            .inspect_err(
+                |err| warn!(target: LOG_TARGET, %err, "Could not look up the node's declaration"),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// Looks the declaration up by provider ID, which keys at most one per
+    /// service.
+    async fn find_declaration(
+        &self,
+        chain_api: &CryptarchiaServiceApi<ChainService>,
+    ) -> Result<Option<Participation>, DynError> {
+        let tip = chain_api.info().await?.cryptarchia_info.tip;
+        let Some(ledger_state) = chain_api.get_ledger_state(tip).await? else {
+            return Err(format!("Ledger state not found for tip {tip:?}").into());
+        };
+        let sdp_ledger = ledger_state.mantle_ledger().sdp_ledger();
+        let ProviderIdentity {
+            service_type,
+            provider_id,
+            zk_id,
+        } = self.provider_identity;
+        let Some((id, declaration)) = sdp_ledger
+            .get_provider_index_by_service(service_type)
+            .and_then(|index| index.get(&provider_id))
+            .and_then(|id| Some((*id, sdp_ledger.get_declaration(id)?)))
+        else {
+            return Ok(None);
+        };
+        if declaration.zk_id != zk_id {
+            error!(target: LOG_TARGET, ?provider_id, declaration_id = ?id, "The declaration of the node's provider ID has another zk_id than the node");
+            return Ok(None);
         }
+        Ok(Some(Participation::of(id, declaration)))
     }
 
     async fn handle_new_block(
@@ -616,40 +648,6 @@ where
         }))
     }
 
-    async fn validate_initial_declaration_status(
-        &self,
-        chain_api: &CryptarchiaServiceApi<ChainService>,
-    ) -> Result<(), DynError> {
-        let Some(Participation::Live(declaration_id)) = self.participation else {
-            return Ok(());
-        };
-
-        match self
-            .try_fetch_runtime_declaration(declaration_id, chain_api)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) => match e {
-                SdpError::ChainApi(err) => {
-                    error!(target: LOG_TARGET, "Chain API error during declaration resolution: {err}");
-                    Err(err)
-                }
-                SdpError::DeclarationNotFound(id) => {
-                    warn!(
-                        target: LOG_TARGET,
-                        declaration_id = ?id,
-                        "Declaration not found in ledger"
-                    );
-                    Ok(())
-                }
-                SdpError::LedgerStateNotFound(tip) => {
-                    error!(target: LOG_TARGET, "Could not find ledger state for tip {tip:?}");
-                    Err(format!("Missing ledger state at {tip:?}").into())
-                }
-            },
-        }
-    }
-
     fn reply(
         reply_channel: Option<oneshot::Sender<Result<SdpSubmission, DynError>>>,
         response: Result<SdpSubmission, DynError>,
@@ -668,7 +666,7 @@ where
         reason = "TODO: address this in a dedicated refactor"
     )]
     async fn handle_post_declaration(
-        &mut self,
+        &self,
         declaration: Box<DeclarationMessage>,
         wallet_adapter: &WalletAdapter,
         mempool_adapter: &MempoolAdapter,
@@ -738,9 +736,6 @@ where
             Ok(SdpSubmission::submitted(declaration_id, tx_id)),
             "post declaration",
         );
-
-        self.participation = Some(Participation::Live(declaration_id));
-        self.update_state();
     }
 
     async fn handle_post_activity(
@@ -751,7 +746,7 @@ where
         chain_api: &CryptarchiaServiceApi<ChainService>,
         reply_channel: Option<oneshot::Sender<Result<SdpSubmission, DynError>>>,
     ) {
-        let Some(Participation::Live(declaration_id)) = self.participation else {
+        let Some(Participation::Live(declaration_id)) = self.participation(chain_api).await else {
             tracing::error!(target: LOG_TARGET, "No declaration_id set. Cannot post activity without declaration.");
             Self::reply(
                 reply_channel,
@@ -1041,43 +1036,8 @@ where
             "post withdrawal",
         );
 
-        self.participation = Some(Participation::Withdrawn(declaration_id));
         self.active_message_tracker = None;
         self.update_state();
-    }
-
-    async fn handle_set_current_declaration_id(
-        &mut self,
-        declaration_id: Option<DeclarationId>,
-        reply_channel: oneshot::Sender<Result<(), SdpError>>,
-        chain_api: &CryptarchiaServiceApi<ChainService>,
-    ) {
-        let result = self
-            .set_current_declaration_id(declaration_id, chain_api)
-            .await;
-
-        if let Err(e) = reply_channel.send(result) {
-            error!(target: LOG_TARGET, "Failed to send response for set declaration: {e:?}");
-        }
-    }
-
-    async fn set_current_declaration_id(
-        &mut self,
-        declaration_id: Option<DeclarationId>,
-        chain_api: &CryptarchiaServiceApi<ChainService>,
-    ) -> Result<(), SdpError> {
-        let validated_declaration_id = match declaration_id {
-            Some(id) => self
-                .try_fetch_runtime_declaration(id, chain_api)
-                .await
-                .map(|_| Some(id))?,
-            None => None,
-        };
-
-        self.participation = validated_declaration_id.map(Participation::Live);
-        self.update_state();
-
-        Ok(())
     }
 
     /// Tracks the active message restored from the previous run again,
@@ -1118,7 +1078,8 @@ where
     ) -> Result<(), DynError> {
         let tip_epoch = self.fetch_tip_epoch(chain_api).await?;
         let live_declaration_id = self
-            .participation
+            .participation(chain_api)
+            .await
             .and_then(|participation| participation.live());
         Ok(activity.validate(live_declaration_id, tip_epoch)?)
     }
@@ -1144,7 +1105,6 @@ where
         self.service_resources_handle
             .state_updater
             .update(Some(SdpState::new(
-                self.participation,
                 pending_activity,
                 self.last_activity_proof_report,
                 self.last_activity_fee,
