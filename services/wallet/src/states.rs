@@ -113,24 +113,8 @@ impl PendingNotes {
     }
 }
 
-// Prevent older commitment-keyed checkpoints from being read as set-aware
-// state. Their memberships may already have been conflated.
-const WALLET_SNAPSHOT_FORMAT: u64 = 0x5345_5457_414c_4c31;
-
-fn snapshot_format<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    let format = u64::deserialize(deserializer)?;
-    if format != WALLET_SNAPSHOT_FORMAT {
-        return Err(serde::de::Error::custom(
-            "unsupported wallet checkpoint format",
-        ));
-    }
-    Ok(format)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryState {
-    #[serde(deserialize_with = "snapshot_format")]
-    format: u64,
     /// [`WalletState`] at the last known LIB.
     /// `None` until the first recovery state update.
     lib_wallet_state: Option<(HeaderId, WalletState)>,
@@ -148,7 +132,6 @@ impl overwatch::services::state::ServiceState for RecoveryState {
 
     fn from_settings(_settings: &Self::Settings) -> Result<Self, Self::Error> {
         Ok(Self {
-            format: WALLET_SNAPSHOT_FORMAT,
             lib_wallet_state: None,
         })
     }
@@ -425,7 +408,6 @@ impl<'u> ServiceState<'u> {
             .expect("WalletState at LIB must exist");
 
         self.updater.update(Some(RecoveryState {
-            format: WALLET_SNAPSHOT_FORMAT,
             lib_wallet_state: Some((self.lib, lib_wallet_state)),
         }));
     }
@@ -450,22 +432,6 @@ mod tests {
     };
 
     const EXPIRY_BLOCKS: u64 = 4;
-
-    #[test]
-    fn older_checkpoint_format_is_rejected() {
-        use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
-
-        #[derive(Serialize)]
-        struct PreviousCheckpoint {
-            lib_wallet_state: Option<(HeaderId, WalletState)>,
-        }
-        let old = PreviousCheckpoint {
-            lib_wallet_state: None,
-        }
-        .to_bytes()
-        .unwrap();
-        assert!(RecoveryState::from_bytes(&old).is_err());
-    }
 
     #[test]
     fn pending_note_does_not_expire_without_lib_progress() {
