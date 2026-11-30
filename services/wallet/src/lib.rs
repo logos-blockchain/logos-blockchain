@@ -29,7 +29,7 @@ use lb_core::{
         Note, Op, OpProof, SignedOps, TxHash, Value, VerificationError,
         gas::{GasCost, GasOverflow, GasProfile},
         ledger::verification_mode::StandardMode,
-        note_set::NoteSetIndex,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         notes::{NoteCommitment, NoteNullifier},
         ops::{
             ChannelInscribeProof, NoOpProof, OpRef, ZkAndEd25519Proof, ZkTransferProof,
@@ -287,7 +287,7 @@ pub enum WalletMsg {
     // Releases the notes reserved for a funded or split transaction that will
     // not be submitted, so that they fund the next request.
     ReleasePendingNotes {
-        nullifiers: Vec<(NoteSetIndex, NoteNullifier)>,
+        nullifiers: Vec<NoteSetNullifier>,
     },
 }
 
@@ -355,8 +355,7 @@ where
 /// A signing under way, which the service loop polls along with its other
 /// inputs. It comes to the notes funding the transaction, for the loop to
 /// release, if the requester doesn't end up with the transaction.
-type PendingSigning =
-    Pin<Box<dyn Future<Output = Vec<(NoteSetIndex, NoteNullifier)>> + Send + Sync>>;
+type PendingSigning = Pin<Box<dyn Future<Output = Vec<NoteSetNullifier>> + Send + Sync>>;
 
 async fn signing_permit(permits: &Semaphore) -> SemaphorePermit<'_> {
     permits
@@ -860,7 +859,7 @@ where
                     return;
                 }
 
-                let funded_notes: Vec<(NoteSetIndex, NoteNullifier)> =
+                let funded_notes: Vec<NoteSetNullifier> =
                     funded.note_set_nullifiers_consumed().collect();
                 state.reserve_pending_notes(funded_notes.iter().copied());
 
@@ -880,7 +879,7 @@ where
                 tx_builder,
                 resp_tx,
             } => {
-                let funded_notes: Vec<(NoteSetIndex, NoteNullifier)> =
+                let funded_notes: Vec<NoteSetNullifier> =
                     tx_builder.note_set_nullifiers_consumed().collect();
 
                 let tip = match Self::msg_tip_or_latest(tip, cryptarchia).await {
@@ -922,7 +921,7 @@ where
                 tx_builder,
                 resp_tx,
             } => {
-                let funded_notes: Vec<(NoteSetIndex, NoteNullifier)> =
+                let funded_notes: Vec<NoteSetNullifier> =
                     tx_builder.note_set_nullifiers_consumed().collect();
 
                 let tip = match Self::msg_tip_or_latest(tip, cryptarchia).await {
@@ -994,10 +993,7 @@ where
                     }
                 };
                 state.reserve_pending_notes(
-                    split_notes
-                        .iter()
-                        .copied()
-                        .map(|n| (NoteSetIndex::Ledger, n)),
+                    split_notes.iter().copied().map(NoteSetNullifier::Ledger),
                 );
 
                 if resp_tx
@@ -1008,7 +1004,7 @@ where
                     .is_err()
                 {
                     state.release_pending_notes(
-                        split_notes.into_iter().map(|n| (NoteSetIndex::Ledger, n)),
+                        split_notes.into_iter().map(NoteSetNullifier::Ledger),
                     );
                     debug!(target: LOG_TARGET, "Failed to respond to PrepareExactNote");
                 }
@@ -1125,7 +1121,7 @@ where
                             .inputs
                             .iter()
                             .copied()
-                            .map(|n| (note_set, n))
+                            .map(|n| NoteSetNullifier::new(note_set, n))
                             .collect();
                         state.reserve_pending_notes(spent.iter().copied());
                         signings.push(Self::channel_step_proof(
@@ -1244,7 +1240,7 @@ where
     fn signing(
         job: TxSigningRequest,
         tip: HeaderId,
-        funded_notes: Vec<(NoteSetIndex, NoteNullifier)>,
+        funded_notes: Vec<NoteSetNullifier>,
         signer: &TxSigner<Kms, RuntimeServiceId>,
         resp_tx: Sender<
             Result<TipResponse<SignedOps<Preverified, StandardMode>>, WalletServiceError>,
@@ -1352,7 +1348,7 @@ where
     fn funding_proof(
         (ops, witness): (Ops, Option<OpWitness>),
         tip: HeaderId,
-        funded_notes: Vec<(NoteSetIndex, NoteNullifier)>,
+        funded_notes: Vec<NoteSetNullifier>,
         signer: &TxSigner<Kms, RuntimeServiceId>,
         resp_tx: Sender<Result<TipResponse<ProvenFunding>, WalletServiceError>>,
     ) -> PendingSigning {
@@ -1704,7 +1700,7 @@ where
     fn channel_step_proof(
         (step, outputs, witness): (Step, Vec<Note>, OpWitness),
         tip: HeaderId,
-        spent: Vec<(NoteSetIndex, NoteNullifier)>,
+        spent: Vec<NoteSetNullifier>,
         signer: &TxSigner<Kms, RuntimeServiceId>,
         resp_tx: Sender<Result<TipResponse<ChannelStep>, WalletServiceError>>,
     ) -> PendingSigning {

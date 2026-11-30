@@ -17,7 +17,7 @@ use lb_core::{
         channel::channel_note_set,
         gas::GasOverflow,
         ledger::verification_mode::StandardMode,
-        note_set::{CommitmentMmr, NoteSetIndex, NoteSetUpdate},
+        note_set::{CommitmentMmr, NoteSetIndex, NoteSetNullifier, NoteSetUpdate},
         notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
         ops::{OpRef, transfer::TransferOp},
         traits::{MantleTx, SignedMantleTx},
@@ -109,13 +109,10 @@ impl KnownNote {
     fn is_adoptable_in(
         &self,
         note_set: NoteSetIndex,
-        spent: &rpds::HashTrieSetSync<SpentNullifier>,
+        spent: &rpds::HashTrieSetSync<NoteSetNullifier>,
     ) -> bool {
         self.note_set == note_set
-            && !spent.contains(&SpentNullifier {
-                note_set,
-                nullifier: self.nullifier,
-            })
+            && !spent.contains(&NoteSetNullifier::new(note_set, self.nullifier))
     }
 }
 
@@ -173,14 +170,6 @@ impl NoteId {
 pub type KnownNotes = rpds::HashTrieMapSync<NoteId, KnownNote>;
 
 pub type NotePaths = rpds::HashTrieMapSync<NoteId, MerklePath>;
-
-/// The nullifier of an owned note inserted into its set: the note is spent in
-/// that set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct SpentNullifier {
-    pub note_set: NoteSetIndex,
-    pub nullifier: NoteNullifier,
-}
 
 /// A lightweight projection of a `Block<Tx>` carrying only what the wallet
 /// needs to follow the note sets the block changed.
@@ -264,7 +253,7 @@ pub struct WalletState {
     // The nullifiers of the owned notes spent in each set. A spent note is not
     // adopted again when its commitment is appended to the set once more: the
     // copy has the same nullifier, so it can't be spent.
-    pub spent: rpds::HashTrieSetSync<SpentNullifier>,
+    pub spent: rpds::HashTrieSetSync<NoteSetNullifier>,
     // The inputs of the channel withdrawals on chain that spend a note of the
     // wallet and wait for their due slot. A withdrawal leaves once one of its
     // inputs is spent: by its release, or by a step, which cancels it.
@@ -440,20 +429,20 @@ impl WalletState {
                     update
                         .nullifiers
                         .iter()
-                        .map(move |nullifier| (update.note_set, *nullifier))
+                        .map(move |nullifier| NoteSetNullifier::new(update.note_set, *nullifier))
                 })
                 .collect::<HashSet<_>>();
             if withdrawals.iter().any(|(set, inputs)| {
                 inputs
                     .iter()
-                    .any(|nullifier| nullified.contains(&(*set, *nullifier)))
+                    .any(|nullifier| nullified.contains(&NoteSetNullifier::new(*set, *nullifier)))
             }) {
                 withdrawals = withdrawals
                     .iter()
                     .filter(|(set, inputs)| {
-                        !inputs
-                            .iter()
-                            .any(|nullifier| nullified.contains(&(*set, *nullifier)))
+                        !inputs.iter().any(|nullifier| {
+                            nullified.contains(&NoteSetNullifier::new(*set, *nullifier))
+                        })
                     })
                     .cloned()
                     .collect();
@@ -832,7 +821,7 @@ fn current_paths(
 fn apply_update(
     commitments: &mut rpds::HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
     notes: &mut rpds::HashTrieMapSync<NoteId, OwnedNote>,
-    spent: &mut rpds::HashTrieSetSync<SpentNullifier>,
+    spent: &mut rpds::HashTrieSetSync<NoteSetNullifier>,
     known: &KnownNotes,
     update: &NoteSetUpdate,
 ) -> Result<(), WalletError> {
@@ -893,10 +882,7 @@ fn apply_update(
         for nullifier in &update.nullifiers {
             if let Some(commitment) = by_nullifier.get(nullifier) {
                 notes.remove_mut(commitment);
-                spent.insert_mut(SpentNullifier {
-                    note_set,
-                    nullifier: *nullifier,
-                });
+                spent.insert_mut(NoteSetNullifier::new(note_set, *nullifier));
             }
         }
     }
@@ -1196,10 +1182,9 @@ impl<KeyId> Wallet<KeyId> {
             .iter()
             .filter(|&(commitment, known)| {
                 lib_state.notes.contains_key(commitment)
-                    || lib_state.spent.contains(&SpentNullifier {
-                        note_set: known.note_set,
-                        nullifier: known.nullifier,
-                    })
+                    || lib_state
+                        .spent
+                        .contains(&NoteSetNullifier::new(known.note_set, known.nullifier))
             })
             .map(|(commitment, _)| *commitment)
             .collect();

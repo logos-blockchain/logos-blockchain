@@ -17,7 +17,7 @@ use crate::{
         Note, Op, Value,
         channel::channel_note_set,
         gas::{GasCost, GasOverflow, TxGasCalculator as _},
-        note_set::NoteSetIndex,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         notes::{InputNullifiers, NoteNullifier, OutputCommitments},
         ops::transfer::TransferOp,
         transactions::{
@@ -346,9 +346,7 @@ impl MantleTxBuilder {
     /// The same inputs as `nullifiers_consumed`, with their note sets.
     /// Channel inscription steps are prepared and reserved separately. The
     /// null channel has no note set and cannot consume a channel note.
-    pub fn note_set_nullifiers_consumed(
-        &self,
-    ) -> impl Iterator<Item = (NoteSetIndex, NoteNullifier)> {
+    pub fn note_set_nullifiers_consumed(&self) -> impl Iterator<Item = NoteSetNullifier> {
         self.ops
             .iter()
             .flat_map(|op| {
@@ -365,15 +363,14 @@ impl MantleTxBuilder {
                     ),
                     _ => (None, &[]),
                 };
-                inputs
-                    .iter()
-                    .copied()
-                    .filter_map(move |nullifier| set.map(|set| (set, nullifier)))
+                inputs.iter().copied().filter_map(move |nullifier| {
+                    set.map(|set| NoteSetNullifier::new(set, nullifier))
+                })
             })
             .chain(
                 self.funding_inputs
                     .iter()
-                    .map(|funding| (NoteSetIndex::Ledger, funding.nullifier)),
+                    .map(|funding| NoteSetNullifier::Ledger(funding.nullifier)),
             )
     }
 
@@ -383,7 +380,7 @@ impl MantleTxBuilder {
         note_set: NoteSetIndex,
     ) -> impl Iterator<Item = NoteNullifier> {
         self.note_set_nullifiers_consumed()
-            .filter_map(move |(set, nullifier)| (set == note_set).then_some(nullifier))
+            .filter_map(move |input| (input.note_set() == note_set).then_some(input.nullifier()))
     }
 
     #[must_use]
@@ -534,6 +531,15 @@ mod tests {
             .extend_funding_inputs(Fr::ZERO, [funding_note(50, 1, 42)])
             .unwrap();
         assert_eq!(
+            builder.note_set_nullifiers_consumed().collect::<Vec<_>>(),
+            [
+                NoteSetNullifier::Sdp(nf),
+                NoteSetNullifier::Channel(channel, nf),
+                NoteSetNullifier::Ledger(nf),
+                NoteSetNullifier::Ledger(nf),
+            ]
+        );
+        assert_eq!(
             builder
                 .nullifiers_consumed_in(NoteSetIndex::Sdp)
                 .collect::<Vec<_>>(),
@@ -574,6 +580,20 @@ mod tests {
                 .next()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn null_channel_withdrawal_has_no_note_set_nullifiers() {
+        use crate::mantle::ops::channel::NULL_CHANNEL_ID;
+
+        let builder = MantleTxBuilder::new()
+            .push_op(Op::ChannelWithdraw(ChannelWithdrawOp {
+                channel_id: NULL_CHANNEL_ID,
+                inputs: [NoteNullifier(Fr::from(42u64))].into(),
+                ..ChannelWithdrawOp::sample()
+            }))
+            .unwrap();
+        assert!(builder.note_set_nullifiers_consumed().next().is_none());
     }
 
     #[test]

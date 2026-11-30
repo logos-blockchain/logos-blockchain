@@ -29,8 +29,7 @@ use lb_core::{
         Note, Op, TxHash,
         channel::{ChannelState, channel_note_set},
         ledger::verification_mode::StandardMode,
-        note_set::NoteSetIndex,
-        notes::NoteNullifier,
+        note_set::NoteSetNullifier,
         ops::channel::{ChannelId, deposit::DepositOp},
         traits::Hashable,
         transactions::{
@@ -123,7 +122,7 @@ async fn check_funded_tx_fee<WalletService, RuntimeServiceId>(
     wallet: &WalletApi<WalletService, RuntimeServiceId>,
     funded: &MantleTxBuilder,
     max_tx_fee: lb_core::mantle::gas::GasCost,
-    reserved: Vec<(NoteSetIndex, NoteNullifier)>,
+    reserved: Vec<NoteSetNullifier>,
 ) -> Result<(), DynError>
 where
     WalletService: WalletServiceData,

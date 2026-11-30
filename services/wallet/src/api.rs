@@ -7,8 +7,8 @@ use lb_core::{
         Note, OpProof, SignedOps, Value,
         gas::GasCost,
         ledger::verification_mode::StandardMode,
-        note_set::NoteSetIndex,
-        notes::{NoteCommitment, NoteNullifier},
+        note_set::{NoteSetIndex, NoteSetNullifier},
+        notes::NoteCommitment,
         ops::channel::ChannelId,
         transactions::{
             MantleTxBuilder, Ops, TxBuilderError, hash::TxHash, states::Preverified,
@@ -96,7 +96,7 @@ where
 pub fn added_nullifiers(
     before: &MantleTxBuilder,
     after: &MantleTxBuilder,
-) -> Vec<(NoteSetIndex, NoteNullifier)> {
+) -> Vec<NoteSetNullifier> {
     let before = before
         .note_set_nullifiers_consumed()
         .collect::<HashSet<_>>();
@@ -355,7 +355,7 @@ where
     /// its own request reserved, since a reservation is keyed by the note
     /// alone. If the release does not reach the wallet, the notes stay
     /// reserved until their reservation expires.
-    pub async fn release_pending_notes(&self, nullifiers: Vec<(NoteSetIndex, NoteNullifier)>) {
+    pub async fn release_pending_notes(&self, nullifiers: Vec<NoteSetNullifier>) {
         if let Err(err) = self
             .relay
             .send(WalletMsg::ReleasePendingNotes { nullifiers })
@@ -489,6 +489,7 @@ mod tests {
     use std::fmt::{self, Display, Formatter};
 
     use lb_core::mantle::{
+        notes::NoteNullifier,
         ops::channel::ChannelKeyIndex,
         transactions::{GasPrices, tx_list::ops::OpsGasContext},
     };
@@ -551,7 +552,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             added_nullifiers(&before, &after),
-            vec![(NoteSetIndex::Ledger, nullifier)]
+            vec![NoteSetNullifier::Ledger(nullifier)]
         );
     }
 

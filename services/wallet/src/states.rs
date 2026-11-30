@@ -7,7 +7,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Value,
-        note_set::NoteSetIndex,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         notes::{InputNullifiers, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::{
@@ -42,24 +42,24 @@ pub type Wallet = lb_wallet::Wallet<KeyId>;
 /// having no reservation at all.
 #[derive(Debug, Default)]
 struct PendingNotes {
-    notes: HashMap<(NoteSetIndex, NoteNullifier), u64>,
+    notes: HashMap<NoteSetNullifier, u64>,
 }
 
 impl PendingNotes {
-    fn reserve(&mut self, nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>) {
-        for (note_set, nullifier) in nullifiers {
+    fn reserve(&mut self, nullifiers: impl IntoIterator<Item = NoteSetNullifier>) {
+        for nullifier in nullifiers {
             debug!(
                 target: wallet::SERVICE,
                 ?nullifier,
                 "Reserved pending note"
             );
-            self.notes.insert((note_set, nullifier), 0);
+            self.notes.insert(nullifier, 0);
         }
     }
 
-    fn release(&mut self, nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>) {
-        for (note_set, nullifier) in nullifiers {
-            if self.notes.remove(&(note_set, nullifier)).is_some() {
+    fn release(&mut self, nullifiers: impl IntoIterator<Item = NoteSetNullifier>) {
+        for nullifier in nullifiers {
+            if self.notes.remove(&nullifier).is_some() {
                 debug!(
                     target: wallet::SERVICE,
                     ?nullifier,
@@ -72,7 +72,7 @@ impl PendingNotes {
     fn nullifiers(&self, note_set: NoteSetIndex) -> HashSet<NoteNullifier> {
         self.notes
             .keys()
-            .filter_map(|(set, nullifier)| (*set == note_set).then_some(*nullifier))
+            .filter_map(|input| (input.note_set() == note_set).then_some(input.nullifier()))
             .collect()
     }
 
@@ -384,19 +384,19 @@ impl<'u> ServiceState<'u> {
     pub fn is_pending_note(&self, note_set: NoteSetIndex, nullifier: &NoteNullifier) -> bool {
         self.pending_notes
             .notes
-            .contains_key(&(note_set, *nullifier))
+            .contains_key(&NoteSetNullifier::new(note_set, *nullifier))
     }
 
     pub fn reserve_pending_notes(
         &mut self,
-        nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>,
+        nullifiers: impl IntoIterator<Item = NoteSetNullifier>,
     ) {
         self.pending_notes.reserve(nullifiers);
     }
 
     pub fn release_pending_notes(
         &mut self,
-        nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>,
+        nullifiers: impl IntoIterator<Item = NoteSetNullifier>,
     ) {
         self.pending_notes.release(nullifiers);
     }
@@ -438,7 +438,7 @@ mod tests {
         let nullifier = NoteNullifier(Fr::ONE);
         let mut pending_notes = PendingNotes::default();
 
-        pending_notes.reserve([(NoteSetIndex::Ledger, nullifier)]);
+        pending_notes.reserve([NoteSetNullifier::Ledger(nullifier)]);
         pending_notes.evict_expired(0, EXPIRY_BLOCKS);
 
         assert!(
@@ -453,7 +453,7 @@ mod tests {
         let nullifier = NoteNullifier(Fr::ONE);
         let mut pending_notes = PendingNotes::default();
 
-        pending_notes.reserve([(NoteSetIndex::Ledger, nullifier)]);
+        pending_notes.reserve([NoteSetNullifier::Ledger(nullifier)]);
         pending_notes.evict_expired(EXPIRY_BLOCKS - 1, EXPIRY_BLOCKS);
         assert!(
             pending_notes
@@ -474,30 +474,39 @@ mod tests {
         let nullifier = NoteNullifier(Fr::ONE);
         let mut pending_notes = PendingNotes::default();
 
-        pending_notes.reserve([(NoteSetIndex::Ledger, nullifier)]);
-        pending_notes.release([(NoteSetIndex::Ledger, nullifier)]);
+        pending_notes.reserve([NoteSetNullifier::Ledger(nullifier)]);
+        pending_notes.release([NoteSetNullifier::Ledger(nullifier)]);
 
         assert!(pending_notes.nullifiers(NoteSetIndex::Ledger).is_empty());
     }
 
     #[test]
     fn reservations_are_independent_across_note_sets() {
+        use lb_core::mantle::ops::channel::ChannelId;
+
         let mut pending = PendingNotes::default();
         let nullifier = NoteNullifier(Fr::ONE);
+        let first_channel = NoteSetIndex::Channel(ChannelId::from([1; 32]));
+        let second_channel = NoteSetIndex::Channel(ChannelId::from([2; 32]));
         pending.reserve([
-            (NoteSetIndex::Ledger, nullifier),
-            (NoteSetIndex::Sdp, nullifier),
+            NoteSetNullifier::Ledger(nullifier),
+            NoteSetNullifier::Sdp(nullifier),
+            NoteSetNullifier::new(first_channel, nullifier),
+            NoteSetNullifier::new(second_channel, nullifier),
         ]);
-        pending.release([(NoteSetIndex::Sdp, nullifier)]);
+        pending.release([NoteSetNullifier::Sdp(nullifier)]);
         assert!(
             pending
                 .nullifiers(NoteSetIndex::Ledger)
                 .contains(&nullifier)
         );
         assert!(!pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
-        pending.reserve([(NoteSetIndex::Sdp, nullifier)]);
-        pending.release([(NoteSetIndex::Ledger, nullifier)]);
+        pending.reserve([NoteSetNullifier::Sdp(nullifier)]);
+        pending.release([NoteSetNullifier::Ledger(nullifier)]);
         assert!(pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
+        pending.release([NoteSetNullifier::new(first_channel, nullifier)]);
+        assert!(pending.nullifiers(first_channel).is_empty());
+        assert!(pending.nullifiers(second_channel).contains(&nullifier));
     }
 
     #[test]
@@ -561,7 +570,7 @@ mod tests {
             gas_context: OpsGasContext::new(HashMap::new(), GasPrices::new(1, 1), GAS_PROFILE),
         };
 
-        state.reserve_pending_notes([(NoteSetIndex::Sdp, ledger.nullifier)]);
+        state.reserve_pending_notes([NoteSetNullifier::Sdp(ledger.nullifier)]);
         let funded = state
             .fund_tx(
                 genesis,
@@ -614,8 +623,8 @@ mod tests {
         let split_input = NoteNullifier(Fr::ONE);
         let in_flight = NoteNullifier(Fr::from(2u64));
         state.reserve_pending_notes([
-            (NoteSetIndex::Ledger, split_input),
-            (NoteSetIndex::Ledger, in_flight),
+            NoteSetNullifier::Ledger(split_input),
+            NoteSetNullifier::Ledger(in_flight),
         ]);
         let tx_builder = MantleTxBuilder::new()
             .push_op(Op::Transfer(TransferOp::new(
@@ -653,7 +662,7 @@ mod tests {
                 ..SDPWithdrawOp::sample()
             }))
             .unwrap();
-        state.reserve_pending_notes([(NoteSetIndex::Sdp, in_flight)]);
+        state.reserve_pending_notes([NoteSetNullifier::Sdp(in_flight)]);
         assert!(
             state
                 .fund_tx(

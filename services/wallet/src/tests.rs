@@ -1235,7 +1235,10 @@ async fn failed_funding_does_not_release_an_inscription_step_reservation() {
     let updater = updater();
     let owner = ZkPublicKey::new(Fr::ONE);
     let mut state = wallet_state(&wallet_settings(owner), &[], &updater);
-    state.reserve_pending_notes([(channel_set, nullifier), (NoteSetIndex::Ledger, nullifier)]);
+    state.reserve_pending_notes([
+        NoteSetNullifier::new(channel_set, nullifier),
+        NoteSetNullifier::Ledger(nullifier),
+    ]);
     let (signer, _kms) = signer();
     let (resp_tx, response) = oneshot::channel();
     handle(
@@ -1264,7 +1267,10 @@ async fn failed_signing_does_not_release_an_inscription_step_reservation() {
     let (builder, channel_set, nullifier) = inscription_with_reserved_input();
     let updater = updater();
     let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
-    state.reserve_pending_notes([(channel_set, nullifier), (NoteSetIndex::Ledger, nullifier)]);
+    state.reserve_pending_notes([
+        NoteSetNullifier::new(channel_set, nullifier),
+        NoteSetNullifier::Ledger(nullifier),
+    ]);
     let (signer, _kms) = signer();
     let (resp_tx, response) = oneshot::channel();
     handle(
@@ -1301,7 +1307,10 @@ async fn failed_funding_proof_does_not_release_an_inscription_step_reservation()
         .unwrap();
     let updater = updater();
     let mut state = wallet_state(&wallet_settings(owner), &[], &updater);
-    state.reserve_pending_notes([(channel_set, nullifier), (NoteSetIndex::Ledger, nullifier)]);
+    state.reserve_pending_notes([
+        NoteSetNullifier::new(channel_set, nullifier),
+        NoteSetNullifier::Ledger(nullifier),
+    ]);
     let (signer, _kms) = signer();
     let (resp_tx, response) = oneshot::channel();
     handle(
@@ -1336,7 +1345,10 @@ async fn asynchronous_signing_and_proving_failures_preserve_step_reservations() 
     let (signer, kms) = signer();
     drop(kms);
 
-    state.reserve_pending_notes([(channel_set, nullifier), (NoteSetIndex::Ledger, nullifier)]);
+    state.reserve_pending_notes([
+        NoteSetNullifier::new(channel_set, nullifier),
+        NoteSetNullifier::Ledger(nullifier),
+    ]);
     let (resp_tx, response) = oneshot::channel();
     let unused = TestWallet::signing(
         signing_job(builder.clone()),
@@ -1351,7 +1363,7 @@ async fn asynchronous_signing_and_proving_failures_preserve_step_reservations() 
     assert!(state.is_pending_note(channel_set, &nullifier));
     assert!(!state.is_pending_note(NoteSetIndex::Ledger, &nullifier));
 
-    state.reserve_pending_notes([(NoteSetIndex::Ledger, nullifier)]);
+    state.reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)]);
     let witness = step_witness(
         &state.wallet().spend_state(tip()).unwrap(),
         state.wallet().known_notes(),
@@ -1432,7 +1444,7 @@ async fn failed_channel_step_proof_releases_its_set_aware_reservation() {
             .unwrap();
         parent = id;
     }
-    state.reserve_pending_notes([(NoteSetIndex::Ledger, channel_note.nullifier)]);
+    state.reserve_pending_notes([NoteSetNullifier::Ledger(channel_note.nullifier)]);
     let (signer, kms) = signer();
     drop(kms);
     let (resp_tx, mut response) = oneshot::channel();
@@ -1739,6 +1751,6 @@ fn unsignable_job() -> TxSigningRequest {
 }
 
 /// The note funding a signing's transaction.
-fn funded_notes() -> Vec<(NoteSetIndex, NoteNullifier)> {
-    vec![(NoteSetIndex::Ledger, NoteNullifier(Fr::ONE))]
+fn funded_notes() -> Vec<NoteSetNullifier> {
+    vec![NoteSetNullifier::Ledger(NoteNullifier(Fr::ONE))]
 }
