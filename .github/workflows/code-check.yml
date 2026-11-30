@@ -108,8 +108,10 @@ jobs:
         uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
 
       # Restores the `target` directory of master's last run. Pushes to master save; pull requests and the merge queue
-      # only restore. mbx's own object cache can't carry this build between runs: mbx doesn't record a build whose
-      # cache entries serialize to more than 15 MiB (about 1,500 compilations here), so it never exports them.
+      # only restore. Cargo runs directly rather than through mbx: mbx's object cache can't carry this build between
+      # runs, because mbx doesn't record a build whose cache entries serialize to more than 15 MiB (about 1,500
+      # compilations here), and on macOS its compiler wrapper adds a linker flag that the `rust-lld` linker set in
+      # `.cargo/config.toml` rejects.
       - name: Set up mbx build cache
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd  # Version 1.7.4
         with:
@@ -121,12 +123,7 @@ jobs:
         run: echo "::add-matcher::.github/matchers/rust.json"
 
       - name: Run cargo clippy on workspace
-        run: mbx clippy --locked --workspace --all-targets --all-features
-
-      - name: Show mbx statistics
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: mbx stats
+        run: cargo clippy --locked --workspace --all-targets --all-features
 
   tests:
     name: Run test suite
@@ -153,9 +150,6 @@ jobs:
       CARGO_INCREMENTAL: 0
       # line tables are enough for backtraces.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # mbx defers every compilation to sccache, whose cache the runners share, so unchanged workspace crates and C/C++
-      # objects stay compiled between runs. mbx logs that it defers.
-      RUSTC_WRAPPER: sccache
       # Added to the nextest commands, so that pushes to master build the tests without running them. nextest refuses
       # `--no-fail-fast` together with `--no-run`.
       NEXTEST_MODE: ${{ github.event_name == 'push' && '--no-run' || '--no-fail-fast' }}
@@ -201,7 +195,7 @@ jobs:
 
       - name: Run the node binary with the testing feature to check the one-node config files validity
         run: |
-          mbx run --locked -p logos-blockchain-node --features testing \
+          cargo run --locked -p logos-blockchain-node --features testing \
             -- nodes/node/standalone-node-config.yaml --check-config --deployment nodes/node/standalone-deployment-config.yaml
 
       - name: Check for a preinstalled cargo-nextest
@@ -226,11 +220,11 @@ jobs:
       - name: Cargo test all except end-to-end integration tests
         timeout-minutes: 90
         run: |
-          mbx nextest run --workspace --locked --lib --bins --examples --tests --retries 2 \
+          cargo nextest run --workspace --locked --lib --bins --examples --tests --retries 2 \
             --all-features --exclude logos-blockchain-tests $NEXTEST_MODE
 
       - name: Run test support unit tests
-        run: mbx nextest run --locked --lib --retries 2 -p logos-blockchain-tests $NEXTEST_MODE
+        run: cargo nextest run --locked --lib --retries 2 -p logos-blockchain-tests $NEXTEST_MODE
 
       # Shows how much of this job's compilation the runner's sccache served.
       - name: Show sccache statistics
