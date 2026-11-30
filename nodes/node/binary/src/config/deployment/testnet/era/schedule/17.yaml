@@ -1,13 +1,12 @@
-# The era the testnet moves to at epoch 14, slot 4,200,000, which is
-# 2026-11-27T05:10:00Z: the rules of release 0.4, with the parameters of
+# The era the testnet moves to at epoch 17, slot 5,100,000, which is
+# 2026-12-07T15:10:00Z: the rules of release 0.4, with the parameters of
 # `deployment/ceremony/genesis/testnet/deployment-template.yaml` but for:
 # - the security parameter, the Blend PoW's target transactions per block, the
 #   target PoW reward claims per block and the claim acceptance window, which
 #   stay as the genesis era set them,
 # - the EmPoWering pool and payout rate, and the block rewards, sized for the
 #   stake of this chain and a run to the end of January 2027.
-# A test schedule: nodes of releases 0.3.1 to 0.3.6 do not follow the chain
-# past it.
+# Nodes of releases 0.3.1 to 0.3.6 do not follow the chain past it.
 !V2
 blend:
   common:

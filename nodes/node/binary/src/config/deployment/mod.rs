@@ -69,8 +69,8 @@ const SERIALIZED_TESTNET_ERAS: &[(&str, &str)] = &[
         include_str!("testnet/era/schedule/0.yaml"),
     ),
     (
-        "era/schedule/14.yaml",
-        include_str!("testnet/era/schedule/14.yaml"),
+        "era/schedule/17.yaml",
+        include_str!("testnet/era/schedule/17.yaml"),
     ),
 ];
 
@@ -751,17 +751,17 @@ mod tests {
     }
 
     #[test]
-    fn the_testnet_moves_to_the_latest_ruleset_at_epoch_14() {
+    fn the_testnet_moves_to_the_latest_ruleset_at_epoch_17() {
         let testnet = DeploymentSettings::testnet();
         let schedule = testnet.era_schedule();
         assert_eq!(schedule.iter().count(), 2);
         let era_1 = schedule.get(Era::new(1)).unwrap();
 
-        assert_eq!(era_1.first_epoch, Epoch::new(14));
-        assert_eq!(era_1.first_slot, Slot::new(4_200_000));
-        // 2026-11-27T05:10:00Z.
-        assert_eq!(era_1.start_time.unix_timestamp(), 1_795_756_200);
-        assert_eq!(testnet.first_master_slot(), Slot::new(4_200_000));
+        assert_eq!(era_1.first_epoch, Epoch::new(17));
+        assert_eq!(era_1.first_slot, Slot::new(5_100_000));
+        // 2026-12-07T15:10:00Z.
+        assert_eq!(era_1.start_time.unix_timestamp(), 1_796_656_200);
+        assert_eq!(testnet.first_master_slot(), Slot::new(5_100_000));
 
         let definition = era_1.parameters;
         assert!(!definition.ruleset.is_legacy());
