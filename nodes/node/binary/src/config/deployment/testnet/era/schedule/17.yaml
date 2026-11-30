@@ -6,12 +6,14 @@
 #   stay as the genesis era set them,
 # - the EmPoWering pool, payout rate and minimum difficulty, and the block
 #   rewards, sized for the stake of this chain and a run to the end of January
-#   2027, so that staking and running a Blend node pay more than mining.
+#   2027, so that staking and running a Blend node pay more than mining,
+# - two Blend layers, a release delay of up to two rounds and a peering degree
+#   of 5, and an uncle reference window of 24 block-intervals.
 # Nodes of releases 0.3.1 to 0.3.6 do not follow the chain past it.
 !V2
 blend:
   common:
-    num_blend_layers: 1
+    num_blend_layers: 2
     minimum_network_size: 2
     network_absorption_in_rounds: 2
     data_replication_factor: 1
@@ -23,8 +25,8 @@ blend:
           denominator: 1
         replication_factor: 0
       delayer:
-        maximum_release_delay_in_rounds: 1
-    target_peering_degree: 4
+        maximum_release_delay_in_rounds: 2
+    target_peering_degree: 5
     verification_rate_per_second: 156
     edge_node_send_deadline_in_rounds: 1
     core_handshake_deadline_in_rounds: 2
@@ -40,7 +42,7 @@ cryptarchia:
     numerator: 1
     denominator: 30
   learning_rate: 1.0
-  uncle_reference_window_in_block: 12
+  uncle_reference_window_in_block: 24
   max_uncles: 4
   max_transactions: 1024
   # The most bytes a block's transactions may take, 2 MiB. An inscription or a
