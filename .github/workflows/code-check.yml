@@ -101,21 +101,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_BUILD_WARNINGS: deny
-      # mbx never shares incremental compilations.
+      # The cached `target` directory carries no incremental state, so compiling incrementally only adds work.
       CARGO_INCREMENTAL: 0
     steps:
       - name: Checkout repository
         uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
 
-      # Restores the compiler outputs of master's last run, keyed by their inputs rather than by file times, so a fresh
-      # checkout recompiles only the changed crates and their dependents. Pushes to master save; pull requests and the
-      # merge queue only restore.
+      # Restores the `target` directory of master's last run. Pushes to master save; pull requests and the merge queue
+      # only restore. mbx's own object cache can't carry this build between runs: mbx doesn't record a build whose
+      # cache entries serialize to more than 15 MiB (about 1,500 compilations here), so it never exports them.
       - name: Set up mbx build cache
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd  # Version 1.7.4
         with:
           version: 1.30.0
-          github-cache-mode: objects
-          isolate-objects-cache: true
+          github-cache-mode: target
           cache-generation: lints-v1
 
       - name: Annotate compiler messages
@@ -150,14 +149,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-      # mbx never shares incremental compilations.
+      # allows `sccache` to cache the workspace crates.
       CARGO_INCREMENTAL: 0
       # line tables are enough for backtraces.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # The runners are disposable, so mbx can keep everything it restores until the job ends.
-      MBX_GC_AUTO: 0
-      # Added to the nextest commands, so that pushes to master build the tests without running them.
-      NEXTEST_BUILD_ONLY: ${{ github.event_name == 'push' && '--no-run' || '' }}
+      # mbx defers every compilation to sccache, whose cache the runners share, so unchanged workspace crates and C/C++
+      # objects stay compiled between runs. mbx logs that it defers.
+      RUSTC_WRAPPER: sccache
+      # Added to the nextest commands, so that pushes to master build the tests without running them. nextest refuses
+      # `--no-fail-fast` together with `--no-run`.
+      NEXTEST_MODE: ${{ github.event_name == 'push' && '--no-run' || '--no-fail-fast' }}
     steps:
       - name: Disable rustup override
         run: rustup override unset || true
@@ -186,23 +187,20 @@ jobs:
             fi
           done
 
-      # Restores the compiler outputs of master's last build. Pushes to master save; pull requests only restore.
+      # Restores the `target` directory of master's last build, which keeps the dependencies compiled. Pushes to master
+      # save it after the job, so no step may clean it.
       - name: Set up mbx build cache
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd  # Version 1.7.4
         with:
           version: 1.30.0
-          github-cache-mode: objects
-          isolate-objects-cache: true
+          github-cache-mode: target
           cache-generation: tests-v1
 
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/rust.json"
 
-      # mbx doesn't cache while another rustc wrapper is set, so the build steps clear the one the runner image may set
-      # for sccache.
       - name: Run the node binary with the testing feature to check the one-node config files validity
         run: |
-          unset RUSTC_WRAPPER
           mbx run --locked -p logos-blockchain-node --features testing \
             -- nodes/node/standalone-node-config.yaml --check-config --deployment nodes/node/standalone-deployment-config.yaml
 
@@ -228,25 +226,17 @@ jobs:
       - name: Cargo test all except end-to-end integration tests
         timeout-minutes: 90
         run: |
-          unset RUSTC_WRAPPER
           mbx nextest run --workspace --locked --lib --bins --examples --tests --retries 2 \
-            --all-features --no-fail-fast --exclude logos-blockchain-tests $NEXTEST_BUILD_ONLY
+            --all-features --exclude logos-blockchain-tests $NEXTEST_MODE
 
       - name: Run test support unit tests
-        run: |
-          unset RUSTC_WRAPPER
-          mbx nextest run --locked --lib --retries 2 --no-fail-fast -p logos-blockchain-tests $NEXTEST_BUILD_ONLY
+        run: mbx nextest run --locked --lib --retries 2 -p logos-blockchain-tests $NEXTEST_MODE
 
-      - name: Show mbx statistics
+      # Shows how much of this job's compilation the runner's sccache served.
+      - name: Show sccache statistics
         if: ${{ !cancelled() }}
         continue-on-error: true
-        run: mbx stats
-
-      - name: Clean up build artifacts
-        if: success() || failure()
-        uses: actions-rs/cargo@9e120dd99b0fbad1c065f686657e914e76bd7b72  # Version 1.0.1
-        with:
-          command: clean
+        run: sccache --show-stats
 
       - name: Upload integration tests results
         uses: actions/upload-artifact@6027e3dd177782cd8ab9af838c04fd81a07f1d47 # Version 4.6.2
