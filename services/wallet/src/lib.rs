@@ -70,7 +70,8 @@ use lb_time_service::{EraEvent, TimeService, api::TimeServiceApi};
 use lb_utils::{bounded::BoundedError, tokio::task::spawn_blocking};
 pub use lb_wallet::{DEFAULT_FEE_MARGIN_PERCENT, SPEND_ROOT_DEPTH};
 use lb_wallet::{
-    KnownNote, KnownNotes, NoteId, OwnedNote, WalletBalance, WalletBlock, WalletError, WalletState,
+    KnownNote, KnownNotes, OwnedNote, WalletBalance, WalletBlock, WalletError, WalletState,
+    insert_known_note,
     transaction::{OpWitness, WitnessContext, op_witness_at, op_witnesses},
 };
 use overwatch::{
@@ -1859,18 +1860,21 @@ where
         storage: &StorageApi<Tx>,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
     ) -> Result<(), WalletServiceError> {
-        for (note_set, note) in &block.revealed {
+        for revealed in &block.revealed {
+            let note_set = revealed.note_set();
+            let note = revealed.note();
             let Some(key_id) = state.wallet().known_keys().get(&note.public_key).cloned() else {
                 continue;
             };
             if state
                 .wallet()
                 .known_notes()
-                .contains_key(&NoteId::new(*note_set, note.commitment()))
+                .get(&note_set)
+                .is_some_and(|notes| notes.contains_key(&note.commitment()))
             {
                 continue;
             }
-            let known_note = Self::known_note(kms, key_id, *note, *note_set).await?;
+            let known_note = Self::known_note(kms, key_id, *note, note_set).await?;
             state.store_known_notes(storage, &[known_note]).await?;
         }
         Ok(())
@@ -1971,7 +1975,7 @@ where
             .await
             .map_err(WalletServiceError::PersistedState)?;
         for note in genesis_known_notes {
-            known_notes.insert_mut(note.id(), note);
+            insert_known_note(&mut known_notes, note);
         }
         Ok(ServiceState::from_genesis(
             known_notes,

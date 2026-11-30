@@ -403,9 +403,15 @@ fn input_paths(
 fn known_nullifier(state: &WalletState, known: &KnownNotes, id: NoteId) -> Option<NoteNullifier> {
     state
         .notes
-        .get(&id)
+        .get(&id.note_set)
+        .and_then(|notes| notes.get(&id.commitment))
         .map(|owned| owned.nullifier)
-        .or_else(|| known.get(&id).map(|known_note| known_note.nullifier))
+        .or_else(|| {
+            known
+                .get(&id.note_set)?
+                .get(&id.commitment)
+                .map(|known_note| known_note.nullifier)
+        })
 }
 
 #[cfg(test)]

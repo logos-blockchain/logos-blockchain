@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use bytes::Bytes;
 use lb_binary_codec::bincode::SerializeOp as _;
 use lb_groth16::fr_to_bytes;
-use lb_wallet::{KnownNote, KnownNotes, NoteId};
+use lb_wallet::{KnownNote, KnownNotes, NoteId, insert_known_note};
 use overwatch::DynError;
 
 use super::StorageApi;
@@ -39,7 +39,11 @@ impl<Tx> StorageApi<Tx> {
         let notes = self
             .load_prefix::<KnownNote>(Bytes::from_static(OPENINGS))
             .await?;
-        Ok(notes.into_iter().map(|note| (note.id(), note)).collect())
+        let mut grouped = KnownNotes::new_sync();
+        for note in notes {
+            insert_known_note(&mut grouped, note);
+        }
+        Ok(grouped)
     }
 
     pub async fn store_wallet_reward_key_count(&self, count: u64) -> Result<(), DynError> {
@@ -81,8 +85,13 @@ mod tests {
         worker.await.unwrap();
 
         let (restored, worker) = connect(RocksBackend::new(settings).unwrap());
-        let expected: KnownNotes = notes.into_iter().map(|note| (note.id(), note)).collect();
-        assert_eq!(restored.load_wallet_known_notes().await.unwrap(), expected);
+        let restored_notes = restored.load_wallet_known_notes().await.unwrap();
+        assert_eq!(restored_notes.size(), 1);
+        let ledger = restored_notes.get(&NoteSetIndex::Ledger).unwrap();
+        assert_eq!(ledger.size(), 2);
+        for note in notes {
+            assert_eq!(ledger.get(&note.note.commitment()), Some(&note));
+        }
         drop(restored);
         worker.await.unwrap();
     }
@@ -105,10 +114,13 @@ mod tests {
         worker.await.unwrap();
 
         let (restored, worker) = connect(RocksBackend::new(settings).unwrap());
-        assert_eq!(
-            restored.load_wallet_known_notes().await.unwrap(),
-            KnownNotes::from_iter([(ledger.id(), ledger), (sdp.id(), sdp)])
-        );
+        let restored_notes = restored.load_wallet_known_notes().await.unwrap();
+        assert_eq!(restored_notes.size(), 2);
+        for note in [ledger, sdp] {
+            let set = restored_notes.get(&note.note_set).unwrap();
+            assert_eq!(set.size(), 1);
+            assert_eq!(set.get(&note.note.commitment()), Some(&note));
+        }
         drop(restored);
         worker.await.unwrap();
     }

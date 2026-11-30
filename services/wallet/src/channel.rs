@@ -18,7 +18,7 @@ use lb_core::{
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_wallet::{
-    NoteId, NoteSetSpend, WalletError,
+    NoteSetSpend, WalletError,
     transaction::{OpWitness, step_witness},
 };
 
@@ -133,7 +133,8 @@ pub fn build_withdrawal(
         .map(|commitment| {
             let owned = spend_state
                 .notes
-                .get(&NoteId::new(note_set, *commitment))
+                .get(&note_set)
+                .and_then(|notes| notes.get(commitment))
                 .ok_or(WalletServiceError::NoChannelNote(*commitment, channel_id))?;
             if spend_state.is_withdrawing(note_set, &owned.nullifier)
                 || state.is_pending_note(note_set, &owned.nullifier)

@@ -41,7 +41,7 @@ use lb_core::{
     },
 };
 use lb_testing_framework::configs::wallet::WalletAccount;
-use lb_wallet::{KnownNote, KnownNotes, WalletState};
+use lb_wallet::{KnownNote, WalletState, group_known_notes};
 
 use crate::common::wallet::{GenesisNotes, random_nonce};
 
@@ -211,7 +211,7 @@ pub fn self_transfer_paying_fee_at(
         note_set: NoteSetIndex::Ledger,
         nullifier,
     };
-    let known = KnownNotes::from_iter([(opening.id(), opening)]);
+    let known = group_known_notes([opening]);
     let owned = WalletState::from_genesis(&known, &genesis.notes, &genesis.service_notes, 0.into())
         .expect("genesis notes should fit their note sets")
         .notes_owned_by_pks([account.public_key()])

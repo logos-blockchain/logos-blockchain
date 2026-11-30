@@ -17,9 +17,9 @@ use lb_core::{
         channel::channel_note_set,
         gas::GasOverflow,
         ledger::verification_mode::StandardMode,
-        note_set::{CommitmentMmr, NoteSetIndex, NoteSetNullifier, NoteSetUpdate},
+        note_set::{CommitmentMmr, NoteSetIndex, NoteSetUpdate},
         notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
-        ops::{OpRef, transfer::TransferOp},
+        ops::{OpRef, channel::ChannelId, transfer::TransferOp},
         traits::{MantleTx, SignedMantleTx},
         transactions::{
             builder::{FundingNote, MantleTxBuilder, PriorityFee, ZkTransferOpening},
@@ -34,6 +34,7 @@ use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_log_targets::wallet;
 use lb_mmr::{MerklePath, PushWithPathsError};
 use lb_zktransfer::MAX_INPUTS;
+use rpds::{HashTrieMap, HashTrieMapSync, HashTrieSetSync, VectorSync};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
@@ -106,13 +107,11 @@ impl KnownNote {
 
     // Whether the note is adopted when its commitment is appended to
     // `note_set`: it is a note of the set, not spent in it yet.
-    fn is_adoptable_in(
-        &self,
-        note_set: NoteSetIndex,
-        spent: &rpds::HashTrieSetSync<NoteSetNullifier>,
-    ) -> bool {
+    fn is_adoptable_in(&self, note_set: NoteSetIndex, spent: &SpentNullifiers) -> bool {
         self.note_set == note_set
-            && !spent.contains(&NoteSetNullifier::new(note_set, self.nullifier))
+            && !spent
+                .get(&note_set)
+                .is_some_and(|set| set.contains(&self.nullifier))
     }
 }
 
@@ -121,39 +120,6 @@ impl KnownNote {
 pub struct NoteId {
     pub note_set: NoteSetIndex,
     pub commitment: NoteCommitment,
-}
-
-impl Serialize for NoteId {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            serializer.collect_str(&format_args!("{}/{}", self.note_set, self.commitment.0))
-        } else {
-            (self.note_set, self.commitment).serialize(serializer)
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for NoteId {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if deserializer.is_human_readable() {
-            use serde::de::Error as _;
-            let value = String::deserialize(deserializer)?;
-            let (set, commitment) = value
-                .split_once('/')
-                .ok_or_else(|| D::Error::custom("invalid note id"))?;
-            Ok(Self::new(
-                set.parse().map_err(D::Error::custom)?,
-                NoteCommitment(
-                    commitment
-                        .parse()
-                        .map_err(|()| D::Error::custom("invalid commitment"))?,
-                ),
-            ))
-        } else {
-            let (set, commitment) = Deserialize::deserialize(deserializer)?;
-            Ok(Self::new(set, commitment))
-        }
-    }
 }
 
 impl NoteId {
@@ -167,21 +133,69 @@ impl NoteId {
 }
 
 /// Known openings by note-set membership, shared across recovery snapshots.
-pub type KnownNotes = rpds::HashTrieMapSync<NoteId, KnownNote>;
+pub type NotesBySet<T> = HashTrieMapSync<NoteSetIndex, HashTrieMapSync<NoteCommitment, T>>;
+pub type KnownNotes = NotesBySet<KnownNote>;
+pub type OwnedNotes = NotesBySet<OwnedNote>;
+pub type NotePaths = NotesBySet<MerklePath>;
+pub type SpentNullifiers = HashTrieMapSync<NoteSetIndex, HashTrieSetSync<NoteNullifier>>;
+pub type PendingWithdrawals = HashTrieMapSync<NoteSetIndex, VectorSync<InputNullifiers>>;
 
-pub type NotePaths = rpds::HashTrieMapSync<NoteId, MerklePath>;
+pub fn insert_known_note(notes: &mut KnownNotes, note: KnownNote) {
+    let mut set = notes.get(&note.note_set).cloned().unwrap_or_default();
+    set.insert_mut(note.note.commitment(), note);
+    notes.insert_mut(note.note_set, set);
+}
 
-/// A lightweight projection of a `Block<Tx>` carrying only what the wallet
-/// needs to follow the note sets the block changed.
+#[must_use]
+pub fn group_known_notes(notes: impl IntoIterator<Item = KnownNote>) -> KnownNotes {
+    let mut grouped = KnownNotes::new_sync();
+    for note in notes {
+        insert_known_note(&mut grouped, note);
+    }
+    grouped
+}
+
+/// An opening publicly revealed by a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevealedNote {
+    Ledger(Note),
+    Sdp(Note),
+}
+
+impl RevealedNote {
+    #[must_use]
+    pub const fn note_set(&self) -> NoteSetIndex {
+        match self {
+            Self::Ledger(_) => NoteSetIndex::Ledger,
+            Self::Sdp(_) => NoteSetIndex::Sdp,
+        }
+    }
+
+    #[must_use]
+    pub const fn note(&self) -> &Note {
+        match self {
+            Self::Ledger(note) | Self::Sdp(note) => note,
+        }
+    }
+}
+
+/// A channel withdrawal posted by a block, retaining its complete input group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingWithdrawal {
+    pub channel_id: ChannelId,
+    pub inputs: InputNullifiers,
+}
+
+/// A lightweight projection of a block for wallet tracking.
 pub struct WalletBlock {
     pub id: HeaderId,
     pub parent: HeaderId,
     pub epoch: Epoch,
     pub updates: Vec<NoteSetUpdate>,
     // openings the block reveals, adopted only once registered as known notes
-    pub revealed: Vec<(NoteSetIndex, Note)>,
+    pub revealed: Vec<RevealedNote>,
     // the inputs of each channel withdrawal the block posts
-    pub withdrawals: Vec<(NoteSetIndex, InputNullifiers)>,
+    pub withdrawals: Vec<PendingWithdrawal>,
 }
 
 impl WalletBlock {
@@ -205,17 +219,24 @@ impl WalletBlock {
                 events,
                 block.transactions_iter().flat_map(MantleTx::op_refs_iter),
             ),
-            withdrawals: block
-                .transactions_iter()
-                .flat_map(MantleTx::op_refs_iter)
-                .filter_map(|op| match op {
-                    OpRef::ChannelWithdraw(withdraw) => channel_note_set(withdraw.channel_id)
-                        .map(|set| (set, withdraw.inputs.clone())),
-                    _ => None,
-                })
-                .collect(),
+            withdrawals: pending_withdrawals(
+                block.transactions_iter().flat_map(MantleTx::op_refs_iter),
+            ),
         }
     }
+}
+
+fn pending_withdrawals<'a>(ops: impl Iterator<Item = OpRef<'a>>) -> Vec<PendingWithdrawal> {
+    ops.filter_map(|op| match op {
+        OpRef::ChannelWithdraw(withdraw) => {
+            channel_note_set(withdraw.channel_id).map(|_| PendingWithdrawal {
+                channel_id: withdraw.channel_id,
+                inputs: withdraw.inputs.clone(),
+            })
+        }
+        _ => None,
+    })
+    .collect()
 }
 
 // The openings a block reveals: the PoW and Blend reward notes from the events,
@@ -225,17 +246,17 @@ impl WalletBlock {
 pub fn revealed_notes<'a>(
     events: &Events,
     ops: impl Iterator<Item = OpRef<'a>>,
-) -> Vec<(NoteSetIndex, Note)> {
+) -> Vec<RevealedNote> {
     let rewards = events.iter().filter_map(|event| match event {
         Event::Header(HeaderEvent::SdpRewardDistributed { note, .. })
         | Event::Tx(TxEvent {
             payload: TxEventPayload::PoWRewardClaimed { note, .. },
             ..
-        }) => Some((NoteSetIndex::Ledger, *note)),
+        }) => Some(RevealedNote::Ledger(*note)),
         _ => None,
     });
     let service_notes = ops.filter_map(|op| match op {
-        OpRef::SDPDeclare(declaration) => Some((NoteSetIndex::Sdp, declaration.service_note())),
+        OpRef::SDPDeclare(declaration) => Some(RevealedNote::Sdp(declaration.service_note())),
         _ => None,
     });
     rewards.chain(service_notes).collect()
@@ -243,8 +264,8 @@ pub fn revealed_notes<'a>(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WalletState {
-    pub commitments: rpds::HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
-    pub notes: rpds::HashTrieMapSync<NoteId, OwnedNote>,
+    pub commitments: HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
+    pub notes: OwnedNotes,
     // C_LEAD snapshot of the current epoch
     pub aged_paths: NotePaths,
     // snapshot the next epoch will use
@@ -253,11 +274,11 @@ pub struct WalletState {
     // The nullifiers of the owned notes spent in each set. A spent note is not
     // adopted again when its commitment is appended to the set once more: the
     // copy has the same nullifier, so it can't be spent.
-    pub spent: rpds::HashTrieSetSync<NoteSetNullifier>,
+    pub spent: SpentNullifiers,
     // The inputs of the channel withdrawals on chain that spend a note of the
     // wallet and wait for their due slot. A withdrawal leaves once one of its
     // inputs is spent: by its release, or by a step, which cancels it.
-    pub withdrawals: rpds::VectorSync<(NoteSetIndex, InputNullifiers)>,
+    pub withdrawals: PendingWithdrawals,
 }
 
 impl WalletState {
@@ -267,9 +288,9 @@ impl WalletState {
         genesis_service_notes: &[Note],
         epoch: Epoch,
     ) -> Result<Self, WalletError> {
-        let mut commitments = rpds::HashTrieMapSync::new_sync();
-        let mut notes = rpds::HashTrieMapSync::new_sync();
-        let mut spent = rpds::HashTrieSetSync::new_sync();
+        let mut commitments = HashTrieMapSync::new_sync();
+        let mut notes = HashTrieMapSync::new_sync();
+        let mut spent = SpentNullifiers::new_sync();
         for (note_set, set_notes) in [
             (NoteSetIndex::Ledger, genesis_notes),
             (NoteSetIndex::Sdp, genesis_service_notes),
@@ -291,7 +312,7 @@ impl WalletState {
             next_aged_paths: paths,
             epoch,
             spent,
-            withdrawals: rpds::VectorSync::new_sync(),
+            withdrawals: PendingWithdrawals::new_sync(),
         })
     }
 
@@ -303,7 +324,8 @@ impl WalletState {
         commitment: &NoteCommitment,
     ) -> Result<Option<OwnedNote>, WalletError> {
         self.notes
-            .get(&NoteId::new(note_set, *commitment))
+            .get(&note_set)
+            .and_then(|notes| notes.get(commitment))
             .map(|owned| refreshed(&self.commitments, owned))
             .transpose()
     }
@@ -329,8 +351,10 @@ impl WalletState {
             .map(|pk| *pk.borrow())
             .collect::<HashSet<_>>();
         self.notes
-            .values()
-            .filter(|owned| owned.note_set == note_set && pks.contains(&owned.note.public_key))
+            .get(&note_set)
+            .into_iter()
+            .flat_map(|notes| notes.values())
+            .filter(|owned| pks.contains(&owned.note.public_key))
             .cloned()
             .collect()
     }
@@ -370,7 +394,11 @@ impl WalletState {
     ) -> Result<Vec<(OwnedNote, MerklePath)>, WalletError> {
         self.notes
             .iter()
-            .filter_map(|(commitment, owned)| Some((owned, paths.get(commitment)?)))
+            .flat_map(|(set, notes)| {
+                notes.iter().filter_map(move |(commitment, owned)| {
+                    Some((owned, paths.get(set)?.get(commitment)?))
+                })
+            })
             .map(|(owned, path)| Ok((refreshed(&self.commitments, owned)?, path.clone())))
             .collect()
     }
@@ -411,41 +439,43 @@ impl WalletState {
         // The withdrawals of the wallet's notes the block posts join the
         // waiting ones, and the ones the block spends an input of leave.
         let mut withdrawals = self.withdrawals.clone();
-        if !block.withdrawals.is_empty() {
-            for (set, inputs) in &block.withdrawals {
-                if notes
+        for withdrawal in &block.withdrawals {
+            let Some(set) = channel_note_set(withdrawal.channel_id) else {
+                continue;
+            };
+            let inputs = &withdrawal.inputs;
+            if notes.get(&set).is_some_and(|notes| {
+                notes
                     .values()
-                    .any(|owned| owned.note_set == *set && inputs.contains(&owned.nullifier))
-                {
-                    withdrawals.push_back_mut((*set, inputs.clone()));
-                }
+                    .any(|owned| inputs.contains(&owned.nullifier))
+            }) {
+                let mut groups = withdrawals.get(&set).cloned().unwrap_or_default();
+                groups.push_back_mut(inputs.clone());
+                withdrawals.insert_mut(set, groups);
             }
         }
-        if !withdrawals.is_empty() {
-            let nullified = block
-                .updates
-                .iter()
-                .flat_map(|update| {
-                    update
-                        .nullifiers
-                        .iter()
-                        .map(move |nullifier| NoteSetNullifier::new(update.note_set, *nullifier))
-                })
-                .collect::<HashSet<_>>();
-            if withdrawals.iter().any(|(set, inputs)| {
-                inputs
+        for update in &block.updates {
+            if update.nullifiers.is_empty() {
+                continue;
+            }
+            if let Some(groups) = withdrawals.get(&update.note_set) {
+                let nullifiers: HashSet<_> = update.nullifiers.iter().copied().collect();
+                if !groups
                     .iter()
-                    .any(|nullifier| nullified.contains(&NoteSetNullifier::new(*set, *nullifier)))
-            }) {
-                withdrawals = withdrawals
+                    .any(|inputs| inputs.iter().any(|nf| nullifiers.contains(nf)))
+                {
+                    continue;
+                }
+                let retained: VectorSync<_> = groups
                     .iter()
-                    .filter(|(set, inputs)| {
-                        !inputs.iter().any(|nullifier| {
-                            nullified.contains(&NoteSetNullifier::new(*set, *nullifier))
-                        })
-                    })
+                    .filter(|inputs| !inputs.iter().any(|nf| nullifiers.contains(nf)))
                     .cloned()
                     .collect();
+                if retained.is_empty() {
+                    withdrawals.remove_mut(&update.note_set);
+                } else {
+                    withdrawals.insert_mut(update.note_set, retained);
+                }
             }
         }
 
@@ -465,8 +495,8 @@ impl WalletState {
     #[must_use]
     pub fn is_withdrawing(&self, note_set: NoteSetIndex, nullifier: &NoteNullifier) -> bool {
         self.withdrawals
-            .iter()
-            .any(|(set, inputs)| *set == note_set && inputs.contains(nullifier))
+            .get(&note_set)
+            .is_some_and(|groups| groups.iter().any(|inputs| inputs.contains(nullifier)))
     }
 
     /// Funds the transaction so its excess balance is exactly the requested
@@ -692,9 +722,10 @@ impl WalletState {
                 .filter(|commitment| {
                     !self
                         .notes
-                        .contains_key(&NoteId::new(note_set, **commitment))
+                        .get(&note_set)
+                        .is_some_and(|notes| notes.contains_key(commitment))
                 })
-                .filter_map(|commitment| known.get(&NoteId::new(note_set, *commitment)))
+                .filter_map(|commitment| known.get(&note_set)?.get(commitment))
                 .filter(|known_note| {
                     known_note.is_adoptable_in(note_set, &self.spent)
                         && holder_pks.contains(&known_note.note.public_key)
@@ -792,7 +823,7 @@ fn covering_prefix<'a>(
 
 // `owned` with its path brought up to the current root of its set.
 fn refreshed(
-    commitments: &rpds::HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
+    commitments: &HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
     owned: &OwnedNote,
 ) -> Result<OwnedNote, WalletError> {
     let mut owned = owned.clone();
@@ -803,12 +834,18 @@ fn refreshed(
 }
 
 fn current_paths(
-    commitments: &rpds::HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
-    notes: &rpds::HashTrieMapSync<NoteId, OwnedNote>,
+    commitments: &HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
+    notes: &OwnedNotes,
 ) -> Result<NotePaths, WalletError> {
     notes
         .iter()
-        .map(|(commitment, owned)| Ok((*commitment, refreshed(commitments, owned)?.path)))
+        .map(|(set, notes)| {
+            let paths = notes
+                .iter()
+                .map(|(commitment, owned)| Ok((*commitment, refreshed(commitments, owned)?.path)))
+                .collect::<Result<HashTrieMapSync<_, _>, WalletError>>()?;
+            Ok((*set, paths))
+        })
         .collect()
 }
 
@@ -819,14 +856,15 @@ fn current_paths(
 // Only the paths a push settles are rewritten: every other owned note stays
 // shared with the state of the parent block.
 fn apply_update(
-    commitments: &mut rpds::HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
-    notes: &mut rpds::HashTrieMapSync<NoteId, OwnedNote>,
-    spent: &mut rpds::HashTrieSetSync<NoteSetNullifier>,
+    commitments: &mut HashTrieMapSync<NoteSetIndex, CommitmentMmr>,
+    notes: &mut OwnedNotes,
+    spent: &mut SpentNullifiers,
     known: &KnownNotes,
     update: &NoteSetUpdate,
 ) -> Result<(), WalletError> {
     let note_set = update.note_set;
     let mut mmr = commitments.get(&note_set).cloned().unwrap_or_default();
+    let mut set_notes = notes.get(&note_set).cloned().unwrap_or_default();
 
     let push_error = |error: PushWithPathsError| match error {
         PushWithPathsError::MmrFull(_) => WalletError::MmrFull(note_set),
@@ -834,19 +872,19 @@ fn apply_update(
     };
     for commitment in &update.commitments {
         let leaf = mmr.len();
-        let (mut settled, mut paths): (Vec<OwnedNote>, Vec<MerklePath>) = notes
+        let (mut settled, mut paths): (Vec<OwnedNote>, Vec<MerklePath>) = set_notes
             .values()
-            .filter(|owned| owned.note_set == note_set && owned.path.is_settled_by(leaf))
+            .filter(|owned| owned.path.is_settled_by(leaf))
             .map(|owned| (owned.clone(), owned.path.clone()))
             .unzip();
         // Only a note the wallet adopts needs a path of its own, which takes a
         // hash for every level of the set. The others take only the hashes of
         // a plain push: a settled path changes at the merge heights alone.
         let adopted = if let Some(known_note) = known
-            .get(&NoteId::new(note_set, *commitment))
+            .get(&note_set)
+            .and_then(|known| known.get(commitment))
             .filter(|known| {
-                !notes.contains_key(&NoteId::new(note_set, *commitment))
-                    && known.is_adoptable_in(note_set, spent)
+                !set_notes.contains_key(commitment) && known.is_adoptable_in(note_set, spent)
             }) {
             let (next, path) = mmr
                 .push_with_settled_paths(*commitment, &mut paths)
@@ -868,23 +906,31 @@ fn apply_update(
             owned.path = path;
         }
         for owned in settled.into_iter().chain(adopted) {
-            notes.insert_mut(NoteId::new(note_set, owned.note.commitment()), owned);
+            set_notes.insert_mut(owned.note.commitment(), owned);
         }
     }
     commitments.insert_mut(note_set, mmr);
 
     if !update.nullifiers.is_empty() {
-        let by_nullifier = notes
+        let by_nullifier = set_notes
             .iter()
-            .filter(|(_, owned)| owned.note_set == note_set)
             .map(|(commitment, owned)| (owned.nullifier, *commitment))
             .collect::<HashMap<_, _>>();
+        let mut set_spent = spent.get(&note_set).cloned().unwrap_or_default();
         for nullifier in &update.nullifiers {
             if let Some(commitment) = by_nullifier.get(nullifier) {
-                notes.remove_mut(commitment);
-                spent.insert_mut(NoteSetNullifier::new(note_set, *nullifier));
+                set_notes.remove_mut(commitment);
+                set_spent.insert_mut(*nullifier);
             }
         }
+        if !set_spent.is_empty() {
+            spent.insert_mut(note_set, set_spent);
+        }
+    }
+    if set_notes.is_empty() {
+        notes.remove_mut(&note_set);
+    } else {
+        notes.insert_mut(note_set, set_notes);
     }
     Ok(())
 }
@@ -918,8 +964,8 @@ impl<KeyId> Wallet<KeyId> {
             target: LOG_TARGET,
             ?genesis,
             n_known_keys = known_keys.len(),
-            n_known_notes = known_notes.size(),
-            n_owned_notes = wallet_state.notes.size(),
+            n_known_notes = known_notes.values().map(HashTrieMap::size).sum::<usize>(),
+            n_owned_notes = wallet_state.notes.values().map(HashTrieMap::size).sum::<usize>(),
             "initializing wallet with genesis note sets"
         );
 
@@ -950,9 +996,9 @@ impl<KeyId> Wallet<KeyId> {
             target: LOG_TARGET,
             ?lib,
             n_known_keys = known_keys.len(),
-            n_known_notes = known_notes.size(),
-            n_owned_notes = wallet_state.notes.size(),
-            n_aged_paths = wallet_state.aged_paths.size(),
+            n_known_notes = known_notes.values().map(HashTrieMap::size).sum::<usize>(),
+            n_owned_notes = wallet_state.notes.values().map(HashTrieMap::size).sum::<usize>(),
+            n_aged_paths = wallet_state.aged_paths.values().map(HashTrieMap::size).sum::<usize>(),
             "initializing wallet with LIB wallet state"
         );
 
@@ -975,7 +1021,7 @@ impl<KeyId> Wallet<KeyId> {
 
     pub fn add_known_notes(&mut self, notes: impl IntoIterator<Item = KnownNote>) {
         for known_note in notes {
-            self.known_notes.insert_mut(known_note.id(), known_note);
+            insert_known_note(&mut self.known_notes, known_note);
         }
     }
 
@@ -1016,7 +1062,9 @@ impl<KeyId> Wallet<KeyId> {
             .notes
             .keys()
             .filter(|commitment| {
-                !spendable.contains_key(&NoteId::new(NoteSetIndex::Ledger, **commitment))
+                !spendable
+                    .get(&NoteSetIndex::Ledger)
+                    .is_some_and(|notes| notes.contains_key(*commitment))
             })
             .copied()
             .collect();
@@ -1075,7 +1123,8 @@ impl<KeyId> Wallet<KeyId> {
             .filter(|note| pks.contains(&note.public_key))
             .filter_map(|note| {
                 self.known_notes
-                    .get(&NoteId::new(NoteSetIndex::Ledger, note.commitment()))
+                    .get(&NoteSetIndex::Ledger)
+                    .and_then(|notes| notes.get(&note.commitment()))
             })
             .filter(|known| known.note_set == NoteSetIndex::Ledger)
             .map(|known| FundingNote {
@@ -1117,8 +1166,15 @@ impl<KeyId> Wallet<KeyId> {
         state.notes = state
             .notes
             .iter()
-            .filter(|(commitment, _)| unspent.contains_key(commitment))
-            .map(|(commitment, owned)| (*commitment, owned.clone()))
+            .filter_map(|(set, notes)| {
+                let latest = unspent.get(set)?;
+                let retained: HashTrieMapSync<_, _> = notes
+                    .iter()
+                    .filter(|(commitment, _)| latest.contains_key(commitment))
+                    .map(|(commitment, owned)| (*commitment, owned.clone()))
+                    .collect();
+                (!retained.is_empty()).then_some((*set, retained))
+            })
             .collect();
         state.spent = spent;
         state.withdrawals = withdrawals;
@@ -1177,19 +1233,26 @@ impl<KeyId> Wallet<KeyId> {
     /// no block above the LIB appends them again.
     pub fn forget_final_known_notes(&mut self, lib: HeaderId) -> Result<(), WalletError> {
         let lib_state = self.wallet_state_at(lib)?;
-        let final_notes: Vec<NoteId> = self
-            .known_notes
-            .iter()
-            .filter(|&(commitment, known)| {
-                lib_state.notes.contains_key(commitment)
+        for (set, notes) in self.known_notes.clone().iter() {
+            let mut remaining = notes.clone();
+            for (commitment, known) in notes.iter() {
+                if lib_state
+                    .notes
+                    .get(set)
+                    .is_some_and(|owned| owned.contains_key(commitment))
                     || lib_state
                         .spent
-                        .contains(&NoteSetNullifier::new(known.note_set, known.nullifier))
-            })
-            .map(|(commitment, _)| *commitment)
-            .collect();
-        for commitment in &final_notes {
-            self.known_notes.remove_mut(commitment);
+                        .get(set)
+                        .is_some_and(|spent| spent.contains(&known.nullifier))
+                {
+                    remaining.remove_mut(commitment);
+                }
+            }
+            if remaining.is_empty() {
+                self.known_notes.remove_mut(set);
+            } else {
+                self.known_notes.insert_mut(*set, remaining);
+            }
         }
         Ok(())
     }
@@ -1246,19 +1309,18 @@ pub(crate) mod test_utils {
     }
 
     pub fn known(entries: &[(Note, NoteSetIndex, NoteNullifier)]) -> KnownNotes {
-        entries
-            .iter()
-            .map(|&(note, note_set, nullifier)| {
-                (
-                    NoteId::new(note_set, note.commitment()),
-                    KnownNote {
-                        note,
-                        note_set,
-                        nullifier,
-                    },
-                )
-            })
-            .collect()
+        let mut known = KnownNotes::new_sync();
+        for &(note, note_set, nullifier) in entries {
+            insert_known_note(
+                &mut known,
+                KnownNote {
+                    note,
+                    note_set,
+                    nullifier,
+                },
+            );
+        }
+        known
     }
 }
 
@@ -1301,7 +1363,14 @@ mod tests {
     }
 
     fn channel_set() -> NoteSetIndex {
-        NoteSetIndex::Channel(lb_core::mantle::ops::channel::ChannelId::from([2u8; 32]))
+        NoteSetIndex::Channel(ChannelId::from([2u8; 32]))
+    }
+
+    fn withdrawal(set: NoteSetIndex, inputs: InputNullifiers) -> PendingWithdrawal {
+        let NoteSetIndex::Channel(channel_id) = set else {
+            panic!("withdrawals require a channel");
+        };
+        PendingWithdrawal { channel_id, inputs }
     }
 
     fn appended(note_set: NoteSetIndex, commitments: Vec<NoteCommitment>) -> NoteSetUpdate {
@@ -1537,6 +1606,18 @@ mod tests {
         wallet.apply_block(&block(2, 0, 0, vec![])).unwrap();
         let spent = wallet.wallet_state_at(block_id(1)).unwrap();
         let fork = wallet.wallet_state_at(block_id(2)).unwrap();
+        let unchanged_parent = wallet.wallet_state_at(block_id(0)).unwrap();
+        assert_eq!(genesis.notes, unchanged_parent.notes);
+        assert_eq!(genesis.aged_paths, unchanged_parent.aged_paths);
+        assert_eq!(genesis.spent, unchanged_parent.spent);
+        assert_eq!(
+            genesis.notes[&NoteSetIndex::Sdp],
+            spent.notes[&NoteSetIndex::Sdp]
+        );
+        assert_eq!(
+            genesis.root_of(NoteSetIndex::Sdp),
+            spent.root_of(NoteSetIndex::Sdp)
+        );
         assert!(
             spent
                 .owned_note(NoteSetIndex::Ledger, &note.commitment())
@@ -1589,8 +1670,8 @@ mod tests {
             .update_sdp(sdp)
             .end_block(1, 1024)
             .unwrap();
-        let ledger_path = &state.aged_paths[&NoteId::new(NoteSetIndex::Ledger, note.commitment())];
-        let sdp_path = &state.aged_paths[&NoteId::new(NoteSetIndex::Sdp, note.commitment())];
+        let ledger_path = &state.aged_paths[&NoteSetIndex::Ledger][&note.commitment()];
+        let sdp_path = &state.aged_paths[&NoteSetIndex::Sdp][&note.commitment()];
         for (set, path) in [
             (NoteSetIndex::Ledger, ledger_path),
             (NoteSetIndex::Sdp, sdp_path),
@@ -1656,7 +1737,8 @@ mod tests {
             );
             let aged = state
                 .aged_paths
-                .get(&NoteId::new(set, note.commitment()))
+                .get(&set)
+                .and_then(|paths| paths.get(&note.commitment()))
                 .unwrap();
             assert_eq!(aged.leaf_index(), index);
             assert!(aged.verify::<ZkHasher>(note.commitment().0, state.root_of(set)));
@@ -1721,7 +1803,7 @@ mod tests {
             .apply_block(
                 &known,
                 &WalletBlock {
-                    withdrawals: vec![(channel_set(), [nf].into())],
+                    withdrawals: vec![withdrawal(channel_set(), [nf].into())],
                     ..block(2, 1, 0, vec![])
                 },
             )
@@ -1753,6 +1835,62 @@ mod tests {
     }
 
     #[test]
+    fn null_channel_withdrawals_are_not_tracked() {
+        use lb_core::mantle::ops::channel::{NULL_CHANNEL_ID, withdraw::ChannelWithdrawOp};
+
+        let invalid = ChannelWithdrawOp {
+            channel_id: NULL_CHANNEL_ID,
+            inputs: [nullifier(1)].into(),
+            ..ChannelWithdrawOp::sample()
+        };
+        let valid = ChannelWithdrawOp {
+            channel_id: ChannelId::from([9; 32]),
+            inputs: [nullifier(1), nullifier(2)].into(),
+            ..ChannelWithdrawOp::sample()
+        };
+        assert_eq!(
+            pending_withdrawals(
+                [
+                    OpRef::ChannelWithdraw(&valid),
+                    OpRef::ChannelWithdraw(&invalid),
+                    OpRef::ChannelWithdraw(&valid),
+                ]
+                .into_iter()
+            ),
+            vec![
+                PendingWithdrawal {
+                    channel_id: valid.channel_id,
+                    inputs: valid.inputs.clone()
+                };
+                2
+            ]
+        );
+        let note = Note::new(10, Fr::ONE, pk(1));
+        let null_set = NoteSetIndex::Channel(NULL_CHANNEL_ID);
+        let known = known(&[(note, null_set, nullifier(1))]);
+        let parent = WalletState::from_genesis(&known, &[], &[], Epoch::new(0))
+            .unwrap()
+            .apply_block(
+                &known,
+                &block(1, 0, 0, vec![appended(null_set, vec![note.commitment()])]),
+            )
+            .unwrap();
+        let child = parent
+            .apply_block(
+                &known,
+                &WalletBlock {
+                    withdrawals: vec![PendingWithdrawal {
+                        channel_id: NULL_CHANNEL_ID,
+                        inputs: invalid.inputs,
+                    }],
+                    ..block(2, 1, 0, vec![])
+                },
+            )
+            .unwrap();
+        assert!(child.withdrawals.is_empty());
+    }
+
+    #[test]
     fn epoch_change_rotates_the_aged_paths() {
         let owned = Note::new(100, Fr::from(1u64), pk(1));
         let known = known(&[(owned, NoteSetIndex::Ledger, nullifier(1))]);
@@ -1767,7 +1905,7 @@ mod tests {
                 .frontier_root()
         };
         let aged_root_is = |state: &WalletState, n: u64| {
-            state.aged_paths[&NoteId::new(NoteSetIndex::Ledger, owned.commitment())]
+            state.aged_paths[&NoteSetIndex::Ledger][&owned.commitment()]
                 .verify::<ZkHasher>(owned.commitment().0, root_at(n))
         };
         let append = |state: &WalletState, id: u8, epoch: u32, v: u64| {
@@ -1871,6 +2009,102 @@ mod tests {
         assert_eq!(state.balance(pk(1)), None);
     }
 
+    #[test]
+    fn spending_one_withdrawal_input_only_cancels_its_group_and_set() {
+        use lb_core::mantle::ops::channel::ChannelId;
+
+        let first = NoteSetIndex::Channel(ChannelId::from([1; 32]));
+        let second = NoteSetIndex::Channel(ChannelId::from([2; 32]));
+        let one = Note::new(3, Fr::from(1u64), pk(1));
+        let two = Note::new(4, Fr::from(2u64), pk(1));
+        let known = known(&[
+            (one, first, nullifier(1)),
+            (two, first, nullifier(4)),
+            (one, second, nullifier(1)),
+        ]);
+        let parent = WalletState::from_genesis(&known, &[], &[], Epoch::new(0))
+            .unwrap()
+            .apply_block(
+                &known,
+                &block(
+                    1,
+                    0,
+                    0,
+                    vec![
+                        appended(first, vec![one.commitment(), two.commitment()]),
+                        appended(second, vec![one.commitment()]),
+                    ],
+                ),
+            )
+            .unwrap()
+            .apply_block(
+                &known,
+                &WalletBlock {
+                    withdrawals: vec![
+                        withdrawal(first, [nullifier(1), nullifier(2)].into()),
+                        withdrawal(first, [nullifier(4), nullifier(5)].into()),
+                        withdrawal(first, [nullifier(1), nullifier(9)].into()),
+                        withdrawal(second, [nullifier(1)].into()),
+                    ],
+                    ..block(2, 1, 0, vec![])
+                },
+            )
+            .unwrap();
+        let child = parent
+            .apply_block(
+                &known,
+                &block(
+                    3,
+                    2,
+                    0,
+                    vec![NoteSetUpdate {
+                        note_set: first,
+                        nullifiers: vec![nullifier(1)],
+                        commitments: vec![],
+                    }],
+                ),
+            )
+            .unwrap();
+        assert_eq!(parent.withdrawals[&first].len(), 3);
+        assert_eq!(child.withdrawals[&first].len(), 1);
+        assert!(!child.is_withdrawing(first, &nullifier(1)));
+        assert!(child.is_withdrawing(first, &nullifier(4)));
+        assert!(child.is_withdrawing(second, &nullifier(1)));
+        assert!(parent.is_withdrawing(first, &nullifier(1)));
+        let unchanged = parent
+            .apply_block(
+                &known,
+                &block(4, 2, 0, vec![appended(first, vec![commitment(77)])]),
+            )
+            .unwrap();
+        assert_eq!(unchanged.withdrawals, parent.withdrawals);
+        let both = parent
+            .apply_block(
+                &known,
+                &block(
+                    5,
+                    2,
+                    0,
+                    vec![
+                        NoteSetUpdate {
+                            note_set: first,
+                            nullifiers: vec![nullifier(1)],
+                            commitments: vec![],
+                        },
+                        NoteSetUpdate {
+                            note_set: second,
+                            nullifiers: vec![nullifier(1)],
+                            commitments: vec![],
+                        },
+                    ],
+                ),
+            )
+            .unwrap();
+        assert_eq!(both.withdrawals[&first].len(), 1);
+        assert!(!both.withdrawals.contains_key(&second));
+        assert!(both.is_withdrawing(first, &nullifier(4)));
+    }
+
     // A note a withdrawal on chain waits to spend is not spent by anything
     // else until the withdrawal is released or cancelled.
     #[test]
@@ -1930,16 +2164,16 @@ mod tests {
                 &known,
                 &WalletBlock {
                     withdrawals: vec![
-                        (channel_set(), [nullifier(1)].into()),
-                        (channel_set(), [nullifier(3), nullifier(9)].into()),
+                        withdrawal(channel_set(), [nullifier(1)].into()),
+                        withdrawal(channel_set(), [nullifier(3), nullifier(9)].into()),
                         // of nobody the wallet knows
-                        (channel_set(), [nullifier(8)].into()),
+                        withdrawal(channel_set(), [nullifier(8)].into()),
                     ],
                     ..block(2, 1, 0, vec![])
                 },
             )
             .unwrap();
-        assert_eq!(state.withdrawals.len(), 2);
+        assert_eq!(state.withdrawals[&channel_set()].len(), 2);
         assert!(state.is_withdrawing(channel_set(), &nullifier(1)));
         assert!(!state.is_withdrawing(channel_set(), &nullifier(2)));
         assert_eq!(spend(&state, 1), Ok(vec![free]));
@@ -2022,11 +2256,18 @@ mod tests {
 
     #[test]
     fn revealed_notes_come_from_reward_events_and_declarations() {
+        use lb_core::sdp::ServiceType;
+
         let pow = Note::new(20, Fr::from(3u64), pk(2));
+        let blend = Note::new(21, Fr::from(4u64), pk(2));
         let events: Events = [
             Event::from(BlockEvent::LeaderRewardPaid {
                 commitment: NoteCommitment(Fr::from(9u64)),
                 value: 10,
+            }),
+            Event::from(HeaderEvent::SdpRewardDistributed {
+                service_type: ServiceType::BlendNetwork,
+                note: blend,
             }),
             Event::from(TxEvent::new(
                 TxHash::from([1; 32]),
@@ -2043,8 +2284,9 @@ mod tests {
         assert_eq!(
             revealed_notes(&events, std::iter::once(OpRef::SDPDeclare(&declaration))),
             vec![
-                (NoteSetIndex::Ledger, pow),
-                (NoteSetIndex::Sdp, declaration.service_note())
+                RevealedNote::Ledger(blend),
+                RevealedNote::Ledger(pow),
+                RevealedNote::Sdp(declaration.service_note())
             ]
         );
     }
@@ -2216,7 +2458,7 @@ mod tests {
         ];
         wallet.add_known_notes(split_notes);
         for split_note in split_notes {
-            known.insert_mut(split_note.id(), split_note);
+            insert_known_note(&mut known, split_note);
         }
         // The exact note is spent on, as a deposit or a declaration spends it.
         let paid = Note::new(100, Fr::from(4u64), bob);

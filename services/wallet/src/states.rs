@@ -42,7 +42,7 @@ pub type Wallet = lb_wallet::Wallet<KeyId>;
 /// having no reservation at all.
 #[derive(Debug, Default)]
 struct PendingNotes {
-    notes: HashMap<NoteSetNullifier, u64>,
+    notes: HashMap<NoteSetIndex, HashMap<NoteNullifier, u64>>,
 }
 
 impl PendingNotes {
@@ -53,26 +53,41 @@ impl PendingNotes {
                 ?nullifier,
                 "Reserved pending note"
             );
-            self.notes.insert(nullifier, 0);
+            self.notes
+                .entry(nullifier.note_set())
+                .or_default()
+                .insert(nullifier.nullifier(), 0);
         }
     }
 
     fn release(&mut self, nullifiers: impl IntoIterator<Item = NoteSetNullifier>) {
         for nullifier in nullifiers {
-            if self.notes.remove(&nullifier).is_some() {
+            if self
+                .notes
+                .get_mut(&nullifier.note_set())
+                .is_some_and(|set| set.remove(&nullifier.nullifier()).is_some())
+            {
                 debug!(
                     target: wallet::SERVICE,
                     ?nullifier,
                     "Released pending note reservation"
                 );
             }
+            if self
+                .notes
+                .get(&nullifier.note_set())
+                .is_some_and(HashMap::is_empty)
+            {
+                self.notes.remove(&nullifier.note_set());
+            }
         }
     }
 
     fn nullifiers(&self, note_set: NoteSetIndex) -> HashSet<NoteNullifier> {
         self.notes
-            .keys()
-            .filter_map(|input| (input.note_set() == note_set).then_some(input.nullifier()))
+            .get(&note_set)
+            .into_iter()
+            .flat_map(|set| set.keys().copied())
             .collect()
     }
 
@@ -90,8 +105,8 @@ impl PendingNotes {
             return;
         }
 
-        self.notes
-            .retain(|nullifier, immutable_blocks_since_reservation| {
+        self.notes.retain(|_, set| {
+            set.retain(|nullifier, immutable_blocks_since_reservation| {
                 *immutable_blocks_since_reservation =
                     immutable_blocks_since_reservation.saturating_add(new_immutable_blocks_count);
 
@@ -110,6 +125,8 @@ impl PendingNotes {
 
                 !expired
             });
+            !set.is_empty()
+        });
     }
 }
 
@@ -384,7 +401,8 @@ impl<'u> ServiceState<'u> {
     pub fn is_pending_note(&self, note_set: NoteSetIndex, nullifier: &NoteNullifier) -> bool {
         self.pending_notes
             .notes
-            .contains_key(&NoteSetNullifier::new(note_set, *nullifier))
+            .get(&note_set)
+            .is_some_and(|set| set.contains_key(nullifier))
     }
 
     pub fn reserve_pending_notes(
@@ -424,6 +442,7 @@ fn known_keys(settings: &WalletServiceSettings) -> impl Iterator<Item = (ZkPubli
 mod tests {
     use lb_core::mantle::notes::NoteCommitment;
     use lb_groth16::Field as _;
+    use lb_wallet::group_known_notes;
 
     use super::*;
     use crate::{
@@ -540,9 +559,7 @@ mod tests {
         let (sender, _receiver) = tokio::sync::watch::channel(None);
         let updater = StateUpdater::new(Arc::new(sender));
         let mut state = ServiceState::from_genesis(
-            [(ledger.id(), ledger), (sdp.id(), sdp)]
-                .into_iter()
-                .collect(),
+            group_known_notes([ledger, sdp]),
             0,
             &settings,
             genesis,
