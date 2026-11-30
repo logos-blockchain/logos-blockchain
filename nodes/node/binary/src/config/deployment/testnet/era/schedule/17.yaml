@@ -4,8 +4,9 @@
 # - the security parameter, the Blend PoW's target transactions per block, the
 #   target PoW reward claims per block and the claim acceptance window, which
 #   stay as the genesis era set them,
-# - the EmPoWering pool and payout rate, and the block rewards, sized for the
-#   stake of this chain and a run to the end of January 2027.
+# - the EmPoWering pool, payout rate and minimum difficulty, and the block
+#   rewards, sized for the stake of this chain and a run to the end of January
+#   2027, so that staking and running a Blend node pay more than mining.
 # Nodes of releases 0.3.1 to 0.3.6 do not follow the chain past it.
 !V2
 blend:
@@ -62,10 +63,12 @@ cryptarchia:
     reward:
       # Token-reward PoW parameters, sized for the target network of ~200
       # mining nodes over the two-week epoch schedule.
-      # Genesis `d_reward`, as the exponent n in p / 2^n — the same form as
-      # the Blend `base_difficulty` above. Fixed by the specification.
-      # Also the minimum difficulty: the retarget never eases past it.
-      minimum_difficulty: 19
+      # The minimum `d_reward`, as the exponent n in p / 2^n — the same form
+      # as the Blend `base_difficulty` above: the retarget never eases past
+      # it. One above the genesis era's 19, since a claim pays about ten times
+      # what it did there: the first block of the era hardens the difficulty
+      # to it, if the chain is not already past it.
+      minimum_difficulty: 20
       ema_smoothing_factor: 9
       ema_smoothing_precision: 10
       # Kept as the genesis era set it. The payout rate counts on it: an
@@ -118,15 +121,15 @@ cryptarchia:
   # share of a reward, the leader taking the rest.
   #
   # The genesis era's stake target is far below the chain's stake, which
-  # leaves a block's reward at its fee. This era emits: 200,000,000 a block
-  # while the stake is below 80,000,000,000,000, then less with each token of
-  # stake, down to nothing at the target of 100,000,000,000,000.
+  # leaves a block's reward at its fee. This era emits: 600,000,000 a block
+  # while the stake is below 130,000,000,000,000, then less with each token of
+  # stake, down to nothing at the target of 150,000,000,000,000.
   block_rewards:
-    stake_target: 100000000000000
+    stake_target: 150000000000000
     emission_factor_scale: 20000000000000
     fee_average_numerator: 10512
     max_emission_per_block:
-      numerator: 200000000
+      numerator: 600000000
       denominator: 1
     blend_share:
       numerator: 6
