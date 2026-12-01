@@ -13,10 +13,12 @@ use tokio::{
     time::sleep,
 };
 
-/// How far from their median the offsets that make up a majority may be.
-/// Servers that tell the time agree to within milliseconds, and asymmetric
-/// network paths rarely add more than a tenth of a second.
-const AGREEMENT: Duration = Duration::from_millis(250);
+/// How far from their median the offsets that make up a majority may be. The
+/// NTP pool penalizes servers its monitors find more than 100 ms off, and a
+/// lookup returns servers near the host, so honest replies fall well within
+/// it, while a server alone can shift the time by at most a tenth of a 1 s
+/// slot.
+const AGREEMENT: Duration = Duration::from_millis(100);
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
