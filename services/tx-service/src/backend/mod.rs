@@ -76,12 +76,9 @@ pub trait MemPool {
     /// each with the future of its result.
     fn take_queued_writes(&mut self) -> Vec<(QueuedWrite<Self::Key>, WriteReply)>;
 
-    /// Storage failed `write`: undo what the pool did when queuing it. An
-    /// item whose body was not stored is dropped, and a failed delete is
-    /// tried again with the next release.
+    /// Notify the pool that a queued storage write failed.
     ///
-    /// Callers omit any key with a later store still queued, since that later
-    /// store determines whether the body is there.
+    /// For stores, the caller leaves out keys with a newer store pending.
     fn on_write_failed(&mut self, write: &QueuedWrite<Self::Key>);
 
     /// Return a view over items contained in the mempool.
