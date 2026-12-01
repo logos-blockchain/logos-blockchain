@@ -4,7 +4,7 @@
 
 use std::{
     collections::HashMap,
-    num::{NonZero, NonZeroU32},
+    num::{NonZero, NonZeroU32, NonZeroU64},
     sync::{Arc, LazyLock},
 };
 
