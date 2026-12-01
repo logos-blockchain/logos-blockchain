@@ -5189,6 +5189,7 @@ dependencies = [
  "blockchain-test-logos",
  "blockchain-test-support",
  "cucumber",
+ "ed25519-dalek",
  "educe 0.8.2",
  "futures",
  "futures-util",
