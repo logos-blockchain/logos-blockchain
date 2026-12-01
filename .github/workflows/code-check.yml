@@ -127,14 +127,11 @@ jobs:
 
   tests:
     name: Run test suite
-    # Pushes to master only build the tests, so that pull requests find their compilations in the build cache.
     if: >-
       ${{
-        github.event_name == 'push' || (
-          github.event_name == 'pull_request' &&
-          !startsWith(github.event.pull_request.title, '[WIP]') &&
-          !contains(github.event.pull_request.labels.*.name, 'DO NOT MERGE')
-        )
+        github.event_name == 'pull_request' &&
+        !startsWith(github.event.pull_request.title, '[WIP]') &&
+        !contains(github.event.pull_request.labels.*.name, 'DO NOT MERGE')
       }}
     strategy:
       fail-fast: false # all OSes should be tested even if one fails (default: true)
@@ -150,9 +147,6 @@ jobs:
       CARGO_INCREMENTAL: 0
       # line tables are enough for backtraces.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # Added to the nextest commands, so that pushes to master build the tests without running them. nextest refuses
-      # `--no-fail-fast` together with `--no-run`.
-      NEXTEST_MODE: ${{ github.event_name == 'push' && '--no-run' || '--no-fail-fast' }}
     steps:
       - name: Disable rustup override
         run: rustup override unset || true
@@ -180,15 +174,6 @@ jobs:
               rm -rf -- "$checkout"
             fi
           done
-
-      # Restores the `target` directory of master's last build, which keeps the dependencies compiled. Pushes to master
-      # save it after the job, so no step may clean it.
-      - name: Set up mbx build cache
-        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd  # Version 1.7.4
-        with:
-          version: 1.30.0
-          github-cache-mode: target
-          cache-generation: tests-v1
 
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/rust.json"
@@ -221,10 +206,10 @@ jobs:
         timeout-minutes: 90
         run: |
           cargo nextest run --workspace --locked --lib --bins --examples --tests --retries 2 \
-            --all-features --exclude logos-blockchain-tests $NEXTEST_MODE
+            --all-features --no-fail-fast --exclude logos-blockchain-tests
 
       - name: Run test support unit tests
-        run: cargo nextest run --locked --lib --retries 2 -p logos-blockchain-tests $NEXTEST_MODE
+        run: cargo nextest run --locked --lib --retries 2 --no-fail-fast -p logos-blockchain-tests
 
       # Shows how much of this job's compilation the runner's sccache served.
       - name: Show sccache statistics
