@@ -80,7 +80,7 @@ use crate::{
     LibCheckpoint, OfflineGracePeriodConfig, StartingState, SyncConfig, TipEra,
     relays::CryptarchiaConsensusRelays,
     saved_tip_era,
-    service::{get_block_ids, process_block},
+    service::{get_block_ids, process_block, restore_ledger_state},
     states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
     verified::StoredBlock,
 };
@@ -131,7 +131,7 @@ fn cryptarchia_switch_to_online() {
 
     // Now, the chain is [G, B1, B2, B3].
     // We now switch to Online and check that LIB advances to B2.
-    let (cryptarchia, pruned_blocks) = cryptarchia.online();
+    let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
     assert_eq!(cryptarchia.lib(), block_ids[2]);
     // All immutable blocks (G, B1, excluding LIB) should have been pruned
     assert_eq!(
@@ -143,6 +143,7 @@ fn cryptarchia_switch_to_online() {
     );
 
     // Check the ledger states of immutable blocks have been pruned
+    cryptarchia.keep_recent_ledger_states();
     assert!(cryptarchia.ledger.state(&block_ids[0]).is_none());
     assert!(cryptarchia.ledger.state(&block_ids[1]).is_none());
 }
@@ -1358,6 +1359,104 @@ fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
 
 /// Verifies `block` at `current_slot`, as a block from the network is, and
 /// processes it.
+/// While bootstrapping, a ledger state deeper than `k` is removed from memory,
+/// and it is rebuilt from stored blocks when a fork needs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
+    // k=1
+    // G(LIB) - b1 - b2 - b3 - b4
+    //                 \
+    //                  f3
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<_>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    let config = ledger_config(1.try_into().unwrap());
+    let genesis_id: HeaderId = [0; 32].into();
+    let (zk_key, leader_utxo) = utxo();
+    let mut cryptarchia = Cryptarchia::from_genesis(
+        genesis_id,
+        LedgerState::from_utxos([leader_utxo], &config, 0, &ConsensusExcludedKeys::empty()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    );
+
+    let mut chain = vec![cryptarchia.clone()];
+    for _ in 0..4 {
+        let tip = cryptarchia.tip_branch();
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            tip.id(),
+            leader_utxo,
+            &zk_key,
+            tip.slot().strict_add(1.into()),
+            UncleHeaders::empty(),
+        )
+        .unwrap();
+        let slot = block.header().slot();
+        verify_and_process_block(
+            &mut cryptarchia,
+            block,
+            slot,
+            &relays,
+            &new_block_tx,
+            &lib_tx,
+        )
+        .await
+        .unwrap();
+        chain.push(cryptarchia.clone());
+    }
+    let [_, b1, b2, b3, b4] = [0, 1, 2, 3, 4].map(|i| chain[i].tip());
+    let has_state = |cryptarchia: &Cryptarchia, block| cryptarchia.ledger.state(block).is_some();
+
+    assert!(has_state(&cryptarchia, &genesis_id));
+    assert!(!has_state(&cryptarchia, &b1));
+    assert!(!has_state(&cryptarchia, &b2));
+    assert!(has_state(&cryptarchia, &b3));
+    assert!(has_state(&cryptarchia, &b4));
+
+    restore_ledger_state(&mut cryptarchia, b2, relays.storage())
+        .await
+        .unwrap();
+    assert_eq!(cryptarchia.ledger.state(&b2), chain[2].ledger.state(&b2));
+    // The state of b1 was needed only to replay b2.
+    assert!(!has_state(&cryptarchia, &b1));
+
+    let (f3, _) = try_build_block(
+        &chain[2],
+        b2,
+        leader_utxo,
+        &zk_key,
+        cryptarchia.tip_branch().slot().strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    let (f3_id, f3_slot) = (f3.header().id(), f3.header().slot());
+    verify_and_process_block(
+        &mut cryptarchia,
+        f3,
+        f3_slot,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .unwrap();
+
+    assert!(has_state(&cryptarchia, &f3_id));
+    // b2 is now 1 block below the tip f3.
+    assert!(has_state(&cryptarchia, &b2));
+    assert!(!has_state(&cryptarchia, &b1));
+}
+
 async fn verify_and_process_block(
     cryptarchia: &mut Cryptarchia,
     block: Block<SignedOps<Preverified, StandardMode>>,

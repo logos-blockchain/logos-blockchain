@@ -71,7 +71,7 @@ where
     }
 
     async fn has_processed_block(&self, block_id: HeaderId) -> Result<bool, Error> {
-        Ok(self.cryptarchia.get_ledger_state(block_id).await?.is_some())
+        Ok(self.cryptarchia.has_block(block_id).await?)
     }
 }
 
