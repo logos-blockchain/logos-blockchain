@@ -30,6 +30,12 @@
       numerator: 1
       denominator: 30
     learning_rate: 0.5
+    # MIN_TOTAL_STAKE_ESTIMATE, as a share of the supply cap: the total stake
+    # estimate never falls below it, which keeps every note below the zero
+    # crossing of the lottery threshold.
+    min_total_stake_estimate:
+      numerator: 1
+      denominator: 50
     uncle_reference_window_in_block: 12
     max_uncles: 4
     max_transactions: 1024

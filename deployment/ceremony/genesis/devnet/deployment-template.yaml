@@ -30,6 +30,15 @@
       numerator: 1
       denominator: 30
     learning_rate: 1.0
+    # MIN_TOTAL_STAKE_ESTIMATE, as a share of the supply cap: the total stake
+    # estimate never falls below it. The stake of this network, about 2*10^15
+    # LEPTA, is far below the 1/50 of a mainnet, so its floor is 10^14 LEPTA, a
+    # twentieth of that stake. While the estimate sits at that floor, a note
+    # above about 59 times it is past the zero crossing of the lottery
+    # threshold.
+    min_total_stake_estimate:
+      numerator: 1
+      denominator: 100000
     uncle_reference_window_in_block: 12
     max_uncles: 4
     max_transactions: 1024

@@ -19,7 +19,7 @@
 
 use std::{
     collections::HashMap,
-    num::{NonZero, NonZeroU32},
+    num::{NonZero, NonZeroU32, NonZeroU64},
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -427,6 +427,7 @@ fn config() -> Config {
         max_transactions_size: 2 * 1024 * 1024,
         max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
         root_window: 1024,
+        min_total_stake_estimate: NonZeroU64::MIN,
         channel_withdraw_delay: 86_400.into(),
         execution_market: logos_blockchain_ledger::config::ExecutionMarketConfig {
             max_gas_per_block: logos_blockchain_ledger::config::MaxGasPerBlock::new(3_137_798)

@@ -7,11 +7,14 @@ use lb_core::{
     era::{AcceptedForkDigests, EraDigest, ForkDigest},
     header::HeaderId,
     mantle::{
+        Value,
         traits::GenesisTx as _,
         transactions::genesis_tx::{ChainId, GenesisTime},
     },
 };
-use lb_ledger::{LedgerError, LedgerState, config::BlockRewardsConfig};
+use lb_ledger::{
+    LedgerError, LedgerState, block_rewards::fraction_of_supply, config::BlockRewardsConfig,
+};
 use lb_time::{
     Epoch, Slot,
     era::{EpochLength, EraEntriesAfterGenesis, SlotDuration},
@@ -130,6 +133,17 @@ impl DeploymentSettings {
                      the release's weight rounds down to zero, or a reward overflows an i128."
                 ))
             })?;
+            // So does the floor of its total stake estimate.
+            let share = parameters.cryptarchia.min_total_stake_estimate;
+            let min_total_stake_estimate = fraction_of_supply(share, max_supply)
+                .and_then(NonZero::new)
+                .ok_or_else(|| {
+                    InvalidDeployment::new(format!(
+                        "Era {era}: its minimum total stake estimate, {}/{} of {max_supply}, the \
+                         supply cap of the genesis, rounds down to zero.",
+                        share.numerator, share.denominator
+                    ))
+                })?;
             let digest = EraDigest::compute(first_epoch, ruleset);
             era_digests.push(digest);
             let fork_digest = ForkDigest::compute(genesis_id, era_digests.iter().copied());
@@ -147,6 +161,7 @@ impl DeploymentSettings {
                 fork_digest,
                 accepted_fork_digests: AcceptedForkDigests::new(accepted_fork_digests.clone()),
                 block_rewards,
+                min_total_stake_estimate,
             })
         };
         let genesis = definition(0, GENESIS_EPOCH, eras.genesis_era())?;
@@ -338,6 +353,8 @@ pub struct EraDefinition {
     pub accepted_fork_digests: AcceptedForkDigests,
     /// The block rewards of the era, on the supply cap of the genesis.
     pub block_rewards: BlockRewardsConfig,
+    /// `MIN_TOTAL_STAKE_ESTIMATE` of the era, on the supply cap of the genesis.
+    pub min_total_stake_estimate: NonZero<Value>,
 }
 
 impl SlotDuration for EraDefinition {
