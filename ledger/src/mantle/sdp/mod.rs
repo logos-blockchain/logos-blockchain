@@ -332,7 +332,9 @@ fn is_active(declaration: &Declaration, current_epoch: Epoch, config: ServicePar
 /// since we keep a copy of this state for each block.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SdpLedger {
-    services: rpds::HashTrieMapSync<ServiceType, Service>,
+    // Ordered by `ServiceType`: the reward notes of the services are
+    // appended in this order.
+    services: rpds::RedBlackTreeMapSync<ServiceType, Service>,
     // The epoch when this ledger was created
     epoch: Epoch,
 }
@@ -347,7 +349,7 @@ impl SdpLedger {
     #[must_use]
     pub fn new(epoch: Epoch) -> Self {
         Self {
-            services: rpds::HashTrieMapSync::new_sync(),
+            services: rpds::RedBlackTreeMapSync::new_sync(),
             epoch,
         }
     }
