@@ -12,7 +12,6 @@ concurrency:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   features:
@@ -49,16 +48,18 @@ jobs:
         run: rustup override unset || true
 
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@5651179950649c44da31d346537e20c0534f0f25  # Version 2.49.35
+        uses: taiki-e/install-action@5651179950649c44da31d346537e20c0534f0f25  # v2.49.35
         with:
           tool: cargo-hack
 
       # Prune before building, so a reused runner has room.
       - name: Prune disk space (cache-aware, self-hosted)
-        uses: ./.github/actions/prune-disk-space
+        uses: $/.github/actions/prune-disk-space
 
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/rust.json"
@@ -71,6 +72,12 @@ jobs:
     needs: [ features ]
     if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: bladerunner-linux
+    permissions:
+      # Lists this run's jobs and reads the commit's author.
+      actions: read
+      contents: read
+      # Opens or comments on the failure issue.
+      issues: write
     steps:
       - name: Create or update failure issue
         run: |

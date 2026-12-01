@@ -7,6 +7,9 @@ on:
 
 name: Code checks
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}@${{ github.ref }}
   cancel-in-progress: true
@@ -16,22 +19,18 @@ jobs:
     name: Check formatting
     if: ${{ github.event_name != 'merge_group' }}
     runs-on: ubuntu-latest
+    env:
+      # The same version must be used in the `.pre-commit-config.yaml` file
+      RUSTUP_TOOLCHAIN: nightly-2026-09-26
     steps:
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
       - name: Install nightly toolchain
-        uses: actions-rs/toolchain@88dc2356392166efad76775c878094f4e83ff746  # Version 1.0.6
-        with:
-          # The same version must be used in the `.pre-commit-config.yaml` file
-          toolchain: nightly-2026-09-26
-          profile: minimal
-          components: rustfmt
-          override: true
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
       - name: Run cargo fmt
-        uses: actions-rs/cargo@9e120dd99b0fbad1c065f686657e914e76bd7b72  # Version 1.0.1
-        with:
-          command: fmt
-          args: --all --check
+        run: cargo fmt --all --check
       - name: Install taplo CLI
         uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # Version 2.79.11
         with:
@@ -49,10 +48,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
 
       # `cargo-deny`'s action is compiled and run using `musl` but we generally use `gnu` in our local machines.
       # Thus, results may differ from local runs.
@@ -69,9 +70,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
       - name: Run workspace dependency policies check
         run: scripts/check-workspace-dependency-policies.sh
+
+  zizmor:
+    name: Check workflows with zizmor
+    if: ${{ github.event_name != 'merge_group' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      # Fails on any finding. Accepted ones are listed, with the reason, in `.github/zizmor.yml`.
+      - name: Run zizmor
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        with:
+          version: 1.32.0
+          advanced-security: false
+          annotations: true
 
   unused-deps:
     name: Check for unused dependencies
@@ -83,12 +103,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
       - name: Install cargo-machete
-        uses: bnjbvr/cargo-machete@9f0895d780783da0089162cae9668f6ec6e896c4  # Version 0.8.0
-        # The action's default run omits `--with-metadata`, which can produce false positives.
-        # Treat its result as advisory; the metadata-aware run below is authoritative.
-        continue-on-error: true
+        run: cargo install cargo-machete --locked --version 0.8.0
       - name: Run cargo-machete
         run: cargo machete --with-metadata
 
@@ -105,7 +124,9 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
 
       # Restores the `target` directory of master's last run. Pushes to master save; pull requests and the merge queue
       # only restore. Cargo runs directly rather than through mbx: mbx's object cache can't carry this build between
@@ -152,11 +173,13 @@ jobs:
         run: rustup override unset || true
 
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
 
       # Prune before any builds.
       - name: Prune disk space (cache-aware, self-hosted)
-        uses: ./.github/actions/prune-disk-space
+        uses: $/.github/actions/prune-disk-space
 
       # Self-hosted runners keep Cargo's git checkouts between jobs. Remove a
       # malformed cached circuits checkout so Cargo can recreate the locked
@@ -196,7 +219,7 @@ jobs:
 
       - name: Install cargo-nextest
         if: ${{ !cancelled() && steps.nextest.outputs.installed != 'true' }}
-        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # Version 2.79.11
+        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # v2.79.11
         with:
           tool: cargo-nextest
 
@@ -218,7 +241,7 @@ jobs:
         run: sccache --show-stats
 
       - name: Upload integration tests results
-        uses: actions/upload-artifact@6027e3dd177782cd8ab9af838c04fd81a07f1d47 # Version 4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: integration-test-artifacts-${{ runner.os }}-${{ github.sha }}
@@ -243,9 +266,10 @@ jobs:
         run: rustup override unset || true
 
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       # The run needs a full build and several minutes under valgrind, so it is
       # skipped unless the bindings themselves changed.
@@ -260,7 +284,7 @@ jobs:
 
       - name: Prune disk space (cache-aware, self-hosted)
         if: steps.changes.outputs.run == 'true'
-        uses: ./.github/actions/prune-disk-space
+        uses: $/.github/actions/prune-disk-space
 
       # Self-hosted runners keep Cargo's git checkouts between jobs. Remove a
       # malformed cached circuits checkout so Cargo can recreate the locked
@@ -314,9 +338,7 @@ jobs:
 
       - name: Clean up build artifacts
         if: success() || failure()
-        uses: actions-rs/cargo@9e120dd99b0fbad1c065f686657e914e76bd7b72  # Version 1.0.1
-        with:
-          command: clean
+        run: cargo clean
 
   # Stable required check for nextest unit tests.
   #
