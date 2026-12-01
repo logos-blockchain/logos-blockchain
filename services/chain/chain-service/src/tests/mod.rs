@@ -1451,9 +1451,9 @@ fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
 #[tokio::test(flavor = "multi_thread")]
 async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
     // k=1
-    // G(LIB) - b1 - b2 - b3 - b4
-    //                 \
-    //                  f3
+    // G(LIB) - b1 - b2 - b3 - b4 - b5
+    //                      \
+    //                       f4
     let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
     let (storage_tx, storage_rx) = mpsc::channel(10);
     let _storage_svc = spawn_storage_service(storage_rx);
@@ -1477,7 +1477,7 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
     );
 
     let mut chain = vec![cryptarchia.clone()];
-    for _ in 0..4 {
+    for _ in 0..5 {
         let tip = cryptarchia.tip_branch();
         let (block, _) = try_build_block(
             &cryptarchia,
@@ -1501,36 +1501,38 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
         .unwrap();
         chain.push(cryptarchia.clone());
     }
-    let [_, b1, b2, b3, b4] = [0, 1, 2, 3, 4].map(|i| chain[i].tip());
+    let [b1, b2, b3, b4, b5] = [1, 2, 3, 4, 5].map(|i| chain[i].tip());
     let has_state = |cryptarchia: &Cryptarchia, block| cryptarchia.ledger.state(block).is_some();
 
     assert!(has_state(&cryptarchia, &genesis_id));
     assert!(!has_state(&cryptarchia, &b1));
     assert!(!has_state(&cryptarchia, &b2));
-    assert!(has_state(&cryptarchia, &b3));
+    assert!(!has_state(&cryptarchia, &b3));
     assert!(has_state(&cryptarchia, &b4));
+    assert!(has_state(&cryptarchia, &b5));
 
-    restore_ledger_state(&mut cryptarchia, b2, relays.storage())
+    // Replaying b1, b2 and b3 keeps the states of b3 and the 1 block below it.
+    restore_ledger_state(&mut cryptarchia, b3, relays.storage())
         .await
         .unwrap();
+    assert_eq!(cryptarchia.ledger.state(&b3), chain[3].ledger.state(&b3));
     assert_eq!(cryptarchia.ledger.state(&b2), chain[2].ledger.state(&b2));
-    // The state of b1 was needed only to replay b2.
     assert!(!has_state(&cryptarchia, &b1));
 
-    let (f3, _) = try_build_block(
-        &chain[2],
-        b2,
+    let (f4, _) = try_build_block(
+        &chain[3],
+        b3,
         leader_utxo,
         &zk_key,
         cryptarchia.tip_branch().slot().strict_add(1.into()),
         UncleHeaders::empty(),
     )
     .unwrap();
-    let (f3_id, f3_slot) = (f3.header().id(), f3.header().slot());
+    let (f4_id, f4_slot) = (f4.header().id(), f4.header().slot());
     verify_and_process_block(
         &mut cryptarchia,
-        f3,
-        f3_slot,
+        f4,
+        f4_slot,
         &relays,
         &new_block_tx,
         &lib_tx,
@@ -1538,10 +1540,10 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
     .await
     .unwrap();
 
-    assert!(has_state(&cryptarchia, &f3_id));
-    // b2 is now 1 block below the tip f3.
-    assert!(has_state(&cryptarchia, &b2));
-    assert!(!has_state(&cryptarchia, &b1));
+    // Only f4 and the 1 block below it are kept on the fork.
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
+    assert!(!has_state(&cryptarchia, &b2));
 }
 
 async fn verify_and_process_block(
