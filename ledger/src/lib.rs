@@ -1698,8 +1698,9 @@ mod tests {
     use std::num::NonZero;
 
     use cryptarchia::tests::{
-        GAS_PROFILE, GENESIS_GAS_PRICE, GENESIS_POW_REWARD_POOL, GENESIS_REWARDS_RESERVE,
-        GENESIS_STAKE_SUPPLY, MAX_SUPPLY, config, generate_proof, genesis_parameters,
+        GAS_PROFILE, GENESIS_EXECUTION_GAS_PRICE, GENESIS_POW_REWARD_POOL, GENESIS_REWARDS_RESERVE,
+        GENESIS_STAKE_SUPPLY, GENESIS_STORAGE_GAS_PRICE, MAX_SUPPLY, config, generate_proof,
+        genesis_parameters,
     };
     use lb_binary_codec::canonical::BinaryEncode as _;
     use lb_core::{
@@ -5817,7 +5818,10 @@ mod tests {
         ))));
         let tx = create_multi_signed_tx(ops, vec![&inscribe_key, &config_key]);
 
-        let prices = GasPrices::new(GENESIS_GAS_PRICE.get(), GENESIS_GAS_PRICE.get());
+        let prices = GasPrices::new(
+            GENESIS_EXECUTION_GAS_PRICE.get(),
+            GENESIS_STORAGE_GAS_PRICE.get(),
+        );
         let gas_context = OpsGasContext::from_channels(
             state.mantle_ledger().channels(),
             prices.clone(),

@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lb_common_http_client::Error as HttpClientError;
-use lb_config::{consensus::GENESIS_GAS_PRICE, deployment::GAS_PROFILE};
+use lb_config::{
+    consensus::{GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE},
+    deployment::GAS_PROFILE,
+};
 use lb_core::mantle::{
     Op, OpProof, SignedOps, TxHash,
     ledger::verification_mode::StandardMode,
@@ -119,7 +122,10 @@ async fn fund_and_sign(
     let tx_context = OpsContext {
         gas_context: OpsGasContext::new(
             HashMap::new(),
-            GasPrices::new(GENESIS_GAS_PRICE.get(), GENESIS_GAS_PRICE.get()),
+            GasPrices::new(
+                GENESIS_EXECUTION_GAS_PRICE.get(),
+                GENESIS_STORAGE_GAS_PRICE.get(),
+            ),
             GAS_PROFILE,
         ),
     };

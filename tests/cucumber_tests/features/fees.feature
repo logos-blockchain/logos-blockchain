@@ -47,9 +47,10 @@ Feature: Fees
   # use zero tip because tips do not drive prices. A separate transaction is
   # prepared through /wallet/fund with a percentage reserve before the
   # storage-price update and submitted afterwards to show that the effective
-  # reserve absorbs the higher mandatory fee. The genesis prices of 10^9 units
-  # per gas follow the clamps exactly, so storage moves by 12.5% per epoch
-  # while execution decays over the near empty blocks: the reserve is checked
+  # reserve absorbs the higher mandatory fee. The genesis storage price of
+  # 800000 units per gas follows the clamps exactly, so storage moves by 12.5%
+  # per epoch, while the execution base fee, rounded up from its genesis value
+  # of 1, stays at 1 over the near empty blocks: the reserve is checked
   # against the peak recorded storage price at the execution price the
   # transaction was prepared at, and against the current prices.
   @fees_ci
@@ -102,7 +103,7 @@ Feature: Fees
       | NODE_1    | 3             | WALLET_3A   |              |
     When node "NODE_1" is at height 2 in 240 seconds
     And I submit an exactly funded self-transfer from wallet "WALLET_1A" via node "NODE_1" as "EXACT"
-    And I submit a self-transfer underfunded by 1 LGO from wallet "WALLET_2A" via node "NODE_1" as "UNDER"
+    And I submit a self-transfer underfunded by 1 unit from wallet "WALLET_2A" via node "NODE_1" as "UNDER"
     And I submit an exactly funded self-transfer from wallet "WALLET_3A" via node "NODE_1" as "CONTROL"
     Then transaction "EXACT" is included on node "NODE_1" in 120 seconds
     And transaction "CONTROL" is included on node "NODE_1" in 120 seconds

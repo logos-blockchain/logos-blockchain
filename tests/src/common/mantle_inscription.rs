@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 
-use lb_config::{consensus::GENESIS_GAS_PRICE, deployment::GAS_PROFILE};
+use lb_config::{
+    consensus::{GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE},
+    deployment::GAS_PROFILE,
+};
 use lb_core::mantle::{
     OpProof,
     ops::{
@@ -27,7 +30,10 @@ pub fn build_inscription_tx_builder(
     let tx_context = OpsContext {
         gas_context: OpsGasContext::new(
             HashMap::new(),
-            GasPrices::new(GENESIS_GAS_PRICE.get(), GENESIS_GAS_PRICE.get()),
+            GasPrices::new(
+                GENESIS_EXECUTION_GAS_PRICE.get(),
+                GENESIS_STORAGE_GAS_PRICE.get(),
+            ),
             GAS_PROFILE,
         ),
     };

@@ -47,9 +47,11 @@ pub const GENESIS_POW_REWARD_POOL: Value = 50_000_000_000_000_000;
 /// deployments.
 pub const GENESIS_REWARDS_RESERVE: Value = 1_000_000_000_000_000_000;
 
-/// The storage gas price and the execution base fee a test chain starts with,
-/// those of the deployments.
-pub const GENESIS_GAS_PRICE: NonZero<u64> = NonZero::new(UNITS_PER_LGO).unwrap();
+/// The storage gas price a test chain starts with, that of the deployments.
+pub const GENESIS_STORAGE_GAS_PRICE: NonZero<u64> = NonZero::new(800_000).unwrap();
+
+/// The execution base fee a test chain starts with, that of the deployments.
+pub const GENESIS_EXECUTION_GAS_PRICE: NonZero<u64> = NonZero::new(1).unwrap();
 
 const REGULAR_NOTE_VALUE: u64 = 100_000 * UNITS_PER_LGO;
 /// The amount each Blend provider of a test chain declares at genesis.
@@ -224,8 +226,8 @@ fn inscription_for_current_test(
                 max_supply: MAX_SUPPLY,
                 pow_reward_pool: GENESIS_POW_REWARD_POOL,
                 rewards_reserve: GENESIS_REWARDS_RESERVE,
-                storage_gas_price: GENESIS_GAS_PRICE,
-                execution_gas_price: GENESIS_GAS_PRICE,
+                storage_gas_price: GENESIS_STORAGE_GAS_PRICE,
+                execution_gas_price: GENESIS_EXECUTION_GAS_PRICE,
             }
             .encode_to_vec(),
         ),
