@@ -70,27 +70,15 @@ impl State {
             Self::Online => {
                 // The LIB moves up the local chain while it lies deeper than
                 // the `k` of the era of its own slot.
-                let tip = &cryptarchia.local_chain;
                 cryptarchia
                     .branches
-                    .lib_to_tip_blocks(tip)
-                    .find(|block| is_within_k(&cryptarchia.era_schedule, tip, block))
+                    .blocks_within_k_of(&cryptarchia.local_chain, &cryptarchia.era_schedule)
+                    .last()
                     .expect("The tip is within the `k` of its era.")
                     .id
             }
         }
     }
-}
-
-/// Whether `block` is at most `k` blocks below `tip`, with the `k` of the era
-/// of `block`.
-fn is_within_k<Id>(
-    era_schedule: &EraSchedule<Config>,
-    tip: &Branch<Id>,
-    block: &Branch<Id>,
-) -> bool {
-    let config = era_schedule.at_slot(block.slot).parameters;
-    tip.length.saturating_sub(block.length) <= config.security_param().get().into()
 }
 
 /// Implementation of the fork choice rule as defined in the Ouroboros Genesis
@@ -375,23 +363,30 @@ where
         })
     }
 
-    /// The blocks of the chain of `tip`, from the LIB up to `tip`.
-    ///
-    /// Starts at the oldest block in the tree if the LIB is not an ancestor of
-    /// `tip`.
-    fn lib_to_tip_blocks<'a>(
+    /// The blocks from `tip` down to its deepest ancestor that is at most `k`
+    /// blocks below `tip`, with the `k` of the era of that ancestor.
+    fn blocks_within_k_of<'a>(
         &'a self,
         tip: &'a Branch<Id>,
-    ) -> impl Iterator<Item = &'a Branch<Id>> {
-        let tip_to_lib_blocks: Vec<_> = core::iter::successors(Some(tip), |block| {
-            if block.id == self.lib {
-                None
-            } else {
-                self.parent(block)
-            }
-        })
-        .collect();
-        tip_to_lib_blocks.into_iter().rev()
+        era_schedule: &EraSchedule<Config>,
+    ) -> Vec<&'a Branch<Id>> {
+        let k_of = |config: &Config| -> u64 { config.security_param().get().into() };
+        let depth = |block: &Branch<Id>| tip.length.saturating_sub(block.length);
+        let max_k = era_schedule
+            .iter()
+            .map(|era| k_of(era.parameters))
+            .max()
+            .expect("The schedule has the genesis era.");
+
+        let mut blocks: Vec<_> = core::iter::successors(Some(tip), |block| self.parent(block))
+            .take_while(|block| depth(block) <= max_k)
+            .collect();
+        let deepest = blocks
+            .iter()
+            .rposition(|block| depth(block) <= k_of(era_schedule.at_slot(block.slot).parameters))
+            .expect("The tip is within the `k` of its era.");
+        blocks.truncate(deepest.saturating_add(1));
+        blocks
     }
 
     /// Walks back from `branch`, newest first, while the slot is newer than
@@ -661,12 +656,16 @@ where
     }
 
     /// Returns `block` and its ancestors that are at most `k` blocks below it.
+    ///
+    /// If `block` is the tip of the local chain in Online mode, the deepest of
+    /// them is the LIB.
     pub fn blocks_within_k_of<'a>(
         &'a self,
         block: &'a Branch<Id>,
     ) -> impl Iterator<Item = Id> + 'a {
-        core::iter::successors(Some(block), |ancestor| self.branches.parent(ancestor))
-            .take_while(move |ancestor| is_within_k(&self.era_schedule, block, ancestor))
+        self.branches
+            .blocks_within_k_of(block, &self.era_schedule)
+            .into_iter()
             .map(Branch::id)
     }
 
@@ -1455,6 +1454,26 @@ pub mod tests {
             cryptarchia.blocks_within_k_of_tips(),
             [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
         );
+    }
+
+    #[test]
+    fn blocks_within_k_of_a_tip_reach_the_lib_when_the_next_era_lowers_k() {
+        // k=10 up to slot 49, and k=5 from slot 50.
+        // b0 - ... - b47 - ... - b57
+        let eras = schedule(50, config_with(10), [(1, config_with(5))]);
+        let cryptarchia = create_canonical_chain_over(58.try_into().unwrap(), eras);
+
+        // b47 is 10 blocks below the tip, which is within the `k` of its era.
+        let blocks: Vec<_> = cryptarchia
+            .blocks_within_k_of(cryptarchia.tip_branch())
+            .collect();
+        assert_eq!(
+            blocks,
+            (47..=57u64).rev().map(|i| hash(&i)).collect::<Vec<_>>()
+        );
+
+        let (cryptarchia, _) = cryptarchia.online();
+        assert_eq!(cryptarchia.lib(), hash(&47u64));
     }
 
     #[test]
