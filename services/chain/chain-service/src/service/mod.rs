@@ -592,22 +592,27 @@ where
 
     /// Verifies a block header, after rebuilding the ledger states of its
     /// parent and of the parents of its uncles if they are not in memory.
+    ///
+    /// The rebuilt states are kept only if the header is valid.
     async fn verify_header(
         &mut self,
         header: Header,
         uncle_headers: UncleHeaders,
         signature: Ed25519Signature,
     ) -> Result<VerifiedBlockHeader, Error> {
+        let mut candidate = self.cryptarchia.clone();
         let parents = uncle_headers
             .iter()
             .map(|uncle| uncle.header().parent())
             .chain([header.parent()]);
         for parent in parents {
-            restore_ledger_state(&mut self.cryptarchia, parent, self.relays.storage()).await?;
+            restore_ledger_state(&mut candidate, parent, self.relays.storage()).await?;
         }
 
-        self.cryptarchia
-            .verify_header(header, uncle_headers, signature, self.current_slot)
+        let verified_header =
+            candidate.verify_header(header, uncle_headers, signature, self.current_slot)?;
+        self.cryptarchia = candidate;
+        Ok(verified_header)
     }
 
     fn track_epoch_state_query_source(&mut self, query_result: &EpochStateQueryResult) {
@@ -1148,7 +1153,8 @@ where
 /// Rebuilds the ledger state of `block` if it is not in memory.
 ///
 /// It replays stored blocks on top of the closest ancestor whose ledger state
-/// is in memory. Does nothing if `block` is not in the block tree.
+/// is in memory. The states of the replayed blocks that are at most `k` blocks
+/// below `block` are kept. Does nothing if `block` is not in the block tree.
 pub async fn restore_ledger_state<Tx>(
     cryptarchia: &mut Cryptarchia,
     block: HeaderId,
@@ -1170,9 +1176,13 @@ where
         + Unpin
         + 'static,
 {
-    if !cryptarchia.has_block(&block) {
+    if cryptarchia.ledger.state(&block).is_some() {
         return Ok(());
     }
+    let Some(branch) = cryptarchia.consensus.branches().get(&block) else {
+        return Ok(());
+    };
+    let recent_blocks: HashSet<_> = cryptarchia.consensus.blocks_within_k_of(branch).collect();
 
     let mut blocks_to_replay = Vec::new();
     let mut ancestor = block;
@@ -1182,9 +1192,6 @@ where
             .get_block_parent(&ancestor)
             .await
             .ok_or(Error::ParentIdNotFound(ancestor))?;
-    }
-    if blocks_to_replay.is_empty() {
-        return Ok(());
     }
     debug!(
         target: LOG_TARGET, ?block, from = ?ancestor,
@@ -1200,8 +1207,9 @@ where
         let update = stored_block.prepare_verified_update(cryptarchia)?;
         cryptarchia.ledger.commit_update(update);
 
-        // Only the last replayed state is needed.
-        if let Some(previous) = previous.replace(id) {
+        if let Some(previous) = previous.replace(id)
+            && !recent_blocks.contains(&previous)
+        {
             cryptarchia.ledger.prune_state_at(&previous);
         }
     }
