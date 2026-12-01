@@ -37,7 +37,7 @@ impl Default for NtpSettings {
             server: "pool.ntp.org:123".to_owned(),
             client: NtpClientSettings::default(),
             update_interval: Duration::from_secs(15),
-            max_offset: Duration::from_secs(30),
+            max_offset: Duration::from_millis(500),
         }
     }
 }

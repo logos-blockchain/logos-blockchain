@@ -261,13 +261,17 @@ mod tests {
 
     use lb_time::{
         Era,
-        era::{EraEntriesAfterGenesis, EraTiming},
+        era::{EraEntriesAfterGenesis, EraSchedule, EraTiming},
     };
 
     use super::*;
+    use crate::{
+        EraEvent, EraTransitionEnd, TimeServiceEraSettings, era_events::EraTransitionsTracker,
+    };
 
-    /// The furthest a reading may be from the system clock in these tests.
-    const MAX_OFFSET: Duration = Duration::from_secs(30);
+    /// The furthest a reading may be from the system clock in these tests:
+    /// half of their 1 s slot, as by default.
+    const MAX_OFFSET: Duration = Duration::from_millis(500);
 
     /// One era from the Unix epoch, with slots of 1 s in epochs of 3 slots.
     fn test_eras() -> EraTimingSchedule {
@@ -599,6 +603,157 @@ mod tests {
             Poll::Ready(Some(SlotTick { era, slot, .. }))
                 if slot == Slot::new(104) && era == Era::new(1)
         ));
+    }
+
+    /// The slot ticks, up to `last_slot`, of a stream whose system clock starts
+    /// at slot 100 and keeps time, through era 1 starting at slot 102 and era
+    /// 0's transition period ending at slot 105. Each of `readings` arrives the
+    /// given milliseconds after the start, with the servers' offset from the
+    /// system clock in milliseconds, or `None` for a round without agreement.
+    /// Each tick comes with the milliseconds after the start at which it was
+    /// emitted, and the era event it brought about.
+    async fn ticks_through_an_era_change(
+        readings: &[(u64, Option<i64>)],
+        last_slot: u64,
+    ) -> Vec<(u64, u64, Option<EraEvent>)> {
+        let timing = EraTiming {
+            slot_duration: Duration::from_secs(1),
+            epoch_length: NonZero::new(3).unwrap(),
+        };
+        // Epoch 34 starts at slot 102.
+        let schedule = EraSchedule::new(
+            OffsetDateTime::UNIX_EPOCH,
+            timing,
+            EraEntriesAfterGenesis::from((NonZero::new(34).unwrap(), timing)),
+        )
+        .unwrap()
+        .map(|era| TimeServiceEraSettings {
+            timing: *era.parameters,
+            transition_slots: 3,
+        });
+        let era_schedules = Arc::new(schedule.map(|era| era.parameters.timing));
+        let start = tokio::time::Instant::now();
+        let system_start = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(100);
+        let (first_tick, slot_timer) =
+            slot_timer(Arc::clone(&era_schedules), system_start, Slot::new(100));
+        let readings = futures::stream::iter(readings.to_vec()).then(move |(at, offset)| {
+            Box::pin(async move {
+                tokio::time::sleep_until(start + Duration::from_millis(at)).await;
+                NtpReading {
+                    system_time: system_start + Duration::from_millis(at),
+                    offset: offset.map(time::Duration::milliseconds),
+                }
+            })
+        });
+        let mut stream = NtpStream {
+            readings: Box::pin(readings),
+            era_schedules,
+            slot_timer,
+            last_emitted_slot: first_tick.slot,
+            max_offset: MAX_OFFSET,
+        };
+        let mut eras = EraTransitionsTracker::new(first_tick, &schedule);
+        let mut ticks = Vec::new();
+        loop {
+            let tick = stream.next().await.expect("the slot timer never ends");
+            let at = u64::try_from(start.elapsed().as_millis()).unwrap();
+            ticks.push((tick.slot.into_inner(), at, eras.advance(tick)));
+            if tick.slot.into_inner() >= last_slot {
+                return ticks;
+            }
+        }
+    }
+
+    /// The era events among `ticks`, each with the slot that brought it about.
+    fn era_events(ticks: &[(u64, u64, Option<EraEvent>)]) -> Vec<(u64, EraEvent)> {
+        ticks
+            .iter()
+            .filter_map(|(slot, _, event)| event.map(|event| (*slot, event)))
+            .collect()
+    }
+
+    /// Era 1 starting at slot 102, and era 0's transition period ending at slot
+    /// 105.
+    fn era_change_events() -> Vec<(u64, EraEvent)> {
+        vec![
+            (
+                102,
+                EraEvent::NewEra {
+                    era: Era::new(1),
+                    first_slot: Slot::new(102),
+                },
+            ),
+            (
+                105,
+                EraEvent::TransitionPeriodExpired(EraTransitionEnd {
+                    era: Era::genesis(),
+                }),
+            ),
+        ]
+    }
+
+    /// Readings further than the limit from the system clock, and rounds
+    /// without agreement, leave the slots on the system clock: each slot ticks
+    /// once, when the system clock starts it, and so does each era event.
+    #[tokio::test(start_paused = true)]
+    async fn readings_beyond_the_limit_leave_era_events_on_the_system_clock() {
+        let ticks = ticks_through_an_era_change(
+            &[
+                (1_700, Some(2_000)),
+                (3_200, Some(-2_000)),
+                (4_600, Some(5_000)),
+                (5_500, None),
+            ],
+            107,
+        )
+        .await;
+
+        assert_eq!(
+            ticks
+                .iter()
+                .map(|(slot, at, _)| (*slot, *at))
+                .collect::<Vec<_>>(),
+            (101..=107)
+                .map(|slot| (slot, (slot - 100) * 1_000))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(era_events(&ticks), era_change_events());
+    }
+
+    /// Readings that swing between the limit ahead of the system clock and the
+    /// limit behind it keep each slot, and so each era event, within the limit
+    /// of the system clock. Each slot ticks once, and a backward correction
+    /// holds the next slot back by at most twice the limit.
+    #[tokio::test(start_paused = true)]
+    async fn readings_at_the_limit_keep_era_events_within_it() {
+        let ticks = ticks_through_an_era_change(
+            &[
+                (1_600, Some(500)),
+                (2_800, Some(-500)),
+                (4_700, Some(500)),
+                (5_900, Some(-500)),
+            ],
+            107,
+        )
+        .await;
+
+        assert_eq!(
+            ticks.iter().map(|(slot, ..)| *slot).collect::<Vec<_>>(),
+            (101..=107).collect::<Vec<_>>()
+        );
+        assert!(
+            ticks
+                .iter()
+                .all(|(slot, at, _)| at.abs_diff((slot - 100) * 1_000) <= 500),
+            "{ticks:?}"
+        );
+        assert!(
+            ticks
+                .windows(2)
+                .all(|pair| pair[1].1 - pair[0].1 <= 1_000 + 2 * 500),
+            "{ticks:?}"
+        );
+        assert_eq!(era_events(&ticks), era_change_events());
     }
 
     #[tokio::test(start_paused = true)]
