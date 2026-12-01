@@ -660,16 +660,22 @@ where
             .filter(|fork_tip| fork_tip.id != self.tip())
     }
 
+    /// Returns `block` and its ancestors that are at most `k` blocks below it.
+    pub fn blocks_within_k_of<'a>(
+        &'a self,
+        block: &'a Branch<Id>,
+    ) -> impl Iterator<Item = Id> + 'a {
+        core::iter::successors(Some(block), |ancestor| self.branches.parent(ancestor))
+            .take_while(move |ancestor| is_within_k(&self.era_schedule, block, ancestor))
+            .map(Branch::id)
+    }
+
     /// Returns the blocks that are at most `k` blocks below any tip, including
     /// the tips.
     pub fn blocks_within_k_of_tips(&self) -> HashSet<Id> {
         self.branches
             .branches()
-            .flat_map(|tip| {
-                core::iter::successors(Some(tip), |block| self.branches.parent(block))
-                    .take_while(move |block| is_within_k(&self.era_schedule, tip, block))
-            })
-            .map(Branch::id)
+            .flat_map(|tip| self.blocks_within_k_of(tip))
             .collect()
     }
 
