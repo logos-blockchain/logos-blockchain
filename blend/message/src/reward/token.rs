@@ -2,8 +2,10 @@ use blake2::{
     Blake2bVar,
     digest::{Update as _, VariableOutput as _},
 };
-use lb_binary_codec::bincode::SerializeOp as _;
-use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
+use lb_blend_proofs::{
+    quota::VerifiedProofOfQuota,
+    selection::{PROOF_OF_SELECTION_SIZE, VerifiedProofOfSelection},
+};
 use lb_key_management_system_keys::keys::Ed25519PublicKey;
 use serde::{Deserialize, Serialize};
 
@@ -33,16 +35,21 @@ impl BlendingToken {
 
     /// Computes the Hamming distance between this blending token and the next
     /// epoch randomness.
+    ///
+    /// The token is hashed through the secret selection randomness of its
+    /// proof of selection only, the part of the token its holder cannot vary:
+    /// the proof of quota can be re-randomized and the same quota can be
+    /// proven for another signing key, so each token has a single digest.
+    /// See <https://lip.logos.co/blockchain/raw/blend-protocol.html#activity-proof>.
     #[must_use]
     pub fn hamming_distance(
         &self,
         token_count_byte_len: u64,
         next_epoch_randomness: EpochRandomness,
     ) -> HammingDistance {
-        let token = self
-            .to_bytes()
-            .expect("BlendingToken should be serializable");
-        let token_hash = hash(&token, token_count_byte_len as usize);
+        let selection_randomness =
+            <[u8; PROOF_OF_SELECTION_SIZE]>::from(self.proof_of_selection.as_ref());
+        let token_hash = hash(&selection_randomness, token_count_byte_len as usize);
         let epoch_randomness_hash = hash(
             &next_epoch_randomness.as_bytes(),
             token_count_byte_len as usize,
@@ -114,7 +121,7 @@ impl From<u64> for HammingDistance {
 
 #[cfg(test)]
 mod tests {
-    use lb_blend_proofs::{quota::PROOF_OF_QUOTA_SIZE, selection::PROOF_OF_SELECTION_SIZE};
+    use lb_blend_proofs::quota::PROOF_OF_QUOTA_SIZE;
     use lb_groth16::{Field as _, Fr};
     use lb_key_management_system_keys::keys::Ed25519Key;
 
@@ -159,7 +166,23 @@ mod tests {
     #[test]
     fn test_blending_token_hamming_distance() {
         let token = blending_token(1, 1, 2);
-        assert_eq!(token.hamming_distance(1, Fr::ONE.into()), 5.into());
+        assert_eq!(token.hamming_distance(1, Fr::ONE.into()), 4.into());
+    }
+
+    #[test]
+    fn test_blending_token_hamming_distance_depends_only_on_selection_randomness() {
+        let expected = HammingDistance::new(
+            &hash(&[2; PROOF_OF_SELECTION_SIZE], 4),
+            &hash(&EpochRandomness::from(Fr::ONE).as_bytes(), 4),
+        );
+        assert_eq!(
+            blending_token(1, 1, 2).hamming_distance(4, Fr::ONE.into()),
+            expected
+        );
+        assert_eq!(
+            blending_token(3, 4, 2).hamming_distance(4, Fr::ONE.into()),
+            expected
+        );
     }
 
     fn blending_token(
