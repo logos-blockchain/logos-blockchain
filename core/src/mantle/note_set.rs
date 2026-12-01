@@ -44,6 +44,43 @@ pub enum NoteSetIndex {
     Channel(ChannelId),
 }
 
+/// A nullifier in one particular note set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NoteSetNullifier {
+    Ledger(NoteNullifier),
+    Sdp(NoteNullifier),
+    Channel(ChannelId, NoteNullifier),
+}
+
+impl NoteSetNullifier {
+    #[must_use]
+    pub const fn new(note_set: NoteSetIndex, nullifier: NoteNullifier) -> Self {
+        match note_set {
+            NoteSetIndex::Ledger => Self::Ledger(nullifier),
+            NoteSetIndex::Sdp => Self::Sdp(nullifier),
+            NoteSetIndex::Channel(id) => Self::Channel(id, nullifier),
+        }
+    }
+
+    #[must_use]
+    pub const fn note_set(self) -> NoteSetIndex {
+        match self {
+            Self::Ledger(_) => NoteSetIndex::Ledger,
+            Self::Sdp(_) => NoteSetIndex::Sdp,
+            Self::Channel(id, _) => NoteSetIndex::Channel(id),
+        }
+    }
+
+    #[must_use]
+    pub const fn nullifier(self) -> NoteNullifier {
+        match self {
+            Self::Ledger(nullifier) | Self::Sdp(nullifier) | Self::Channel(_, nullifier) => {
+                nullifier
+            }
+        }
+    }
+}
+
 const CHANNEL_PREFIX: &str = "channel:";
 
 impl fmt::Display for NoteSetIndex {
@@ -2212,6 +2249,49 @@ mod test {
         assert_eq!(sets.leaf(second), Some(2));
         assert_eq!(sets.leaf(first), Some(3));
         assert_eq!(sets.leaf(NoteSetIndex::Channel(channel_id(5))), None);
+    }
+
+    #[test]
+    fn note_set_nullifiers_preserve_set_identity_and_round_trip() {
+        let nullifier = nullifier(7);
+        let sets = [
+            NoteSetIndex::Ledger,
+            NoteSetIndex::Sdp,
+            NoteSetIndex::Channel(channel_id(1)),
+            NoteSetIndex::Channel(channel_id(2)),
+        ];
+        let identities: HashSet<_> = sets
+            .into_iter()
+            .map(|set| NoteSetNullifier::new(set, nullifier))
+            .collect();
+        assert_eq!(identities.len(), sets.len());
+        assert_eq!(
+            NoteSetNullifier::new(sets[0], nullifier),
+            NoteSetNullifier::Ledger(nullifier)
+        );
+        assert_eq!(
+            NoteSetNullifier::new(sets[1], nullifier),
+            NoteSetNullifier::Sdp(nullifier)
+        );
+        assert_eq!(
+            NoteSetNullifier::new(sets[2], nullifier),
+            NoteSetNullifier::Channel(channel_id(1), nullifier)
+        );
+        for set in sets {
+            let identity = NoteSetNullifier::new(set, nullifier);
+            assert_eq!(identity.note_set(), set);
+            assert_eq!(identity.nullifier(), nullifier);
+            let bytes = bincode::serialize(&identity).unwrap();
+            assert_eq!(
+                bincode::deserialize::<NoteSetNullifier>(&bytes).unwrap(),
+                identity
+            );
+            let json = serde_json::to_string(&identity).unwrap();
+            assert_eq!(
+                serde_json::from_str::<NoteSetNullifier>(&json).unwrap(),
+                identity
+            );
+        }
     }
 
     #[test]

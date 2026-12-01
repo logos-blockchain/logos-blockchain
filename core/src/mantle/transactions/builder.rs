@@ -17,7 +17,7 @@ use crate::{
         Note, Op, Value,
         channel::channel_note_set,
         gas::{GasCost, GasOverflow, TxGasCalculator as _},
-        note_set::NoteSetIndex,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         notes::{InputNullifiers, NoteNullifier, OutputCommitments},
         ops::transfer::TransferOp,
         transactions::{
@@ -382,34 +382,10 @@ impl MantleTxBuilder {
         Value::try_from(numerator / 100).map_err(|_| GasOverflow.into())
     }
 
-    /// Returns all nullifiers spent by this transaction, plus the funding
-    /// inputs that will be appended as a transfer during build.
-    #[cfg(test)]
-    pub fn nullifiers_consumed(&self) -> impl Iterator<Item = NoteNullifier> {
-        self.ops
-            .iter()
-            .flat_map(|op| {
-                let inputs: &[NoteNullifier] = match op {
-                    Op::Transfer(transfer) => &transfer.inputs,
-                    Op::ChannelDeposit(deposit) => &deposit.inputs,
-                    Op::ChannelWithdraw(withdraw) => &withdraw.inputs,
-                    Op::SDPDeclare(declare) => &declare.inputs,
-                    Op::SDPWithdraw(withdraw) => {
-                        core::slice::from_ref(&withdraw.service_note_nullifier)
-                    }
-                    _ => &[],
-                };
-                inputs.iter().copied()
-            })
-            .chain(self.funding_inputs.iter().map(|funding| funding.nullifier))
-    }
-
     /// The same inputs as `nullifiers_consumed`, with their note sets.
     /// Channel inscription steps are prepared and reserved separately. The
     /// null channel has no note set and cannot consume a channel note.
-    pub fn note_set_nullifiers_consumed(
-        &self,
-    ) -> impl Iterator<Item = (NoteSetIndex, NoteNullifier)> {
+    pub fn note_set_nullifiers_consumed(&self) -> impl Iterator<Item = NoteSetNullifier> {
         self.ops
             .iter()
             .flat_map(|op| {
@@ -426,15 +402,14 @@ impl MantleTxBuilder {
                     ),
                     _ => (None, &[]),
                 };
-                inputs
-                    .iter()
-                    .copied()
-                    .filter_map(move |nullifier| set.map(|set| (set, nullifier)))
+                inputs.iter().copied().filter_map(move |nullifier| {
+                    set.map(|set| NoteSetNullifier::new(set, nullifier))
+                })
             })
             .chain(
                 self.funding_inputs
                     .iter()
-                    .map(|funding| (NoteSetIndex::Ledger, funding.nullifier)),
+                    .map(|funding| NoteSetNullifier::Ledger(funding.nullifier)),
             )
     }
 
@@ -444,11 +419,11 @@ impl MantleTxBuilder {
         note_set: NoteSetIndex,
     ) -> impl Iterator<Item = NoteNullifier> {
         self.note_set_nullifiers_consumed()
-            .filter_map(move |(set, nullifier)| (set == note_set).then_some(nullifier))
+            .filter_map(move |input| (input.note_set() == note_set).then_some(input.nullifier()))
     }
 
     /// Inputs for wallet reservation coordination, including channel steps.
-    pub fn reservation_inputs(&self) -> impl Iterator<Item = (NoteSetIndex, NoteNullifier)> {
+    pub fn reservation_inputs(&self) -> impl Iterator<Item = NoteSetNullifier> {
         self.note_set_nullifiers_consumed().chain(
             self.ops
                 .iter()
@@ -461,10 +436,10 @@ impl MantleTxBuilder {
                 })
                 .flat_map(|(set, inscription)| {
                     inscription.steps().flat_map(move |step| {
-                        step.inputs()
+                        step.inputs
                             .iter()
                             .copied()
-                            .map(move |nullifier| (set, nullifier))
+                            .map(move |nullifier| NoteSetNullifier::new(set, nullifier))
                     })
                 }),
         )
@@ -618,6 +593,15 @@ mod tests {
             .extend_funding_inputs(Fr::ZERO, [funding_note(50, 1, 42)])
             .unwrap();
         assert_eq!(
+            builder.note_set_nullifiers_consumed().collect::<Vec<_>>(),
+            [
+                NoteSetNullifier::Sdp(nf),
+                NoteSetNullifier::Channel(channel, nf),
+                NoteSetNullifier::Ledger(nf),
+                NoteSetNullifier::Ledger(nf),
+            ]
+        );
+        assert_eq!(
             builder
                 .nullifiers_consumed_in(NoteSetIndex::Sdp)
                 .collect::<Vec<_>>(),
@@ -644,7 +628,7 @@ mod tests {
         inscription.channel_id = channel;
         let step_inputs = inscription
             .steps()
-            .flat_map(|step| step.inputs().iter().copied())
+            .flat_map(|step| step.inputs.iter().copied())
             .collect::<Vec<_>>();
         assert_ne!(step_inputs, []);
         let builder = MantleTxBuilder::new()
@@ -654,17 +638,30 @@ mod tests {
             builder.reservation_inputs().collect::<Vec<_>>(),
             step_inputs
                 .into_iter()
-                .map(|input| (NoteSetIndex::Channel(channel), input))
+                .map(|input| NoteSetNullifier::new(NoteSetIndex::Channel(channel), input))
                 .collect::<Vec<_>>()
         );
         assert!(builder.note_set_nullifiers_consumed().next().is_none());
-        assert!(builder.nullifiers_consumed().next().is_none());
         assert!(
             builder
                 .nullifiers_consumed_in(NoteSetIndex::Ledger)
                 .next()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn null_channel_withdrawal_has_no_note_set_nullifiers() {
+        use crate::mantle::ops::channel::NULL_CHANNEL_ID;
+
+        let builder = MantleTxBuilder::new()
+            .push_op(Op::ChannelWithdraw(ChannelWithdrawOp {
+                channel_id: NULL_CHANNEL_ID,
+                inputs: [NoteNullifier(Fr::from(42u64))].into(),
+                ..ChannelWithdrawOp::sample()
+            }))
+            .unwrap();
+        assert!(builder.note_set_nullifiers_consumed().next().is_none());
     }
 
     #[test]
@@ -862,8 +859,8 @@ mod tests {
             .unwrap();
         assert_eq!(builder.net_balance(), 600);
         assert_eq!(
-            builder.nullifiers_consumed().collect::<Vec<_>>(),
-            vec![NoteNullifier(Fr::from(3u64))]
+            builder.note_set_nullifiers_consumed().collect::<Vec<_>>(),
+            vec![NoteSetNullifier::Ledger(NoteNullifier(Fr::from(3u64)))]
         );
         let openings = builder.openings();
 

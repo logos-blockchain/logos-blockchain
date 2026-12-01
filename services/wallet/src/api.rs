@@ -7,8 +7,8 @@ use lb_core::{
         Note, SignedOps, Value,
         gas::GasCost,
         ledger::verification_mode::StandardMode,
-        note_set::NoteSetIndex,
-        notes::{NoteCommitment, NoteNullifier},
+        note_set::{NoteSetIndex, NoteSetNullifier},
+        notes::NoteCommitment,
         ops::channel::ChannelId,
         transactions::{
             MantleTxBuilder, TxBuilderError, hash::TxHash, states::Preverified,
@@ -156,7 +156,7 @@ impl Drop for HandoffGuard {
 pub fn added_nullifiers(
     before: &MantleTxBuilder,
     after: &MantleTxBuilder,
-) -> Vec<(NoteSetIndex, NoteNullifier)> {
+) -> Vec<NoteSetNullifier> {
     let before = before
         .note_set_nullifiers_consumed()
         .collect::<HashSet<_>>();
@@ -394,8 +394,7 @@ where
         Ok(rx.await??)
     }
 
-    /// A user step, or a program deposit, spending the channel notes of the
-    /// wallet, with its proof.
+    /// A step spending the channel notes of the wallet, with its proof.
     pub async fn prove_channel_step(
         &self,
         tip: Option<HeaderId>,
@@ -461,7 +460,7 @@ where
     pub async fn release_pending_notes(
         &self,
         builder: &MantleTxBuilder,
-        nullifiers: Vec<(NoteSetIndex, NoteNullifier)>,
+        nullifiers: Vec<NoteSetNullifier>,
     ) {
         if let Err(err) = self
             .relay
@@ -632,6 +631,7 @@ mod tests {
     };
 
     use lb_core::mantle::{
+        notes::NoteNullifier,
         ops::channel::ChannelKeyIndex,
         transactions::{GasPrices, tx_list::ops::OpsGasContext},
     };
@@ -694,7 +694,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             added_nullifiers(&before, &after),
-            vec![(NoteSetIndex::Ledger, nullifier)]
+            vec![NoteSetNullifier::Ledger(nullifier)]
         );
     }
 

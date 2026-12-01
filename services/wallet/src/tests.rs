@@ -45,6 +45,7 @@ use lb_ledger::{
 use lb_storage_service::api::requests::StorageMsg;
 use lb_time::era::{Era, EraEntriesAfterGenesis, EraTiming};
 use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+use lb_wallet::{RevealedNote, group_known_notes};
 use overwatch::services::{
     relay::{InboundRelay, OutboundRelay, Relay},
     state::{NoOperator, NoState},
@@ -245,10 +246,13 @@ async fn change_waits_for_storage_and_is_spendable_after_restore() {
     .await;
     assert!(matches!(failed, Err(WalletServiceError::PersistedState(_))));
     assert_eq!(failed_records.len(), 0);
-    assert!(!state.wallet().known_notes().contains_key(&NoteId::new(
-        NoteSetIndex::Ledger,
-        expected_change.commitment()
-    )));
+    assert!(
+        !state
+            .wallet()
+            .known_notes()
+            .get(&NoteSetIndex::Ledger)
+            .is_some_and(|notes| notes.contains_key(&expected_change.commitment()))
+    );
 
     // Retry the save, then rebuild the wallet and spend the change.
     let (saved, records) = complete_opening_write(
@@ -259,9 +263,7 @@ async fn change_waits_for_storage_and_is_spendable_after_restore() {
     .await;
     saved.unwrap();
     assert_eq!(
-        state.wallet().known_notes()
-            [&NoteId::new(NoteSetIndex::Ledger, expected_change.commitment())]
-            .note,
+        state.wallet().known_notes()[&NoteSetIndex::Ledger][&expected_change.commitment()].note,
         expected_change
     );
     assert!(checkpoint_updates.borrow().is_none());
@@ -291,7 +293,15 @@ async fn split_response_waits_for_an_atomic_save_and_a_failed_write_can_be_retri
     .await;
     assert!(matches!(failed, Err(WalletServiceError::PersistedState(_))));
     assert_eq!(failed_records.len(), 0);
-    assert_eq!(state.wallet().known_notes().size(), 1); // Only the original input.
+    assert_eq!(state.wallet().known_notes().size(), 1);
+    assert_eq!(
+        state.wallet().known_notes()[&NoteSetIndex::Ledger].size(),
+        1
+    ); // Only the original input.
+    assert_eq!(
+        state.wallet().known_notes()[&NoteSetIndex::Ledger].get(&input.note.commitment()),
+        Some(&input)
+    );
 
     // Retry on the same wallet. Both outputs must be saved before it replies.
     let (succeeded, saved) =
@@ -329,15 +339,18 @@ async fn leader_reward_waits_for_storage_before_becoming_known() {
         .await
         .unwrap();
     assert_eq!(
-        stored[&NoteId::new(NoteSetIndex::Ledger, reward.commitment())].note,
+        stored[&NoteSetIndex::Ledger][&reward.commitment()].note,
         reward
     );
     assert_eq!(
         state
             .wallet()
             .known_notes()
-            .get(&NoteId::new(NoteSetIndex::Ledger, reward.commitment())),
-        stored.get(&NoteId::new(NoteSetIndex::Ledger, reward.commitment()))
+            .get(&NoteSetIndex::Ledger)
+            .and_then(|notes| notes.get(&reward.commitment())),
+        stored
+            .get(&NoteSetIndex::Ledger)
+            .and_then(|notes| notes.get(&reward.commitment()))
     );
 }
 
@@ -368,14 +381,17 @@ async fn imported_note_waits_for_storage_before_becoming_known() {
         .await
         .unwrap();
     assert_eq!(
-        stored.get(&NoteId::new(NoteSetIndex::Ledger, note.commitment())),
+        stored
+            .get(&NoteSetIndex::Ledger)
+            .and_then(|notes| notes.get(&note.commitment())),
         Some(&imported)
     );
     assert_eq!(
         state
             .wallet()
             .known_notes()
-            .get(&NoteId::new(NoteSetIndex::Ledger, note.commitment())),
+            .get(&NoteSetIndex::Ledger)
+            .and_then(|notes| notes.get(&note.commitment())),
         Some(&imported)
     );
 }
@@ -393,7 +409,7 @@ async fn revealed_note_in_another_set_is_registered_and_adopted() {
         id: HeaderId::from([1; 32]),
         parent: HeaderId::from([0; 32]),
         epoch: Epoch::new(0),
-        revealed: vec![(NoteSetIndex::Sdp, ledger.note)],
+        revealed: vec![RevealedNote::Sdp(ledger.note)],
         withdrawals: vec![],
         updates: vec![NoteSetUpdate {
             note_set: NoteSetIndex::Sdp,
@@ -408,17 +424,27 @@ async fn revealed_note_in_another_set_is_registered_and_adopted() {
     )
     .await;
     result.unwrap();
+    let stored = storage_with_records(records)
+        .load_wallet_known_notes()
+        .await
+        .unwrap();
+    assert_eq!(stored.size(), 1);
+    let service_notes = &stored[&NoteSetIndex::Sdp];
+    assert_eq!(service_notes.size(), 1);
+    assert_eq!(service_notes[&ledger.note.commitment()].note, ledger.note);
     assert_eq!(
-        storage_with_records(records)
-            .load_wallet_known_notes()
-            .await
-            .unwrap()
-            .size(),
-        1
+        service_notes[&ledger.note.commitment()].note_set,
+        NoteSetIndex::Sdp
+    );
+    assert_eq!(
+        service_notes[&ledger.note.commitment()].nullifier,
+        ledger.nullifier
     );
     state.apply_block(&block).unwrap();
     let at_tip = state.wallet().wallet_state_at(block.id).unwrap();
+    assert_eq!(at_tip.notes.size(), 2);
     for set in [NoteSetIndex::Ledger, NoteSetIndex::Sdp] {
+        assert_eq!(at_tip.notes[&set].size(), 1);
         let owned = at_tip
             .owned_note(set, &ledger.note.commitment())
             .unwrap()
@@ -453,6 +479,11 @@ async fn identical_openings_survive_storage_and_lib_checkpoint_restore() {
         .await
         .unwrap();
     assert_eq!(restored_openings.size(), 2);
+    for (set, expected) in [(NoteSetIndex::Ledger, ledger), (NoteSetIndex::Sdp, sdp)] {
+        let members = restored_openings.get(&set).unwrap();
+        assert_eq!(members.size(), 1);
+        assert_eq!(members.get(&expected.note.commitment()), Some(&expected));
+    }
     let genesis = HeaderId::from([0; 32]);
     let mut state = ServiceState::from_genesis(
         restored_openings.clone(),
@@ -490,6 +521,17 @@ async fn identical_openings_survive_storage_and_lib_checkpoint_restore() {
         &updater,
     );
     let at_lib = restored.wallet().wallet_state_at(lib).unwrap();
+    assert_eq!(at_lib.notes.size(), 1);
+    assert_eq!(at_lib.notes[&NoteSetIndex::Sdp].size(), 1);
+    assert_eq!(at_lib.spent.size(), 1);
+    assert_eq!(at_lib.spent[&NoteSetIndex::Ledger].size(), 1);
+    assert!(at_lib.spent[&NoteSetIndex::Ledger].contains(&ledger.nullifier));
+    assert_eq!(at_lib.aged_paths.size(), 2);
+    assert_eq!(at_lib.aged_paths[&NoteSetIndex::Ledger].size(), 1);
+    assert_eq!(at_lib.aged_paths[&NoteSetIndex::Sdp].size(), 1);
+    assert_eq!(at_lib.next_aged_paths.size(), 2);
+    assert_eq!(at_lib.next_aged_paths[&NoteSetIndex::Ledger].size(), 1);
+    assert_eq!(at_lib.next_aged_paths[&NoteSetIndex::Sdp].size(), 1);
     assert!(
         at_lib
             .owned_note(NoteSetIndex::Ledger, &ledger.note.commitment())
@@ -780,17 +822,25 @@ async fn assert_restored_notes_are_spendable(
             .iter()
             .filter(|note| note.public_key == input.note.public_key)
             .collect::<Vec<_>>();
-        assert_eq!(state.notes.size(), owned_outputs.len());
+        assert_eq!(
+            state
+                .notes
+                .get(&NoteSetIndex::Ledger)
+                .into_iter()
+                .flat_map(|notes| notes.values())
+                .count(),
+            owned_outputs.len()
+        );
         for note in owned_outputs {
             let owned = state
                 .notes
-                .get(&NoteId::new(NoteSetIndex::Ledger, note.commitment()))
+                .get(&NoteSetIndex::Ledger)
+                .and_then(|notes| notes.get(&note.commitment()))
                 .unwrap();
             assert_eq!(owned.note, *note);
             assert_eq!(
                 owned.nullifier,
-                restored.wallet().known_notes()
-                    [&NoteId::new(NoteSetIndex::Ledger, note.commitment())]
+                restored.wallet().known_notes()[&NoteSetIndex::Ledger][&note.commitment()]
                     .nullifier
             );
         }
@@ -959,7 +1009,7 @@ fn wallet_state<'u>(
     notes: &[KnownNote],
     updater: &'u StateUpdater<Option<RecoveryState>>,
 ) -> ServiceState<'u> {
-    let known_notes = notes.iter().map(|note| (note.id(), *note)).collect();
+    let known_notes = group_known_notes(notes.iter().copied());
     let genesis_notes = notes.iter().map(|note| note.note).collect::<Vec<_>>();
     ServiceState::from_genesis(
         known_notes,
@@ -1002,7 +1052,6 @@ pub fn era_schedule() -> ServiceEraSchedule {
 /// The costs of the deployments' current gas profile.
 pub const GAS_PROFILE: GasProfile = GasProfile {
     transfer: Gas::new(10),
-    program_register: Gas::new(15114),
     channel_config: Gas::new(24),
     channel_inscribe: Gas::new(26),
     channel_deposit: Gas::new(26),
@@ -1020,9 +1069,6 @@ pub const GAS_PROFILE: GasProfile = GasProfile {
     commitment: Gas::new(58),
     signature: Gas::new(557),
     user_step: Gas::new(28),
-    program_deposit: Gas::new(144),
-    program_step: Gas::new(13528),
-    opening: Gas::new(470),
 };
 
 fn wallet_for_backfill<'u>(
@@ -1032,7 +1078,7 @@ fn wallet_for_backfill<'u>(
     updater: &'u StateUpdater<Option<RecoveryState>>,
 ) -> ServiceState<'u> {
     ServiceState::from_genesis(
-        KnownNotes::from_iter([(known_note.id(), known_note)]),
+        group_known_notes([known_note]),
         0,
         settings,
         genesis,
@@ -1046,7 +1092,13 @@ fn wallet_for_backfill<'u>(
 fn assert_single_note_state(state: &WalletState, known_note: KnownNote) {
     let commitment = known_note.note.commitment();
     assert_eq!(state.notes.size(), 1);
-    let owned_note = state.notes.get(&known_note.id()).unwrap();
+    assert_eq!(state.notes[&known_note.note_set].size(), 1);
+    let owned_note = state
+        .notes
+        .get(&known_note.note_set)
+        .unwrap()
+        .get(&commitment)
+        .unwrap();
     assert_eq!(owned_note.note, known_note.note);
     assert_eq!(owned_note.nullifier, known_note.nullifier);
     assert_eq!(
@@ -1246,7 +1298,7 @@ async fn proving_returns_claim_for_inputs_acquired_by_the_job() {
     let updater = updater();
     let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
     state
-        .reserve_pending_notes([(NoteSetIndex::Ledger, first)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::Ledger(first)], [1; 32])
         .unwrap();
     let job = state.begin_transaction_job(&builder, [2; 32]).unwrap();
     let (signer, _kms) = signer();
@@ -1285,7 +1337,7 @@ async fn proving_returns_claim_for_inputs_acquired_by_the_job() {
 fn inscription_with_reserved_input() -> (MantleTxBuilder, NoteSetIndex, NoteNullifier) {
     let inscription = InscriptionOp::sample_with_step();
     let channel_set = NoteSetIndex::Channel(inscription.channel_id);
-    let nullifier = inscription.steps().next().unwrap().inputs()[0];
+    let nullifier = inscription.steps().next().unwrap().inputs[0];
     let builder = MantleTxBuilder::new()
         .push_op(Op::ChannelInscribe(inscription))
         .unwrap()
@@ -1303,7 +1355,7 @@ fn inscription_with_reserved_input() -> (MantleTxBuilder, NoteSetIndex, NoteNull
 async fn release_request_requires_the_current_reservation_capability() {
     let updater = updater();
     let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
-    let input = (NoteSetIndex::Ledger, NoteNullifier(Fr::ONE));
+    let input = NoteSetNullifier::Ledger(NoteNullifier(Fr::ONE));
     state.reserve_pending_notes([input], [1; 32]).unwrap();
     let (signer, _kms) = signer();
     let chain = chain();
@@ -1322,7 +1374,7 @@ async fn release_request_requires_the_current_reservation_capability() {
         .await;
         assert_eq!(response.await.unwrap(), expected);
         assert_eq!(
-            state.is_pending_note(input.0, &input.1),
+            state.is_pending_note(input.note_set(), &input.nullifier()),
             !expected && owner != [1; 32]
         );
     }
@@ -1335,10 +1387,10 @@ async fn failed_funding_does_not_release_an_inscription_step_reservation() {
     let owner = ZkPublicKey::new(Fr::ONE);
     let mut state = wallet_state(&wallet_settings(owner), &[], &updater);
     state
-        .reserve_pending_notes([(channel_set, nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::new(channel_set, nullifier)], [1; 32])
         .unwrap();
     state
-        .reserve_pending_notes([(NoteSetIndex::Ledger, nullifier)], [2; 32])
+        .reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)], [2; 32])
         .unwrap();
     let (signer, _kms) = signer();
     let (resp_tx, response) = oneshot::channel();
@@ -1372,11 +1424,11 @@ async fn pre_transfer_funding_errors_preserve_prepared_claims() {
     let owner = ZkPublicKey::new(Fr::ONE);
     let mut state = wallet_state(&wallet_settings(owner), &[], &updater);
     state
-        .reserve_pending_notes([(channel_set, nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::new(channel_set, nullifier)], [1; 32])
         .unwrap();
     let unrelated = NoteNullifier(Fr::from(10u64));
     state
-        .reserve_pending_notes([(NoteSetIndex::Sdp, unrelated)], [2; 32])
+        .reserve_pending_notes([NoteSetNullifier::Sdp(unrelated)], [2; 32])
         .unwrap();
     state.advance_lib(tip(), 3);
     let (signer, _kms) = signer();
@@ -1426,9 +1478,9 @@ async fn failed_change_persistence_keeps_prepared_claims_for_funding_retry() {
     let updater = updater();
     let mut state = wallet_state(&settings, &[fee_note], &updater);
     let prepared = NoteNullifier(Fr::from(8u64));
-    let input = (NoteSetIndex::Ledger, prepared);
+    let input = NoteSetNullifier::Ledger(prepared);
     state.reserve_pending_notes([input], [1; 32]).unwrap();
-    let unrelated = (NoteSetIndex::Sdp, prepared);
+    let unrelated = NoteSetNullifier::Sdp(prepared);
     state.reserve_pending_notes([unrelated], [2; 32]).unwrap();
     let builder = MantleTxBuilder::new()
         .with_reservation_id([1; 32])
@@ -1493,9 +1545,9 @@ async fn failed_change_persistence_keeps_prepared_claims_for_funding_retry() {
             let funded = result.unwrap().response;
             assert!(state.validate_funding(&builder).is_err());
             assert_ne!(funded.reservation_ids().collect::<Vec<_>>(), vec![[1; 32]]);
-            assert!(state.is_pending_note(input.0, &input.1));
+            assert!(state.is_pending_note(input.note_set(), &input.nullifier()));
             state.release_transaction_notes(&builder);
-            assert!(state.is_pending_note(input.0, &input.1));
+            assert!(state.is_pending_note(input.note_set(), &input.nullifier()));
         } else {
             if outcome == 0 {
                 assert!(matches!(
@@ -1507,7 +1559,7 @@ async fn failed_change_persistence_keeps_prepared_claims_for_funding_retry() {
             }
             assert!(state.validate_funding(&builder).is_ok());
         }
-        assert!(state.is_pending_note(unrelated.0, &unrelated.1));
+        assert!(state.is_pending_note(unrelated.note_set(), &unrelated.nullifier()));
     }
 }
 
@@ -1518,7 +1570,7 @@ async fn cancelled_funding_does_not_transfer_a_prepared_step() {
     let owner = ZkPublicKey::new(Fr::ONE);
     let mut state = wallet_state(&wallet_settings(owner), &[], &updater);
     state
-        .reserve_pending_notes([(channel_set, nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::new(channel_set, nullifier)], [1; 32])
         .unwrap();
     let handoff = ReservationHandoff::new();
     assert!(!handoff.cancel());
@@ -1551,10 +1603,10 @@ async fn failed_signing_does_not_release_an_inscription_step_reservation() {
     let updater = updater();
     let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
     state
-        .reserve_pending_notes([(channel_set, nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::new(channel_set, nullifier)], [1; 32])
         .unwrap();
     state
-        .reserve_pending_notes([(NoteSetIndex::Ledger, nullifier)], [2; 32])
+        .reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)], [2; 32])
         .unwrap();
     let (signer, _kms) = signer();
     let (resp_tx, response) = oneshot::channel();
@@ -1595,7 +1647,7 @@ async fn failed_signing_or_proving_keeps_a_funded_builders_reservation() {
         let updater = updater();
         let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
         state
-            .reserve_pending_notes([(channel_set, nullifier)], [1; 32])
+            .reserve_pending_notes([NoteSetNullifier::new(channel_set, nullifier)], [1; 32])
             .unwrap();
         let prepared = builder.with_reservation_id([1; 32]);
         state
@@ -1659,10 +1711,10 @@ async fn failed_funding_proof_does_not_release_an_inscription_step_reservation()
     let updater = updater();
     let mut state = wallet_state(&wallet_settings(owner), &[], &updater);
     state
-        .reserve_pending_notes([(channel_set, nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::new(channel_set, nullifier)], [1; 32])
         .unwrap();
     state
-        .reserve_pending_notes([(NoteSetIndex::Ledger, nullifier)], [2; 32])
+        .reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)], [2; 32])
         .unwrap();
     let (signer, _kms) = signer();
     let (resp_tx, response) = oneshot::channel();
@@ -1700,10 +1752,10 @@ async fn asynchronous_signing_and_proving_failures_preserve_step_reservations() 
     drop(kms);
 
     state
-        .reserve_pending_notes([(channel_set, nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::new(channel_set, nullifier)], [1; 32])
         .unwrap();
     state
-        .reserve_pending_notes([(NoteSetIndex::Ledger, nullifier)], [2; 32])
+        .reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)], [2; 32])
         .unwrap();
     let ledger_builder = MantleTxBuilder::new()
         .with_reservation_id([2; 32])
@@ -1738,7 +1790,7 @@ async fn asynchronous_signing_and_proving_failures_preserve_step_reservations() 
     assert!(!state.is_pending_note(NoteSetIndex::Ledger, &nullifier));
 
     state
-        .reserve_pending_notes([(NoteSetIndex::Ledger, nullifier)], [2; 32])
+        .reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)], [2; 32])
         .unwrap();
     let job = state
         .begin_transaction_job(&ledger_builder, [3; 32])
@@ -1791,12 +1843,7 @@ async fn failed_channel_step_proof_releases_its_set_aware_reservation() {
     let settings = wallet_settings(owner);
     let updater = updater();
     let mut state = ServiceState::from_genesis(
-        [
-            (ledger_note.id(), ledger_note),
-            (channel_note.id(), channel_note),
-        ]
-        .into_iter()
-        .collect(),
+        group_known_notes([ledger_note, channel_note]),
         0,
         &settings,
         tip(),
@@ -1830,7 +1877,7 @@ async fn failed_channel_step_proof_releases_its_set_aware_reservation() {
         parent = id;
     }
     state
-        .reserve_pending_notes([(NoteSetIndex::Ledger, channel_note.nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::Ledger(channel_note.nullifier)], [1; 32])
         .unwrap();
     let (signer, kms) = signer();
     drop(kms);
@@ -1844,7 +1891,6 @@ async fn failed_channel_step_proof_releases_its_set_aware_reservation() {
                 channel_id,
                 appended: vec![],
                 payments: vec![(ZkPublicKey::new(Fr::from(99u64)), channel_note.note.value)],
-                program_deposit: None,
                 inscription: Inscription::new_unchecked(Vec::new()),
                 change_pk: owner,
                 holder_pks: vec![owner],
@@ -1949,7 +1995,7 @@ async fn cancelled_queued_signing_and_proving_preserve_prepared_claims() {
                 &updater,
             );
             state
-                .reserve_pending_notes([(NoteSetIndex::Ledger, first)], [1; 32])
+                .reserve_pending_notes([NoteSetNullifier::Ledger(first)], [1; 32])
                 .unwrap();
             let handoff = ReservationHandoff::new();
             let job = state
@@ -2037,7 +2083,7 @@ async fn cancelled_queued_result_does_not_undo_an_overlapping_delivered_result()
     let updater = updater();
     let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
     state
-        .reserve_pending_notes([(note_set, nullifier)], [1; 32])
+        .reserve_pending_notes([NoteSetNullifier::new(note_set, nullifier)], [1; 32])
         .unwrap();
     let first = ReservationHandoff::new();
     let second = ReservationHandoff::new();
@@ -2289,6 +2335,6 @@ fn unsignable_job() -> TxSigningRequest {
 }
 
 /// The note funding a signing's transaction.
-fn funded_notes() -> Vec<((NoteSetIndex, NoteNullifier), [u8; 32])> {
-    vec![((NoteSetIndex::Ledger, NoteNullifier(Fr::ONE)), [1; 32])]
+fn funded_notes() -> Vec<(NoteSetNullifier, [u8; 32])> {
+    vec![(NoteSetNullifier::Ledger(NoteNullifier(Fr::ONE)), [1; 32])]
 }

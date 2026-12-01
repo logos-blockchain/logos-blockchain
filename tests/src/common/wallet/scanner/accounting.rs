@@ -13,7 +13,8 @@ use lb_core::{
 };
 use lb_key_management_system_service::keys::{UnsecuredZkKey, ZkPublicKey};
 use lb_wallet::{
-    KnownNote, KnownNotes, Wallet, WalletBlock, WalletError, WalletState, revealed_notes,
+    KnownNote, KnownNotes, RevealedNote, Wallet, WalletBlock, WalletError, WalletState,
+    revealed_notes,
 };
 use thiserror::Error;
 
@@ -130,8 +131,8 @@ impl ScannerAccounting {
             events,
             block.transactions.iter().flat_map(SignedOps::op_refs_iter),
         );
-        for (note_set, note) in &revealed {
-            self.add_known_note(*note_set, *note);
+        for note in &revealed {
+            self.add_known_note(note.note_set(), *note.note());
         }
         let updates = events
             .iter()
@@ -155,7 +156,7 @@ impl ScannerAccounting {
         &mut self,
         id: HeaderId,
         updates: Vec<NoteSetUpdate>,
-        revealed: Vec<(NoteSetIndex, Note)>,
+        revealed: Vec<RevealedNote>,
     ) -> Result<(), WalletError> {
         self.wallet.apply_block(&WalletBlock {
             id,

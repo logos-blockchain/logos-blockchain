@@ -292,8 +292,11 @@ pub fn split_root(tx_builder: &MantleTxBuilder) -> Result<Fr, DynError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use lb_core::mantle::{
         gas::GasCost,
+        note_set::NoteSetNullifier,
         notes::{NoteCommitment, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::builder::FundingNote,
@@ -345,10 +348,12 @@ mod tests {
         assert!(matches!(
             msg_receiver.try_recv(),
             Ok(WalletMsg::ReleasePendingNotes { nullifiers, builder })
-                if builder.reservation_id() == Some([1; 32]) && nullifiers == [
-                    (NoteSetIndex::Ledger, NoteNullifier(Fr::from(2u64))),
-                    (NoteSetIndex::Ledger, nullifier),
-                ]
+                if builder.reservation_id() == Some([1; 32])
+                    && nullifiers.iter().copied().collect::<HashSet<_>>()
+                        == HashSet::from([
+                            NoteSetNullifier::Ledger(NoteNullifier(Fr::from(2u64))),
+                            NoteSetNullifier::Ledger(nullifier),
+                        ])
         ));
     }
 }

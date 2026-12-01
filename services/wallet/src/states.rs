@@ -7,7 +7,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Value,
-        note_set::NoteSetIndex,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         notes::{InputNullifiers, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::{
@@ -42,8 +42,8 @@ pub type Wallet = lb_wallet::Wallet<KeyId>;
 /// having no reservation at all.
 #[derive(Debug, Default)]
 struct PendingNotes {
-    notes: HashMap<(NoteSetIndex, NoteNullifier), Reservation>,
-    groups: HashMap<[u8; 32], HashSet<(NoteSetIndex, NoteNullifier)>>,
+    notes: HashMap<NoteSetIndex, HashMap<NoteNullifier, Reservation>>,
+    groups: HashMap<[u8; 32], HashSet<NoteSetNullifier>>,
 }
 
 #[derive(Clone, Debug)]
@@ -53,8 +53,6 @@ struct Reservation {
     funded: bool,
     active_jobs: usize,
     delivered: bool,
-    // A queued response remains provisional until its API caller receives it
-    // or drops the handoff. Each job keeps its own marker.
     handoffs: Vec<ReservationHandoff>,
 }
 
@@ -76,6 +74,21 @@ impl Reservation {
 }
 
 impl PendingNotes {
+    fn get(&self, input: NoteSetNullifier) -> Option<&Reservation> {
+        self.notes.get(&input.note_set())?.get(&input.nullifier())
+    }
+
+    fn remove_input(&mut self, input: NoteSetNullifier) {
+        let note_set = input.note_set();
+        let set_is_empty = self.notes.get_mut(&note_set).is_some_and(|set| {
+            set.remove(&input.nullifier());
+            set.is_empty()
+        });
+        if set_is_empty {
+            self.notes.remove(&note_set);
+        }
+    }
+
     fn validate_claims(
         &self,
         builder: &MantleTxBuilder,
@@ -87,18 +100,21 @@ impl PendingNotes {
             let Some(group) = self.groups.get(owner) else {
                 return Err(WalletError::InputReserved);
             };
-            if !group.iter().all(|input| {
-                self.notes
-                    .get(input)
-                    .is_some_and(|entry| entry.owner == *owner)
-            }) {
+            if !group
+                .iter()
+                .all(|input| self.get(*input).is_some_and(|entry| entry.owner == *owner))
+            {
                 return Err(WalletError::InputReserved);
             }
             let mut found = false;
-            for (input, reservation) in &self.notes {
-                if reservation.owner == *owner {
+            for (set, entries) in &self.notes {
+                for (nullifier, reservation) in entries {
+                    if reservation.owner != *owner {
+                        continue;
+                    }
                     found = true;
-                    if !inputs.contains(input)
+                    let input = NoteSetNullifier::new(*set, *nullifier);
+                    if !inputs.contains(&input)
                         || (for_funding
                             && (reservation.funded
                                 || reservation.active_jobs > 0
@@ -113,8 +129,7 @@ impl PendingNotes {
             }
         }
         if inputs.iter().any(|input| {
-            self.notes
-                .get(input)
+            self.get(*input)
                 .is_some_and(|entry| !claims.contains(&entry.owner))
         }) {
             return Err(WalletError::InputReserved);
@@ -129,7 +144,12 @@ impl PendingNotes {
         funded: bool,
     ) -> Result<(), WalletError> {
         self.validate_claims(builder, true)?;
-        if self.notes.values().any(|entry| entry.owner == new_owner) {
+        if self
+            .notes
+            .values()
+            .flat_map(HashMap::values)
+            .any(|entry| entry.owner == new_owner)
+        {
             return Err(WalletError::InputReserved);
         }
         let inputs = builder.reservation_inputs().collect::<HashSet<_>>();
@@ -137,18 +157,20 @@ impl PendingNotes {
             self.groups.remove(&owner);
         }
         for input in inputs.iter().copied() {
-            self.notes
-                .entry(input)
-                .and_modify(|entry| {
-                    entry.owner = new_owner;
-                    entry.funded = funded;
+            let entry = self
+                .notes
+                .entry(input.note_set())
+                .or_default()
+                .entry(input.nullifier());
+            entry
+                .and_modify(|reservation| {
+                    reservation.owner = new_owner;
+                    reservation.funded = funded;
                     if funded {
-                        entry.age = 0;
+                        reservation.age = 0;
                     }
-                    // A funded builder remains usable after a failed signing
-                    // or proving attempt. Its owner must explicitly abandon it.
-                    entry.delivered = funded;
-                    entry.handoffs.clear();
+                    reservation.delivered = funded;
+                    reservation.handoffs.clear();
                 })
                 .or_insert(Reservation {
                     owner: new_owner,
@@ -165,26 +187,29 @@ impl PendingNotes {
         Ok(())
     }
 
-    #[expect(
-        clippy::needless_collect,
-        reason = "Each input is counted once per asynchronous job"
-    )]
     fn begin_job(
         &mut self,
         builder: &MantleTxBuilder,
         new_owner: [u8; 32],
     ) -> Result<ReservationJob, WalletError> {
         self.validate_claims(builder, false)?;
-        if self.notes.values().any(|entry| entry.owner == new_owner) {
+        if self
+            .notes
+            .values()
+            .flat_map(HashMap::values)
+            .any(|entry| entry.owner == new_owner)
+        {
             return Err(WalletError::InputReserved);
         }
         let mut job = Vec::new();
         let mut acquired = HashSet::new();
-        for input in builder.reservation_inputs().collect::<HashSet<_>>() {
-            if !self.notes.contains_key(&input) {
+        let inputs = builder.reservation_inputs().collect::<HashSet<_>>();
+        for input in inputs {
+            let entries = self.notes.entry(input.note_set()).or_default();
+            if !entries.contains_key(&input.nullifier()) {
                 acquired.insert(input);
             }
-            let entry = self.notes.entry(input).or_insert(Reservation {
+            let entry = entries.entry(input.nullifier()).or_insert(Reservation {
                 owner: new_owner,
                 age: 0,
                 funded: true,
@@ -206,7 +231,8 @@ impl PendingNotes {
         for (input, owner) in job {
             let Some(entry) = self
                 .notes
-                .get_mut(&input)
+                .get_mut(&input.note_set())
+                .and_then(|set| set.get_mut(&input.nullifier()))
                 .filter(|entry| entry.owner == owner && entry.active_jobs > 0)
             else {
                 continue;
@@ -215,7 +241,7 @@ impl PendingNotes {
             entry.reconcile_handoffs();
             entry.delivered |= delivered;
             if entry.active_jobs == 0 && !entry.has_delivery() {
-                self.notes.remove(&input);
+                self.remove_input(input);
             }
         }
         self.forget_empty_groups();
@@ -223,7 +249,7 @@ impl PendingNotes {
 
     #[expect(
         clippy::needless_pass_by_value,
-        reason = "The completion transfers its handoff marker into reservation tracking"
+        reason = "The caller transfers this asynchronous handoff into reservation bookkeeping"
     )]
     fn finish_handoff(&mut self, job: ReservationJob, enqueued: bool, handoff: ReservationHandoff) {
         if !enqueued {
@@ -237,7 +263,8 @@ impl PendingNotes {
         for (input, owner) in job {
             let Some(entry) = self
                 .notes
-                .get_mut(&input)
+                .get_mut(&input.note_set())
+                .and_then(|set| set.get_mut(&input.nullifier()))
                 .filter(|entry| entry.owner == owner && entry.active_jobs > 0)
             else {
                 continue;
@@ -247,7 +274,7 @@ impl PendingNotes {
             if !handoff.cancelled() {
                 entry.handoffs.push(handoff.clone());
             } else if owner == handoff.owner && entry.active_jobs == 0 && !entry.has_delivery() {
-                self.notes.remove(&input);
+                self.remove_input(input);
             }
         }
         self.forget_empty_groups();
@@ -257,38 +284,38 @@ impl PendingNotes {
         for (input, owner) in job {
             let Some(entry) = self
                 .notes
-                .get_mut(&input)
+                .get_mut(&input.note_set())
+                .and_then(|set| set.get_mut(&input.nullifier()))
                 .filter(|entry| entry.owner == owner && entry.active_jobs > 0)
             else {
                 continue;
             };
             entry.active_jobs -= 1;
             if owner == new_owner && entry.active_jobs == 0 {
-                self.notes.remove(&input);
+                self.remove_input(input);
             }
         }
         self.forget_empty_groups();
     }
+
     fn reserve(
         &mut self,
-        nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>,
+        nullifiers: impl IntoIterator<Item = NoteSetNullifier>,
         owner: [u8; 32],
     ) -> Result<(), WalletError> {
         let inputs = nullifiers.into_iter().collect::<HashSet<_>>();
-        if inputs.iter().any(|input| self.notes.contains_key(input)) {
+        if inputs.iter().any(|input| self.get(*input).is_some()) || self.groups.contains_key(&owner)
+        {
             return Err(WalletError::InputReserved);
         }
-        if self.groups.contains_key(&owner) {
-            return Err(WalletError::InputReserved);
-        }
-        for (note_set, nullifier) in inputs.iter().copied() {
+        for input in inputs.iter().copied() {
             debug!(
                 target: wallet::SERVICE,
-                ?nullifier,
+                ?input,
                 "Reserved pending note"
             );
-            self.notes.insert(
-                (note_set, nullifier),
+            self.notes.entry(input.note_set()).or_default().insert(
+                input.nullifier(),
                 Reservation {
                     owner,
                     age: 0,
@@ -305,47 +332,40 @@ impl PendingNotes {
         Ok(())
     }
 
-    fn release(
-        &mut self,
-        nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>,
-        owner: [u8; 32],
-    ) {
-        for (note_set, nullifier) in nullifiers {
-            let input = (note_set, nullifier);
-            let Some(entry) = self
+    fn release(&mut self, nullifiers: impl IntoIterator<Item = NoteSetNullifier>, owner: [u8; 32]) {
+        for nullifier in nullifiers {
+            if let Some(entry) = self
                 .notes
-                .get_mut(&input)
+                .get_mut(&nullifier.note_set())
+                .and_then(|set| set.get_mut(&nullifier.nullifier()))
                 .filter(|entry| entry.owner == owner)
-            else {
-                continue;
-            };
-            if entry.active_jobs > 0 {
-                // An explicit release abandons earlier results. A later
-                // successful completion still keeps the input
-                // reserved for that operation.
-                entry.delivered = false;
-                entry.handoffs.clear();
-            } else {
-                self.notes.remove(&input);
-                debug!(
-                    target: wallet::SERVICE,
-                    ?nullifier,
-                    "Released pending note reservation"
-                );
+            {
+                if entry.active_jobs > 0 {
+                    entry.delivered = false;
+                    entry.handoffs.clear();
+                } else {
+                    self.remove_input(nullifier);
+                    debug!(target: wallet::SERVICE, ?nullifier, "Released pending note reservation");
+                }
             }
         }
         self.forget_empty_groups();
     }
 
     fn forget_empty_groups(&mut self) {
-        self.groups
-            .retain(|owner, _| self.notes.values().any(|entry| entry.owner == *owner));
+        self.groups.retain(|owner, _| {
+            self.notes
+                .values()
+                .flat_map(HashMap::values)
+                .any(|entry| entry.owner == *owner)
+        });
     }
 
     fn nullifiers(&self, note_set: NoteSetIndex) -> HashSet<NoteNullifier> {
         self.notes
-            .keys()
-            .filter_map(|(set, nullifier)| (*set == note_set).then_some(*nullifier))
+            .get(&note_set)
+            .into_iter()
+            .flat_map(|set| set.keys().copied())
             .collect()
     }
 
@@ -363,45 +383,33 @@ impl PendingNotes {
             return;
         }
 
-        self.notes.retain(|nullifier, reservation| {
-            reservation.age = reservation.age.saturating_add(new_immutable_blocks_count);
+        self.notes.retain(|note_set, set| {
+            set.retain(|nullifier, reservation| {
+                reservation.age = reservation.age.saturating_add(new_immutable_blocks_count);
 
-            let expired = reservation.age >= max_immutable_blocks_since_reservation;
+                let expired = reservation.age >= max_immutable_blocks_since_reservation;
 
-            if expired {
-                debug!(
-                    target: wallet::SERVICE,
-                    ?nullifier,
-                    immutable_blocks_since_reservation = reservation.age,
-                    max_immutable_blocks_since_reservation,
-                    "Removing pending note reservation after LIB progress"
-                );
-            }
+                if expired {
+                    debug!(
+                        target: wallet::SERVICE,
+                        note_set = ?note_set,
+                        ?nullifier,
+                        immutable_blocks_since_reservation = reservation.age,
+                        max_immutable_blocks_since_reservation,
+                        "Removing pending note reservation after LIB progress"
+                    );
+                }
 
-            !expired
+                !expired
+            });
+            !set.is_empty()
         });
         self.forget_empty_groups();
     }
 }
 
-// Prevent older commitment-keyed checkpoints from being read as set-aware
-// state. Their memberships may already have been conflated.
-const WALLET_SNAPSHOT_FORMAT: u64 = 0x5345_5457_414c_4c31;
-
-fn snapshot_format<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    let format = u64::deserialize(deserializer)?;
-    if format != WALLET_SNAPSHOT_FORMAT {
-        return Err(serde::de::Error::custom(
-            "unsupported wallet checkpoint format",
-        ));
-    }
-    Ok(format)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryState {
-    #[serde(deserialize_with = "snapshot_format")]
-    format: u64,
     /// [`WalletState`] at the last known LIB.
     /// `None` until the first recovery state update.
     lib_wallet_state: Option<(HeaderId, WalletState)>,
@@ -419,7 +427,6 @@ impl overwatch::services::state::ServiceState for RecoveryState {
 
     fn from_settings(_settings: &Self::Settings) -> Result<Self, Self::Error> {
         Ok(Self {
-            format: WALLET_SNAPSHOT_FORMAT,
             lib_wallet_state: None,
         })
     }
@@ -667,12 +674,13 @@ impl<'u> ServiceState<'u> {
     pub fn is_pending_note(&self, note_set: NoteSetIndex, nullifier: &NoteNullifier) -> bool {
         self.pending_notes
             .notes
-            .contains_key(&(note_set, *nullifier))
+            .get(&note_set)
+            .is_some_and(|set| set.contains_key(nullifier))
     }
 
     pub fn reserve_pending_notes(
         &mut self,
-        nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>,
+        nullifiers: impl IntoIterator<Item = NoteSetNullifier>,
         owner: [u8; 32],
     ) -> Result<(), WalletError> {
         self.pending_notes.reserve(nullifiers, owner)
@@ -680,19 +688,22 @@ impl<'u> ServiceState<'u> {
 
     pub fn release_pending_notes(
         &mut self,
-        nullifiers: impl IntoIterator<Item = (NoteSetIndex, NoteNullifier)>,
+        nullifiers: impl IntoIterator<Item = NoteSetNullifier>,
         owner: [u8; 32],
     ) {
         self.pending_notes.release(nullifiers, owner);
     }
 
-    /// Request release of every live input controlled by this capability.
     pub fn release_reservation(&mut self, owner: [u8; 32]) -> bool {
         let inputs = self
             .pending_notes
             .notes
             .iter()
-            .filter_map(|(input, reservation)| (reservation.owner == owner).then_some(*input))
+            .flat_map(|(set, entries)| {
+                entries.iter().filter_map(move |(nullifier, reservation)| {
+                    (reservation.owner == owner).then_some(NoteSetNullifier::new(*set, *nullifier))
+                })
+            })
             .collect::<Vec<_>>();
         let found = !inputs.is_empty();
         self.pending_notes.release(inputs, owner);
@@ -753,7 +764,6 @@ impl<'u> ServiceState<'u> {
             .expect("WalletState at LIB must exist");
 
         self.updater.update(Some(RecoveryState {
-            format: WALLET_SNAPSHOT_FORMAT,
             lib_wallet_state: Some((self.lib, lib_wallet_state)),
         }));
     }
@@ -770,6 +780,7 @@ fn known_keys(settings: &WalletServiceSettings) -> impl Iterator<Item = (ZkPubli
 mod tests {
     use lb_core::mantle::notes::NoteCommitment;
     use lb_groth16::Field as _;
+    use lb_wallet::group_known_notes;
 
     use super::*;
     use crate::{
@@ -780,28 +791,12 @@ mod tests {
     const EXPIRY_BLOCKS: u64 = 4;
 
     #[test]
-    fn older_checkpoint_format_is_rejected() {
-        use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
-
-        #[derive(Serialize)]
-        struct PreviousCheckpoint {
-            lib_wallet_state: Option<(HeaderId, WalletState)>,
-        }
-        let old = PreviousCheckpoint {
-            lib_wallet_state: None,
-        }
-        .to_bytes()
-        .unwrap();
-        assert!(RecoveryState::from_bytes(&old).is_err());
-    }
-
-    #[test]
     fn pending_note_does_not_expire_without_lib_progress() {
         let nullifier = NoteNullifier(Fr::ONE);
         let mut pending_notes = PendingNotes::default();
 
         pending_notes
-            .reserve([(NoteSetIndex::Ledger, nullifier)], [1; 32])
+            .reserve([NoteSetNullifier::Ledger(nullifier)], [1; 32])
             .unwrap();
         pending_notes.evict_expired(0, EXPIRY_BLOCKS);
 
@@ -818,7 +813,7 @@ mod tests {
         let mut pending_notes = PendingNotes::default();
 
         pending_notes
-            .reserve([(NoteSetIndex::Ledger, nullifier)], [1; 32])
+            .reserve([NoteSetNullifier::Ledger(nullifier)], [1; 32])
             .unwrap();
         pending_notes.evict_expired(EXPIRY_BLOCKS - 1, EXPIRY_BLOCKS);
         assert!(
@@ -841,44 +836,85 @@ mod tests {
         let mut pending_notes = PendingNotes::default();
 
         pending_notes
-            .reserve([(NoteSetIndex::Ledger, nullifier)], [1; 32])
+            .reserve([NoteSetNullifier::Ledger(nullifier)], [1; 32])
             .unwrap();
-        pending_notes.release([(NoteSetIndex::Ledger, nullifier)], [1; 32]);
+        pending_notes.release([NoteSetNullifier::Ledger(nullifier)], [1; 32]);
 
         assert!(pending_notes.nullifiers(NoteSetIndex::Ledger).is_empty());
     }
 
     #[test]
-    fn reservations_are_independent_across_note_sets() {
+    fn empty_note_set_reservations_are_pruned_without_pruning_live_owner_groups() {
+        use lb_core::mantle::{Op, notes::NoteCommitment};
+
+        let first = NoteNullifier(Fr::ONE);
+        let second = NoteNullifier(Fr::from(2u64));
+        let owner = [1; 32];
+        let first_input = NoteSetNullifier::Ledger(first);
+        let second_input = NoteSetNullifier::Ledger(second);
+        let builder = MantleTxBuilder::new()
+            .with_reservation_id(owner)
+            .push_op(Op::Transfer(TransferOp::new(
+                [first, second].into(),
+                [NoteCommitment(Fr::ONE)].into(),
+                Fr::ONE,
+                0,
+            )))
+            .unwrap();
         let mut pending = PendingNotes::default();
-        let nullifier = NoteNullifier(Fr::ONE);
-        pending
-            .reserve([(NoteSetIndex::Ledger, nullifier)], [1; 32])
-            .unwrap();
-        assert!(
-            pending
-                .reserve([(NoteSetIndex::Ledger, nullifier)], [9; 32])
-                .is_err()
-        );
+        pending.reserve([first_input, second_input], owner).unwrap();
+
+        pending.release([first_input], owner);
+        assert_eq!(pending.notes[&NoteSetIndex::Ledger].len(), 1);
         assert_eq!(
-            pending.notes[&(NoteSetIndex::Ledger, nullifier)].owner,
-            [1; 32]
+            pending.groups[&owner],
+            HashSet::from([first_input, second_input])
         );
-        pending
-            .reserve([(NoteSetIndex::Sdp, nullifier)], [2; 32])
-            .unwrap();
-        pending.release([(NoteSetIndex::Sdp, nullifier)], [2; 32]);
-        assert!(
-            pending
-                .nullifiers(NoteSetIndex::Ledger)
-                .contains(&nullifier)
+        assert!(pending.transfer(&builder, [2; 32], true).is_err());
+        assert_eq!(
+            pending.groups[&owner],
+            HashSet::from([first_input, second_input])
         );
-        assert!(!pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
-        pending
-            .reserve([(NoteSetIndex::Sdp, nullifier)], [3; 32])
+
+        pending.release([second_input], owner);
+        assert!(!pending.notes.contains_key(&NoteSetIndex::Ledger));
+        assert!(!pending.groups.contains_key(&owner));
+
+        let mut pending = PendingNotes::default();
+        pending.reserve([first_input], owner).unwrap();
+        pending.release([first_input], owner);
+        assert!(!pending.notes.contains_key(&NoteSetIndex::Ledger));
+
+        let mut pending = PendingNotes::default();
+        let unclaimed_builder = MantleTxBuilder::new()
+            .push_op(Op::Transfer(TransferOp::new(
+                [first].into(),
+                [NoteCommitment(Fr::ONE)].into(),
+                Fr::ONE,
+                0,
+            )))
             .unwrap();
-        pending.release([(NoteSetIndex::Ledger, nullifier)], [1; 32]);
-        assert!(pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
+        let job = pending.begin_job(&unclaimed_builder, [4; 32]).unwrap();
+        pending.finish_job(job, false);
+        assert!(!pending.notes.contains_key(&NoteSetIndex::Ledger));
+
+        let handoff = ReservationHandoff::new();
+        let handoff_owner = handoff.owner;
+        assert!(handoff.acquired());
+        let job = pending
+            .begin_job(&unclaimed_builder, handoff_owner)
+            .unwrap();
+        assert!(handoff.cancel());
+        pending.finish_handoff(job, true, handoff);
+        assert!(!pending.notes.contains_key(&NoteSetIndex::Ledger));
+
+        let job = pending.begin_job(&unclaimed_builder, [5; 32]).unwrap();
+        pending.cancel_job_before_dispatch(job, [5; 32]);
+        assert!(!pending.notes.contains_key(&NoteSetIndex::Ledger));
+
+        pending.reserve([first_input], owner).unwrap();
+        pending.evict_expired(EXPIRY_BLOCKS, EXPIRY_BLOCKS);
+        assert!(pending.notes.is_empty());
     }
 
     #[test]
@@ -886,7 +922,7 @@ mod tests {
         use lb_core::mantle::{Op, notes::NoteCommitment};
 
         let nullifier = NoteNullifier(Fr::ONE);
-        let input = (NoteSetIndex::Ledger, nullifier);
+        let input = NoteSetNullifier::Ledger(nullifier);
         let old = [1; 32];
         let new = [2; 32];
         let builder = MantleTxBuilder::new()
@@ -903,11 +939,12 @@ mod tests {
         pending.transfer(&builder, new, true).unwrap();
         assert!(pending.validate_claims(&builder, true).is_err());
         pending.release([input], old);
-        assert!(pending.notes.contains_key(&input));
+        assert_eq!(pending.get(input).unwrap().owner, new);
         pending.evict_expired(EXPIRY_BLOCKS, EXPIRY_BLOCKS);
+        assert!(pending.notes.is_empty());
         pending.reserve([input], [3; 32]).unwrap();
         pending.release([input], new);
-        assert_eq!(pending.notes[&input].owner, [3; 32]);
+        assert_eq!(pending.get(input).unwrap().owner, [3; 32]);
     }
 
     #[test]
@@ -916,6 +953,8 @@ mod tests {
 
         let first = NoteNullifier(Fr::ONE);
         let second = NoteNullifier(Fr::from(2u64));
+        let first_input = NoteSetNullifier::Ledger(first);
+        let second_input = NoteSetNullifier::Ledger(second);
         let owner = [1; 32];
         let builder = MantleTxBuilder::new()
             .with_reservation_id(owner)
@@ -927,19 +966,11 @@ mod tests {
             )))
             .unwrap();
         let mut pending = PendingNotes::default();
-        pending
-            .reserve(
-                [
-                    (NoteSetIndex::Ledger, first),
-                    (NoteSetIndex::Ledger, second),
-                ],
-                owner,
-            )
-            .unwrap();
-        pending.release([(NoteSetIndex::Ledger, first)], owner);
+        pending.reserve([first_input, second_input], owner).unwrap();
+        pending.release([first_input], owner);
         assert!(pending.transfer(&builder, [2; 32], true).is_err());
-        assert!(!pending.notes.contains_key(&(NoteSetIndex::Ledger, first)));
-        assert_eq!(pending.notes[&(NoteSetIndex::Ledger, second)].owner, owner);
+        assert!(pending.get(first_input).is_none());
+        assert_eq!(pending.get(second_input).unwrap().owner, owner);
     }
 
     #[test]
@@ -948,6 +979,8 @@ mod tests {
 
         let first = NoteNullifier(Fr::ONE);
         let second = NoteNullifier(Fr::from(2u64));
+        let first_input = NoteSetNullifier::Ledger(first);
+        let second_input = NoteSetNullifier::Ledger(second);
         let builder = MantleTxBuilder::new()
             .with_reservation_id([1; 32])
             .with_additional_reservation_id([2; 32])
@@ -959,22 +992,16 @@ mod tests {
             )))
             .unwrap();
         let mut pending = PendingNotes::default();
-        pending
-            .reserve([(NoteSetIndex::Ledger, first)], [1; 32])
-            .unwrap();
+        pending.reserve([first_input], [1; 32]).unwrap();
         assert!(pending.transfer(&builder, [3; 32], true).is_err());
-        assert_eq!(pending.notes[&(NoteSetIndex::Ledger, first)].owner, [1; 32]);
-        pending
-            .reserve([(NoteSetIndex::Ledger, second)], [2; 32])
-            .unwrap();
+        assert_eq!(pending.get(first_input).unwrap().owner, [1; 32]);
+        assert!(pending.get(second_input).is_none());
+        pending.reserve([second_input], [2; 32]).unwrap();
         pending.transfer(&builder, [3; 32], true).unwrap();
-        assert_eq!(pending.notes[&(NoteSetIndex::Ledger, first)].owner, [3; 32]);
-        assert_eq!(
-            pending.notes[&(NoteSetIndex::Ledger, second)].owner,
-            [3; 32]
-        );
-        pending.release([(NoteSetIndex::Ledger, first)], [1; 32]);
-        assert!(pending.notes.contains_key(&(NoteSetIndex::Ledger, first)));
+        assert_eq!(pending.get(first_input).unwrap().owner, [3; 32]);
+        assert_eq!(pending.get(second_input).unwrap().owner, [3; 32]);
+        pending.release([first_input], [1; 32]);
+        assert_eq!(pending.get(first_input).unwrap().owner, [3; 32]);
     }
 
     #[test]
@@ -984,6 +1011,9 @@ mod tests {
         let first = NoteNullifier(Fr::ONE);
         let second = NoteNullifier(Fr::from(2u64));
         let newly_funded = NoteNullifier(Fr::from(3u64));
+        let first_input = NoteSetNullifier::Ledger(first);
+        let second_input = NoteSetNullifier::Ledger(second);
+        let new_input = NoteSetNullifier::Ledger(newly_funded);
         let builder = MantleTxBuilder::new()
             .with_reservation_id([1; 32])
             .with_additional_reservation_id([2; 32])
@@ -995,39 +1025,35 @@ mod tests {
             )))
             .unwrap();
         let mut pending = PendingNotes::default();
-        let first_input = (NoteSetIndex::Ledger, first);
-        let second_input = (NoteSetIndex::Ledger, second);
-        let new_input = (NoteSetIndex::Ledger, newly_funded);
         pending.reserve([first_input], [1; 32]).unwrap();
         pending.evict_expired(1, EXPIRY_BLOCKS);
         pending.reserve([second_input], [2; 32]).unwrap();
         pending.evict_expired(2, EXPIRY_BLOCKS);
 
-        // A conflicting target owner rejects the whole transition without
-        // refreshing either existing claim or acquiring the new input.
         assert!(pending.transfer(&builder, [1; 32], true).is_err());
-        assert_eq!(pending.notes[&first_input].age, 3);
-        assert_eq!(pending.notes[&second_input].age, 2);
-        assert!(!pending.notes.contains_key(&new_input));
+        assert_eq!(pending.get(first_input).unwrap().age, 3);
+        assert_eq!(pending.get(second_input).unwrap().age, 2);
+        assert!(pending.get(new_input).is_none());
 
         pending.transfer(&builder, [3; 32], true).unwrap();
         for input in [first_input, second_input, new_input] {
-            assert_eq!(pending.notes[&input].owner, [3; 32]);
-            assert_eq!(pending.notes[&input].age, 0);
+            let reservation = pending.get(input).unwrap();
+            assert_eq!(reservation.owner, [3; 32]);
+            assert_eq!(reservation.age, 0);
         }
         assert!(pending.validate_claims(&builder, true).is_err());
         pending.evict_expired(EXPIRY_BLOCKS - 1, EXPIRY_BLOCKS);
-        assert_eq!(pending.notes.len(), 3);
+        assert_eq!(pending.notes[&NoteSetIndex::Ledger].len(), 3);
         pending.evict_expired(1, EXPIRY_BLOCKS);
         assert!(pending.notes.is_empty());
     }
 
     #[test]
     fn unfunded_transfer_does_not_refresh_reservation_age() {
-        use lb_core::mantle::Op;
+        use lb_core::mantle::{Op, notes::NoteCommitment};
 
         let nullifier = NoteNullifier(Fr::ONE);
-        let input = (NoteSetIndex::Ledger, nullifier);
+        let input = NoteSetNullifier::Ledger(nullifier);
         let builder = MantleTxBuilder::new()
             .with_reservation_id([1; 32])
             .push_op(Op::Transfer(TransferOp::new(
@@ -1041,7 +1067,7 @@ mod tests {
         pending.reserve([input], [1; 32]).unwrap();
         pending.evict_expired(EXPIRY_BLOCKS - 1, EXPIRY_BLOCKS);
         pending.transfer(&builder, [2; 32], false).unwrap();
-        assert_eq!(pending.notes[&input].age, EXPIRY_BLOCKS - 1);
+        assert_eq!(pending.get(input).unwrap().age, EXPIRY_BLOCKS - 1);
         pending.evict_expired(1, EXPIRY_BLOCKS);
         assert!(pending.notes.is_empty());
     }
@@ -1051,7 +1077,7 @@ mod tests {
         use lb_core::mantle::{Op, notes::NoteCommitment};
 
         let nullifier = NoteNullifier(Fr::ONE);
-        let input = (NoteSetIndex::Ledger, nullifier);
+        let input = NoteSetNullifier::Ledger(nullifier);
         let builder = MantleTxBuilder::new()
             .with_reservation_id([1; 32])
             .push_op(Op::Transfer(TransferOp::new(
@@ -1066,14 +1092,14 @@ mod tests {
         let first = pending.begin_job(&builder, [2; 32]).unwrap();
         let second = pending.begin_job(&builder, [3; 32]).unwrap();
         pending.finish_job(first, false);
-        assert!(pending.notes.contains_key(&input));
+        assert!(pending.get(input).is_some());
         pending.finish_job(second, true);
-        assert!(pending.notes.contains_key(&input));
+        assert!(pending.get(input).is_some());
         let stale = pending.begin_job(&builder, [4; 32]).unwrap();
         pending.evict_expired(EXPIRY_BLOCKS, EXPIRY_BLOCKS);
         pending.reserve([input], [5; 32]).unwrap();
         pending.finish_job(stale, false);
-        assert_eq!(pending.notes[&input].owner, [5; 32]);
+        assert_eq!(pending.get(input).unwrap().owner, [5; 32]);
     }
 
     #[test]
@@ -1082,6 +1108,8 @@ mod tests {
 
         let first = NoteNullifier(Fr::ONE);
         let second = NoteNullifier(Fr::from(2u64));
+        let first_input = NoteSetNullifier::Ledger(first);
+        let second_input = NoteSetNullifier::Ledger(second);
         let builder = MantleTxBuilder::new()
             .with_reservation_id([1; 32])
             .push_op(Op::Transfer(TransferOp::new(
@@ -1092,13 +1120,11 @@ mod tests {
             )))
             .unwrap();
         let mut pending = PendingNotes::default();
-        pending
-            .reserve([(NoteSetIndex::Ledger, first)], [1; 32])
-            .unwrap();
+        pending.reserve([first_input], [1; 32]).unwrap();
         let job = pending.begin_job(&builder, [2; 32]).unwrap();
         pending.cancel_job_before_dispatch(job, [2; 32]);
-        assert_eq!(pending.notes[&(NoteSetIndex::Ledger, first)].owner, [1; 32]);
-        assert!(!pending.notes.contains_key(&(NoteSetIndex::Ledger, second)));
+        assert_eq!(pending.get(first_input).unwrap().owner, [1; 32]);
+        assert!(pending.get(second_input).is_none());
         assert!(pending.validate_claims(&builder, true).is_ok());
     }
 
@@ -1107,7 +1133,7 @@ mod tests {
         use lb_core::mantle::{Op, notes::NoteCommitment};
 
         let nullifier = NoteNullifier(Fr::ONE);
-        let input = (NoteSetIndex::Ledger, nullifier);
+        let input = NoteSetNullifier::Ledger(nullifier);
         let owner = [1; 32];
         let builder = MantleTxBuilder::new()
             .with_reservation_id(owner)
@@ -1124,15 +1150,15 @@ mod tests {
         pending.finish_job(first, true);
         let second = pending.begin_job(&builder, [3; 32]).unwrap();
         pending.release([input], owner);
-        assert!(pending.notes.contains_key(&input));
+        assert!(pending.get(input).is_some());
         pending.finish_job(second, false);
-        assert!(!pending.notes.contains_key(&input));
+        assert!(pending.get(input).is_none());
 
         pending.reserve([input], owner).unwrap();
         let third = pending.begin_job(&builder, [4; 32]).unwrap();
         pending.release([input], owner);
         pending.finish_job(third, true);
-        assert!(pending.notes.contains_key(&input));
+        assert!(pending.get(input).is_some());
     }
 
     #[test]
@@ -1140,7 +1166,7 @@ mod tests {
         use lb_core::mantle::{Op, notes::NoteCommitment};
 
         let nullifier = NoteNullifier(Fr::ONE);
-        let input = (NoteSetIndex::Ledger, nullifier);
+        let input = NoteSetNullifier::Ledger(nullifier);
         let owner = [1; 32];
         let builder = MantleTxBuilder::new()
             .with_reservation_id(owner)
@@ -1156,7 +1182,43 @@ mod tests {
         let job = pending.begin_job(&builder, [2; 32]).unwrap();
         pending.finish_job(job, true);
         assert!(pending.transfer(&builder, [3; 32], true).is_err());
-        assert_eq!(pending.notes[&input].owner, owner);
+        assert_eq!(pending.get(input).unwrap().owner, owner);
+    }
+
+    #[test]
+    fn reservations_are_independent_across_note_sets() {
+        use lb_core::mantle::ops::channel::ChannelId;
+
+        let mut pending = PendingNotes::default();
+        let nullifier = NoteNullifier(Fr::ONE);
+        let first_channel = NoteSetIndex::Channel(ChannelId::from([1; 32]));
+        let second_channel = NoteSetIndex::Channel(ChannelId::from([2; 32]));
+        pending
+            .reserve(
+                [
+                    NoteSetNullifier::Ledger(nullifier),
+                    NoteSetNullifier::Sdp(nullifier),
+                    NoteSetNullifier::new(first_channel, nullifier),
+                    NoteSetNullifier::new(second_channel, nullifier),
+                ],
+                [1; 32],
+            )
+            .unwrap();
+        pending.release([NoteSetNullifier::Sdp(nullifier)], [1; 32]);
+        assert!(
+            pending
+                .nullifiers(NoteSetIndex::Ledger)
+                .contains(&nullifier)
+        );
+        assert!(!pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
+        pending
+            .reserve([NoteSetNullifier::Sdp(nullifier)], [2; 32])
+            .unwrap();
+        pending.release([NoteSetNullifier::Ledger(nullifier)], [1; 32]);
+        assert!(pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
+        pending.release([NoteSetNullifier::new(first_channel, nullifier)], [1; 32]);
+        assert!(pending.nullifiers(first_channel).is_empty());
+        assert!(pending.nullifiers(second_channel).contains(&nullifier));
     }
 
     #[test]
@@ -1190,9 +1252,7 @@ mod tests {
         let (sender, _receiver) = tokio::sync::watch::channel(None);
         let updater = StateUpdater::new(Arc::new(sender));
         let mut state = ServiceState::from_genesis(
-            [(ledger.id(), ledger), (sdp.id(), sdp)]
-                .into_iter()
-                .collect(),
+            group_known_notes([ledger, sdp]),
             0,
             &settings,
             genesis,
@@ -1222,7 +1282,7 @@ mod tests {
         };
 
         state
-            .reserve_pending_notes([(NoteSetIndex::Sdp, ledger.nullifier)], [1; 32])
+            .reserve_pending_notes([NoteSetNullifier::Sdp(ledger.nullifier)], [1; 32])
             .unwrap();
         let funded = state
             .fund_tx(
@@ -1282,11 +1342,14 @@ mod tests {
 
         let split_input = NoteNullifier(Fr::ONE);
         let in_flight = NoteNullifier(Fr::from(2u64));
+        let split_reservation = NoteSetNullifier::Ledger(split_input);
+        let ledger_reservation = NoteSetNullifier::Ledger(in_flight);
+        let sdp_reservation = NoteSetNullifier::Sdp(in_flight);
         state
-            .reserve_pending_notes([(NoteSetIndex::Ledger, split_input)], [1; 32])
+            .reserve_pending_notes([split_reservation], [1; 32])
             .unwrap();
         state
-            .reserve_pending_notes([(NoteSetIndex::Ledger, in_flight)], [2; 32])
+            .reserve_pending_notes([ledger_reservation], [2; 32])
             .unwrap();
         state.pending_notes.evict_expired(3, 10);
         let tx_builder = MantleTxBuilder::new()
@@ -1319,10 +1382,7 @@ mod tests {
             state.pending_notes.nullifiers(NoteSetIndex::Ledger),
             HashSet::from([split_input, in_flight])
         );
-        assert_eq!(
-            state.pending_notes.notes[&(NoteSetIndex::Ledger, split_input)].age,
-            3
-        );
+        assert_eq!(state.pending_notes.get(split_reservation).unwrap().age, 3);
 
         let sdp = MantleTxBuilder::new()
             .with_reservation_id([3; 32])
@@ -1332,7 +1392,7 @@ mod tests {
             }))
             .unwrap();
         state
-            .reserve_pending_notes([(NoteSetIndex::Sdp, in_flight)], [3; 32])
+            .reserve_pending_notes([sdp_reservation], [3; 32])
             .unwrap();
         assert!(
             state
@@ -1404,6 +1464,17 @@ mod tests {
         assert!(state.is_pending_note(NoteSetIndex::Ledger, &split_input));
         assert!(state.is_pending_note(NoteSetIndex::Ledger, &in_flight));
         assert!(state.is_pending_note(NoteSetIndex::Sdp, &in_flight));
+        assert_eq!(state.pending_notes.get(split_reservation).unwrap().age, 0);
+        assert_eq!(
+            state.pending_notes.get(split_reservation).unwrap().owner,
+            [4; 32]
+        );
+        let fee_reservation = NoteSetNullifier::Ledger(fee_note.nullifier);
+        assert_eq!(
+            state.pending_notes.get(fee_reservation).unwrap().owner,
+            [4; 32]
+        );
+        assert_eq!(state.pending_notes.get(fee_reservation).unwrap().age, 0);
         assert!(state.release_reservation([3; 32]));
         assert!(matches!(
             state.fund_tx(
@@ -1418,6 +1489,10 @@ mod tests {
             Err(WalletError::InputReserved)
         ));
         assert!(state.is_pending_note(NoteSetIndex::Ledger, &in_flight));
+        assert_eq!(
+            state.pending_notes.get(ledger_reservation).unwrap().owner,
+            [2; 32]
+        );
     }
 
     /// Regression test for the wallet-service crash seen the first time a

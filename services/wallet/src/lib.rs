@@ -33,7 +33,7 @@ use lb_core::{
         Note, Op, OpProof, SignedOps, TxHash, Value, VerificationError,
         gas::{GasCost, GasOverflow, GasProfile},
         ledger::verification_mode::StandardMode,
-        note_set::NoteSetIndex,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         notes::{NoteCommitment, NoteNullifier},
         ops::{
             ChannelInscribeProof, NoOpProof, OpRef, ZkAndEd25519Proof, ZkTransferProof,
@@ -74,7 +74,8 @@ use lb_time_service::{EraEvent, TimeService, api::TimeServiceApi};
 use lb_utils::{bounded::BoundedError, tokio::task::spawn_blocking};
 pub use lb_wallet::{DEFAULT_FEE_MARGIN_PERCENT, SPEND_ROOT_DEPTH};
 use lb_wallet::{
-    KnownNote, KnownNotes, NoteId, OwnedNote, WalletBalance, WalletBlock, WalletError, WalletState,
+    KnownNote, KnownNotes, OwnedNote, WalletBalance, WalletBlock, WalletError, WalletState,
+    insert_known_note,
     transaction::{OpWitness, WitnessContext, op_witness_at, op_witnesses},
 };
 use overwatch::{
@@ -91,7 +92,7 @@ use tokio::{
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
 use tracing::{debug, error, info, trace, warn};
 
-pub use crate::channel::{ChannelStep, ChannelStepRequest, ChannelWithdrawal, ProgramPayment};
+pub use crate::channel::{ChannelStep, ChannelStepRequest, ChannelWithdrawal};
 use crate::states::{RecoveryState, ServiceState, Wallet};
 
 type KmsBackend = PreloadKMSBackend;
@@ -156,7 +157,7 @@ pub enum WalletServiceError {
     #[error("The note {0:?} of channel {1:?} is spent by a withdrawal or a step in flight")]
     ChannelNoteInFlight(NoteCommitment, ChannelId),
 
-    #[error("A channel step must pay a note or deposit to a program")]
+    #[error("A channel step must pay a note")]
     EmptyChannelStep,
 
     #[error("Failed to read or write the persisted state of the wallet: {0}")]
@@ -364,7 +365,7 @@ pub enum WalletMsg {
     // Releases the notes reserved for a funded or split transaction that will
     // not be submitted, so that they fund the next request.
     ReleasePendingNotes {
-        nullifiers: Vec<(NoteSetIndex, NoteNullifier)>,
+        nullifiers: Vec<NoteSetNullifier>,
         builder: MantleTxBuilder,
     },
     ReleaseReservation {
@@ -469,16 +470,16 @@ where
 /// A signing under way, which the service loop polls along with its other
 /// inputs. It comes to the notes funding the transaction, for the loop to
 /// release, if the requester doesn't end up with the transaction.
-type ReservationJob = Vec<((NoteSetIndex, NoteNullifier), [u8; 32])>;
+type ReservationJob = Vec<(NoteSetNullifier, [u8; 32])>;
 #[derive(Debug)]
 enum PendingRelease {
     Transaction(ReservationJob, bool, ReservationHandoff),
-    Channel(Vec<(NoteSetIndex, NoteNullifier)>, [u8; 32]),
+    Channel(Vec<NoteSetNullifier>, [u8; 32]),
 }
 type Delivery = Box<dyn FnOnce() -> bool + Send>;
 enum PendingCompletion {
     Transaction(ReservationJob, ReservationHandoff, Delivery),
-    Channel(Vec<(NoteSetIndex, NoteNullifier)>, [u8; 32], Delivery),
+    Channel(Vec<NoteSetNullifier>, [u8; 32], Delivery),
 }
 
 impl PendingCompletion {
@@ -1358,10 +1359,10 @@ where
                         // The proof runs off the loop: the notes are held from
                         // now, so that no other request spends them meanwhile.
                         let spent: Vec<_> = step
-                            .inputs()
+                            .inputs
                             .iter()
                             .copied()
-                            .map(|n| (note_set, n))
+                            .map(|n| NoteSetNullifier::new(note_set, n))
                             .collect();
                         if handoff.cancelled() {
                             return;
@@ -1424,7 +1425,7 @@ where
                             .inputs
                             .iter()
                             .copied()
-                            .map(|n| (NoteSetIndex::Channel(channel_id), n))
+                            .map(|n| NoteSetNullifier::new(NoteSetIndex::Channel(channel_id), n))
                             .collect::<Vec<_>>(),
                         response.response.reservation_id,
                     )
@@ -1796,8 +1797,7 @@ where
             | OpRef::ChannelDeposit(_)
             | OpRef::ChannelWithdraw(_)
             | OpRef::Transfer(_)
-            | OpRef::ClaimPowReward(_)
-            | OpRef::ProgramRegister(_) => return Ok(None),
+            | OpRef::ClaimPowReward(_) => return Ok(None),
         };
         Self::sign_ed25519(tx_hash, signer, kms).await.map(Some)
     }
@@ -1988,9 +1988,9 @@ where
         Ok(known_note)
     }
 
-    // A user step, or a program deposit, spending the channel notes of the
-    // wallet, with the notes it creates and the witness of its ZkTransfer. The
-    // wallet follows the notes the step pays to its own keys.
+    // A step spending the channel notes of the wallet, with the notes it
+    // creates and the witness of its ZkTransfer. The wallet follows the notes
+    // the step pays to its own keys.
     async fn channel_step_job(
         tip: HeaderId,
         request: ChannelStepRequest,
@@ -2017,7 +2017,7 @@ where
     fn channel_step_proof(
         (step, outputs, witness): (Step, Vec<Note>, OpWitness),
         tip: HeaderId,
-        spent: Vec<(NoteSetIndex, NoteNullifier)>,
+        spent: Vec<NoteSetNullifier>,
         owner: [u8; 32],
         signer: &TxSigner<Kms, RuntimeServiceId>,
         resp_tx: Sender<Result<TipResponse<ChannelStep>, WalletServiceError>>,
@@ -2179,18 +2179,21 @@ where
         storage: &StorageApi<Tx>,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
     ) -> Result<(), WalletServiceError> {
-        for (note_set, note) in &block.revealed {
+        for revealed in &block.revealed {
+            let note_set = revealed.note_set();
+            let note = revealed.note();
             let Some(key_id) = state.wallet().known_keys().get(&note.public_key).cloned() else {
                 continue;
             };
             if state
                 .wallet()
                 .known_notes()
-                .contains_key(&NoteId::new(*note_set, note.commitment()))
+                .get(&note_set)
+                .is_some_and(|notes| notes.contains_key(&note.commitment()))
             {
                 continue;
             }
-            let known_note = Self::known_note(kms, key_id, *note, *note_set).await?;
+            let known_note = Self::known_note(kms, key_id, *note, note_set).await?;
             state.store_known_notes(storage, &[known_note]).await?;
         }
         Ok(())
@@ -2291,7 +2294,7 @@ where
             .await
             .map_err(WalletServiceError::PersistedState)?;
         for note in genesis_known_notes {
-            known_notes.insert_mut(note.id(), note);
+            insert_known_note(&mut known_notes, note);
         }
         Ok(ServiceState::from_genesis(
             known_notes,
@@ -2693,9 +2696,7 @@ const fn op_proof(
             OpProof::ZkAndEd25519Sigs(ZkAndEd25519Proof::new(zk_proof, signature)),
         ),
         (OpRef::SDPActive(_), None, Some(signature)) => Ok(OpProof::Ed25519Sig(signature)),
-        (OpRef::ClaimPowReward(_) | OpRef::ProgramRegister(_), None, None) => {
-            Ok(OpProof::None(NoOpProof))
-        }
+        (OpRef::ClaimPowReward(_), None, None) => Ok(OpProof::None(NoOpProof)),
         _ => Err(WalletServiceError::OpProofParts),
     }
 }
