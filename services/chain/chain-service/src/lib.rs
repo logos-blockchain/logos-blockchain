@@ -63,7 +63,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_with::serde_as;
 use thiserror::Error;
 use tokio::sync::{broadcast, oneshot, watch};
-use tracing::{Level, debug, error, info, span, warn};
+use tracing::{Level, debug, error, info, span, trace, warn};
 use tracing_futures::Instrument as _;
 
 pub use crate::{
@@ -409,6 +409,14 @@ impl PrunedBlocksInfo {
     }
 }
 
+fn log_pruned_ledger_states(pruned_states_count: usize) {
+    if pruned_states_count <= 1 {
+        trace!(target: LOG_TARGET, "Pruned {pruned_states_count} old forks and their ledger states.");
+    } else {
+        debug!(target: LOG_TARGET, "Pruned {pruned_states_count} old forks and their ledger states.");
+    }
+}
+
 #[derive(Clone)]
 pub struct Cryptarchia {
     pub ledger: lb_ledger::Ledger<HeaderId>,
@@ -535,7 +543,10 @@ impl Cryptarchia {
     {
         let block = self.verify_block(block, current_slot)?;
         let outcome = self.try_apply_block_with_state_retention(&block)?;
-        self.keep_recent_ledger_states();
+        self.prune_ledger_states(outcome.pruned_blocks.all());
+        if self.is_bootstrapping() {
+            self.keep_recent_ledger_states();
+        }
         Ok((
             outcome.pruned_blocks,
             outcome.reorged_blocks,
@@ -659,23 +670,50 @@ impl Cryptarchia {
         })
     }
 
+    /// Remove the ledger states associated with blocks that have been pruned by
+    /// the [`lb_cryptarchia_engine::Cryptarchia`].
+    ///
+    /// Details on which blocks are pruned can be found in the
+    /// [`lb_cryptarchia_engine::Cryptarchia::receive_block`].
+    ///
+    /// A pruned block has no ledger state if
+    /// [`Self::keep_recent_ledger_states`] removed it.
+    pub(crate) fn prune_ledger_states<'a>(
+        &'a mut self,
+        blocks: impl Iterator<Item = &'a HeaderId>,
+    ) {
+        let mut pruned_states_count = 0usize;
+        for block in blocks {
+            if self.ledger.prune_state_at(block) {
+                pruned_states_count = pruned_states_count.saturating_add(1);
+            }
+        }
+        log_pruned_ledger_states(pruned_states_count);
+    }
+
     /// Keeps in memory only the ledger states of the LIB and of the blocks that
     /// are at most `k` blocks below any tip.
     ///
-    /// A removed state is rebuilt from stored blocks when it is needed again.
+    /// It is for the Bootstrapping mode, in which the LIB does not move. A
+    /// removed state is rebuilt from stored blocks when it is needed again.
     pub(crate) fn keep_recent_ledger_states(&mut self) {
         let mut blocks = self.consensus.blocks_within_k_of_tips();
         blocks.insert(self.lib());
         self.ledger.retain_states(&blocks);
     }
 
-    /// Switches to the Online fork choice rule, which moves the LIB.
-    ///
-    /// The ledger states are not removed here, because the state of the new
-    /// LIB may have to be rebuilt from them first.
     fn online(self) -> (Self, PrunedBlocks<HeaderId>) {
         let (consensus, pruned_blocks) = self.consensus.online();
-        (Self { consensus, ..self }, pruned_blocks)
+        let mut cryptarchia = Self {
+            ledger: self.ledger,
+            consensus,
+            genesis_id: self.genesis_id,
+        };
+
+        // Prune the ledger states of all the pruned blocks.
+        cryptarchia.prune_ledger_states(pruned_blocks.all());
+
+        (cryptarchia, pruned_blocks)
     }
 
     const fn is_bootstrapping(&self) -> bool {

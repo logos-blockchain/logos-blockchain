@@ -15,7 +15,6 @@ use crate::{
     ConsensusMsg, Error, LOG_TARGET,
     service::{
         Service, delete_stale_blocks_from_storage, immutable_blocks_index, reject_chain_sync_event,
-        restore_ledger_state,
     },
 };
 
@@ -99,9 +98,6 @@ where
     async fn switch_to_online(mut self) -> Result<Self, Error> {
         let (cryptarchia, pruned_blocks) = self.cryptarchia.online();
         self.cryptarchia = cryptarchia;
-        let lib = self.cryptarchia.lib();
-        restore_ledger_state(&mut self.cryptarchia, lib, self.relays.storage()).await?;
-        self.cryptarchia.keep_recent_ledger_states();
 
         let immutable_blocks = immutable_blocks_index(
             &pruned_blocks,

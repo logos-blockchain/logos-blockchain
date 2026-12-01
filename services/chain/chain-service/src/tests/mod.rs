@@ -132,7 +132,7 @@ fn cryptarchia_switch_to_online() {
 
     // Now, the chain is [G, B1, B2, B3].
     // We now switch to Online and check that LIB advances to B2.
-    let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
+    let (cryptarchia, pruned_blocks) = cryptarchia.online();
     assert_eq!(cryptarchia.lib(), block_ids[2]);
     // All immutable blocks (G, B1, excluding LIB) should have been pruned
     assert_eq!(
@@ -144,7 +144,6 @@ fn cryptarchia_switch_to_online() {
     );
 
     // Check the ledger states of immutable blocks have been pruned
-    cryptarchia.keep_recent_ledger_states();
     assert!(cryptarchia.ledger.state(&block_ids[0]).is_none());
     assert!(cryptarchia.ledger.state(&block_ids[1]).is_none());
 }
