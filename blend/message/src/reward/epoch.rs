@@ -264,7 +264,9 @@ mod tests {
             ),
             EpochRandomness::from(Fr::ZERO),
         );
-        assert_eq!(maybe_distance, Some(6.into()));
+        // The selection randomness and the epoch randomness are both zero, so
+        // they hash to the same digest.
+        assert_eq!(maybe_distance, Some(0.into()));
 
         let maybe_distance = evaluation.evaluate(
             &BlendingToken::new(
@@ -272,7 +274,7 @@ mod tests {
                 VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
                 VerifiedProofOfSelection::from_bytes_unchecked([0; _]),
             ),
-            EpochRandomness::from(ZkHash::from(100)),
+            EpochRandomness::from(ZkHash::from(2)),
         );
         assert_eq!(maybe_distance, None);
     }

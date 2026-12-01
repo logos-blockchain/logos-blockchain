@@ -521,7 +521,7 @@ mod tests {
                     epoch: 0.into(),
                     proof_of_quota: new_proof_of_quota_unchecked(4),
                     signing_key: new_signing_key(4),
-                    proof_of_selection: new_proof_of_selection_unchecked(4),
+                    proof_of_selection: new_proof_of_selection_unchecked(14),
                 })),
             )
             .unwrap();
