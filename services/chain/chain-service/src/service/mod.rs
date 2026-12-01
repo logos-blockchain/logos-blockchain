@@ -1048,7 +1048,6 @@ where
     let applied = candidate.try_apply_block_with_state_retention(&block)?;
     let block: lb_core::block::Block<Tx> = block.into();
     let new_lib = candidate.lib();
-    restore_ledger_state(&mut candidate, new_lib, relays.storage()).await?;
 
     let tx_count = block.transactions_iter().count();
 
@@ -1093,7 +1092,10 @@ where
         relays.storage(),
     )
     .await;
-    candidate.keep_recent_ledger_states();
+    candidate.prune_ledger_states(applied.pruned_blocks.all());
+    if candidate.is_bootstrapping() {
+        candidate.keep_recent_ledger_states();
+    }
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
 
