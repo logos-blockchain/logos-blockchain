@@ -560,7 +560,7 @@ mod tests {
         inscription.channel_id = channel;
         let step_inputs = inscription
             .steps()
-            .flat_map(|step| step.inputs().iter().copied())
+            .flat_map(|step| step.inputs.iter().copied())
             .collect::<Vec<_>>();
         assert_ne!(step_inputs, []);
         let builder = MantleTxBuilder::new()

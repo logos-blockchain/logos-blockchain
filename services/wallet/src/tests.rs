@@ -1001,7 +1001,6 @@ pub fn era_schedule() -> ServiceEraSchedule {
 /// The costs of the deployments' current gas profile.
 pub const GAS_PROFILE: GasProfile = GasProfile {
     transfer: Gas::new(10),
-    program_register: Gas::new(15114),
     channel_config: Gas::new(24),
     channel_inscribe: Gas::new(26),
     channel_deposit: Gas::new(26),
@@ -1019,9 +1018,6 @@ pub const GAS_PROFILE: GasProfile = GasProfile {
     commitment: Gas::new(58),
     signature: Gas::new(557),
     user_step: Gas::new(28),
-    program_deposit: Gas::new(144),
-    program_step: Gas::new(13528),
-    opening: Gas::new(470),
 };
 
 fn wallet_for_backfill<'u>(
@@ -1219,7 +1215,7 @@ async fn a_failed_signing_gives_its_reservations_back() {
 fn inscription_with_reserved_input() -> (MantleTxBuilder, NoteSetIndex, NoteNullifier) {
     let inscription = InscriptionOp::sample_with_step();
     let channel_set = NoteSetIndex::Channel(inscription.channel_id);
-    let nullifier = inscription.steps().next().unwrap().inputs()[0];
+    let nullifier = inscription.steps().next().unwrap().inputs[0];
     let builder = MantleTxBuilder::new()
         .push_op(Op::ChannelInscribe(inscription))
         .unwrap()
@@ -1448,7 +1444,6 @@ async fn failed_channel_step_proof_releases_its_set_aware_reservation() {
                 channel_id,
                 appended: vec![],
                 payments: vec![(ZkPublicKey::new(Fr::from(99u64)), channel_note.note.value)],
-                program_deposit: None,
                 inscription: Inscription::new_unchecked(Vec::new()),
                 change_pk: owner,
                 holder_pks: vec![owner],
