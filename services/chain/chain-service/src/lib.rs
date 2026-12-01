@@ -63,7 +63,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_with::serde_as;
 use thiserror::Error;
 use tokio::sync::{broadcast, oneshot, watch};
-use tracing::{Level, debug, error, info, span, trace, warn};
+use tracing::{Level, debug, error, info, span, warn};
 use tracing_futures::Instrument as _;
 
 pub use crate::{
@@ -201,9 +201,15 @@ pub enum Query {
         #[educe(Debug(ignore))]
         reply_channel: oneshot::Sender<HeaderIdStream>,
     },
+    /// Returns the ledger state of a block, if it is in memory.
     GetLedgerState {
         block_id: HeaderId,
         reply_channel: oneshot::Sender<Option<LedgerState>>,
+    },
+    /// Returns whether a block is in the block tree.
+    HasBlock {
+        block_id: HeaderId,
+        reply_channel: oneshot::Sender<bool>,
     },
     /// Returns the ledger config of the era of `slot`.
     GetLedgerConfigAtSlot {
@@ -403,14 +409,6 @@ impl PrunedBlocksInfo {
     }
 }
 
-fn log_pruned_ledger_states(pruned_states_count: usize) {
-    if pruned_states_count <= 1 {
-        trace!(target: LOG_TARGET, "Pruned {pruned_states_count} old forks and their ledger states.");
-    } else {
-        debug!(target: LOG_TARGET, "Pruned {pruned_states_count} old forks and their ledger states.");
-    }
-}
-
 #[derive(Clone)]
 pub struct Cryptarchia {
     pub ledger: lb_ledger::Ledger<HeaderId>,
@@ -537,7 +535,7 @@ impl Cryptarchia {
     {
         let block = self.verify_block(block, current_slot)?;
         let outcome = self.try_apply_block_with_state_retention(&block)?;
-        self.prune_ledger_states(outcome.pruned_blocks.all());
+        self.keep_recent_ledger_states();
         Ok((
             outcome.pruned_blocks,
             outcome.reorged_blocks,
@@ -557,7 +555,7 @@ impl Cryptarchia {
         current_slot: Slot,
     ) -> Result<VerifiedBlockHeader, Error> {
         let id = header.id();
-        if self.ledger.state(&id).is_some() {
+        if self.has_block(&id) {
             return Err(Error::AlreadyApplied(id));
         }
 
@@ -603,7 +601,7 @@ impl Cryptarchia {
         let parent = header.parent();
         let slot = header.slot();
 
-        if self.ledger.state(&id).is_some() {
+        if self.has_block(&id) {
             return Err(Error::AlreadyApplied(id));
         }
 
@@ -661,42 +659,23 @@ impl Cryptarchia {
         })
     }
 
-    /// Remove the ledger states associated with blocks that have been pruned by
-    /// the [`lb_cryptarchia_engine::Cryptarchia`].
+    /// Keeps in memory only the ledger states of the LIB and of the blocks that
+    /// are at most `k` blocks below any tip.
     ///
-    /// Details on which blocks are pruned can be found in the
-    /// [`lb_cryptarchia_engine::Cryptarchia::receive_block`].
-    pub(crate) fn prune_ledger_states<'a>(
-        &'a mut self,
-        blocks: impl Iterator<Item = &'a HeaderId>,
-    ) {
-        let mut pruned_states_count = 0usize;
-        for block in blocks {
-            if self.ledger.prune_state_at(block) {
-                pruned_states_count = pruned_states_count.saturating_add(1);
-            } else {
-                error!(
-                   target: LOG_TARGET,
-                    "Failed to prune ledger state for block {:?} which should exist.",
-                    block
-                );
-            }
-        }
-        log_pruned_ledger_states(pruned_states_count);
+    /// A removed state is rebuilt from stored blocks when it is needed again.
+    pub(crate) fn keep_recent_ledger_states(&mut self) {
+        let mut blocks = self.consensus.blocks_within_k_of_tips();
+        blocks.insert(self.lib());
+        self.ledger.retain_states(&blocks);
     }
 
+    /// Switches to the Online fork choice rule, which moves the LIB.
+    ///
+    /// The ledger states are not removed here, because the state of the new
+    /// LIB may have to be rebuilt from them first.
     fn online(self) -> (Self, PrunedBlocks<HeaderId>) {
         let (consensus, pruned_blocks) = self.consensus.online();
-        let mut cryptarchia = Self {
-            ledger: self.ledger,
-            consensus,
-            genesis_id: self.genesis_id,
-        };
-
-        // Prune the ledger states of all the pruned blocks.
-        cryptarchia.prune_ledger_states(pruned_blocks.all());
-
-        (cryptarchia, pruned_blocks)
+        (Self { consensus, ..self }, pruned_blocks)
     }
 
     const fn is_bootstrapping(&self) -> bool {

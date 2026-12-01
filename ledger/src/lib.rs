@@ -12,7 +12,7 @@ mod update;
 #[cfg(test)]
 mod test_utils;
 
-use std::{hash::Hash, sync::Arc};
+use std::{collections::HashSet, hash::Hash, sync::Arc};
 
 pub use config::{Config, ConsensusExcludedKeys};
 use cryptarchia::LedgerState as CryptarchiaLedger;
@@ -229,6 +229,19 @@ where
     /// `true` if the state was successfully removed, `false` otherwise.
     pub fn prune_state_at(&mut self, block: &Id) -> bool {
         self.states.remove_mut(block)
+    }
+
+    /// Removes the state of every block that is not in `blocks`.
+    pub fn retain_states(&mut self, blocks: &HashSet<Id>) {
+        let removed: Vec<Id> = self
+            .states
+            .keys()
+            .filter(|block| !blocks.contains(block))
+            .copied()
+            .collect();
+        for block in removed {
+            self.states.remove_mut(&block);
+        }
     }
 }
 

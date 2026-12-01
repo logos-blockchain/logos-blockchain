@@ -918,9 +918,9 @@ where
         return Err(DoNotProcessBlock::OlderThanLib);
     }
 
-    match cryptarchia.get_ledger_state(block_id).await {
-        Ok(Some(_)) => Err(DoNotProcessBlock::AlreadyApplied),
-        Ok(None) => Ok(()),
+    match cryptarchia.has_block(block_id).await {
+        Ok(true) => Err(DoNotProcessBlock::AlreadyApplied),
+        Ok(false) => Ok(()),
         Err(err) => {
             error!(target: LOG_TARGET, err = ?err, "Failure when checking if block already processed");
             // block processing is idempotent, so we can safely re-process a
