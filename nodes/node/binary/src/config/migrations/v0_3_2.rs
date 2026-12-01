@@ -6,7 +6,9 @@
 //! Kademlia's `caching` became `cache_size`, `enable_open_metrics` is gone and
 //! the built-in log filter 0.3.2 wrote into every config is no longer written.
 //! libp2p renamed three gossipsub limits and dropped
-//! `published_message_ids_cache_time`.
+//! `published_message_ids_cache_time`. Peers now reject an IHAVE over 16 KiB,
+//! so a `max_ihave_length` above [`MaxControlMessagesSent::MAX`], 0.3.2's
+//! default of 5000 included, is lowered to it.
 //!
 //! 0.3.2 also wrote every default into the config. Those still the default are
 //! dropped when the upgraded config is written sparse; those that aren't,
@@ -25,7 +27,9 @@ use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 use tracing::Level;
 
-use crate::config::{TracingConfig, tracing::serde::filter::Layer};
+use crate::config::{
+    TracingConfig, network::serde::gossipsub::MaxControlMessagesSent, tracing::serde::filter::Layer,
+};
 
 const KADEMLIA: &[&str] = &["network", "backend", "swarm", "kademlia"];
 const CHAIN_SYNC: &[&str] = &["network", "backend", "swarm", "chain_sync"];
@@ -155,6 +159,13 @@ pub fn migrate(config: &mut Value) -> Result<()> {
         // limit applies.
         if gossipsub.get("max_messages_per_rpc") == Some(&Value::Null) {
             gossipsub.remove("max_messages_per_rpc");
+        }
+        if let Some(ids) = gossipsub.get_mut("max_ihave_length")
+            && ids
+                .as_u64()
+                .is_some_and(|ids| ids > MaxControlMessagesSent::MAX as u64)
+        {
+            *ids = MaxControlMessagesSent::MAX.into();
         }
     }
     for (section, old, new) in RENAMED_KEYS {
@@ -287,7 +298,7 @@ api: {backend: {timeout: 45s, max_body_size: 10}}
 network:
   backend:
     swarm:
-      gossipsub: {heartbeat_interval: 1s, max_control_messages_sent: 4000, max_ihave_messages_heartbeat: 20}
+      gossipsub: {heartbeat_interval: 1s, max_control_messages_sent: 400, max_ihave_messages_heartbeat: 20}
       kademlia: {query_timeout: 1m 30s, periodic_bootstrap_interval: null, cache_size: 7}
       identify: {interval: 5m}
       chain_sync: {peer_response_timeout: 1s 500ms}
@@ -305,10 +316,11 @@ tracing:
         migrate(&mut config).unwrap();
         assert_eq!(config, upgraded);
 
-        // Disabled caching, a custom prefix and a customised filter are kept.
+        // Disabled caching, an IHAVE length peers accept, a custom prefix and a
+        // customised filter are kept.
         let mut config = yaml(
             "
-network: {backend: {swarm: {kademlia: {caching: {type: Disabled}}, gossipsub: {max_messages_per_rpc: 100}}}}
+network: {backend: {swarm: {kademlia: {caching: {type: Disabled}}, gossipsub: {max_messages_per_rpc: 100, max_ihave_length: 300}}}}
 tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}}
 ",
         );
@@ -317,7 +329,7 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
             config,
             yaml(
                 "
-network: {backend: {swarm: {kademlia: {cache_size: null}, gossipsub: {max_publish_messages: 100}}}}
+network: {backend: {swarm: {kademlia: {cache_size: null}, gossipsub: {max_publish_messages: 100, max_control_messages_sent: 300}}}}
 tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}}
 "
             )
