@@ -1159,6 +1159,9 @@ async fn failed_store_drops_the_transaction() {
     assert_eq!(keys_with_prefix(&pool, tx_id), Vec::<TxHash>::new());
     assert!(!pool.save().pending_items.contains_key(&tx_id));
 
+    processed_block(&mut pool, 12).await;
+    assert!(pool.take_queued_writes().is_empty());
+
     pool.add_item(tx_id, tx.clone()).await.unwrap();
     settle_queued_writes(&mut pool).await;
     assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
@@ -1234,6 +1237,43 @@ async fn retried_delete_spares_a_transaction_admitted_again() {
         assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
         assert_eq!(stored_items(&pool, tx_id).await, vec![tx]);
     }
+}
+
+#[tokio::test]
+async fn failed_delete_is_retried_when_readmission_also_fails() {
+    let storage = InMemoryStorageAdapter::default();
+    let tx = tx("readmission after a failed delete");
+    let tx_id = tx.hash();
+    let lib_slot = Slot::from(10u64);
+    let mut pool = pool_with_included_tx(storage.clone(), &tx, lib_slot).await;
+
+    storage.fail_next_remove.store(true, Ordering::Relaxed);
+    pool.on_processed_block(HeaderId::from([1; 32]), Slot::from(12u64), lib_slot)
+        .await;
+    storage.fail_next_store.store(true, Ordering::Relaxed);
+    pool.add_item(tx_id, tx.clone()).await.unwrap();
+
+    let mut writes = pool.take_queued_writes().into_iter();
+    assert_eq!(writes.len(), 2);
+    let (delete, deleted) = writes.next().unwrap();
+    let (store, stored) = writes.next().unwrap();
+    assert_eq!(delete, QueuedWrite::Delete(vec![tx_id]));
+    assert_eq!(store, QueuedWrite::Store(tx_id));
+
+    assert!(deleted.await.is_err());
+    pool.on_write_failed(&delete);
+    processed_block(&mut pool, 13).await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+    assert!(pool.take_queued_writes().is_empty());
+    assert_eq!(stored_items(&pool, tx_id).await, std::slice::from_ref(&tx));
+
+    assert!(stored.await.is_err());
+    pool.on_write_failed(&store);
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Unknown]);
+
+    processed_block(&mut pool, 14).await;
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(stored_items(&pool, tx_id).await, Vec::<Ops>::new());
 }
 
 #[tokio::test]

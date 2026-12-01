@@ -5,13 +5,13 @@ pub mod openapi {
 }
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     fmt::{Debug, Display},
     marker::PhantomData,
     pin::Pin,
 };
 
-use futures::{StreamExt as _, future, stream::FuturesOrdered};
+use futures::{StreamExt as _, future};
 use lb_core::{
     block::TxInBlock,
     mantle::{traits::Hashable, transactions::hash::PrefixedKey},
@@ -34,74 +34,22 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::{
     MempoolMetrics, MempoolMsg, TxsWithCommonPrefix,
-    backend::{
-        self, MemPool as MemPoolTrait, MempoolError, QueuedWrite, RecoverableMempool, WriteReply,
-    },
+    backend::{self, MemPool as MemPoolTrait, MempoolError, QueuedWrite, RecoverableMempool},
     network::NetworkAdapter as NetworkAdapterTrait,
     storage::MempoolStorageAdapter,
-    tx::{settings::TxMempoolSettings, state::TxMempoolState},
+    tx::{
+        pending_writes::{AddReply, PendingWrite, PendingWrites},
+        settings::TxMempoolSettings,
+        state::TxMempoolState,
+    },
 };
 
 const LOG_TARGET: &str = mempool::SERVICE;
-
-type AddReply = oneshot::Sender<Result<(), MempoolError>>;
 
 struct LocalAdd<Key, Item> {
     key: Key,
     item: Item,
     reply: AddReply,
-}
-
-struct PendingWrite<Key, Item> {
-    write: QueuedWrite<Key>,
-    add_replies: Vec<AddReply>,
-    local_item: Option<Item>,
-}
-
-/// The storage writes the pool has queued whose results are still to come.
-///
-/// Storage answers writes in the order it took them, so the next result
-/// always belongs to the write at the front of `queued`.
-struct QueuedWrites<Key, Item> {
-    queued: VecDeque<PendingWrite<Key, Item>>,
-    results: FuturesOrdered<WriteReply>,
-}
-
-impl<Key: PartialEq, Item> QueuedWrites<Key, Item> {
-    fn new() -> Self {
-        Self {
-            queued: VecDeque::new(),
-            results: FuturesOrdered::new(),
-        }
-    }
-
-    /// Take over the writes the pool queued.
-    fn collect(&mut self, writes: Vec<(QueuedWrite<Key>, WriteReply)>) {
-        for (write, result) in writes {
-            self.queued.push_back(PendingWrite {
-                write,
-                add_replies: Vec::new(),
-                local_item: None,
-            });
-            self.results.push_back(result);
-        }
-    }
-
-    fn settle_next(&mut self) -> PendingWrite<Key, Item> {
-        self.queued
-            .pop_front()
-            .expect("A result always belongs to a queued write.")
-    }
-
-    fn latest_store(&mut self, key: &Key) -> Option<&mut PendingWrite<Key, Item>> {
-        self.queued.iter_mut().rev().find(
-            |pending| matches!(&pending.write, QueuedWrite::Store(queued_key) if queued_key == key),
-        )
-    }
-
-    fn has_newer_store(&mut self, write: &QueuedWrite<Key>) -> bool {
-        matches!(write, QueuedWrite::Store(key) if self.latest_store(key).is_some())
-    }
 }
 
 type MempoolStateUpdater<Pool, NetworkAdapter, RuntimeServiceId> =
@@ -408,14 +356,14 @@ where
         Pool::Settings: Send + Sync,
         NetworkAdapter::Settings: Send + Sync,
     {
-        let mut queued_writes = QueuedWrites::new();
+        let mut pending_writes = PendingWrites::new();
 
         loop {
-            let add_reply = match next_event(
+            let local_add = match next_event(
                 era_events,
                 &mut self.service_resources_handle.inbound_relay,
                 network_items,
-                &mut queued_writes.results,
+                &mut pending_writes.results,
             )
             .await
             {
@@ -426,7 +374,7 @@ where
                 Event::WriteResult(result) => {
                     Self::handle_write_result(
                         pool,
-                        &mut queued_writes,
+                        &mut pending_writes,
                         result,
                         &self.service_resources_handle.state_updater,
                         network_adapter,
@@ -457,13 +405,14 @@ where
                 }
             };
 
-            queued_writes.collect(pool.take_queued_writes());
+            pending_writes.track(pool.take_queued_writes());
 
-            if let Some(LocalAdd { key, item, reply }) = add_reply {
-                if let Some(store) = queued_writes.latest_store(&key) {
+            if let Some(LocalAdd { key, item, reply }) = local_add {
+                if let Some(store) = pending_writes.latest_store(&key) {
                     store.local_item.get_or_insert(item);
                     store.add_replies.push(reply);
                 } else {
+                    // Re-gossip duplicates with no pending store.
                     Self::publish_local_add(item, network_adapter, accepted_items_channel_sender);
                     Self::reply_to_add(reply, Ok(()));
                 }
@@ -471,10 +420,10 @@ where
         }
     }
 
-    /// Storage answered the write at the front of `queued_writes`.
+    /// Storage answered the write at the front of `pending_writes`.
     fn handle_write_result(
         pool: &mut Pool,
-        queued_writes: &mut QueuedWrites<Pool::Key, Pool::Item>,
+        pending_writes: &mut PendingWrites<Pool::Key, Pool::Item>,
         result: Result<(), MempoolError>,
         state_updater: &MempoolStateUpdater<Pool, NetworkAdapter, RuntimeServiceId>,
         network_adapter: &NetworkAdapter,
@@ -484,13 +433,13 @@ where
             write,
             add_replies,
             local_item,
-        } = queued_writes.settle_next();
+        } = pending_writes.settle_next();
         let Err(error) = result else {
             // A later admission owns publication of the same transaction. A
             // released transaction can still receive its own store result.
             if let Some(item) = local_item
                 && let QueuedWrite::Store(key) = &write
-                && !queued_writes.has_newer_store(&write)
+                && !pending_writes.has_newer_store(&write)
                 && pool.status(std::slice::from_ref(key)) != [backend::Status::Unknown]
             {
                 Self::publish_local_add(item, network_adapter, accepted_items_channel_sender);
@@ -506,7 +455,7 @@ where
 
         // A newer store decides the pool state, but each write answers its own
         // callers.
-        if !queued_writes.has_newer_store(&write) {
+        if !pending_writes.has_newer_store(&write) {
             pool.on_write_failed(&write);
             state_updater.update(Some(<Pool as RecoverableMempool>::save(pool).into()));
         }
@@ -739,7 +688,6 @@ where
     ) {
         Self::notify_about_accepted_item(accepted_items_channel_sender, item.clone());
 
-        // Re-gossip local duplicates so leaders can pick them up.
         let network_adapter = network_adapter.clone();
         spawn("logos/mempool/transaction-broadcast", async move {
             network_adapter.send(item).await;
@@ -935,48 +883,5 @@ mod tests {
                 .iter()
                 .all(|event| matches!(event, Event::Inbound(_)))
         );
-    }
-
-    #[test]
-    fn the_last_queued_store_of_an_item_decides() {
-        let stored = || -> WriteReply { Box::pin(future::ready(Ok(()))) };
-        let mut writes = QueuedWrites::<u8, ()>::new();
-        writes.collect(vec![(QueuedWrite::Store(1), stored())]);
-        let (first_sender, mut first_reply) = oneshot::channel();
-        writes
-            .latest_store(&1)
-            .unwrap()
-            .add_replies
-            .push(first_sender);
-
-        writes.collect(vec![
-            (QueuedWrite::Delete(vec![1]), stored()),
-            (QueuedWrite::Store(2), stored()),
-            (QueuedWrite::Store(1), stored()),
-        ]);
-        let (last_sender, mut last_reply) = oneshot::channel();
-        writes
-            .latest_store(&1)
-            .unwrap()
-            .add_replies
-            .push(last_sender);
-
-        let mut first = writes.settle_next();
-        assert!(writes.has_newer_store(&first.write));
-        first.add_replies.pop().unwrap().send(Ok(())).unwrap();
-        first_reply.try_recv().unwrap().unwrap();
-        assert!(matches!(
-            last_reply.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-
-        assert_eq!(writes.settle_next().write, QueuedWrite::Delete(vec![1]));
-        assert_eq!(writes.settle_next().write, QueuedWrite::Store(2));
-
-        let mut last = writes.settle_next();
-        assert_eq!(last.write, QueuedWrite::Store(1));
-        assert!(!writes.has_newer_store(&last.write));
-        last.add_replies.pop().unwrap().send(Ok(())).unwrap();
-        last_reply.try_recv().unwrap().unwrap();
     }
 }

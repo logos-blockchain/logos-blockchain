@@ -173,9 +173,7 @@ where
     /// Writes storage has queued whose results the service has not collected
     /// yet.
     queued_writes: Vec<(QueuedWrite<ItemKey<Item>>, WriteReply)>,
-    /// Released items whose bodies storage failed to delete, and items
-    /// dropped after a failed store, which may have left an earlier body. They
-    /// are deleted again with the next release.
+    /// Failed body deletes, retried once the pool releases the item.
     failed_deletes: HashSet<ItemKey<Item>>,
     /// Entries whose bodies could not be checked during recovery.
     unverified_recovered_items: HashSet<ItemKey<Item>>,
@@ -356,20 +354,11 @@ where
         std::mem::take(&mut self.queued_writes)
     }
 
+    /// Drop an item whose store failed or record a failed delete for cleanup.
     fn on_write_failed(&mut self, write: &QueuedWrite<Self::Key>) {
         match write {
-            QueuedWrite::Store(key) => {
-                self.forget_item(key);
-                self.failed_deletes.insert(*key);
-            }
-            QueuedWrite::Delete(keys) => {
-                let released = keys
-                    .iter()
-                    .filter(|key| !self.holds(key))
-                    .copied()
-                    .collect::<Vec<_>>();
-                self.failed_deletes.extend(released);
-            }
+            QueuedWrite::Store(key) => self.forget_item(key),
+            QueuedWrite::Delete(keys) => self.failed_deletes.extend(keys.iter().copied()),
         }
     }
 
@@ -817,11 +806,18 @@ where
                     || self.included_in_canonical.contains_key(key)),
             "the evictor must only select retired items for release"
         );
-        releases.extend(self.failed_deletes.iter().copied());
+
+        releases.extend(
+            self.failed_deletes
+                .iter()
+                .filter(|key| !self.holds(key))
+                .copied(),
+        );
+
         if !self.delete_retained(&releases).await {
             return;
         }
-        self.failed_deletes.clear();
+
         for key in &releases {
             self.removed_items.remove(key);
             self.included_in_canonical.remove(key);
@@ -844,6 +840,7 @@ where
         };
         self.queue_write(QueuedWrite::Delete(keys.to_vec()), reply);
         for key in keys {
+            self.failed_deletes.remove(key);
             self.unverified_recovered_items.remove(key);
             self.unindex_by_prefix(key);
             self.evictor.on_release(key);
@@ -866,7 +863,6 @@ where
             .await
             .map_err(|e| MempoolError::StorageError(format!("{e:?}")))?;
         self.queue_write(QueuedWrite::Store(key), reply);
-        self.failed_deletes.remove(&key);
         Ok(())
     }
 
