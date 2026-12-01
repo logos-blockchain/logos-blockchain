@@ -31,7 +31,7 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             key,
             value,
             response_tx,
-        } => return reply_to_write(backend.store(key, value), response_tx),
+        } => return report_write_result(backend.store(key, value), response_tx),
         StorageMsg::Remove { key, reply_channel } => {
             return handle_remove(backend, &key, reply_channel);
         }
@@ -109,7 +109,7 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             transactions,
             response_tx,
         } => {
-            return reply_to_write(backend.store_transactions(transactions), response_tx);
+            return report_write_result(backend.store_transactions(transactions), response_tx);
         }
 
         StorageMsg::GetTransactions {
@@ -121,7 +121,7 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             tx_hashes,
             response_tx,
         } => {
-            return reply_to_write(backend.remove_transactions(&tx_hashes), response_tx);
+            return report_write_result(backend.remove_transactions(&tx_hashes), response_tx);
         }
     }
     .map_err(|error| StorageServiceError::BackendError(error.into()))
@@ -178,16 +178,16 @@ fn handle_remove(
         })
 }
 
-fn reply_to_write(
-    result: Result<(), impl std::error::Error + Send + Sync + 'static>,
+/// Send the write result to the caller. Return it so `handle_storage_message`
+/// can log failures and record metrics.
+fn report_write_result(
+    write_result: Result<(), impl std::error::Error + Send + Sync + 'static>,
     response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
-    let response = result.as_ref().map_err(ToString::to_string).copied();
+    let caller_result = write_result.as_ref().copied().map_err(ToString::to_string);
+    drop(response_tx.send(caller_result));
 
-    // A caller that stopped waiting cannot undo the completed database write.
-    drop(response_tx.send(response));
-
-    result.map_err(|error| StorageServiceError::BackendError(error.into()))
+    write_result.map_err(|error| StorageServiceError::BackendError(error.into()))
 }
 
 /// Handle execute message
