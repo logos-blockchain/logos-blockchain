@@ -446,7 +446,7 @@ mod tests {
             u1.header().slot(),
             u1.header().leader_proof().clone(),
         );
-        let signature = header.sign(&u1_key).unwrap();
+        let signature = header.sign(&u1_key);
         let block = craft_block_with_uncles(
             cryptarchia.tip(),
             u1.header().slot().strict_add(1.into()),
@@ -473,10 +473,7 @@ mod tests {
 
         // The uncle's header is intact, but signed by a key that is not its
         // leader.
-        let signature = u1
-            .header()
-            .sign(&Ed25519Key::generate(&mut thread_rng()))
-            .unwrap();
+        let signature = u1.header().sign(&Ed25519Key::generate(&mut thread_rng()));
         let block = craft_block_with_uncles(
             cryptarchia.tip(),
             u1.header().slot().strict_add(1.into()),
@@ -511,7 +508,7 @@ mod tests {
             wrong_uncle_slot,
             u1.header().leader_proof().clone(),
         );
-        let signature = header.sign(&u1_key).unwrap();
+        let signature = header.sign(&u1_key);
         let block = craft_block_with_uncles(
             cryptarchia.tip(),
             u1.header().slot().strict_add(2.into()),

@@ -2,7 +2,7 @@ use core::fmt::{self, Debug, Formatter};
 
 use blake2::Digest as _;
 use lb_binary_codec::{
-    bincode::{BoundedSerializeOp, SerializeOp as _},
+    bincode::BoundedSerializeOp,
     canonical::{BinaryDecode, BinaryEncode},
 };
 use lb_cryptarchia_engine::Slot;
@@ -116,9 +116,10 @@ impl Header {
         self.slot
     }
 
-    pub fn sign(&self, signing_key: &Ed25519Key) -> Result<Ed25519Signature, crate::block::Error> {
-        let header_bytes = self.to_bytes()?;
-        Ok(signing_key.sign_payload(&header_bytes))
+    /// Signs the canonical encoding of the header.
+    #[must_use]
+    pub fn sign(&self, signing_key: &Ed25519Key) -> Ed25519Signature {
+        signing_key.sign_payload(&self.encode())
     }
 
     #[must_use]
@@ -254,7 +255,7 @@ fn test_serde() {
 
 #[test]
 fn fixed_size_bincode_serialization_matches_for_header_types() {
-    use lb_binary_codec::canonical::CodecExamples as _;
+    use lb_binary_codec::{bincode::SerializeOp as _, canonical::CodecExamples as _};
 
     let header_id = HeaderId([0x11; 32]);
     let content_id = ContentId([0x22; 32]);
@@ -380,7 +381,7 @@ mod body_root_test_vectors {
                 VoucherCm::from(Fr::from(u64::from(byte))),
             ),
         );
-        let signature = header.sign(&signing_key).expect("header serializes");
+        let signature = header.sign(&signing_key);
         SignedHeader::new(header, signature)
     }
 
@@ -455,7 +456,7 @@ mod body_root_test_vectors {
             println!(
                 "{:20}: {}",
                 format!("uncle_headers[{index}]"),
-                hex::encode(uncle.to_bytes().expect("uncle serializes"))
+                hex::encode(uncle.encode())
             );
         }
         println!(
