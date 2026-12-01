@@ -117,8 +117,9 @@ pub mod transfer_funds {
     use lb_core::{
         header::HeaderId,
         mantle::{
-            Note, SignedOps, TxHash, Value, ledger::verification_mode::StandardMode,
-            transactions::states::Unverified,
+            Note, SignedOps, TxHash, Value,
+            ledger::verification_mode::StandardMode,
+            transactions::{ReservationId, states::Unverified},
         },
     };
     use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -143,9 +144,10 @@ pub mod transfer_funds {
     pub struct WalletPrepareTransferResponseBody<Tx = SignedOps<Unverified, StandardMode>> {
         pub hash: TxHash,
         pub transaction: Tx,
-        /// Capabilities for abandoning this prepared transfer's reservations.
+        /// Wallet-local capabilities for abandoning this prepared transfer's
+        /// reservations. Use them only with the wallet that prepared it.
         #[serde(default)]
-        pub reservation_ids: Vec<[u8; 32]>,
+        pub reservation_ids: Vec<ReservationId>,
         /// The note paid to the recipient. A recipient whose wallet is not this
         /// node's imports it to spend it.
         pub recipient_note: Note,
@@ -158,7 +160,7 @@ pub mod fund {
         mantle::{
             OpProof,
             gas::GasCost,
-            transactions::{Ops, builder::MantleTxBuilder},
+            transactions::{Ops, ReservationId, builder::MantleTxBuilder},
         },
     };
     use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -204,14 +206,15 @@ pub mod fund {
         /// funded transaction hash. `None` if funding required no transfer
         /// (zero fee and no inputs pulled in).
         pub transfer_proof: Option<OpProof>,
-        /// Capabilities for abandoning this funded transaction's reservations.
+        /// Wallet-local capabilities for abandoning this funded transaction's
+        /// reservations. Use them only with the wallet that funded it.
         #[serde(default)]
-        pub reservation_ids: Vec<[u8; 32]>,
+        pub reservation_ids: Vec<ReservationId>,
     }
 
     #[derive(Serialize, Deserialize)]
     pub struct WalletReleaseReservationRequestBody {
-        pub reservation_id: [u8; 32],
+        pub reservation_id: ReservationId,
     }
 }
 

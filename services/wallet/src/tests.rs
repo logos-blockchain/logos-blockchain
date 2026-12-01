@@ -56,7 +56,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use super::*;
+use super::{api::WalletApi, *};
 
 #[test]
 fn op_proof_pairs_each_operation_with_its_proof_type() {
@@ -887,6 +887,10 @@ impl AsServiceId<TestKms> for TestRuntimeServiceId {
     const SERVICE_ID: Self = Self;
 }
 
+impl AsServiceId<TestWallet> for TestRuntimeServiceId {
+    const SERVICE_ID: Self = Self;
+}
+
 impl Display for TestRuntimeServiceId {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "TestRuntimeServiceId")
@@ -1300,33 +1304,38 @@ async fn proving_returns_claim_for_inputs_acquired_by_the_job() {
     state
         .reserve_pending_notes([NoteSetNullifier::Ledger(first)], [1; 32])
         .unwrap();
-    let job = state.begin_transaction_job(&builder, [2; 32]).unwrap();
+    let handoff = ReservationHandoff::new();
+    let job = state
+        .begin_transaction_job(&builder, handoff.owner)
+        .unwrap();
     let (signer, _kms) = signer();
     let (resp_tx, response) = oneshot::channel();
     let completed = TestWallet::funding_proof(
         (builder.clone().build(fork_digest()).unwrap(), None),
         tip(),
         job,
-        Some([2; 32]),
-        ReservationHandoff::new(),
+        Some(handoff.owner),
+        handoff.clone(),
         &signer,
         resp_tx,
     )
     .await
     .deliver();
     let result = response.await.unwrap().unwrap();
-    assert_eq!(result.response.reservation_id, Some([2; 32]));
-    let Some(PendingRelease::Transaction(job, delivered, _)) = completed else {
+    assert_eq!(result.response.reservation_id, Some(handoff.owner));
+    let Some(PendingRelease::Transaction(job, enqueued, handoff)) = completed else {
         panic!("missing completion")
     };
-    state.finish_transaction_job(job, delivered);
+    handoff.complete();
+    state.finish_transaction_handoff(job, enqueued, handoff);
     assert!(state.begin_transaction_job(&builder, [3; 32]).is_err());
     let completed_builder =
         builder.with_additional_reservation_id(result.response.reservation_id.unwrap());
+    let handoff = ReservationHandoff::new();
     let subsequent = state
-        .begin_transaction_job(&completed_builder, [3; 32])
+        .begin_transaction_job(&completed_builder, handoff.owner)
         .unwrap();
-    state.finish_transaction_job(subsequent, false);
+    state.finish_transaction_handoff(subsequent, false, handoff);
     state.release_transaction_notes(&completed_builder);
     assert!(!state.is_pending_note(NoteSetIndex::Ledger, &first));
     assert!(!state.is_pending_note(NoteSetIndex::Ledger, &second));
@@ -1363,7 +1372,7 @@ async fn release_request_requires_the_current_reservation_capability() {
         let (resp_tx, response) = oneshot::channel();
         handle(
             WalletMsg::ReleaseReservation {
-                builder: MantleTxBuilder::new().with_reservation_id(owner),
+                reservation_ids: vec![ReservationId::from_bytes(owner)],
                 resp_tx,
             },
             &mut state,
@@ -1372,7 +1381,7 @@ async fn release_request_requires_the_current_reservation_capability() {
             &FuturesUnordered::new(),
         )
         .await;
-        assert_eq!(response.await.unwrap(), expected);
+        assert_eq!(response.await.unwrap(), vec![expected]);
         assert_eq!(
             state.is_pending_note(input.note_set(), &input.nullifier()),
             !expected && owner != [1; 32]
@@ -1470,6 +1479,99 @@ async fn pre_transfer_funding_errors_preserve_prepared_claims() {
 }
 
 #[tokio::test]
+async fn funding_handoff_releases_only_an_unreceived_funded_group() {
+    let key = ZkKey::new(Fr::from(7u64));
+    let owner = key.to_public_key();
+    let fee_note = known_note(&key, 1_000_000_000_000_000_000, 1);
+    let settings = wallet_settings(owner);
+    let era = settings.era_schedule.get(Era::genesis()).unwrap();
+    let chain = chain();
+    let signer = TestSigner::new(kms_api(key));
+    let updater = updater();
+    let prepared = NoteNullifier(Fr::from(8u64));
+    let builder = MantleTxBuilder::new()
+        .with_reservation_id([1; 32])
+        .push_op(Op::Transfer(TransferOp::new(
+            [prepared].into(),
+            [Note::new(1, Fr::ONE, owner).commitment()].into(),
+            Fr::ONE,
+            0,
+        )))
+        .unwrap();
+
+    for receive in [false, true] {
+        let mut state = wallet_state(&settings, &[fee_note], &updater);
+        state
+            .reserve_pending_notes([NoteSetNullifier::Ledger(prepared)], [1; 32])
+            .unwrap();
+        state
+            .reserve_pending_notes([NoteSetNullifier::Sdp(prepared)], [2; 32])
+            .unwrap();
+        let (storage, mut writes) = storage_api();
+        let (sender, mut messages) = mpsc::channel(1);
+        let api = WalletApi::<TestWallet, TestRuntimeServiceId>::new(OutboundRelay::new(sender));
+        let mut request =
+            Box::pin(api.fund_tx(Some(tip()), builder.clone(), owner, vec![owner], None, None));
+        assert!(poll!(request.as_mut()).is_pending());
+        let msg = messages.try_recv().unwrap();
+        let WalletMsg::FundTx { handoff, .. } = &msg else {
+            panic!("expected funding request");
+        };
+        let handoff = handoff.clone();
+        let signings = FuturesUnordered::new();
+        let mut handler = Box::pin(TestWallet::handle_wallet_message(
+            msg,
+            &mut state,
+            &settings.voucher_master_key_id,
+            &storage,
+            &chain,
+            &signer,
+            &signings,
+            &settings.era_schedule,
+            era.parameters,
+        ));
+        let message = tokio::select! {
+            () = &mut handler => panic!("funding returned before change persistence"),
+            message = writes.recv() => message.unwrap(),
+        };
+        let StorageMsg::BulkStoreConfirmed { reply_channel, .. } = message else {
+            panic!("expected confirmed opening storage");
+        };
+        reply_channel.send(Ok(())).unwrap();
+        handler.await;
+        assert!(!handoff.completed());
+        assert!(!state.release_reservation([1; 32]));
+        assert!(state.is_pending_note(NoteSetIndex::Ledger, &prepared));
+        assert!(state.is_pending_note(NoteSetIndex::Ledger, &fee_note.nullifier));
+
+        if receive {
+            let funded = request.await.unwrap().response;
+            assert!(handoff.completed());
+            assert_eq!(funded.reservation_id(), Some(handoff.owner));
+            assert!(messages.try_recv().is_err());
+        } else {
+            drop(request);
+            let cleanup = timeout(REPLY_TIMEOUT, messages.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(cleanup, WalletMsg::CleanupReservations { .. }));
+            handle(cleanup, &mut state, &chain, &signer, &signings).await;
+        }
+
+        assert_eq!(
+            state.is_pending_note(NoteSetIndex::Ledger, &prepared),
+            receive
+        );
+        assert_eq!(
+            state.is_pending_note(NoteSetIndex::Ledger, &fee_note.nullifier),
+            receive
+        );
+        assert!(state.is_pending_note(NoteSetIndex::Sdp, &prepared));
+    }
+}
+
+#[tokio::test]
 async fn failed_change_persistence_keeps_prepared_claims_for_funding_retry() {
     let key = ZkKey::new(Fr::from(7u64));
     let fee_note = known_note(&key, 1_000_000_000_000_000_000, 1);
@@ -1544,7 +1646,10 @@ async fn failed_change_persistence_keeps_prepared_claims_for_funding_retry() {
             let result = result.unwrap();
             let funded = result.unwrap().response;
             assert!(state.validate_funding(&builder).is_err());
-            assert_ne!(funded.reservation_ids().collect::<Vec<_>>(), vec![[1; 32]]);
+            assert_ne!(
+                funded.reservation_ids().collect::<Vec<_>>(),
+                vec![ReservationId::from_bytes([1; 32])]
+            );
             assert!(state.is_pending_note(input.note_set(), &input.nullifier()));
             state.release_transaction_notes(&builder);
             assert!(state.is_pending_note(input.note_set(), &input.nullifier()));
@@ -1737,7 +1842,16 @@ async fn failed_funding_proof_does_not_release_an_inscription_step_reservation()
 }
 
 #[tokio::test]
-async fn asynchronous_signing_and_proving_failures_preserve_step_reservations() {
+async fn failed_signing_preserves_borrowed_prepared_reservations() {
+    failed_job_preserves_borrowed_prepared_reservations(false).await;
+}
+
+#[tokio::test]
+async fn failed_proving_preserves_borrowed_prepared_reservations() {
+    failed_job_preserves_borrowed_prepared_reservations(true).await;
+}
+
+async fn failed_job_preserves_borrowed_prepared_reservations(proving: bool) {
     use lb_wallet::transaction::step_witness;
 
     let (builder, channel_set, nullifier) = inscription_with_reserved_input();
@@ -1757,76 +1871,75 @@ async fn asynchronous_signing_and_proving_failures_preserve_step_reservations() 
     state
         .reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)], [2; 32])
         .unwrap();
+    let extra = NoteNullifier(Fr::from(9u64));
     let ledger_builder = MantleTxBuilder::new()
         .with_reservation_id([2; 32])
         .push_op(Op::Transfer(TransferOp::new(
-            [nullifier].into(),
+            [nullifier, extra].into(),
             [Note::new(1, Fr::ONE, key.to_public_key()).commitment()].into(),
             Fr::ONE,
             0,
         )))
         .unwrap();
+    let handoff = ReservationHandoff::new();
     let job = state
-        .begin_transaction_job(&ledger_builder, [3; 32])
+        .begin_transaction_job(&ledger_builder, handoff.owner)
         .unwrap();
-    let (resp_tx, response) = oneshot::channel();
-    let unused = TestWallet::signing(
-        signing_job(builder.clone()),
-        tip(),
-        job,
-        None,
-        ReservationHandoff::new(),
-        &signer,
-        resp_tx,
-    )
-    .await
-    .deliver();
-    assert!(response.await.unwrap().is_err());
-    let Some(PendingRelease::Transaction(job, delivered, _)) = unused else {
+    assert!(handoff.acquired());
+    assert!(state.is_pending_note(NoteSetIndex::Ledger, &extra));
+    let unused = if proving {
+        let witness = step_witness(
+            &state.wallet().spend_state(tip()).unwrap(),
+            state.wallet().known_notes(),
+            NoteSetIndex::Ledger,
+            &[],
+            &[nullifier],
+            &ZkTransferOpening {
+                inputs: vec![note.note],
+                outputs: vec![Note::new(100, Fr::from(2u64), key.to_public_key())],
+            },
+            Fr::ONE,
+        )
+        .unwrap();
+        let (resp_tx, response) = oneshot::channel();
+        let unused = TestWallet::funding_proof(
+            (builder.build(fork_digest()).unwrap(), Some(witness)),
+            tip(),
+            job,
+            Some(handoff.owner),
+            handoff,
+            &signer,
+            resp_tx,
+        )
+        .await
+        .deliver();
+        assert!(response.await.unwrap().is_err());
+        unused
+    } else {
+        let (resp_tx, response) = oneshot::channel();
+        let unused = TestWallet::signing(
+            signing_job(builder),
+            tip(),
+            job,
+            Some(handoff.owner),
+            handoff,
+            &signer,
+            resp_tx,
+        )
+        .await
+        .deliver();
+        assert!(response.await.unwrap().is_err());
+        unused
+    };
+    let Some(PendingRelease::Transaction(job, delivered, handoff)) = unused else {
         panic!("missing cleanup")
     };
-    state.finish_transaction_job(job, delivered);
+    assert!(!delivered);
+    state.finish_transaction_handoff(job, delivered, handoff);
     assert!(state.is_pending_note(channel_set, &nullifier));
-    assert!(!state.is_pending_note(NoteSetIndex::Ledger, &nullifier));
-
-    state
-        .reserve_pending_notes([NoteSetNullifier::Ledger(nullifier)], [2; 32])
-        .unwrap();
-    let job = state
-        .begin_transaction_job(&ledger_builder, [3; 32])
-        .unwrap();
-    let witness = step_witness(
-        &state.wallet().spend_state(tip()).unwrap(),
-        state.wallet().known_notes(),
-        NoteSetIndex::Ledger,
-        &[],
-        &[nullifier],
-        &ZkTransferOpening {
-            inputs: vec![note.note],
-            outputs: vec![Note::new(100, Fr::from(2u64), key.to_public_key())],
-        },
-        Fr::ONE,
-    )
-    .unwrap();
-    let (resp_tx, response) = oneshot::channel();
-    let unused = TestWallet::funding_proof(
-        (builder.clone().build(fork_digest()).unwrap(), Some(witness)),
-        tip(),
-        job,
-        None,
-        ReservationHandoff::new(),
-        &signer,
-        resp_tx,
-    )
-    .await
-    .deliver();
-    assert!(response.await.unwrap().is_err());
-    let Some(PendingRelease::Transaction(job, delivered, _)) = unused else {
-        panic!("missing cleanup")
-    };
-    state.finish_transaction_job(job, delivered);
-    assert!(state.is_pending_note(channel_set, &nullifier));
-    assert!(!state.is_pending_note(NoteSetIndex::Ledger, &nullifier));
+    assert!(!state.is_pending_note(NoteSetIndex::Ledger, &extra));
+    assert!(state.is_pending_note(NoteSetIndex::Ledger, &nullifier));
+    assert!(state.validate_funding(&ledger_builder).is_ok());
 }
 
 #[tokio::test]
@@ -2039,10 +2152,11 @@ async fn cancelled_queued_signing_and_proving_preserve_prepared_claims() {
             };
             state.finish_transaction_handoff(job, true, returned_handoff);
             assert!(state.validate_funding(&builder).is_err());
-            assert_eq!(handoff.cancel(), extra_input);
+            assert!(handoff.cancel_and_notify());
             drop(response);
+            state.cancel_reservation_handoff(handoff.owner);
             if extra_input {
-                assert!(state.release_reservation(handoff.owner));
+                assert!(!state.release_reservation(handoff.owner));
                 assert!(!state.is_pending_note(NoteSetIndex::Ledger, &second));
             }
             // The original prepared claim can now be transferred by funding.
@@ -2092,11 +2206,45 @@ async fn cancelled_queued_result_does_not_undo_an_overlapping_delivered_result()
     state.finish_transaction_handoff(job1, true, first.clone());
     state.finish_transaction_handoff(job2, true, second.clone());
     first.complete();
-    second.cancel();
+    assert!(second.cancel_and_notify());
+    state.cancel_reservation_handoff(second.owner);
     assert!(state.validate_funding(&builder).is_err());
     assert!(state.is_pending_note(note_set, &nullifier));
     assert!(!first.cancel());
     assert!(state.validate_funding(&builder).is_err());
+}
+
+#[tokio::test]
+async fn cancelling_queued_result_for_existing_claim_unblocks_transfer() {
+    let note_set = NoteSetIndex::Ledger;
+    let nullifier = NoteNullifier(Fr::ONE);
+    let builder = MantleTxBuilder::new()
+        .with_reservation_id([1; 32])
+        .push_op(Op::Transfer(TransferOp::new(
+            [nullifier].into(),
+            [Note::new(1, Fr::ONE, ZkPublicKey::new(Fr::ONE)).commitment()].into(),
+            Fr::ONE,
+            0,
+        )))
+        .unwrap();
+    let updater = updater();
+    let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
+    let existing_owner = ReservationId::from_bytes([1; 32]);
+    state
+        .reserve_pending_notes([NoteSetNullifier::new(note_set, nullifier)], existing_owner)
+        .unwrap();
+
+    let handoff = ReservationHandoff::new();
+    let job = state
+        .begin_transaction_job(&builder, handoff.owner)
+        .unwrap();
+    state.finish_transaction_handoff(job, true, handoff.clone());
+    assert!(state.validate_funding(&builder).is_err());
+
+    assert!(handoff.cancel_and_notify());
+    state.cancel_reservation_handoff(handoff.owner);
+    assert!(state.validate_funding(&builder).is_ok());
+    assert!(state.is_pending_note(note_set, &nullifier));
 }
 
 /// The genesis parameters of a test chain: the supply cap and the genesis gas
@@ -2335,6 +2483,9 @@ fn unsignable_job() -> TxSigningRequest {
 }
 
 /// The note funding a signing's transaction.
-fn funded_notes() -> Vec<(NoteSetNullifier, [u8; 32])> {
-    vec![(NoteSetNullifier::Ledger(NoteNullifier(Fr::ONE)), [1; 32])]
+fn funded_notes() -> Vec<(NoteSetNullifier, ReservationId)> {
+    vec![(
+        NoteSetNullifier::Ledger(NoteNullifier(Fr::ONE)),
+        [1; 32].into(),
+    )]
 }

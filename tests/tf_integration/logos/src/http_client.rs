@@ -12,7 +12,9 @@ use lb_core::{
     mantle::{
         SignedOps, Value,
         ledger::verification_mode::StandardMode,
-        transactions::{genesis_tx::ChainId, hash::TxHash, states::VerificationState},
+        transactions::{
+            ReservationId, genesis_tx::ChainId, hash::TxHash, states::VerificationState,
+        },
     },
     sdp::{Declaration, DeclarationId, Locator},
 };
@@ -297,7 +299,7 @@ impl NodeHttpClient {
 
     pub async fn release_wallet_reservation(
         &self,
-        reservation_id: [u8; 32],
+        reservation_id: ReservationId,
     ) -> Result<bool, Error> {
         self.with_timeout(
             "Release wallet reservation request",

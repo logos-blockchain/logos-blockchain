@@ -114,28 +114,15 @@ fn validate_max_tx_fee(
     Ok(())
 }
 
-// Rejects a funded transaction whose fee exceeds `max_tx_fee`, releasing
-// the notes this request owns. A funding capped at
+// Rejects a funded transaction whose fee exceeds `max_tx_fee`. The enclosing
+// reservation scope releases the notes this request owns. A funding capped at
 // `max_tx_fee` exceeds it only when its mandatory fee does.
-async fn check_funded_tx_fee<WalletService, RuntimeServiceId>(
-    wallet: &WalletApi<WalletService, RuntimeServiceId>,
+fn check_funded_tx_fee(
     funded: &MantleTxBuilder,
     max_tx_fee: lb_core::mantle::gas::GasCost,
-) -> Result<(), DynError>
-where
-    WalletService: WalletServiceData,
-    RuntimeServiceId: AsServiceId<WalletService> + Debug + Display + Sync,
-{
-    let checked = funded
-        .tx_fee()
-        .map_err(DynError::from)
-        .and_then(|tx_fee| validate_max_tx_fee(tx_fee, max_tx_fee));
-    if checked.is_err() {
-        wallet
-            .release_pending_notes(funded, funded.reservation_inputs().collect())
-            .await;
-    }
-    checked
+) -> Result<(), DynError> {
+    let tx_fee = funded.tx_fee().map_err(DynError::from)?;
+    validate_max_tx_fee(tx_fee, max_tx_fee)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -1167,105 +1154,86 @@ where
         let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
             handle.relay::<WalletService>().await?,
         );
-
-        let owner = *req
-            .funding_public_keys
-            .first()
-            .ok_or_else(|| DynError::from("no funding public key"))?;
-        let lb_wallet_service::TipResponse {
-            tip: split_tip,
-            response: (split_builder, exact),
-        } = wallet
-            .prepare_exact_note(
-                req.tip,
-                MantleTxBuilder::new(),
-                req.amount,
-                owner,
-                req.funding_public_keys.clone(),
-            )
-            .await?;
-        let mut split_guard = wallet.guard_reservations(&split_builder);
-        // The wallet holds the notes of the split until the transaction spends
-        // them, so a request that fails before funding releases them.
-        let deposit = async {
-            let commitment_merkle_root = split_root(&split_builder)?;
-            let holder_note = Note::new(
-                req.amount,
-                fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
-                req.holder_public_key,
-            );
-            // The wallet adopts the holder note when it owns the holder key.
-            if wallet
-                .get_known_addresses()
-                .await?
-                .contains(&req.holder_public_key)
-                && let Some(note_set) =
-                    mantle::channel_state::<RuntimeServiceId>(&handle, req.channel_id)
-                        .await?
-                        .and_then(|_| channel_note_set(req.channel_id))
-            {
-                wallet.import_note(holder_note, note_set).await?;
-            }
-            let tx_builder = split_builder.clone().push_op_with_opening(
-                Op::ChannelDeposit(DepositOp {
-                    channel_id: req.channel_id,
-                    inputs: [exact.nullifier].into(),
-                    commitment_merkle_root,
-                    outputs: [holder_note.commitment()].into(),
-                    excess_value: 0,
-                    metadata: req.metadata,
-                }),
-                ZkTransferOpening {
-                    inputs: vec![exact.note],
-                    outputs: vec![holder_note],
-                },
-            )?;
-            Ok::<_, DynError>((holder_note, tx_builder))
-        }
-        .await;
-        let (holder_note, tx_builder) = match deposit {
-            Ok(deposit) => deposit,
-            Err(error) => {
-                let split_notes = split_builder.note_set_nullifiers_consumed().collect();
-                wallet
-                    .release_pending_notes(&split_builder, split_notes)
-                    .await;
-                return Err(error);
-            }
-        };
-        // A funding that fails releases the notes of `tx_builder` in the
-        // wallet.
-        let lb_wallet_service::TipResponse {
-            tip,
-            response: funded_tx_builder,
-        } = wallet
-            .fund_tx(
-                // The split names the spend root of this tip.
-                Some(split_tip),
-                tx_builder.clone(),
-                req.change_public_key,
-                req.funding_public_keys,
-                None,
-                Some(req.max_tx_fee),
-            )
-            .await?;
-
-        let mut funded_guard = wallet.guard_reservations(&funded_tx_builder);
-        split_guard.disarm();
-        let mut reservation_ids = funded_tx_builder.reservation_ids().collect::<Vec<_>>();
-
-        check_funded_tx_fee(&wallet, &funded_tx_builder, req.max_tx_fee).await?;
-
-        let signed = wallet.sign_tx(Some(tip), funded_tx_builder).await?.response;
-        reservation_ids.extend(signed.reservation_id);
-        let transaction = signed.transaction;
-        funded_guard.disarm();
-        Ok::<_, DynError>(ChannelPrepareDepositResponseBody {
-            hash: transaction.hash(),
-            transaction,
-            holder_note,
-            reservation_ids,
-        })
+        wallet
+            .clone()
+            .with_reservations(async move |scope| {
+                let owner = *req
+                    .funding_public_keys
+                    .first()
+                    .ok_or_else(|| DynError::from("no funding public key"))?;
+                let lb_wallet_service::TipResponse {
+                    tip: split_tip,
+                    response: (split_builder, exact),
+                } = wallet
+                    .prepare_exact_note(
+                        req.tip,
+                        MantleTxBuilder::new(),
+                        req.amount,
+                        owner,
+                        req.funding_public_keys.clone(),
+                    )
+                    .await?;
+                scope.track_builder(&split_builder);
+                let commitment_merkle_root = split_root(&split_builder)?;
+                let holder_note = Note::new(
+                    req.amount,
+                    fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
+                    req.holder_public_key,
+                );
+                if wallet
+                    .get_known_addresses()
+                    .await?
+                    .contains(&req.holder_public_key)
+                    && let Some(note_set) =
+                        mantle::channel_state::<RuntimeServiceId>(&handle, req.channel_id)
+                            .await?
+                            .and_then(|_| channel_note_set(req.channel_id))
+                {
+                    wallet.import_note(holder_note, note_set).await?;
+                }
+                let tx_builder = split_builder.clone().push_op_with_opening(
+                    Op::ChannelDeposit(DepositOp {
+                        channel_id: req.channel_id,
+                        inputs: [exact.nullifier].into(),
+                        commitment_merkle_root,
+                        outputs: [holder_note.commitment()].into(),
+                        excess_value: 0,
+                        metadata: req.metadata,
+                    }),
+                    ZkTransferOpening {
+                        inputs: vec![exact.note],
+                        outputs: vec![holder_note],
+                    },
+                )?;
+                let lb_wallet_service::TipResponse {
+                    tip,
+                    response: funded,
+                } = wallet
+                    .fund_tx(
+                        Some(split_tip),
+                        tx_builder,
+                        req.change_public_key,
+                        req.funding_public_keys,
+                        None,
+                        Some(req.max_tx_fee),
+                    )
+                    .await?;
+                scope.track_builder(&funded);
+                let mut reservation_ids = funded.reservation_ids().collect::<Vec<_>>();
+                check_funded_tx_fee(&funded, req.max_tx_fee)?;
+                let signed = wallet.sign_tx(Some(tip), funded).await?.response;
+                if let Some(id) = signed.reservation_id {
+                    scope.track_reservation(id);
+                    reservation_ids.push(id);
+                }
+                Ok::<_, DynError>(ChannelPrepareDepositResponseBody {
+                    hash: signed.transaction.hash(),
+                    transaction: signed.transaction,
+                    holder_note,
+                    reservation_ids,
+                })
+            })
+            .await
     })
 }
 
@@ -1320,46 +1288,46 @@ where
         let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
             handle.relay::<WalletService>().await?,
         );
-
-        let lb_wallet_service::TipResponse {
-            tip: spend_tip,
-            response: withdrawal,
-        } = wallet
-            .channel_withdrawal(req.tip, req.channel_id, req.notes)
+        let (signed_tx, outputs) = wallet
+            .clone()
+            .with_reservations(async move |scope| {
+                let lb_wallet_service::TipResponse {
+                    tip: spend_tip,
+                    response: withdrawal,
+                } = wallet
+                    .channel_withdrawal(req.tip, req.channel_id, req.notes)
+                    .await?;
+                let outputs = withdrawal.opening.outputs.clone();
+                let reserved =
+                    MantleTxBuilder::new().with_reservation_id(withdrawal.reservation_id);
+                scope.track_builder(&reserved);
+                let tx_builder = reserved
+                    .push_op_with_opening(Op::ChannelWithdraw(withdrawal.op), withdrawal.opening)?;
+                let lb_wallet_service::TipResponse {
+                    tip,
+                    response: funded,
+                } = wallet
+                    .fund_tx(
+                        Some(spend_tip),
+                        tx_builder,
+                        req.change_public_key,
+                        req.funding_public_keys,
+                        None,
+                        Some(req.max_tx_fee),
+                    )
+                    .await?;
+                scope.track_builder(&funded);
+                check_funded_tx_fee(&funded, req.max_tx_fee)?;
+                let signed = wallet.sign_tx(Some(tip), funded).await?.response;
+                if let Some(id) = signed.reservation_id {
+                    scope.track_reservation(id);
+                }
+                Ok::<_, DynError>((signed.transaction, outputs))
+            })
             .await?;
-        let outputs = withdrawal.opening.outputs.clone();
-        let reserved = MantleTxBuilder::new().with_reservation_id(withdrawal.reservation_id);
-        let mut withdrawal_guard = wallet.guard_reservations(&reserved);
-        let tx_builder = reserved
-            .push_op_with_opening(Op::ChannelWithdraw(withdrawal.op), withdrawal.opening)?;
-        // The withdrawal names the channel root of this tip. A funding that
-        // fails releases the notes of `tx_builder` in the wallet.
-        let lb_wallet_service::TipResponse {
-            tip,
-            response: funded_tx_builder,
-        } = wallet
-            .fund_tx(
-                Some(spend_tip),
-                tx_builder.clone(),
-                req.change_public_key,
-                req.funding_public_keys,
-                None,
-                Some(req.max_tx_fee),
-            )
-            .await?;
-        let mut funded_guard = wallet.guard_reservations(&funded_tx_builder);
-        withdrawal_guard.disarm();
-        check_funded_tx_fee(&wallet, &funded_tx_builder, req.max_tx_fee).await?;
-
-        let signed_tx = wallet
-            .sign_tx(Some(tip), funded_tx_builder)
-            .await?
-            .response
-            .transaction;
         let tx_hash = signed_tx.hash();
-
-        // Submission can succeed even if its response is lost.
-        funded_guard.disarm();
+        // The scope above retains capabilities before submission. An HTTP
+        // submission error is ambiguous and must not release those inputs.
         mempool::add_tx::<
             Libp2pNetworkBackend,
             MempoolNetworkAdapter<ValidatedTx, <ValidatedTx as Hashable>::Hash, RuntimeServiceId>,
@@ -2422,42 +2390,42 @@ pub mod wallet {
             let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
                 handle.relay::<WalletService>().await?,
             );
-
-            let lb_wallet_service::TipResponse {
-                tip,
-                response: funded_tx_builder,
-            } = wallet
-                .fund_tx(
-                    req.tip,
-                    req.tx_builder.clone(),
-                    req.change_public_key,
-                    req.funding_public_keys,
-                    Some(req.priority_fee_percent),
-                    Some(req.max_tx_fee),
-                )
-                .await?;
-
-            let mut reservation_guard = wallet.guard_reservations(&funded_tx_builder);
-
-            check_funded_tx_fee(&wallet, &funded_tx_builder, req.max_tx_fee).await?;
-
-            let mut reservation_ids = funded_tx_builder.reservation_ids().collect::<Vec<_>>();
-            let proven = wallet
-                .prove_funding(Some(tip), funded_tx_builder)
-                .await?
-                .response;
-            let funded_tx = proven.ops;
-            let transfer_proof = proven.proof;
-            reservation_ids.extend(proven.reservation_id);
-
-            reservation_guard.disarm();
-
-            Ok::<_, DynError>(WalletFundResponseBody {
-                tip,
-                funded_tx,
-                transfer_proof,
-                reservation_ids,
-            })
+            wallet
+                .clone()
+                .with_reservations(async move |scope| {
+                    let lb_wallet_service::TipResponse {
+                        tip,
+                        response: funded_tx_builder,
+                    } = wallet
+                        .fund_tx(
+                            req.tip,
+                            req.tx_builder,
+                            req.change_public_key,
+                            req.funding_public_keys,
+                            Some(req.priority_fee_percent),
+                            Some(req.max_tx_fee),
+                        )
+                        .await?;
+                    scope.track_builder(&funded_tx_builder);
+                    check_funded_tx_fee(&funded_tx_builder, req.max_tx_fee)?;
+                    let mut reservation_ids =
+                        funded_tx_builder.reservation_ids().collect::<Vec<_>>();
+                    let proven = wallet
+                        .prove_funding(Some(tip), funded_tx_builder)
+                        .await?
+                        .response;
+                    if let Some(id) = proven.reservation_id {
+                        scope.track_reservation(id);
+                        reservation_ids.push(id);
+                    }
+                    Ok::<_, DynError>(WalletFundResponseBody {
+                        tip,
+                        funded_tx: proven.ops,
+                        transfer_proof: proven.proof,
+                        reservation_ids,
+                    })
+                })
+                .await
         })
     }
 

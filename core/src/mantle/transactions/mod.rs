@@ -4,6 +4,7 @@ pub mod errors;
 pub mod gas;
 pub mod genesis_tx;
 pub mod hash;
+pub mod reservation;
 pub mod states;
 pub mod thresholds;
 pub mod tx_list;
@@ -20,6 +21,7 @@ pub use genesis_tx::{
     GenesisTime, GenesisTx, MAX_GENESIS_DECLARATIONS,
 };
 pub use hash::TxHash;
+pub use reservation::ReservationId;
 pub use tx_list::{OpProofRefs, OpProofs, OpRefs, Ops, SignedOps, TxBoundedVec, TxList};
 pub use verification_helper::OperationVerificationHelper;
 pub use verified_ops::VerifiedOperations;

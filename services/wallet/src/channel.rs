@@ -15,7 +15,7 @@ use lb_core::{
                 withdraw::ChannelWithdrawOp,
             },
         },
-        transactions::builder::ZkTransferOpening,
+        transactions::{ReservationId, builder::ZkTransferOpening},
     },
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
@@ -49,7 +49,7 @@ pub struct ChannelStep {
     pub step: Step,
     pub proof: ZkTransferProof,
     pub outputs: Vec<Note>,
-    pub reservation_id: [u8; 32],
+    pub reservation_id: ReservationId,
 }
 
 impl fmt::Debug for ChannelStep {
@@ -67,7 +67,7 @@ impl fmt::Debug for ChannelStep {
 pub struct ChannelWithdrawal {
     pub op: ChannelWithdrawOp,
     pub opening: ZkTransferOpening,
-    pub reservation_id: [u8; 32],
+    pub reservation_id: ReservationId,
 }
 
 impl fmt::Debug for ChannelWithdrawal {
@@ -143,7 +143,7 @@ pub fn build_withdrawal(
     channel_id: ChannelId,
     notes: &[NoteCommitment],
     state: &ServiceState<'_>,
-    owner: [u8; 32],
+    owner: ReservationId,
 ) -> Result<ChannelWithdrawal, WalletServiceError> {
     let note_set = channel_note_set(channel_id)
         .ok_or(WalletServiceError::ChannelWithoutNoteSet(channel_id))?;

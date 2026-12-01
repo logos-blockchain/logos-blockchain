@@ -1,4 +1,7 @@
-use std::{collections::HashSet, mem};
+use std::{
+    collections::HashSet,
+    sync::{Arc, OnceLock},
+};
 
 use lb_chain_service::Epoch;
 use lb_core::{
@@ -11,7 +14,7 @@ use lb_core::{
         notes::NoteCommitment,
         ops::channel::ChannelId,
         transactions::{
-            MantleTxBuilder, TxBuilderError, hash::TxHash, states::Preverified,
+            MantleTxBuilder, ReservationId, TxBuilderError, hash::TxHash, states::Preverified,
             tx_list::ops::OpsContext,
         },
     },
@@ -29,7 +32,10 @@ use overwatch::{
 };
 use tokio::{
     runtime::Handle,
-    sync::oneshot::{self, error::RecvError},
+    sync::{
+        mpsc,
+        oneshot::{self, error::RecvError},
+    },
 };
 
 use crate::{
@@ -79,6 +85,7 @@ where
     Wallet: WalletServiceData,
 {
     relay: OutboundRelay<Wallet::Message>,
+    cleanup: Arc<OnceLock<mpsc::UnboundedSender<CleanupRequest>>>,
     _id: std::marker::PhantomData<RuntimeServiceId>,
 }
 
@@ -89,63 +96,102 @@ where
     fn clone(&self) -> Self {
         Self {
             relay: self.relay.clone(),
+            cleanup: Arc::clone(&self.cleanup),
             _id: std::marker::PhantomData,
         }
     }
 }
 
-/// Releases acquired capabilities if the owning async operation is cancelled.
-pub struct ReservationGuard {
-    relay: OutboundRelay<WalletMsg>,
-    reservation_ids: Vec<[u8; 32]>,
-    runtime: Option<Handle>,
+#[derive(Default)]
+struct CleanupRequest {
+    reservation_ids: Vec<ReservationId>,
+    cancelled_handoffs: Vec<ReservationId>,
 }
 
-impl ReservationGuard {
-    pub fn disarm(&mut self) {
-        self.reservation_ids.clear();
+impl CleanupRequest {
+    fn extend(&mut self, mut other: Self) {
+        self.reservation_ids.append(&mut other.reservation_ids);
+        self.cancelled_handoffs
+            .append(&mut other.cancelled_handoffs);
     }
 }
 
-impl Drop for ReservationGuard {
+/// Tracks reservation capabilities an operation must abandon if it fails.
+///
+/// The caller explicitly records the capabilities this scope is responsible
+/// for. If the operation fails or is cancelled, the scope queues their cleanup.
+/// A successful operation retains them for the caller to return or deliver.
+pub struct ReservationScope {
+    cleanup: Option<mpsc::UnboundedSender<CleanupRequest>>,
+    reservation_ids: Vec<ReservationId>,
+    retained: bool,
+}
+
+impl ReservationScope {
+    /// Track the builder's current reservation capabilities for cleanup if
+    /// this scope fails. After funding returns a builder with transferred
+    /// capabilities, pass that builder to replace the superseded claims.
+    pub fn track_builder(&mut self, builder: &MantleTxBuilder) {
+        self.reservation_ids = builder.reservation_ids().collect();
+    }
+
+    /// Add a capability returned separately from its builder, such as the
+    /// `reservation_id` returned by a signing or proving operation.
+    pub fn track_reservation(&mut self, reservation_id: ReservationId) {
+        if !self.reservation_ids.contains(&reservation_id) {
+            self.reservation_ids.push(reservation_id);
+        }
+    }
+}
+
+impl Drop for ReservationScope {
     fn drop(&mut self) {
-        if self.reservation_ids.is_empty() {
+        if self.retained || self.reservation_ids.is_empty() {
             return;
         }
-        let ids = mem::take(&mut self.reservation_ids);
-        let relay = self.relay.clone();
-        if let Some(runtime) = self.runtime.clone().or_else(|| Handle::try_current().ok()) {
-            runtime.spawn(async move {
-                for id in ids {
-                    let (resp_tx, _rx) = oneshot::channel();
-                    if let Err(err) = relay.send(WalletMsg::ReleaseReservation {
-                        builder: MantleTxBuilder::new().with_reservation_id(id),
-                        resp_tx,
-                    }).await {
-                        tracing::warn!(target: crate::LOG_TARGET, ?err, "Failed to release a cancelled reservation");
-                    }
-                }
-            });
+        let request = CleanupRequest {
+            reservation_ids: std::mem::take(&mut self.reservation_ids),
+            cancelled_handoffs: Vec::new(),
+        };
+        if self
+            .cleanup
+            .as_ref()
+            .is_none_or(|sender| sender.send(request).is_err())
+        {
+            tracing::warn!(target: crate::LOG_TARGET, "Reservation cleanup queue is unavailable");
         }
     }
 }
 
 struct HandoffGuard {
     handoff: ReservationHandoff,
-    reservation: ReservationGuard,
+    cleanup: Option<mpsc::UnboundedSender<CleanupRequest>>,
 }
 
 impl HandoffGuard {
-    fn complete(&mut self) {
+    async fn receive<T>(
+        &self,
+        rx: oneshot::Receiver<Result<T, WalletServiceError>>,
+    ) -> Result<T, WalletApiError> {
+        let response = rx.await??;
         self.handoff.complete();
-        self.reservation.disarm();
+        Ok(response)
     }
 }
 
 impl Drop for HandoffGuard {
     fn drop(&mut self) {
-        if !self.handoff.cancel() {
-            self.reservation.disarm();
+        if self.handoff.cancel_and_notify()
+            && self.cleanup.as_ref().is_none_or(|sender| {
+                sender
+                    .send(CleanupRequest {
+                        reservation_ids: Vec::new(),
+                        cancelled_handoffs: vec![self.handoff.owner],
+                    })
+                    .is_err()
+            })
+        {
+            tracing::warn!(target: crate::LOG_TARGET, "Cancelled handoff cleanup could not be queued");
         }
     }
 }
@@ -171,28 +217,78 @@ where
     Wallet: WalletServiceData,
     RuntimeServiceId: AsServiceId<Wallet> + std::fmt::Debug + std::fmt::Display + Sync,
 {
-    /// Keep a reservation alive only while this operation remains in progress.
-    #[must_use]
-    pub fn guard_reservations(&self, builder: &MantleTxBuilder) -> ReservationGuard {
-        ReservationGuard {
-            relay: self.relay.clone(),
-            reservation_ids: builder.reservation_ids().collect(),
-            runtime: Handle::try_current().ok(),
+    fn cleanup_sender(&self) -> Option<mpsc::UnboundedSender<CleanupRequest>> {
+        if let Some(sender) = self.cleanup.get() {
+            return Some(sender.clone());
         }
+
+        let runtime = Handle::try_current().ok()?;
+        let relay = self.relay.clone();
+        let sender = self.cleanup.get_or_init(|| {
+            let (sender, mut receiver) = mpsc::unbounded_channel::<CleanupRequest>();
+            runtime.spawn(async move {
+                while let Some(mut request) = receiver.recv().await {
+                    while let Ok(next) = receiver.try_recv() {
+                        request.extend(next);
+                    }
+                    request.reservation_ids.sort_unstable_by_key(|id| id.as_bytes().to_owned());
+                    request.reservation_ids.dedup();
+                    request.cancelled_handoffs.sort_unstable_by_key(|id| id.as_bytes().to_owned());
+                    request.cancelled_handoffs.dedup();
+                    if request.reservation_ids.is_empty() && request.cancelled_handoffs.is_empty() {
+                        continue;
+                    }
+                    if let Err(err) = relay
+                        .send(WalletMsg::CleanupReservations {
+                            reservation_ids: request.reservation_ids,
+                            cancelled_handoffs: request.cancelled_handoffs,
+                        })
+                        .await
+                    {
+                        tracing::warn!(target: crate::LOG_TARGET, ?err, "Wallet reservation cleanup relay closed");
+                    }
+                }
+            });
+            sender
+        });
+        Some(sender.clone())
     }
 
     fn reservation_handoff(&self) -> HandoffGuard {
         let handoff = ReservationHandoff::new();
-        let builder = MantleTxBuilder::new().with_reservation_id(handoff.owner);
         HandoffGuard {
             handoff,
-            reservation: self.guard_reservations(&builder),
+            cleanup: self.cleanup_sender(),
         }
     }
+
+    /// Run an operation while tracking capabilities it is responsible for.
+    /// The closure must call [`ReservationScope::track_builder`] or
+    /// [`ReservationScope::track_reservation`] for those capabilities. On
+    /// failure or cancellation, the scope queues their cleanup. On success,
+    /// it retains them, so the caller should return or deliver the relevant
+    /// capabilities with the result.
+    pub async fn with_reservations<T, E>(
+        &self,
+        operation: impl AsyncFnOnce(&mut ReservationScope) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut scope = ReservationScope {
+            cleanup: self.cleanup_sender(),
+            reservation_ids: Vec::new(),
+            retained: false,
+        };
+        let result = operation(&mut scope).await;
+        if result.is_ok() {
+            scope.retained = true;
+        }
+        result
+    }
+
     #[must_use]
-    pub const fn new(relay: OutboundRelay<Wallet::Message>) -> Self {
+    pub fn new(relay: OutboundRelay<Wallet::Message>) -> Self {
         Self {
             relay,
+            cleanup: Arc::new(OnceLock::new()),
             _id: std::marker::PhantomData,
         }
     }
@@ -247,7 +343,7 @@ where
         max_tx_fee: Option<GasCost>,
     ) -> Result<TipResponse<MantleTxBuilder>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
-        let mut handoff = self.reservation_handoff();
+        let handoff = self.reservation_handoff();
 
         self.relay
             .send(WalletMsg::FundTx {
@@ -262,9 +358,7 @@ where
             })
             .await?;
 
-        let response = rx.await??;
-        handoff.complete();
-        Ok(response)
+        handoff.receive(rx).await
     }
 
     /// The built Operations and the proof of their funding Transfer, `None`
@@ -275,7 +369,7 @@ where
         tx_builder: MantleTxBuilder,
     ) -> Result<TipResponse<ProvenFunding>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
-        let mut handoff = self.reservation_handoff();
+        let handoff = self.reservation_handoff();
 
         self.relay
             .send(WalletMsg::ProveFunding {
@@ -286,9 +380,7 @@ where
             })
             .await?;
 
-        let response = rx.await??;
-        handoff.complete();
-        Ok(response)
+        handoff.receive(rx).await
     }
 
     /// Pushes a Transfer giving `owner` a note of exactly `value`, which a
@@ -302,7 +394,7 @@ where
         funding_pks: Vec<ZkPublicKey>,
     ) -> Result<TipResponse<(MantleTxBuilder, KnownNote)>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
-        let mut handoff = self.reservation_handoff();
+        let handoff = self.reservation_handoff();
 
         self.relay
             .send(WalletMsg::PrepareExactNote {
@@ -316,9 +408,7 @@ where
             })
             .await?;
 
-        let response = rx.await??;
-        handoff.complete();
-        Ok(response)
+        handoff.receive(rx).await
     }
 
     pub async fn owned_note(
@@ -401,7 +491,7 @@ where
         request: ChannelStepRequest,
     ) -> Result<TipResponse<ChannelStep>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
-        let mut handoff = self.reservation_handoff();
+        let handoff = self.reservation_handoff();
         self.relay
             .send(WalletMsg::ProveChannelStep {
                 handoff: handoff.handoff.clone(),
@@ -410,9 +500,7 @@ where
                 resp_tx,
             })
             .await?;
-        let response = rx.await??;
-        handoff.complete();
-        Ok(response)
+        handoff.receive(rx).await
     }
 
     /// A withdrawal of the channel notes `notes` of the wallet, each released
@@ -424,7 +512,7 @@ where
         notes: Vec<NoteCommitment>,
     ) -> Result<TipResponse<ChannelWithdrawal>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
-        let mut handoff = self.reservation_handoff();
+        let handoff = self.reservation_handoff();
         self.relay
             .send(WalletMsg::ChannelWithdrawal {
                 handoff: handoff.handoff.clone(),
@@ -434,9 +522,7 @@ where
                 resp_tx,
             })
             .await?;
-        let response = rx.await??;
-        handoff.complete();
-        Ok(response)
+        handoff.receive(rx).await
     }
 
     /// The ledger set root every spend from `tip` names. See
@@ -466,7 +552,7 @@ where
             .relay
             .send(WalletMsg::ReleasePendingNotes {
                 nullifiers,
-                builder: builder.clone(),
+                reservation_ids: builder.reservation_ids().collect(),
             })
             .await
         {
@@ -482,12 +568,27 @@ where
     /// Returns whether that capability currently owns any input.
     pub async fn release_reservation(
         &self,
-        reservation_id: [u8; 32],
+        reservation_id: ReservationId,
     ) -> Result<bool, WalletApiError> {
+        Ok(self
+            .release_reservations(vec![reservation_id])
+            .await?
+            .first()
+            .copied()
+            .unwrap_or(false))
+    }
+
+    /// Release complete reservation groups in one service request. The result
+    /// corresponds to each input capability; unknown and stale IDs return
+    /// `false` without affecting other groups.
+    pub async fn release_reservations(
+        &self,
+        reservation_ids: Vec<ReservationId>,
+    ) -> Result<Vec<bool>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
         self.relay
             .send(WalletMsg::ReleaseReservation {
-                builder: MantleTxBuilder::new().with_reservation_id(reservation_id),
+                reservation_ids,
                 resp_tx,
             })
             .await?;
@@ -515,31 +616,40 @@ where
         recipient_pk: ZkPublicKey,
         amount: Value,
     ) -> Result<
-        TipResponse<(SignedOps<Preverified, StandardMode>, Note, Vec<[u8; 32]>)>,
+        TipResponse<(
+            SignedOps<Preverified, StandardMode>,
+            Note,
+            Vec<ReservationId>,
+        )>,
         WalletApiError,
     > {
-        let note = Note::new(amount, crate::random_nonce(), recipient_pk);
-        if self.get_known_addresses().await?.contains(&recipient_pk) {
-            self.import_note(note, NoteSetIndex::Ledger).await?;
-        }
-        let mantle_tx_builder = MantleTxBuilder::new().add_ledger_output(note)?;
-        let funded_tx_builder = self
-            .fund_tx(tip, mantle_tx_builder, change_pk, funding_pks, None, None)
-            .await?;
-        let mut reservation_ids = funded_tx_builder
-            .response
-            .reservation_ids()
-            .collect::<Vec<_>>();
-        let mut reservation_guard = self.guard_reservations(&funded_tx_builder.response);
-        let TipResponse { tip, response } = self
-            .sign_tx(Some(funded_tx_builder.tip), funded_tx_builder.response)
-            .await?;
-        reservation_ids.extend(response.reservation_id);
-        reservation_guard.disarm();
-        Ok(TipResponse {
-            tip,
-            response: (response.transaction, note, reservation_ids),
+        self.with_reservations(async move |scope| {
+            let note = Note::new(amount, crate::random_nonce(), recipient_pk);
+            if self.get_known_addresses().await?.contains(&recipient_pk) {
+                self.import_note(note, NoteSetIndex::Ledger).await?;
+            }
+            let mantle_tx_builder = MantleTxBuilder::new().add_ledger_output(note)?;
+            let funded_tx_builder = self
+                .fund_tx(tip, mantle_tx_builder, change_pk, funding_pks, None, None)
+                .await?;
+            scope.track_builder(&funded_tx_builder.response);
+            let mut reservation_ids = funded_tx_builder
+                .response
+                .reservation_ids()
+                .collect::<Vec<_>>();
+            let TipResponse { tip, response } = self
+                .sign_tx(Some(funded_tx_builder.tip), funded_tx_builder.response)
+                .await?;
+            if let Some(reservation_id) = response.reservation_id {
+                scope.track_reservation(reservation_id);
+                reservation_ids.push(reservation_id);
+            }
+            Ok(TipResponse {
+                tip,
+                response: (response.transaction, note, reservation_ids),
+            })
         })
+        .await
     }
 
     pub async fn sign_tx(
@@ -548,7 +658,7 @@ where
         tx_builder: MantleTxBuilder,
     ) -> Result<TipResponse<SignedTransaction>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
-        let mut handoff = self.reservation_handoff();
+        let handoff = self.reservation_handoff();
 
         self.relay
             .send(WalletMsg::SignTx {
@@ -559,9 +669,7 @@ where
             })
             .await?;
 
-        let response = rx.await??;
-        handoff.complete();
-        Ok(response)
+        handoff.receive(rx).await
     }
 
     pub async fn sign_tx_with_ed25519(
@@ -636,7 +744,6 @@ mod tests {
         transactions::{GasPrices, tx_list::ops::OpsGasContext},
     };
     use overwatch::services::state::{NoOperator, NoState};
-    use tokio::sync::mpsc;
 
     use super::*;
     use crate::tests::GAS_PROFILE;
@@ -745,29 +852,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_a_reservation_guard_requests_owned_cleanup() {
+    async fn reservation_scope_batches_cleanup_and_survives_drop_outside_runtime() {
         let (msg_sender, mut msg_receiver) = mpsc::channel(1);
         let api =
             WalletApi::<DummyWallet, TestRuntimeServiceId>::new(OutboundRelay::new(msg_sender));
         let builder = MantleTxBuilder::new().with_reservation_id([7; 32]);
-        drop(api.guard_reservations(&builder));
-        let Some(WalletMsg::ReleaseReservation { builder, .. }) = msg_receiver.recv().await else {
+        let failed: Result<(), ()> = api
+            .with_reservations(async |scope| {
+                scope.track_builder(&builder);
+                Err(())
+            })
+            .await;
+        assert!(failed.is_err());
+        let Some(WalletMsg::CleanupReservations {
+            reservation_ids, ..
+        }) = msg_receiver.recv().await
+        else {
             panic!("expected a reservation release request");
         };
-        assert_eq!(builder.reservation_id(), Some([7; 32]));
+        assert_eq!(reservation_ids, vec![ReservationId::from_bytes([7; 32])]);
 
         let builder = MantleTxBuilder::new().with_reservation_id([6; 32]);
-        let guard = api.guard_reservations(&builder);
-        thread::spawn(move || drop(guard)).join().unwrap();
-        let Some(WalletMsg::ReleaseReservation { builder, .. }) = msg_receiver.recv().await else {
+        let scope = ReservationScope {
+            cleanup: api.cleanup_sender(),
+            reservation_ids: builder.reservation_ids().collect(),
+            retained: false,
+        };
+        thread::spawn(move || drop(scope)).join().unwrap();
+        let Some(WalletMsg::CleanupReservations {
+            reservation_ids, ..
+        }) = msg_receiver.recv().await
+        else {
             panic!("expected cleanup from outside the runtime");
         };
-        assert_eq!(builder.reservation_id(), Some([6; 32]));
+        assert_eq!(reservation_ids, vec![ReservationId::from_bytes([6; 32])]);
 
         let builder = MantleTxBuilder::new().with_reservation_id([8; 32]);
-        let mut guard = api.guard_reservations(&builder);
-        guard.disarm();
-        drop(guard);
+        api.with_reservations(async |scope| {
+            scope.track_builder(&builder);
+            Ok::<_, ()>(())
+        })
+        .await
+        .unwrap();
         assert!(matches!(
             msg_receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
@@ -775,7 +901,91 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_after_a_response_is_queued_releases_its_reservation() {
+    async fn cancellation_of_scoped_operation_releases_tracked_reservations() {
+        let (msg_sender, mut msg_receiver) = mpsc::channel(2);
+        let api =
+            WalletApi::<DummyWallet, TestRuntimeServiceId>::new(OutboundRelay::new(msg_sender));
+        let builder = MantleTxBuilder::new().with_reservation_id([0x29; 32]);
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            api.with_reservations(async move |scope| {
+                scope.track_builder(&builder);
+                let _ = entered_tx.send(());
+                std::future::pending::<Result<(), ()>>().await
+            })
+            .await
+        });
+
+        entered_rx.await.unwrap();
+        task.abort();
+        drop(task.await);
+
+        let Some(WalletMsg::CleanupReservations {
+            reservation_ids,
+            cancelled_handoffs,
+        }) = msg_receiver.recv().await
+        else {
+            panic!("cancelled operation must release its tracked claims");
+        };
+        assert_eq!(reservation_ids, vec![ReservationId::from_bytes([0x29; 32])]);
+        assert_eq!(cancelled_handoffs.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn queued_cleanup_is_not_lost_under_wallet_relay_backpressure() {
+        let (msg_sender, mut msg_receiver) = mpsc::channel(1);
+        let api = WalletApi::<DummyWallet, TestRuntimeServiceId>::new(OutboundRelay::new(
+            msg_sender.clone(),
+        ));
+        let (resp_tx, _resp_rx) = oneshot::channel();
+        msg_sender
+            .send(WalletMsg::GetKnownAddresses { resp_tx })
+            .await
+            .unwrap();
+        let owner = ReservationId::from_bytes([0x44; 32]);
+        let scope = ReservationScope {
+            cleanup: api.cleanup_sender(),
+            reservation_ids: vec![owner],
+            retained: false,
+        };
+        drop(scope);
+
+        assert!(matches!(
+            msg_receiver.recv().await,
+            Some(WalletMsg::GetKnownAddresses { .. })
+        ));
+        let Some(WalletMsg::CleanupReservations {
+            reservation_ids, ..
+        }) = msg_receiver.recv().await
+        else {
+            panic!("queued cleanup must be delivered after relay backpressure clears");
+        };
+        assert_eq!(reservation_ids, vec![owner]);
+    }
+
+    #[tokio::test]
+    async fn release_reservations_batches_live_and_stale_capabilities() {
+        let (msg_sender, mut msg_receiver) = mpsc::channel(1);
+        let api =
+            WalletApi::<DummyWallet, TestRuntimeServiceId>::new(OutboundRelay::new(msg_sender));
+        let live = ReservationId::from_bytes([1; 32]);
+        let stale = ReservationId::from_bytes([2; 32]);
+        let release =
+            tokio::spawn(async move { api.release_reservations(vec![live, stale]).await });
+        let Some(WalletMsg::ReleaseReservation {
+            reservation_ids,
+            resp_tx,
+        }) = msg_receiver.recv().await
+        else {
+            panic!("expected one batched release request");
+        };
+        assert_eq!(reservation_ids, vec![live, stale]);
+        resp_tx.send(vec![true, false]).unwrap();
+        assert_eq!(release.await.unwrap().unwrap(), vec![true, false]);
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_response_enqueue_notifies_wallet_cleanup() {
         let (msg_sender, mut msg_receiver) = mpsc::channel(4);
         let api =
             WalletApi::<DummyWallet, TestRuntimeServiceId>::new(OutboundRelay::new(msg_sender));
@@ -802,10 +1012,13 @@ mod tests {
             .unwrap();
         task.abort();
         drop(task.await);
-        let Some(WalletMsg::ReleaseReservation { builder, .. }) = msg_receiver.recv().await else {
+        let Some(WalletMsg::CleanupReservations {
+            cancelled_handoffs, ..
+        }) = msg_receiver.recv().await
+        else {
             panic!("expected cancellation cleanup");
         };
-        assert_eq!(builder.reservation_id(), Some(handoff.owner));
+        assert_eq!(cancelled_handoffs, vec![handoff.owner]);
     }
 
     #[tokio::test]
@@ -878,16 +1091,14 @@ mod tests {
                 task.abort();
                 drop(task.await);
                 assert!(handoff.cancelled());
-                if acquired {
-                    let Some(WalletMsg::ReleaseReservation { builder, .. }) =
-                        msg_receiver.recv().await
-                    else {
-                        panic!("expected newly acquired reservation cleanup");
-                    };
-                    assert_eq!(builder.reservation_id(), Some(handoff.owner));
-                } else {
-                    assert!(msg_receiver.try_recv().is_err());
-                }
+                let Some(WalletMsg::CleanupReservations {
+                    cancelled_handoffs, ..
+                }) = msg_receiver.recv().await
+                else {
+                    panic!("expected cancellation reconciliation for every queued response");
+                };
+                assert_eq!(cancelled_handoffs, vec![handoff.owner]);
+                assert!(handoff.cancelled());
             }
         }
     }
@@ -908,7 +1119,13 @@ mod tests {
         task.abort();
         drop(task.await);
         assert!(!handoff.acquired());
-        assert!(msg_receiver.try_recv().is_err());
+        let Some(WalletMsg::CleanupReservations {
+            cancelled_handoffs, ..
+        }) = msg_receiver.recv().await
+        else {
+            panic!("expected cancellation notification before service dispatch");
+        };
+        assert_eq!(cancelled_handoffs, vec![handoff.owner]);
     }
 
     #[tokio::test]
@@ -942,6 +1159,7 @@ mod tests {
             }))
             .unwrap();
         let Some(WalletMsg::SignTx {
+            handoff: sign_handoff,
             resp_tx: pending_signing,
             ..
         }) = msg_receiver.recv().await
@@ -950,14 +1168,21 @@ mod tests {
         };
         task.abort();
         drop(task.await);
-        let Some(WalletMsg::ReleaseReservation { builder, .. }) =
-            timeout(Duration::from_secs(5), msg_receiver.recv())
+        let mut released_funded = false;
+        let mut cancelled_sign = false;
+        while !released_funded || !cancelled_sign {
+            let Some(WalletMsg::CleanupReservations {
+                reservation_ids,
+                cancelled_handoffs,
+            }) = timeout(Duration::from_secs(5), msg_receiver.recv())
                 .await
                 .unwrap()
-        else {
-            panic!("expected cancellation cleanup")
-        };
-        assert_eq!(builder.reservation_id(), Some([9; 32]));
+            else {
+                panic!("expected batched cancellation cleanup")
+            };
+            released_funded |= reservation_ids.contains(&ReservationId::from_bytes([9; 32]));
+            cancelled_sign |= cancelled_handoffs.contains(&sign_handoff.owner);
+        }
         drop(pending_signing);
     }
 

@@ -17,7 +17,7 @@ use lb_core::{
         },
         traits::Hashable,
         transactions::{
-            MantleTxBuilder,
+            MantleTxBuilder, ReservationId,
             builder::ZkTransferOpening,
             states::{Preverified, Unverified},
         },
@@ -948,100 +948,87 @@ pub(crate) fn channel_deposit_sync(
 
         // 1. The wallet splits a note of exactly `amount`, change to the
         //    funding key.
-        let TipResponse {
-            tip: split_tip,
-            response: (split_builder, exact),
-        } = api
-            .prepare_exact_note(
-                Some(tip),
-                MantleTxBuilder::new(),
-                amount,
-                funding_public_key,
-                vec![funding_public_key],
-            )
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to split the deposit note: {error}"),
-                )
-            })?;
-        let mut split_guard = api.guard_reservations(&split_builder);
-        // The wallet holds the notes of the split until the transaction spends
-        // them, so a deposit that fails before signing releases them.
-        let deposit = async {
-            let commitment_merkle_root = split_root(&split_builder).map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::RuntimeError,
-                    format!("Failed to read the split root: {error}"),
-                )
-            })?;
-
-            // 2. The funder spends a note to create a note of the same value in
-            //    the channel, owned by the holder.
-            let mut nonce = [0u8; 32];
-            OsRng.fill_bytes(&mut nonce);
-            let holder_note = Note::new(amount, fr_from_mod_bytes(&nonce), holder_public_key);
-            adopt_holder_note(&api, handle, channel_id, holder_note).await?;
-            split_builder
-                .clone()
-                .push_op_with_opening(
-                    Op::ChannelDeposit(DepositOp {
-                        channel_id,
-                        inputs: [exact.nullifier].into(),
-                        commitment_merkle_root,
-                        outputs: [holder_note.commitment()].into(),
-                        excess_value: 0,
-                        metadata,
-                    }),
-                    ZkTransferOpening {
-                        inputs: vec![exact.note],
-                        outputs: vec![holder_note],
-                    },
-                )
-                .map_err(|error| {
-                    OperationStatus::error(
-                        OperationStatusCode::DynError,
-                        format!("Failed to push deposit op: {error}"),
-                    )
-                })
-        }
-        .await;
-        let tx_builder = match deposit {
-            Ok(tx_builder) => tx_builder,
-            Err(error) => {
-                api.release_pending_notes(
-                    &split_builder,
-                    split_builder.note_set_nullifiers_consumed().collect(),
-                )
-                .await;
-                return Err(error);
-            }
-        };
-
-        // 3. Fund the fees, against the tip the split is proven at.
-        let TipResponse {
-            tip,
-            response: funded_tx_builder,
-        } = fund_deposit(&api, split_tip, tx_builder, funding_public_key).await?;
-        let mut funded_guard = api.guard_reservations(&funded_tx_builder);
-        split_guard.disarm();
-
-        // 4. Sign against the tip the transaction is funded at.
         let signed_tx = api
-            .sign_tx(Some(tip), funded_tx_builder)
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to sign deposit tx: {error}"),
-                )
-            })?
-            .response
-            .transaction;
+            .clone()
+            .with_reservations(async move |scope| {
+                let TipResponse {
+                    tip: split_tip,
+                    response: (split_builder, exact),
+                } = api
+                    .prepare_exact_note(
+                        Some(tip),
+                        MantleTxBuilder::new(),
+                        amount,
+                        funding_public_key,
+                        vec![funding_public_key],
+                    )
+                    .await
+                    .map_err(|error| {
+                        OperationStatus::error(
+                            OperationStatusCode::DynError,
+                            format!("Failed to split the deposit note: {error}"),
+                        )
+                    })?;
+                scope.track_builder(&split_builder);
+                let commitment_merkle_root = split_root(&split_builder).map_err(|error| {
+                    OperationStatus::error(
+                        OperationStatusCode::RuntimeError,
+                        format!("Failed to read the split root: {error}"),
+                    )
+                })?;
 
-        // 5. Submit to the mempool.
-        funded_guard.disarm();
+                // 2. The funder spends a note to create a note of the same
+                //    value in the channel, owned by the holder.
+                let mut nonce = [0u8; 32];
+                OsRng.fill_bytes(&mut nonce);
+                let holder_note = Note::new(amount, fr_from_mod_bytes(&nonce), holder_public_key);
+                adopt_holder_note(&api, handle, channel_id, holder_note).await?;
+                let tx_builder = split_builder
+                    .clone()
+                    .push_op_with_opening(
+                        Op::ChannelDeposit(DepositOp {
+                            channel_id,
+                            inputs: [exact.nullifier].into(),
+                            commitment_merkle_root,
+                            outputs: [holder_note.commitment()].into(),
+                            excess_value: 0,
+                            metadata,
+                        }),
+                        ZkTransferOpening {
+                            inputs: vec![exact.note],
+                            outputs: vec![holder_note],
+                        },
+                    )
+                    .map_err(|error| {
+                        OperationStatus::error(
+                            OperationStatusCode::DynError,
+                            format!("Failed to push deposit op: {error}"),
+                        )
+                    })?;
+
+                let TipResponse {
+                    tip,
+                    response: funded_tx_builder,
+                } = fund_deposit(&api, split_tip, tx_builder, funding_public_key).await?;
+                scope.track_builder(&funded_tx_builder);
+
+                let signed = api
+                    .sign_tx(Some(tip), funded_tx_builder)
+                    .await
+                    .map_err(|error| {
+                        OperationStatus::error(
+                            OperationStatusCode::DynError,
+                            format!("Failed to sign deposit tx: {error}"),
+                        )
+                    })?
+                    .response;
+                if let Some(id) = signed.reservation_id {
+                    scope.track_reservation(id);
+                }
+                Ok::<_, OperationStatus>(signed.transaction)
+            })
+            .await?;
+
         if let Err(error) = mempool::add_tx(handle, signed_tx.clone(), Hashable::hash).await {
             return Err(OperationStatus::error(
                 OperationStatusCode::DynError,
@@ -1218,60 +1205,52 @@ pub(crate) fn wallet_fund_tx_sync(
         let handle = node.get_overwatch_handle();
         let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
 
-        let TipResponse {
-            tip,
-            response: funded_tx_builder,
-        } = api
-            .fund_tx(
-                request.tip,
-                request.tx_builder.clone(),
-                request.change_public_key,
-                request.funding_public_keys,
-                Some(request.priority_fee_percent),
-                Some(request.max_tx_fee),
-            )
+        api.clone()
+            .with_reservations(async move |scope| {
+                let TipResponse {
+                    tip,
+                    response: funded_tx_builder,
+                } = api
+                    .fund_tx(
+                        request.tip,
+                        request.tx_builder,
+                        request.change_public_key,
+                        request.funding_public_keys,
+                        Some(request.priority_fee_percent),
+                        Some(request.max_tx_fee),
+                    )
+                    .await
+                    .map_err(|error| {
+                        OperationStatus::error(
+                            OperationStatusCode::DynError,
+                            format!("Failed to fund tx: {error}"),
+                        )
+                    })?;
+                scope.track_builder(&funded_tx_builder);
+                check_tx_fee(&funded_tx_builder, request.max_tx_fee)?;
+                let mut reservation_ids = funded_tx_builder.reservation_ids().collect::<Vec<_>>();
+                let proven = api
+                    .prove_funding(Some(tip), funded_tx_builder)
+                    .await
+                    .map_err(|error| {
+                        OperationStatus::error(
+                            OperationStatusCode::DynError,
+                            format!("Failed to prove fee transfer: {error}"),
+                        )
+                    })?
+                    .response;
+                if let Some(id) = proven.reservation_id {
+                    scope.track_reservation(id);
+                    reservation_ids.push(id);
+                }
+                Ok(WalletFundResponseBody {
+                    tip,
+                    funded_tx: proven.ops,
+                    transfer_proof: proven.proof,
+                    reservation_ids,
+                })
+            })
             .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to fund tx: {error}"),
-                )
-            })?;
-
-        let mut reservation_guard = api.guard_reservations(&funded_tx_builder);
-
-        if let Err(error) = check_tx_fee(&funded_tx_builder, request.max_tx_fee) {
-            // Abandon the inputs transferred to this funded transaction.
-            api.release_pending_notes(
-                &funded_tx_builder,
-                funded_tx_builder.reservation_inputs().collect(),
-            )
-            .await;
-            return Err(error);
-        }
-
-        let mut reservation_ids = funded_tx_builder.reservation_ids().collect::<Vec<_>>();
-        let proven = api
-            .prove_funding(Some(tip), funded_tx_builder)
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to prove fee transfer: {error}"),
-                )
-            })?
-            .response;
-        let funded_tx = proven.ops;
-        let transfer_proof = proven.proof;
-        reservation_ids.extend(proven.reservation_id);
-        reservation_guard.disarm();
-
-        Ok(WalletFundResponseBody {
-            tip,
-            funded_tx,
-            transfer_proof,
-            reservation_ids,
-        })
     })
 }
 
@@ -1312,7 +1291,8 @@ pub unsafe extern "C" fn wallet_release_reservation(
     let result = runtime.block_on(async {
         let handle = node.get_overwatch_handle();
         let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
-        api.release_reservation(reservation_id).await
+        api.release_reservation(ReservationId::from_bytes(reservation_id))
+            .await
     });
     match result {
         Ok(found) => FfiReleaseReservationResult::ok(found),

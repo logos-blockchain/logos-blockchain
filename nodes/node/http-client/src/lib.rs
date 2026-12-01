@@ -7,8 +7,11 @@ use lb_core::{
     era::ForkDigest,
     header::{ContentId, HeaderId},
     mantle::{
-        SignedOps, channel::ChannelState, ledger::verification_mode::StandardMode,
-        ops::channel::ChannelId, transactions::states::Unverified,
+        SignedOps,
+        channel::ChannelState,
+        ledger::verification_mode::StandardMode,
+        ops::channel::ChannelId,
+        transactions::{ReservationId, states::Unverified},
     },
     proofs::leader_proof::Groth16LeaderProof,
     sdp::{Declaration, DeclarationId, ServiceType},
@@ -824,7 +827,7 @@ impl CommonHttpClient {
     pub async fn release_wallet_reservation(
         &self,
         base_url: Url,
-        reservation_id: [u8; 32],
+        reservation_id: ReservationId,
     ) -> Result<bool, Error> {
         let request_url = base_url
             .join(RELEASE_RESERVATION.trim_start_matches('/'))

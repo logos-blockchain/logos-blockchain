@@ -21,7 +21,7 @@ use crate::{
         notes::{InputNullifiers, NoteNullifier, OutputCommitments},
         ops::transfer::TransferOp,
         transactions::{
-            Ops, TxList,
+            Ops, ReservationId, TxList,
             tx_list::ops::{OpsContext, unbuilt_tx},
         },
     },
@@ -124,9 +124,9 @@ pub struct MantleTxBuilder {
     channel_multi_sig_proofs: HashMap<usize, ChannelMultiSigProof>,
     // Local capabilities for pending inputs; never included in built Ops.
     #[serde(default)]
-    reservation_id: Option<[u8; 32]>,
+    reservation_id: Option<ReservationId>,
     #[serde(default)]
-    additional_reservation_ids: Vec<[u8; 32]>,
+    additional_reservation_ids: Vec<ReservationId>,
 }
 
 impl fmt::Debug for MantleTxBuilder {
@@ -170,28 +170,29 @@ impl MantleTxBuilder {
     }
 
     #[must_use]
-    pub const fn reservation_id(&self) -> Option<[u8; 32]> {
+    pub const fn reservation_id(&self) -> Option<ReservationId> {
         self.reservation_id
     }
 
     /// Attach a capability issued by the wallet that will process this builder.
     #[must_use]
-    pub const fn with_reservation_id(mut self, id: [u8; 32]) -> Self {
-        self.reservation_id = Some(id);
+    pub fn with_reservation_id(mut self, id: impl Into<ReservationId>) -> Self {
+        self.reservation_id = Some(id.into());
         self
     }
 
     /// Attach a capability returned by a step prepared by the wallet that
     /// will process this builder. Foreign wallets manage their own claims.
     #[must_use]
-    pub fn with_additional_reservation_id(mut self, id: [u8; 32]) -> Self {
+    pub fn with_additional_reservation_id(mut self, id: impl Into<ReservationId>) -> Self {
+        let id = id.into();
         if !self.additional_reservation_ids.contains(&id) {
             self.additional_reservation_ids.push(id);
         }
         self
     }
 
-    pub fn reservation_ids(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
+    pub fn reservation_ids(&self) -> impl Iterator<Item = ReservationId> + '_ {
         self.reservation_id
             .into_iter()
             .chain(self.additional_reservation_ids.iter().copied())
@@ -199,8 +200,8 @@ impl MantleTxBuilder {
 
     /// Replace superseded claims after an atomic reservation transfer.
     #[must_use]
-    pub fn with_transferred_reservations(mut self, id: [u8; 32]) -> Self {
-        self.reservation_id = Some(id);
+    pub fn with_transferred_reservations(mut self, id: impl Into<ReservationId>) -> Self {
+        self.reservation_id = Some(id.into());
         self.additional_reservation_ids.clear();
         self
     }
@@ -696,7 +697,10 @@ mod tests {
         assert_eq!(restored.openings(), builder.openings());
         assert_eq!(
             restored.reservation_ids().collect::<Vec<_>>(),
-            vec![[239; 32], [238; 32]]
+            vec![
+                ReservationId::from_bytes([239; 32]),
+                ReservationId::from_bytes([238; 32])
+            ]
         );
         let debug = format!("{builder:?}");
         assert!(!debug.contains("239, 239"));

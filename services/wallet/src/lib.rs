@@ -41,7 +41,7 @@ use lb_core::{
         },
         traits::{GenesisTx as _, Hashable as _, MantleTx as _, SignedMantleTx, StorageSize},
         transactions::{
-            MantleTxBuilder, OpProofs, Ops, TxBuilderError,
+            MantleTxBuilder, OpProofs, Ops, ReservationId, TxBuilderError,
             builder::{PriorityFee, ZkTransferOpening},
             states::Preverified,
             tx_list::ops::OpsContext,
@@ -193,7 +193,7 @@ const HANDOFF_COMPLETED: u8 = 3;
 /// The identifier is a capability and must not appear in debug output.
 #[derive(Clone)]
 pub struct ReservationHandoff {
-    owner: [u8; 32],
+    owner: ReservationId,
     state: Arc<AtomicU8>,
 }
 
@@ -201,7 +201,7 @@ impl ReservationHandoff {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            owner: rand::random(),
+            owner: ReservationId::from_bytes(rand::random()),
             state: Arc::new(AtomicU8::new(HANDOFF_WAITING)),
         }
     }
@@ -227,12 +227,21 @@ impl ReservationHandoff {
     }
 
     // A cancellation after acquisition leaves cleanup to the API guard.
+    #[cfg(test)]
     fn cancel(&self) -> bool {
         self.state
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
                 (state != HANDOFF_COMPLETED).then_some(HANDOFF_CANCELLED)
             })
             .is_ok_and(|state| state == HANDOFF_ACQUIRED)
+    }
+
+    fn cancel_and_notify(&self) -> bool {
+        self.state
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |state| {
+                matches!(state, HANDOFF_WAITING | HANDOFF_ACQUIRED).then_some(HANDOFF_CANCELLED)
+            })
+            .is_ok()
     }
 
     fn complete(&self) {
@@ -366,11 +375,19 @@ pub enum WalletMsg {
     // not be submitted, so that they fund the next request.
     ReleasePendingNotes {
         nullifiers: Vec<NoteSetNullifier>,
-        builder: MantleTxBuilder,
+        reservation_ids: Vec<ReservationId>,
     },
+    /// Explicitly releases complete reservation groups, returning one result
+    /// per supplied capability. Repeated and stale releases are harmless.
     ReleaseReservation {
-        builder: MantleTxBuilder,
-        resp_tx: Sender<bool>,
+        reservation_ids: Vec<ReservationId>,
+        resp_tx: Sender<Vec<bool>>,
+    },
+    /// Cancellation cleanup is batched by `WalletApi` and handled on the wallet
+    /// service loop so a dropped request never needs a task per guard.
+    CleanupReservations {
+        reservation_ids: Vec<ReservationId>,
+        cancelled_handoffs: Vec<ReservationId>,
     },
 }
 
@@ -378,7 +395,7 @@ pub enum WalletMsg {
 pub struct SignedTransaction {
     pub transaction: SignedOps<Preverified, StandardMode>,
     /// Add this claim to the builder before reusing it or releasing its inputs.
-    pub reservation_id: Option<[u8; 32]>,
+    pub reservation_id: Option<ReservationId>,
 }
 
 impl fmt::Debug for SignedTransaction {
@@ -396,7 +413,7 @@ pub struct ProvenFunding {
     pub ops: Ops,
     pub proof: Option<OpProof>,
     /// Add this claim to the builder before reusing it or releasing its inputs.
-    pub reservation_id: Option<[u8; 32]>,
+    pub reservation_id: Option<ReservationId>,
 }
 
 impl fmt::Debug for ProvenFunding {
@@ -470,16 +487,16 @@ where
 /// A signing under way, which the service loop polls along with its other
 /// inputs. It comes to the notes funding the transaction, for the loop to
 /// release, if the requester doesn't end up with the transaction.
-type ReservationJob = Vec<(NoteSetNullifier, [u8; 32])>;
+type ReservationJob = Vec<(NoteSetNullifier, ReservationId)>;
 #[derive(Debug)]
 enum PendingRelease {
     Transaction(ReservationJob, bool, ReservationHandoff),
-    Channel(Vec<NoteSetNullifier>, [u8; 32]),
+    Channel(Vec<NoteSetNullifier>, ReservationId),
 }
 type Delivery = Box<dyn FnOnce() -> bool + Send>;
 enum PendingCompletion {
     Transaction(ReservationJob, ReservationHandoff, Delivery),
-    Channel(Vec<NoteSetNullifier>, [u8; 32], Delivery),
+    Channel(Vec<NoteSetNullifier>, ReservationId, Delivery),
 }
 
 impl PendingCompletion {
@@ -587,7 +604,8 @@ impl WalletMsg {
             | Self::ImportNote { .. }
             | Self::GetKnownAddresses { .. }
             | Self::ReleasePendingNotes { .. }
-            | Self::ReleaseReservation { .. } => None,
+            | Self::ReleaseReservation { .. }
+            | Self::CleanupReservations { .. } => None,
         }
     }
 }
@@ -1057,7 +1075,7 @@ where
                     .any(|(_, owner)| *owner == new_owner)
                     .then_some(new_owner);
                 if reservation_id.is_some() && !handoff.acquired() {
-                    state.cancel_transaction_job(job_reservations, new_owner);
+                    state.finish_transaction_handoff(job_reservations, false, handoff);
                     return;
                 }
 
@@ -1125,7 +1143,7 @@ where
                     .any(|(_, owner)| *owner == new_owner)
                     .then_some(new_owner);
                 if reservation_id.is_some() && !handoff.acquired() {
-                    state.cancel_transaction_job(job_reservations, new_owner);
+                    state.finish_transaction_handoff(job_reservations, false, handoff);
                     return;
                 }
 
@@ -1479,17 +1497,32 @@ where
             }
             WalletMsg::ReleasePendingNotes {
                 nullifiers,
-                builder,
+                reservation_ids,
             } => {
-                for owner in builder.reservation_ids() {
+                for owner in reservation_ids {
                     state.release_pending_notes(nullifiers.iter().copied(), owner);
                 }
             }
-            WalletMsg::ReleaseReservation { builder, resp_tx } => {
-                let found = builder
-                    .reservation_id()
-                    .is_some_and(|id| state.release_reservation(id));
-                let _ = resp_tx.send(found);
+            WalletMsg::ReleaseReservation {
+                reservation_ids,
+                resp_tx,
+            } => {
+                let found = reservation_ids
+                    .into_iter()
+                    .map(|id| state.release_reservation(id))
+                    .collect();
+                drop(resp_tx.send(found));
+            }
+            WalletMsg::CleanupReservations {
+                reservation_ids,
+                cancelled_handoffs,
+            } => {
+                for handoff in cancelled_handoffs {
+                    state.cancel_reservation_handoff(handoff);
+                }
+                for reservation in reservation_ids {
+                    state.release_reservation(reservation);
+                }
             }
         }
     }
@@ -1549,7 +1582,7 @@ where
         job: TxSigningRequest,
         tip: HeaderId,
         funded_notes: ReservationJob,
-        reservation_id: Option<[u8; 32]>,
+        reservation_id: Option<ReservationId>,
         handoff: ReservationHandoff,
         signer: &TxSigner<Kms, RuntimeServiceId>,
         resp_tx: Sender<Result<TipResponse<SignedTransaction>, WalletServiceError>>,
@@ -1660,7 +1693,7 @@ where
         (ops, witness): (Ops, Option<OpWitness>),
         tip: HeaderId,
         funded_notes: ReservationJob,
-        reservation_id: Option<[u8; 32]>,
+        reservation_id: Option<ReservationId>,
         handoff: ReservationHandoff,
         signer: &TxSigner<Kms, RuntimeServiceId>,
         resp_tx: Sender<Result<TipResponse<ProvenFunding>, WalletServiceError>>,
@@ -2018,7 +2051,7 @@ where
         (step, outputs, witness): (Step, Vec<Note>, OpWitness),
         tip: HeaderId,
         spent: Vec<NoteSetNullifier>,
-        owner: [u8; 32],
+        owner: ReservationId,
         signer: &TxSigner<Kms, RuntimeServiceId>,
         resp_tx: Sender<Result<TipResponse<ChannelStep>, WalletServiceError>>,
     ) -> PendingSigning {
@@ -2062,7 +2095,7 @@ where
         state: &mut ServiceState<'_>,
         storage: &StorageApi<Tx>,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
-        owner: [u8; 32],
+        owner: ReservationId,
     ) -> Result<ChannelWithdrawal, WalletServiceError> {
         let withdrawal = channel::build_withdrawal(tip, channel_id, notes, state, owner)?;
 
