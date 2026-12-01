@@ -669,15 +669,6 @@ where
             .map(Branch::id)
     }
 
-    /// Returns the blocks that are at most `k` blocks below any tip, including
-    /// the tips.
-    pub fn blocks_within_k_of_tips(&self) -> HashSet<Id> {
-        self.branches
-            .branches()
-            .flat_map(|tip| self.blocks_within_k_of(tip))
-            .collect()
-    }
-
     /// Remove all blocks of a fork from `tip` to `lca`, excluding `lca`.
     fn prune_fork(&mut self, ForkDivergenceInfo { lca, tip }: &ForkDivergenceInfo<Id>) -> Vec<Id> {
         let tip_removed = self.branches.tips.remove_mut(&tip.id);
@@ -1440,7 +1431,7 @@ pub mod tests {
     }
 
     #[test]
-    fn blocks_within_k_of_tips_are_the_last_blocks_of_every_branch() {
+    fn blocks_within_k_of_a_tip_are_the_last_blocks_of_its_branch() {
         // k=2
         // b0(LIB) - b1 - b2 - b3 - b4 - b5
         //                  \
@@ -1450,10 +1441,12 @@ pub mod tests {
             .receive_block(hash(&100u64), hash(&2u64), 3.into(), UncleSlots::default())
             .expect("test block to be applied successfully.");
 
-        assert_eq!(
-            cryptarchia.blocks_within_k_of_tips(),
-            [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
-        );
+        let blocks_within_k_of = |tip: u64| -> Vec<_> {
+            let tip = cryptarchia.branches().get(&hash(&tip)).unwrap();
+            cryptarchia.blocks_within_k_of(tip).collect()
+        };
+        assert_eq!(blocks_within_k_of(5), [5u64, 4, 3].map(|i| hash(&i)));
+        assert_eq!(blocks_within_k_of(100), [100u64, 2, 1].map(|i| hash(&i)));
     }
 
     #[test]
