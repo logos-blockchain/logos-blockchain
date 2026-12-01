@@ -323,15 +323,21 @@ fn verify_last_reconstructed_public_header(
     Ok(())
 }
 
-/// Returns the body that should be signed.
+/// Returns the body that should be signed: the canonical encodings of the
+/// private header and of the payload.
 fn signing_body(
     private_header: &EncapsulatedPrivateHeader,
     payload: &EncapsulatedPayload,
 ) -> Vec<u8> {
-    private_header
-        .iter_bytes()
-        .chain(payload.iter_bytes())
-        .collect::<Vec<_>>()
+    let mut body = Vec::with_capacity(
+        private_header
+            .encoded_length()
+            .checked_add(payload.encoded_length())
+            .unwrap(),
+    );
+    private_header.encode_into(&mut body);
+    payload.encode_into(&mut body);
+    body
 }
 
 /// An encapsulated private header, which is a set of encapsulated blending
@@ -553,12 +559,6 @@ impl EncapsulatedPrivateHeader {
             .last_mut()
             .expect("Private header always has at least one blending header.") = header;
     }
-
-    fn iter_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        self.0
-            .iter()
-            .flat_map(EncapsulatedBlendingHeader::iter_bytes)
-    }
 }
 
 impl BinaryEncode for EncapsulatedPrivateHeader {
@@ -647,10 +647,6 @@ impl EncapsulatedBlendingHeader {
     fn decapsulate(&mut self, cipher: &mut Cipher) {
         cipher.decrypt(&mut self.0[..]);
     }
-
-    fn iter_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        self.0.iter().copied()
-    }
 }
 
 // The encapsulated leaves already hold their raw ciphered bytes, so encoding is
@@ -725,10 +721,6 @@ impl EncapsulatedPayload {
     fn decapsulate(mut self, cipher: &mut Cipher) -> Self {
         cipher.decrypt(&mut self.0[..]);
         self
-    }
-
-    fn iter_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        self.0.iter().copied()
     }
 }
 

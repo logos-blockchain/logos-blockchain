@@ -22,7 +22,6 @@ use lb_blend_proofs::{
 use lb_cryptarchia_engine::Epoch;
 #[cfg(any(test, feature = "test-utils"))]
 use lb_groth16::Fr;
-use lb_groth16::fr_to_bytes;
 #[cfg(any(test, feature = "test-utils"))]
 use lb_key_management_system_keys::keys::Ed25519Key;
 use lb_key_management_system_keys::keys::{Ed25519PublicKey, Ed25519Signature, ZkPublicKey};
@@ -488,19 +487,14 @@ impl BoundedSerializeOp for DeclarationId {
     type Bytes = [u8; 32];
 }
 
-fn declaration_id_preimage(service_type: ServiceType, zk_id: ZkPublicKey) -> [u8; 33] {
-    let mut preimage = [0; 33];
-    preimage[0] = u8::from(service_type);
-    preimage[1..].copy_from_slice(&fr_to_bytes(zk_id.as_fr()));
-    preimage
-}
-
 impl DeclarationId {
+    /// `blake2b256(service_type || zk_id)`, over the canonical encodings of the
+    /// service type and of the ZK public key.
     #[must_use]
     pub fn derive(service_type: ServiceType, zk_id: ZkPublicKey) -> Self {
         let mut hasher = Blake2b::new();
-        hasher.update(declaration_id_preimage(service_type, zk_id));
-
+        hasher.update(service_type.encode());
+        hasher.update(zk_id.encode());
         Self(hasher.finalize().into())
     }
 }
@@ -774,7 +768,6 @@ mod tests {
     use lb_key_management_system_keys::keys::{Ed25519Key, ZkPublicKey};
     use multiaddr::Multiaddr;
 
-    use super::declaration_id_preimage;
     use crate::sdp::{
         Declaration, DeclarationId, DeclarationMessage, Locator, Locators, Nonce, ProviderId,
         ServiceType,
@@ -901,12 +894,6 @@ mod tests {
             zk_id: ZkPublicKey::new(Fr::from(25u64)),
             ..declaration_message(vec!["/ip4/203.0.113.10/tcp/4001".parse().unwrap()])
         };
-
-        let preimage = declaration_id_preimage(message.service_type, message.zk_id);
-        let mut expected_preimage = [0; 33];
-        expected_preimage[1] = 0x19;
-        assert_eq!(preimage.len(), 33);
-        assert_eq!(preimage, expected_preimage);
 
         let expected_id = DeclarationId([
             0x67, 0xfa, 0x7d, 0x1f, 0xe7, 0xf1, 0x39, 0x11, 0x95, 0xfd, 0xd4, 0x79, 0xbb, 0xa3,

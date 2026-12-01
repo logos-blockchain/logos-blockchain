@@ -6,7 +6,6 @@ use lb_binary_codec::{
     canonical::{BinaryDecode, BinaryEncode},
 };
 use lb_cryptarchia_engine::Slot;
-use lb_groth16::fr_to_bytes;
 use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519Signature};
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +14,7 @@ mod fixtures;
 use crate::{
     crypto::Hasher,
     mantle::transactions::GenesisTx,
-    proofs::leader_proof::{Groth16LeaderProof, LeaderProof as _},
+    proofs::leader_proof::Groth16LeaderProof,
     utils::{display_hex_bytes_newtype, serde_bytes_newtype},
 };
 
@@ -83,21 +82,13 @@ impl Header {
         self.parent_block
     }
 
-    fn update_hasher(&self, h: &mut Hasher) {
-        h.update(b"BLOCK_ID_V1");
-        h.update(self.parent_block.0);
-        h.update(self.slot.to_le_bytes());
-        h.update(self.body_root.0);
-        h.update(self.proof_of_leadership.voucher_cm().to_bytes());
-        h.update(fr_to_bytes(&self.proof_of_leadership.entropy()));
-        h.update(self.proof_of_leadership.proof().to_bytes());
-        h.update(self.proof_of_leadership.leader_key().to_bytes());
-    }
-
+    /// `blake2b256(b"BLOCK_ID_V1" || header)`, over the canonical encoding of
+    /// the header.
     #[must_use]
     pub fn id(&self) -> HeaderId {
         let mut h = Hasher::new();
-        self.update_hasher(&mut h);
+        h.update(b"BLOCK_ID_V1");
+        h.update(self.encode());
         HeaderId(h.finalize().into())
     }
 
@@ -341,11 +332,10 @@ fn test_serde_json_rejects_oversized_hex() {
 /// transactions_root )`, where `uncle_headers` is the list encoding: a 1-byte
 /// little-endian element count followed by that many fixed 360-byte entries.
 ///
-/// `HeaderId (block_id) = blake2b256( b"BLOCK_ID_V1" || parent_block (32B) ||`
-/// `slot_le (8B) || body_root (32B) || leader_voucher (32B) ||`
-/// `entropy_contribution (32B) || proof (128B) || leader_key (32B) )`. The
-/// preimage keeps this field order, which is not the header's wire order
-/// (`slot` leads there).
+/// `HeaderId (block_id) = blake2b256( b"BLOCK_ID_V1" || header )`, over the
+/// canonical encoding of the header: `slot_le (8B) || parent_block (32B) ||`
+/// `body_root (32B) || proof (128B) || entropy_contribution (32B) ||`
+/// `leader_key (32B) || leader_voucher (32B)`.
 ///
 /// The test is `#[ignore]`d so it is skipped by `cargo test --all-features`.
 /// Run it on demand with:
@@ -353,6 +343,7 @@ fn test_serde_json_rejects_oversized_hex() {
 /// --nocapture`
 #[cfg(test)]
 mod body_root_test_vectors {
+    use lb_groth16::fr_to_bytes;
     use lb_poseidon2::Fr;
 
     use super::*;
@@ -362,6 +353,7 @@ mod body_root_test_vectors {
             fixtures::ops::op_values::FORK_DIGEST, ops::leader_claim::VoucherCm,
             traits::Hashable as _, transactions::Ops,
         },
+        proofs::leader_proof::LeaderProof as _,
         utils::merkle,
     };
 
@@ -401,8 +393,8 @@ mod body_root_test_vectors {
             "body_root  = blake2b256( b\"BODY_ROOT_V1\" || uncle_headers || transactions_root )"
         );
         println!(
-            "block_id   = blake2b256( b\"BLOCK_ID_V1\" || parent_block || slot_le || body_root \
-             || leader_voucher || entropy_contribution || proof || leader_key )"
+            "block_id   = blake2b256( b\"BLOCK_ID_V1\" || slot_le || parent_block || body_root \
+             || proof || entropy_contribution || leader_key || leader_voucher )"
         );
 
         // 1. Empty block: no transactions.
@@ -486,13 +478,13 @@ mod body_root_test_vectors {
         let proof = header.leader_proof();
         let mut h = Hasher::new();
         h.update(b"BLOCK_ID_V1");
-        h.update(parent_block.0);
         h.update(slot.to_le_bytes());
+        h.update(parent_block.0);
         h.update(body_root.0);
-        h.update(proof.voucher_cm().to_bytes());
-        h.update(fr_to_bytes(&proof.entropy()));
         h.update(proof.proof().to_bytes());
+        h.update(fr_to_bytes(&proof.entropy()));
         h.update(proof.leader_key().to_bytes());
+        h.update(proof.voucher_cm().to_bytes());
         let manual: [u8; 32] = h.finalize().into();
         assert_eq!(
             manual, header_id.0,
@@ -503,25 +495,25 @@ mod body_root_test_vectors {
         // Field labels match the names in the `block_id`/`Header`
         // specification.
         println!("vector 5  : HeaderId (block_id) reusing vector 3's body_root");
-        println!("{:20}: {}", "parent_block", hex::encode(parent_block.0));
         println!("{:20}: {}", "slot", u64::from(slot));
+        println!("{:20}: {}", "parent_block", hex::encode(parent_block.0));
         println!("{:20}: {}", "body_root", hex::encode(body_root.0));
         // proof_of_leadership fields (here, the deterministic genesis proof).
-        println!(
-            "{:20}: {}",
-            "leader_voucher",
-            hex::encode(proof.voucher_cm().to_bytes())
-        );
+        println!("{:20}: {}", "proof", hex::encode(proof.proof().to_bytes()));
         println!(
             "{:20}: {}",
             "entropy_contribution",
             hex::encode(fr_to_bytes(&proof.entropy()))
         );
-        println!("{:20}: {}", "proof", hex::encode(proof.proof().to_bytes()));
         println!(
             "{:20}: {}",
             "leader_key",
             hex::encode(proof.leader_key().to_bytes())
+        );
+        println!(
+            "{:20}: {}",
+            "leader_voucher",
+            hex::encode(proof.voucher_cm().to_bytes())
         );
         println!("{:20}: {}", "block_id", hex::encode(header_id.0));
         println!("================================================================");
