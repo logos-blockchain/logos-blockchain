@@ -488,11 +488,12 @@ impl BoundedSerializeOp for DeclarationId {
 }
 
 impl DeclarationId {
-    /// `blake2b256(service_type || zk_id)`, over the canonical encodings of the
-    /// service type and of the ZK public key.
+    /// `blake2b256(b"DECLARATION_ID_V1" || service_type || zk_id)`, over the
+    /// canonical encodings of the service type and of the ZK public key.
     #[must_use]
     pub fn derive(service_type: ServiceType, zk_id: ZkPublicKey) -> Self {
         let mut hasher = Blake2b::new();
+        hasher.update(b"DECLARATION_ID_V1");
         hasher.update(service_type.encode());
         hasher.update(zk_id.encode());
         Self(hasher.finalize().into())
@@ -896,9 +897,9 @@ mod tests {
         };
 
         let expected_id = DeclarationId([
-            0x67, 0xfa, 0x7d, 0x1f, 0xe7, 0xf1, 0x39, 0x11, 0x95, 0xfd, 0xd4, 0x79, 0xbb, 0xa3,
-            0x0d, 0xd9, 0x7c, 0x9e, 0x6d, 0x2e, 0x15, 0x25, 0x43, 0x6a, 0xc2, 0x42, 0x7f, 0x2b,
-            0xf8, 0x56, 0x7a, 0x0d,
+            0x96, 0x4b, 0x84, 0xf6, 0x89, 0x3d, 0xed, 0x39, 0x41, 0x93, 0x7e, 0x62, 0xda, 0xe0,
+            0xc9, 0x01, 0xa7, 0x51, 0xac, 0x86, 0xaa, 0x92, 0x4c, 0xd6, 0x2c, 0x94, 0xac, 0x6b,
+            0xf5, 0xb5, 0x94, 0xce,
         ]);
         assert_eq!(
             DeclarationId::derive(message.service_type, message.zk_id),

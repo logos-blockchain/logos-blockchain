@@ -75,10 +75,11 @@ pub trait Rewards: Clone + PartialEq + Send + Sync + std::fmt::Debug {
 /// Creates the op ID of the reward notes that a service distributes for an
 /// epoch.
 ///
-/// `op_id = blake2b256(service_type || epoch)`, over the canonical encodings
-/// of the service type and the epoch.
+/// `op_id = blake2b256(b"REWARD_OP_ID_V1" || service_type || epoch)`, over the
+/// canonical encodings of the service type and the epoch.
 fn create_reward_op_id(epoch: Epoch, service_type: ServiceType) -> Hash {
     let mut hasher = Hasher::default();
+    hasher.update(b"REWARD_OP_ID_V1");
     hasher.update(service_type.encode());
     hasher.update(epoch.encode());
     hasher.finalize().into()

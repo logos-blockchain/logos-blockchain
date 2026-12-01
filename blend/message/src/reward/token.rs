@@ -62,7 +62,8 @@ impl BlendingToken {
     }
 }
 
-/// Compute blake-2b hash of `input`, producing `output_size` bytes.
+/// Compute the blake-2b hash of `b"BLENDING_TOKEN_EVALUATION_V1" || input`,
+/// producing `output_size` bytes.
 ///
 /// If `output_size` is greater than the maximum supported size, it will be
 /// reduced to that maximum.
@@ -70,6 +71,7 @@ impl BlendingToken {
 fn hash(input: &[u8], output_size: usize) -> Vec<u8> {
     let output_size = output_size.min(Blake2bVar::MAX_OUTPUT_SIZE);
     let mut hasher = Blake2bVar::new(output_size).expect("output size should be valid");
+    hasher.update(b"BLENDING_TOKEN_EVALUATION_V1");
     hasher.update(input);
     let mut output = vec![0u8; output_size];
     hasher.finalize_variable(&mut output).unwrap();
