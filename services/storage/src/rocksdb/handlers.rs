@@ -31,12 +31,12 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             key,
             value,
             response_tx,
-        } => return reply_to_write(backend.store(key, value), response_tx),
+        } => return report_write_result(backend.store(key, value), response_tx),
         StorageMsg::BulkStoreConfirmed {
             items,
             reply_channel,
         } => {
-            return reply_to_write(backend.bulk_store(items), reply_channel);
+            return report_write_result(backend.bulk_store(items), reply_channel);
         }
         StorageMsg::Remove { key, reply_channel } => {
             return handle_remove(backend, &key, reply_channel);
@@ -108,7 +108,7 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             transactions,
             response_tx,
         } => {
-            return reply_to_write(backend.store_transactions(transactions), response_tx);
+            return report_write_result(backend.store_transactions(transactions), response_tx);
         }
 
         StorageMsg::GetTransactions {
@@ -120,7 +120,7 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             tx_hashes,
             response_tx,
         } => {
-            return reply_to_write(backend.remove_transactions(&tx_hashes), response_tx);
+            return report_write_result(backend.remove_transactions(&tx_hashes), response_tx);
         }
     }
     .map_err(|error| StorageServiceError::BackendError(error.into()))
@@ -177,7 +177,9 @@ fn handle_remove(
         })
 }
 
-fn reply_to_write(
+/// Sends the database result to the caller and returns it for service logging
+/// and metrics.
+fn report_write_result(
     result: Result<(), impl std::error::Error + Send + Sync + 'static>,
     response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
