@@ -4,10 +4,10 @@ mod test_utils;
 
 use std::collections::HashMap;
 
-use lb_binary_codec::bincode::SerializeOp as _;
+use lb_binary_codec::canonical::BinaryEncode as _;
 pub use lb_core::sdp::ActivityError as Error;
 use lb_core::{
-    crypto::{Digest, Hash, Hasher},
+    crypto::{Digest as _, Hash, Hasher},
     mantle::{Note, Utxo, Value},
     sdp::{ActivityMetadata, ProviderId, ServiceParameters, ServiceType},
 };
@@ -72,20 +72,15 @@ pub trait Rewards: Clone + PartialEq + Send + Sync + std::fmt::Debug {
     fn add_income(&self, income: Value) -> Self;
 }
 
-/// Creates a deterministic transaction hash for reward distribution.
+/// Creates the op ID of the reward notes that a service distributes for an
+/// epoch.
 ///
-/// The hash is computed from the service type and the epoch number, ensuring
-/// all nodes produce identical transaction hashes for reward notes.
+/// `op_id = blake2b256(service_type || epoch)`, over the canonical encodings
+/// of the service type and the epoch.
 fn create_reward_op_id(epoch: Epoch, service_type: ServiceType) -> Hash {
     let mut hasher = Hasher::default();
-    let epoch_u8 = epoch.into_inner().to_le_bytes().to_vec();
-    let service_type_u8 = service_type
-        .to_bytes()
-        .expect("conversion to bytes should succeed")
-        .to_vec();
-    <Hasher as Digest>::update(&mut hasher, &service_type_u8);
-    <Hasher as Digest>::update(&mut hasher, &epoch_u8);
-
+    hasher.update(service_type.encode());
+    hasher.update(epoch.encode());
     hasher.finalize().into()
 }
 
