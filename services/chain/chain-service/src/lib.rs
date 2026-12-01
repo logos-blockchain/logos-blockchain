@@ -1041,21 +1041,27 @@ where
         Ok(ids)
     }
 
-    fn load_recovery_blocks(
-        block_ids: Vec<HeaderId>,
+    fn load_stored_blocks(
+        ids: impl IntoIterator<Item = HeaderId>,
         storage: &StorageApi<Tx>,
     ) -> impl Stream<Item = Result<StoredBlock<Tx>, Error>> {
-        stream::iter(block_ids).then(move |block_id| Self::load_stored_block(block_id, storage))
+        stream::iter(ids).then(move |id| Self::load_stored_block(id, storage))
     }
 
     async fn load_stored_block(
         id: HeaderId,
         storage: &StorageApi<Tx>,
     ) -> Result<StoredBlock<Tx>, Error> {
-        StoredBlock::load(storage, &id)
+        let block = StoredBlock::load(storage, &id)
             .await
             .map_err(|error| Error::Storage(format!("Failed to load block {id}: {error}")))?
-            .ok_or(Error::HeaderIdNotFound(id))
+            .ok_or(Error::HeaderIdNotFound(id))?;
+        if block.as_block().header().id() != id {
+            return Err(Error::InvalidBlock(format!(
+                "Unexpected header id for stored block {id}"
+            )));
+        }
+        Ok(block)
     }
 
     async fn load_recovery_blocks_or_fall_back_to_lib(
@@ -1191,7 +1197,7 @@ where
         // Phase 2: Apply each block in lib->tip order.
         let mut pruned_blocks = PrunedBlocks::new();
         let n_blocks = block_ids.len();
-        let mut blocks = pin!(Self::load_recovery_blocks(block_ids, relays.storage()));
+        let mut blocks = pin!(Self::load_stored_blocks(block_ids, relays.storage()));
         let mut applied = 0usize;
         while let Some(block) = blocks.try_next().await? {
             let block_id = block.as_block().header().id();
@@ -1257,11 +1263,14 @@ where
 
         let mut parent = checkpoint_lib;
         let mut slot = checkpoint_branch.slot();
-        for id in ids.into_iter().rev().skip(1) {
-            let block = Self::load_stored_block(id, storage).await?;
-
+        let mut blocks = pin!(Self::load_stored_blocks(
+            ids.into_iter().rev().skip(1),
+            storage
+        ));
+        while let Some(block) = blocks.try_next().await? {
             let header = block.as_block().header();
-            if header.id() != id || header.parent() != parent || header.slot() <= slot {
+            let id = header.id();
+            if header.parent() != parent || header.slot() <= slot {
                 return Err(Error::InvalidBlock(format!(
                     "Unexpected header for finalized block {id}"
                 )));
