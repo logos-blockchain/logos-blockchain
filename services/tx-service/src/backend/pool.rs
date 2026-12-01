@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, hash_map::Entry},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     fmt::Debug,
     hash::Hash,
     pin::Pin,
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::Status;
 use crate::{
     backend::{
-        AdmissionTime, MemPool, MempoolError, RecoverableMempool,
+        AdmissionTime, MemPool, MempoolError, QueuedWrite, RecoverableMempool, WriteReply,
         evictor::Evictor,
         policy::{BlockSlots, EvictableTx as _, PowClaimEvictionSettings, TtlSettings},
     },
@@ -170,6 +170,15 @@ where
     /// They keep their prefix index entry and body until the block becomes
     /// immutable, since until then a competing block can carry them too.
     included_in_canonical: HashMap<ItemKey<Item>, IncludedItem>,
+    /// Writes storage has queued whose results the service has not collected
+    /// yet.
+    queued_writes: Vec<(QueuedWrite<ItemKey<Item>>, WriteReply)>,
+    /// Released items whose bodies storage failed to delete, and items
+    /// dropped after a failed store, which may have left an earlier body. They
+    /// are deleted again with the next release.
+    failed_deletes: HashSet<ItemKey<Item>>,
+    /// Entries whose bodies could not be checked during recovery.
+    unverified_recovered_items: HashSet<ItemKey<Item>>,
     settings: MempoolSettings,
     last_item_timestamp: u64,
     evictor: Evictor<Item, BlockId>,
@@ -224,7 +233,7 @@ where
         + Send
         + Sync
         + 'static,
-    Storage::Error: Debug,
+    Storage::Error: Debug + 'static,
     RuntimeServiceId: Send + Sync,
 {
     type Settings = MempoolSettings;
@@ -239,6 +248,9 @@ where
             by_prefix: HashMap::new(),
             removed_items: BTreeMap::new(),
             included_in_canonical: HashMap::new(),
+            queued_writes: Vec::new(),
+            failed_deletes: HashSet::new(),
+            unverified_recovered_items: HashSet::new(),
             last_item_timestamp: 0,
             evictor: Evictor::new(&settings),
             era_in_force: current_era,
@@ -276,6 +288,16 @@ where
 
         self.release_retained().await;
 
+        if self.unverified_recovered_items.contains(&key) {
+            match self.storage_adapter.contains_item(&key).await {
+                Ok(true) => {
+                    self.unverified_recovered_items.remove(&key);
+                }
+                Ok(false) => self.forget_item(&key),
+                Err(error) => return Err(MempoolError::StorageError(format!("{error:?}"))),
+            }
+        }
+
         if self.pending_items.contains_key(&key) || self.included_in_canonical.contains_key(&key) {
             return Err(MempoolError::ExistingItem);
         }
@@ -303,10 +325,7 @@ where
             return Err(MempoolError::Expired);
         }
 
-        self.storage_adapter
-            .store_item(key, item.clone())
-            .await
-            .map_err(|e| MempoolError::StorageError(format!("{e:?}")))?;
+        self.store_body(key, &item).await?;
 
         // If `item` is admitted again after being retired, remove it from
         // `removed_items` and use the original admission time stored there.
@@ -331,6 +350,27 @@ where
         metrics::mempool_transactions_pending(self.pending_items.len());
 
         Ok(())
+    }
+
+    fn take_queued_writes(&mut self) -> Vec<(QueuedWrite<Self::Key>, WriteReply)> {
+        std::mem::take(&mut self.queued_writes)
+    }
+
+    fn on_write_failed(&mut self, write: &QueuedWrite<Self::Key>) {
+        match write {
+            QueuedWrite::Store(key) => {
+                self.forget_item(key);
+                self.failed_deletes.insert(*key);
+            }
+            QueuedWrite::Delete(keys) => {
+                let released = keys
+                    .iter()
+                    .filter(|key| !self.holds(key))
+                    .copied()
+                    .collect::<Vec<_>>();
+                self.failed_deletes.extend(released);
+            }
+        }
     }
 
     async fn view(
@@ -517,7 +557,7 @@ where
         + Send
         + Sync
         + 'static,
-    Storage::Error: Debug,
+    Storage::Error: Debug + 'static,
     RuntimeServiceId: Send + Sync,
 {
     type RecoveryState = PoolRecoveryState<ItemKey<Item>>;
@@ -561,6 +601,9 @@ where
             by_prefix,
             removed_items: state.removed_items,
             included_in_canonical: state.included_in_canonical,
+            queued_writes: Vec::new(),
+            failed_deletes: HashSet::new(),
+            unverified_recovered_items: HashSet::new(),
             last_item_timestamp: state.last_item_timestamp,
             evictor: Evictor::new(&settings),
             era_in_force: current_era,
@@ -569,7 +612,7 @@ where
             _phantom: std::marker::PhantomData,
         };
 
-        pool.add_recovered_items_to_evictor().await;
+        pool.restore_recovered_items().await;
         pool
     }
 }
@@ -599,7 +642,7 @@ where
         + Send
         + Sync
         + 'static,
-    Storage::Error: Debug,
+    Storage::Error: Debug + 'static,
     RuntimeServiceId: Send + Sync,
 {
     /// Record `key` in the prefix index, under the prefix a block proposal
@@ -660,8 +703,20 @@ where
         metrics::mempool_transactions_removed(count);
     }
 
-    /// Add every recovered item to the evictor, which is not saved.
-    async fn add_recovered_items_to_evictor(&mut self) {
+    fn forget_item(&mut self, key: &ItemKey<Item>) {
+        if self.pending_items.shift_remove(key).is_some() {
+            metrics::mempool_transactions_removed(1);
+            metrics::mempool_transactions_pending(self.pending_items.len());
+        }
+        self.removed_items.remove(key);
+        self.included_in_canonical.remove(key);
+        self.unverified_recovered_items.remove(key);
+        self.unindex_by_prefix(key);
+        self.evictor.on_release(key);
+    }
+
+    /// Rebuild eviction tracking and remove snapshot entries without a body.
+    async fn restore_recovered_items(&mut self) {
         let keys = self
             .pending_items
             .keys()
@@ -669,18 +724,53 @@ where
             .chain(self.included_in_canonical.keys())
             .copied()
             .collect::<Vec<_>>();
-        let items = match self.get_items_by_keys(keys).await {
+        let items = match self.storage_adapter.get_items(&keys).await {
             Ok(items) => items.collect::<Vec<_>>().await,
             Err(e) => {
                 tracing::warn!(target: LOG_TARGET, "Failed to load recovered items: {e:?}");
+                self.unverified_recovered_items.extend(keys);
                 return;
             }
         };
         let now = current_timestamp_millis();
+        let mut loaded = HashSet::with_capacity(items.len());
         for item in items {
+            let key = item.hash();
             let block_slots = self.resolve_claim_anchors(&item).await;
             self.evictor
-                .on_add(&item.hash(), &item, now, self.era_in_force, &block_slots);
+                .on_add(&key, &item, now, self.era_in_force, &block_slots);
+            loaded.insert(key);
+        }
+
+        // A snapshot can include a failed write. The bulk load also omits
+        // unreadable bodies, so confirm absence before dropping any entry.
+        let mut missing = HashSet::new();
+        for key in keys.into_iter().filter(|key| !loaded.contains(key)) {
+            match self.storage_adapter.contains_item(&key).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    missing.insert(key);
+                }
+                Err(_) => {
+                    self.unverified_recovered_items.insert(key);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        tracing::warn!(
+            target: LOG_TARGET,
+            "Dropping {} recovered items whose bodies are missing",
+            missing.len()
+        );
+        self.pending_items.retain(|key, _| !missing.contains(key));
+        self.removed_items.retain(|key, _| !missing.contains(key));
+        self.included_in_canonical
+            .retain(|key, _| !missing.contains(key));
+        for key in &missing {
+            self.unindex_by_prefix(key);
         }
     }
 
@@ -714,7 +804,7 @@ where
     /// Release the retired items the evictor selects for release, in
     /// [`Self::removed_items`] or [`Self::included_in_canonical`].
     async fn release_retained(&mut self) {
-        let releases = self.evictor.select_releases(
+        let mut releases = self.evictor.select_releases(
             current_timestamp_millis(),
             self.era_in_force,
             &self.removed_items,
@@ -727,31 +817,81 @@ where
                     || self.included_in_canonical.contains_key(key)),
             "the evictor must only select retired items for release"
         );
+        releases.extend(self.failed_deletes.iter().copied());
         if !self.delete_retained(&releases).await {
             return;
         }
+        self.failed_deletes.clear();
         for key in &releases {
             self.removed_items.remove(key);
             self.included_in_canonical.remove(key);
         }
     }
 
-    /// Delete the bodies of retired `keys`, drop them from the prefix index
-    /// and stop tracking them for eviction. Returns `false`, leaving
-    /// everything in place, if storage fails.
+    /// Queue the delete of the bodies of retired `keys`, drop them from the
+    /// prefix index and stop tracking them for eviction. Returns `false`,
+    /// leaving everything in place, if storage does not take the delete.
     async fn delete_retained(&mut self, keys: &[ItemKey<Item>]) -> bool {
         if keys.is_empty() {
             return true;
         }
-        if let Err(e) = self.storage_adapter.remove_items(keys).await {
-            tracing::warn!(target: LOG_TARGET, "Failed to delete retired items from storage: {e:?}");
-            return false;
-        }
+        let reply = match self.storage_adapter.remove_items(keys).await {
+            Ok(reply) => reply,
+            Err(e) => {
+                tracing::warn!(target: LOG_TARGET, "Failed to delete retired items from storage: {e:?}");
+                return false;
+            }
+        };
+        self.queue_write(QueuedWrite::Delete(keys.to_vec()), reply);
         for key in keys {
+            self.unverified_recovered_items.remove(key);
             self.unindex_by_prefix(key);
             self.evictor.on_release(key);
         }
         true
+    }
+
+    /// Queue the store of the body of `item`, which is about to be admitted.
+    ///
+    /// A retired item is not stored again: it keeps its body until it is
+    /// released, and a failed second store would drop an item whose body is
+    /// there.
+    async fn store_body(&mut self, key: ItemKey<Item>, item: &Item) -> Result<(), MempoolError> {
+        if self.removed_items.contains_key(&key) {
+            return Ok(());
+        }
+        let reply = self
+            .storage_adapter
+            .store_item(key, item.clone())
+            .await
+            .map_err(|e| MempoolError::StorageError(format!("{e:?}")))?;
+        self.queue_write(QueuedWrite::Store(key), reply);
+        self.failed_deletes.remove(&key);
+        Ok(())
+    }
+
+    /// Keep the result of a write storage has queued for the service to
+    /// collect.
+    fn queue_write(
+        &mut self,
+        write: QueuedWrite<ItemKey<Item>>,
+        reply: crate::storage::WriteReply<Storage::Error>,
+    ) {
+        self.queued_writes.push((
+            write,
+            Box::pin(async move {
+                reply
+                    .await
+                    .map_err(|e| MempoolError::StorageError(format!("{e:?}")))
+            }),
+        ));
+    }
+
+    /// Whether the pool holds `key`, pending or retired.
+    fn holds(&self, key: &ItemKey<Item>) -> bool {
+        self.pending_items.contains_key(key)
+            || self.removed_items.contains_key(key)
+            || self.included_in_canonical.contains_key(key)
     }
 
     /// When `slot` starts, in milliseconds since the Unix epoch, if the slot

@@ -74,8 +74,13 @@ impl<Tx> StorageApi<Tx> {
 
     pub async fn store<Value: Serialize>(&self, key: Bytes, value: Value) -> Result<(), DynError> {
         let value = value.to_bytes()?;
-        self.relay.send(StorageMsg::Store { key, value }).await?;
-        Ok(())
+        self.request(|response_tx| StorageMsg::Store {
+            key,
+            value,
+            response_tx,
+        })
+        .await?
+        .map_err(Into::into)
     }
 
     pub async fn load<Value: DeserializeOwned>(
@@ -88,13 +93,33 @@ impl<Tx> StorageApi<Tx> {
         Ok(bytes.map(|bytes| Value::from_bytes(&bytes).expect("Failed to decode stored value")))
     }
 
+    /// Check for a transaction body without decoding it.
+    ///
+    /// Returns an error when storage cannot complete the read.
+    pub async fn contains_transaction(&self, hash: TxHash) -> Result<bool, DynError> {
+        let bytes = self
+            .request(|reply_channel| StorageMsg::Load {
+                key: hash.into(),
+                reply_channel,
+            })
+            .await?;
+        Ok(bytes.is_some())
+    }
+
     async fn request<Reply>(
         &self,
         message: impl FnOnce(oneshot::Sender<Reply>) -> StorageMsg,
     ) -> Result<Reply, DynError> {
+        Ok(self.enqueue_request(message).await?.await?)
+    }
+
+    async fn enqueue_request<Reply>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<Reply>) -> StorageMsg,
+    ) -> Result<oneshot::Receiver<Reply>, DynError> {
         let (sender, receiver) = oneshot::channel();
         self.relay.send(message(sender)).await?;
-        Ok(receiver.await?)
+        Ok(receiver)
     }
 
     /// Return the stored block bytes.
@@ -190,23 +215,50 @@ impl<Tx> StorageApi<Tx> {
     where
         Tx: Hashable<Hash: Into<TxHash>>,
     {
-        self.relay
-            .send(StorageMsg::RemoveTransactions {
+        self.enqueue_remove_transactions(hashes).await?.await
+    }
+
+    /// Enqueue a transaction delete and return a future for the storage
+    /// result.
+    pub async fn enqueue_remove_transactions(
+        &self,
+        hashes: &[TxHash],
+    ) -> Result<impl Future<Output = Result<(), DynError>> + Send + Sync + 'static, DynError>
+    where
+        Tx: Hashable<Hash: Into<TxHash>>,
+    {
+        let response = self
+            .enqueue_request(|response_tx| StorageMsg::RemoveTransactions {
                 tx_hashes: hashes.to_vec(),
+                response_tx,
             })
             .await?;
-        Ok(())
+
+        Ok(async move { response.await?.map_err(Into::into) })
     }
 }
 
 impl<Tx: Serialize + Hashable<Hash: Into<TxHash>>> StorageApi<Tx> {
     /// Store an item under its externally supplied transaction hash.
     pub async fn store_transaction(&self, hash: TxHash, transaction: Tx) -> Result<(), DynError> {
+        self.enqueue_transaction(hash, transaction).await?.await
+    }
+
+    /// Enqueue a transaction write and return a future for the storage result.
+    pub async fn enqueue_transaction(
+        &self,
+        hash: TxHash,
+        transaction: Tx,
+    ) -> Result<impl Future<Output = Result<(), DynError>> + Send + Sync + 'static, DynError> {
         let transactions = [(hash, transaction.to_bytes()?)].into();
-        self.relay
-            .send(StorageMsg::StoreTransactions { transactions })
+        let response = self
+            .enqueue_request(|response_tx| StorageMsg::StoreTransactions {
+                transactions,
+                response_tx,
+            })
             .await?;
-        Ok(())
+
+        Ok(async move { response.await?.map_err(Into::into) })
     }
 }
 
@@ -305,10 +357,12 @@ impl<Tx: Serialize + Hashable<Hash = TxHash>> StorageApi<Tx> {
             .into_iter()
             .map(|tx| tx.to_bytes().map(|bytes| (tx.hash(), bytes)))
             .collect::<Result<_, _>>()?;
-        self.relay
-            .send(StorageMsg::StoreTransactions { transactions })
-            .await?;
-        Ok(())
+        self.request(|response_tx| StorageMsg::StoreTransactions {
+            transactions,
+            response_tx,
+        })
+        .await?
+        .map_err(Into::into)
     }
 }
 
