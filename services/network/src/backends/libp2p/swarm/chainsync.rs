@@ -67,9 +67,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
                 log_error!(reply_sender.send(self.chainsync_eligible_peers()));
             }
             ChainSyncCommand::RequestTip { peer, reply_sender } => {
-                if let Err(e) = self.swarm.request_tip(peer, reply_sender) {
-                    tracing::error!(target: LOG_TARGET, "failed to request tip: {e:?}");
-                }
+                self.swarm.request_tip(peer, reply_sender);
             }
             ChainSyncCommand::DownloadBlocks {
                 peer,

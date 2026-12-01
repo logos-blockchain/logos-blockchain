@@ -5,7 +5,7 @@ use libp2p::PeerId;
 use rand_010::SeedableRng;
 use tokio::sync::oneshot;
 
-use crate::{Swarm, behaviour::BehaviourError, protocol_name::StreamProtocol};
+use crate::{Swarm, protocol_name::StreamProtocol};
 
 type SerialisedBlockStream = BoxedStream<Result<SerialisedBlock, ChainSyncError>>;
 
@@ -34,12 +34,11 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
         &self,
         peer_id: PeerId,
         reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
-    ) -> Result<(), BehaviourError> {
-        let chain_sync = &self.swarm.behaviour().chain_sync;
-
-        chain_sync
-            .request_tip(peer_id, reply_sender)
-            .map_err(Into::into)
+    ) {
+        self.swarm
+            .behaviour()
+            .chain_sync
+            .request_tip(peer_id, reply_sender);
     }
 
     pub fn request_blocks(

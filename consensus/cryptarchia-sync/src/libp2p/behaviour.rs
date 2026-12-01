@@ -268,9 +268,8 @@ impl Behaviour {
         &self,
         peer_id: PeerId,
         reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
-    ) -> Result<(), ChainSyncError> {
+    ) {
         self.sync_protocol_state.request_tip(peer_id, reply_sender);
-        Ok(())
     }
 
     pub fn request_blocks(
@@ -1561,8 +1560,7 @@ mod tests {
         let (reply_sender, reply_receiver) = oneshot::channel();
         downloader_swarm
             .behaviour_mut()
-            .request_tip(peer_id, reply_sender)
-            .unwrap();
+            .request_tip(peer_id, reply_sender);
         reply_receiver
     }
 

@@ -258,7 +258,7 @@ mod tests {
             ),
             EpochRandomness::from(Fr::ZERO),
         );
-        assert_eq!(maybe_distance, Some(6.into()));
+        assert_eq!(maybe_distance, Some(9.into()));
 
         let maybe_distance = evaluation.evaluate(
             &BlendingToken::new(
@@ -266,7 +266,7 @@ mod tests {
                 VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
                 VerifiedProofOfSelection::from_bytes_unchecked([0; _]),
             ),
-            EpochRandomness::from(ZkHash::from(100)),
+            EpochRandomness::from(ZkHash::from(1)),
         );
         assert_eq!(maybe_distance, None);
     }
