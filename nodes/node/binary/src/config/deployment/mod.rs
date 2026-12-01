@@ -463,7 +463,17 @@ mod tests {
 
     #[test]
     fn default_initialization() {
-        drop(DeploymentSettings::default());
+        let deployment = DeploymentSettings::default();
+        // MIN_TOTAL_STAKE_ESTIMATE: a fiftieth of the 10^19 LEPTA supply cap.
+        assert_eq!(
+            deployment
+                .era_schedule()
+                .genesis()
+                .parameters
+                .min_total_stake_estimate
+                .get(),
+            200_000_000_000_000_000
+        );
     }
 
     // The block must satisfy the ledger, the supply rule of Mantle Ledger

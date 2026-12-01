@@ -31,11 +31,12 @@
       denominator: 30
     learning_rate: 1.0
     # MIN_TOTAL_STAKE_ESTIMATE, as a share of the supply cap: the total stake
-    # estimate never falls below it. The stake of this network, about 2*10^15
-    # LEPTA, is far below the 1/50 of a mainnet, so its floor is 10^14 LEPTA, a
-    # twentieth of that stake. While the estimate sits at that floor, a note
-    # above about 59 times it is past the zero crossing of the lottery
-    # threshold.
+    # estimate never falls below it. The validator notes of this network hold
+    # about 3*10^15 LEPTA, far below the 1/50 of a mainnet, so its floor is
+    # 10^14 LEPTA, about a thirtieth of that stake. The remainder key's note of
+    # about 8.9*10^18 LEPTA is past the zero crossing of the lottery threshold
+    # whenever the estimate is below about 1.5*10^17, so the bound does not
+    # hold on this network for that note.
     min_total_stake_estimate:
       numerator: 1
       denominator: 100000
