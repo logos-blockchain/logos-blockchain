@@ -171,11 +171,17 @@ mod tests {
 
     #[test]
     fn test_blending_token_hamming_distance_depends_only_on_selection_randomness() {
-        let token = blending_token(1, 1, 2);
-        let same_selection_randomness = blending_token(3, 4, 2);
+        let expected = HammingDistance::new(
+            &hash(&[2; PROOF_OF_SELECTION_SIZE], 4),
+            &hash(&EpochRandomness::from(Fr::ONE).as_bytes(), 4),
+        );
         assert_eq!(
-            token.hamming_distance(4, Fr::ONE.into()),
-            same_selection_randomness.hamming_distance(4, Fr::ONE.into()),
+            blending_token(1, 1, 2).hamming_distance(4, Fr::ONE.into()),
+            expected
+        );
+        assert_eq!(
+            blending_token(3, 4, 2).hamming_distance(4, Fr::ONE.into()),
+            expected
         );
     }
 

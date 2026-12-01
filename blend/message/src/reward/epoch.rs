@@ -209,7 +209,6 @@ pub fn activity_threshold(
 #[cfg(test)]
 mod tests {
     use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
-    use lb_groth16::AdditiveGroup as _;
     use lb_key_management_system_keys::keys::Ed25519Key;
 
     use super::*;
@@ -262,11 +261,9 @@ mod tests {
                 VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
                 VerifiedProofOfSelection::from_bytes_unchecked([0; _]),
             ),
-            EpochRandomness::from(Fr::ZERO),
+            EpochRandomness::from(ZkHash::from(100)),
         );
-        // The selection randomness and the epoch randomness are both zero, so
-        // they hash to the same digest.
-        assert_eq!(maybe_distance, Some(0.into()));
+        assert_eq!(maybe_distance, Some(9.into()));
 
         let maybe_distance = evaluation.evaluate(
             &BlendingToken::new(
