@@ -39,10 +39,8 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       CARGO_BUILD_WARNINGS: deny
-      # mbx never shares incremental compilations.
+      # Every run builds from scratch, so compiling incrementally only adds work.
       CARGO_INCREMENTAL: 0
-      # The runners are disposable, so mbx can keep everything it restores until the job ends.
-      MBX_GC_AUTO: 0
     steps:
       # Disable rustup override before checkout, so the toolchain state is clean before any workspace files or
       # .rust-toolchain.toml are present. Prevents a stale override from affecting the toolchain resolution during
@@ -58,43 +56,15 @@ jobs:
         with:
           tool: cargo-hack
 
-      # Prune before the build cache is restored, so a reused runner has room for it.
+      # Prune before building, so a reused runner has room.
       - name: Prune disk space (cache-aware, self-hosted)
         uses: ./.github/actions/prune-disk-space
-
-      # Restores the compiler outputs of this shard's last run, keyed by their inputs rather than by file times, so a
-      # fresh checkout recompiles only the changed crates and their dependents.
-      - name: Set up mbx build cache
-        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd  # Version 1.7.4
-        with:
-          version: 1.30.0
-          github-cache-mode: objects
-          isolate-objects-cache: true
-          # Each shard builds different feature combinations, so each keeps its own entries.
-          cache-generation: cargo-hack-${{ matrix.shard.name }}
-          # A manual run warms the cache for the next one on the same branch, so changes can be tried before merging.
-          save-on-workflow-dispatch: true
 
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/rust.json"
 
-      # mbx doesn't cache while another rustc wrapper is set, so this clears the one the runner image may set for
-      # sccache.
       - name: Run Clippy on every feature combination
-        run: |
-          unset RUSTC_WRAPPER
-          mbx hack clippy --feature-powerset --all-targets --keep-going ${{ matrix.shard.selection }}
-
-      - name: Show mbx statistics
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: mbx stats
-
-      - name: Clean up build artifacts
-        if: success() || failure()
-        uses: actions-rs/cargo@9e120dd99b0fbad1c065f686657e914e76bd7b72  # Version 1.0.1
-        with:
-          command: clean
+        run: cargo hack clippy --feature-powerset --all-targets --keep-going ${{ matrix.shard.selection }}
 
   report:
     name: Report failures
