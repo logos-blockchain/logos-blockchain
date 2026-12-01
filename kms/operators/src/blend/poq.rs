@@ -51,6 +51,7 @@ impl PoQOperator {
 
 #[async_trait::async_trait]
 impl SecureKeyOperator for PoQOperator {
+    // TODO: Use `ZkRawKey`. Migrate the configs too.
     type Key = ZkKey;
     type Error = <ZkKey as SecuredKey>::Error;
 

@@ -31,6 +31,7 @@ impl ZkIdOperator {
 
 #[async_trait::async_trait]
 impl SecureKeyOperator for ZkIdOperator {
+    // TODO: Use `ZkRawKey`. Migrate the configs too.
     type Key = ZkKey;
     type Error = KeyError;
 
