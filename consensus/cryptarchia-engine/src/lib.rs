@@ -71,19 +71,26 @@ impl State {
                 // The LIB moves up the local chain while it lies deeper than
                 // the `k` of the era of its own slot.
                 let tip = &cryptarchia.local_chain;
-                let is_block_within_the_k_of_its_era = |block: &Branch<Id>| {
-                    let config = cryptarchia.era_schedule.at_slot(block.slot).parameters;
-                    tip.length.saturating_sub(block.length) <= config.security_param().get().into()
-                };
                 cryptarchia
                     .branches
                     .lib_to_tip_blocks(tip)
-                    .find(|block| is_block_within_the_k_of_its_era(block))
+                    .find(|block| is_within_k(&cryptarchia.era_schedule, tip, block))
                     .expect("The tip is within the `k` of its era.")
                     .id
             }
         }
     }
+}
+
+/// Whether `block` is at most `k` blocks below `tip`, with the `k` of the era
+/// of `block`.
+fn is_within_k<Id>(
+    era_schedule: &EraSchedule<Config>,
+    tip: &Branch<Id>,
+    block: &Branch<Id>,
+) -> bool {
+    let config = era_schedule.at_slot(block.slot).parameters;
+    tip.length.saturating_sub(block.length) <= config.security_param().get().into()
 }
 
 /// Implementation of the fork choice rule as defined in the Ouroboros Genesis
@@ -651,6 +658,19 @@ where
         self.branches
             .branches()
             .filter(|fork_tip| fork_tip.id != self.tip())
+    }
+
+    /// Returns the blocks that are at most `k` blocks below any tip, including
+    /// the tips.
+    pub fn blocks_within_k_of_tips(&self) -> HashSet<Id> {
+        self.branches
+            .branches()
+            .flat_map(|tip| {
+                core::iter::successors(Some(tip), |block| self.branches.parent(block))
+                    .take_while(move |block| is_within_k(&self.era_schedule, tip, block))
+            })
+            .map(Branch::id)
+            .collect()
     }
 
     /// Remove all blocks of a fork from `tip` to `lca`, excluding `lca`.
@@ -1412,6 +1432,23 @@ pub mod tests {
         );
         assert!(!cryptarchia.branches.tips.contains(&hash(&0u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&0u64)));
+    }
+
+    #[test]
+    fn blocks_within_k_of_tips_are_the_last_blocks_of_every_branch() {
+        // k=2
+        // b0(LIB) - b1 - b2 - b3 - b4 - b5
+        //                  \
+        //                   b100
+        let mut cryptarchia = create_canonical_chain(6.try_into().unwrap(), Some(config_with(2)));
+        cryptarchia
+            .receive_block(hash(&100u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .expect("test block to be applied successfully.");
+
+        assert_eq!(
+            cryptarchia.blocks_within_k_of_tips(),
+            [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
+        );
     }
 
     #[test]
