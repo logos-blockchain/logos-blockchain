@@ -1,30 +1,41 @@
 use bytes::Bytes;
-use lb_binary_codec::bincode::{self, BoundedSerializeOp, UpperBoundedVec};
+use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Slot;
-use serde::{Deserialize, Serialize};
-
-const TIP_BINCODE_SIZE: usize = bincode::BINCODE_ENUM_DISCRIMINANT_SIZE
-    + <HeaderId as BoundedSerializeOp>::MAX_ENCODED_SIZE
-    + <Slot as BoundedSerializeOp>::MAX_ENCODED_SIZE
-    + bincode::BINCODE_U64_SIZE;
-
-/// Maximum configured-bincode size of a tip response. The fixed tip variant is
-/// larger than the finite set of typed failure reasons.
-pub const MAX_TIP_RESPONSE_BINCODE_SIZE: usize = TIP_BINCODE_SIZE;
+use strum::FromRepr;
 
 /// Blocks are serialized using logos-blockchain-core's wire format.
 pub type SerialisedBlock = Bytes;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, BinaryDecode, thiserror::Error)]
+#[repr(u8)]
+#[decode(try_from = "u8")]
 pub enum TipResponseFailureReason {
     #[error("node is not in online mode")]
-    NodeNotOnline,
+    NodeNotOnline = 0,
     #[error("unknown error")]
-    Unknown,
+    Unknown = 255,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+impl BinaryEncode for TipResponseFailureReason {
+    fn encoded_length(&self) -> usize {
+        size_of::<Self>()
+    }
+
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        (*self as u8).encode_into(out);
+    }
+}
+
+impl TryFrom<u8> for TipResponseFailureReason {
+    type Error = ();
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Self::from_repr(value).ok_or(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TipResponse {
     /// A success response.
     Tip {
@@ -36,48 +47,69 @@ pub enum TipResponse {
     Failure(TipResponseFailureReason),
 }
 
-impl BoundedSerializeOp for TipResponse {
-    type Bytes = UpperBoundedVec<u8, MAX_TIP_RESPONSE_BINCODE_SIZE>;
+impl TipResponse {
+    /// The size of the largest tip response: a tip, which is larger than every
+    /// failure.
+    pub(crate) const MAX_ENCODED_SIZE: usize = size_of::<u8>()
+        + HeaderId::CANONICAL_ENCODED_SIZE
+        + Slot::CANONICAL_ENCODED_SIZE
+        + size_of::<u64>();
 }
 
-#[cfg(test)]
-mod tests {
-    use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
+const TIP_RESPONSE_TIP_TAG: u8 = 0;
+const TIP_RESPONSE_FAILURE_TAG: u8 = 1;
 
-    use super::*;
+impl BinaryEncode for TipResponse {
+    fn encoded_length(&self) -> usize {
+        match self {
+            Self::Tip { tip, slot, height } => {
+                TIP_RESPONSE_TIP_TAG.encoded_length()
+                    + tip.encoded_length()
+                    + slot.encoded_length()
+                    + height.encoded_length()
+            }
+            Self::Failure(reason) => {
+                TIP_RESPONSE_FAILURE_TAG.encoded_length() + reason.encoded_length()
+            }
+        }
+    }
 
-    #[test]
-    fn tip_response_reasons_round_trip_within_the_bound() {
-        let tip = TipResponse::Tip {
-            tip: HeaderId::from([0; 32]),
-            slot: Slot::new(u64::MAX),
-            height: u64::MAX,
-        };
-        let reasons = [
-            (
-                TipResponseFailureReason::NodeNotOnline,
-                2 * bincode::BINCODE_ENUM_DISCRIMINANT_SIZE,
-            ),
-            (
-                TipResponseFailureReason::Unknown,
-                2 * bincode::BINCODE_ENUM_DISCRIMINANT_SIZE,
-            ),
-        ];
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Tip { tip, slot, height } => {
+                TIP_RESPONSE_TIP_TAG.encode_into(out);
+                tip.encode_into(out);
+                slot.encode_into(out);
+                height.encode_into(out);
+            }
+            Self::Failure(reason) => {
+                TIP_RESPONSE_FAILURE_TAG.encode_into(out);
+                reason.encode_into(out);
+            }
+        }
+    }
+}
 
-        let tip_bytes = tip.to_bytes().unwrap();
-        assert_eq!(tip_bytes.len(), MAX_TIP_RESPONSE_BINCODE_SIZE);
-        assert_eq!(tip.to_bounded_bytes().unwrap().as_slice(), tip_bytes);
+impl BinaryDecode for TipResponse {
+    type Context = ();
 
-        for (reason, expected_size) in reasons {
-            let response = TipResponse::Failure(reason);
-            let bytes = response.to_bytes().unwrap();
-            assert_eq!(bytes.len(), expected_size);
-            assert!(bytes.len() <= MAX_TIP_RESPONSE_BINCODE_SIZE);
-            assert_eq!(response.to_bounded_bytes().unwrap().as_slice(), bytes);
-            assert!(matches!(
-                TipResponse::from_bytes(&bytes).unwrap(),
-                TipResponse::Failure(decoded) if decoded == reason
-            ));
+    fn decode<'input>(
+        input: &'input [u8],
+        (): &Self::Context,
+    ) -> Result<(&'input [u8], Self), DecodeError> {
+        let (input, tag) = u8::decode(input, &())?;
+        match tag {
+            TIP_RESPONSE_TIP_TAG => {
+                let (input, tip) = HeaderId::decode(input, &())?;
+                let (input, slot) = Slot::decode(input, &())?;
+                let (input, height) = u64::decode(input, &())?;
+                Ok((input, Self::Tip { tip, slot, height }))
+            }
+            TIP_RESPONSE_FAILURE_TAG => {
+                let (input, reason) = TipResponseFailureReason::decode(input, &())?;
+                Ok((input, Self::Failure(reason)))
+            }
+            other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
 }

@@ -4928,6 +4928,7 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_with",
+ "strum",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
