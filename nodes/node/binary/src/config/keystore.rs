@@ -188,7 +188,7 @@ impl Keystore {
 
         match generic_key {
             Key::Ed25519(inner_key) => Ok((key_id, inner_key.clone().into_unsecured())),
-            Key::Zk(_) => Err(KeystoreError::Ed25519Expected(title)),
+            Key::Zk(_) | Key::ZkRaw(_) => Err(KeystoreError::Ed25519Expected(title)),
         }
     }
 
@@ -202,12 +202,8 @@ impl Keystore {
             .ok_or_else(|| KeystoreError::NotFound(title.clone()))?;
 
         match generic_key {
-            Key::Zk(inner_key) => inner_key
-                .clone()
-                .into_unsecured()
-                .map(|key| (id, key))
-                .ok_or(KeystoreError::ZkExpected(title)),
-            Key::Ed25519(_) => Err(KeystoreError::ZkExpected(title)),
+            Key::Zk(inner_key) => Ok((id, inner_key.clone().into_unsecured())),
+            Key::Ed25519(_) | Key::ZkRaw(_) => Err(KeystoreError::ZkExpected(title)),
         }
     }
 
@@ -217,12 +213,10 @@ impl Keystore {
             .filter_map(|generic_key| match generic_key {
                 Key::Zk(inner_key) => {
                     let id = key_id_for_preload_backend(generic_key);
-                    inner_key
-                        .clone()
-                        .into_unsecured()
-                        .map(|unsecured| (id, unsecured))
+                    let unsecured = inner_key.clone().into_unsecured();
+                    Some((id, unsecured))
                 }
-                Key::Ed25519(_) => None,
+                Key::Ed25519(_) | Key::ZkRaw(_) => None,
             })
     }
 
@@ -241,10 +235,7 @@ impl Keystore {
     pub fn generate_zk(&mut self, title: impl Into<KeyTitle>) -> (KeyId, UnsecuredZkKey) {
         let title = title.into();
         let secure_key = generate_zk_key_from_random_bytes();
-        let unsecured = secure_key
-            .clone()
-            .into_unsecured()
-            .expect("generated ZK keys are spending credentials");
+        let unsecured = secure_key.clone().into_unsecured();
 
         self.set(title.clone(), Key::Zk(secure_key));
         (
@@ -294,10 +285,12 @@ pub fn key_id_for_preload_backend(key: &Key) -> KeyId {
     let key_id_bytes = match key {
         Key::Ed25519(ed25519_secret_key) => ed25519_secret_key.as_public_key().to_bytes(),
         Key::Zk(zk_secret_key) => fr_to_bytes(zk_secret_key.as_public_key().as_fr()),
+        Key::ZkRaw(raw_key) => fr_to_bytes(raw_key.as_public_key().as_fr()),
     };
     let encoded = hex::encode(key_id_bytes);
     match key {
-        Key::Zk(key) if !key.is_spending_key() => format!("zk-direct:{encoded}"),
+        // A raw key can share the public key of a spending key.
+        Key::ZkRaw(_) => format!("zk-raw:{encoded}"),
         _ => encoded,
     }
 }

@@ -57,19 +57,21 @@ fn build_multi_operators_enum(base: &Ident, variants: &Punctuated<Variant, Comma
     });
     let execute_arms = variants.iter().map(|variant| {
         let ident = &variant.ident;
+        let ty = &get_wrapped_key_as_ref(variant).ty;
         let cfg = get_cfg_attributes(&variant.attrs);
         quote! {
             #(#cfg)*
             Self::#ident(operator) => {
-                let mut selected = Vec::with_capacity(keys.len());
-                for key in keys {
-                    match key {
-                        #base::#ident(key) => selected.push(key),
-                        _ => return Err(crate::keys::errors::KeyError::UnsupportedKey(
-                            format!("Operator requires {} keys", stringify!(#ident)),
-                        )),
-                    }
-                }
+                let resolved = keys
+                    .iter()
+                    .map(|key| {
+                        <#ty as crate::keys::secured_key::FromKeyEnum<#base>>::from_key_enum(key)
+                            .ok_or_else(|| crate::keys::errors::KeyError::UnsupportedKey(
+                                format!("Operator requires {} keys", stringify!(#ident)),
+                            ))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let selected: Vec<&#ty> = resolved.iter().map(|key| &**key).collect();
                 operator.validate_key_count(selected.len())?;
                 operator.execute(&selected).await
             }

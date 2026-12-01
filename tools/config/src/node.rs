@@ -23,7 +23,6 @@ use crate::{GeneralConfig, consensus::GeneralConsensusConfig, kms::key_id_for_pr
 /// test deployments, and release tooling. This conversion is the boundary
 /// where that generated material becomes the node binary's `UserConfig`.
 pub fn create_node_user_config(config: GeneralConfig) -> Result<UserConfig, String> {
-    config.consensus_config.validate_spending_keys()?;
     let api_config = create_api_config(&config);
     let mut cryptarchia_config =
         CryptarchiaConfig::with_required_values(CryptarchiaConfigRequiredValues {
@@ -81,8 +80,8 @@ fn create_wallet_config(
     let known_keys = kms_keys
         .iter()
         .filter_map(|(key_id, key)| match key {
-            Key::Zk(sk) if sk.is_spending_key() => Some((key_id.clone(), sk.as_public_key())),
-            _ => None,
+            Key::Zk(sk) => Some((key_id.clone(), sk.as_public_key())),
+            Key::Ed25519(_) | Key::ZkRaw(_) => None,
         })
         .chain([
             (
@@ -139,21 +138,21 @@ mod tests {
             hex::encode(config.blend_config.1.as_public_key().to_bytes())
         );
         let spending = ZkKey::new(123u64.into());
-        let direct = ZkKey::from_direct_secret(spending.nullifier_key());
+        let raw = spending.raw_key();
         let spending_key = Key::Zk(spending.clone());
-        let direct_key = Key::Zk(direct.clone());
+        let raw_key = Key::ZkRaw(raw.clone());
         let spending_id = key_id_for_preload_backend(&spending_key);
-        let direct_id = key_id_for_preload_backend(&direct_key);
-        assert_eq!(spending.to_public_key(), direct.to_public_key());
+        let raw_id = key_id_for_preload_backend(&raw_key);
+        assert_eq!(spending.to_public_key(), raw.to_public_key());
         assert_eq!(
             spending_id,
             hex::encode(fr_to_bytes(spending.as_public_key().as_fr()))
         );
-        assert_eq!(direct_id, format!("zk-direct:{spending_id}"));
+        assert_eq!(raw_id, format!("zk-raw:{spending_id}"));
 
         for shared in [
-            vec![spending_key.clone(), direct_key.clone()],
-            vec![direct_key.clone(), spending_key.clone()],
+            vec![spending_key.clone(), raw_key.clone()],
+            vec![raw_key.clone(), spending_key.clone()],
         ] {
             let kms = create_kms_configs(
                 &[config.blend_config.clone()],
@@ -162,12 +161,12 @@ mod tests {
             )
             .remove(0);
             assert_eq!(kms.backend.keys.get(&spending_id), Some(&spending_key));
-            assert_eq!(kms.backend.keys.get(&direct_id), Some(&direct_key));
+            assert_eq!(kms.backend.keys.get(&raw_id), Some(&raw_key));
         }
         config.kms_config = create_kms_configs(
             &[config.blend_config.clone()],
             &[config.consensus_config.clone()],
-            Some(&[spending_key.clone(), direct_key.clone()]),
+            Some(&[spending_key.clone(), raw_key.clone()]),
         )
         .remove(0);
         let alias_key = ZkKey::new(456u64.into());
@@ -180,7 +179,7 @@ mod tests {
             .kms_config
             .backend
             .keys
-            .insert("explicit-direct".into(), direct_key.clone());
+            .insert("explicit-raw".into(), raw_key.clone());
         let consensus_id =
             key_id_for_preload_backend(&Key::Zk(config.consensus_config.known_key.clone()));
         let consensus_key = Key::Zk(config.consensus_config.known_key.clone());
@@ -214,20 +213,6 @@ mod tests {
                 .unwrap_err()
                 .contains("missing")
         );
-        for field in ["known_key", "funding_sk", "other_keys"] {
-            let mut invalid = config.clone();
-            match field {
-                "known_key" => invalid.consensus_config.known_key = direct.clone(),
-                "funding_sk" => invalid.consensus_config.funding_sk = direct.clone(),
-                _ => invalid.consensus_config.other_keys.push(direct.clone()),
-            }
-            invalid.kms_config.backend.keys.remove(&direct_id);
-            assert!(
-                create_node_user_config(invalid)
-                    .unwrap_err()
-                    .contains(field)
-            );
-        }
         let user = create_node_user_config(config).unwrap();
         assert_eq!(user.wallet.voucher_master_key_id, consensus_id);
         assert_eq!(
@@ -236,7 +221,7 @@ mod tests {
         );
         assert!(user.wallet.known_keys.contains_key(&consensus_id));
         assert_eq!(user.kms.backend.keys.get(&spending_id), Some(&spending_key));
-        assert_eq!(user.kms.backend.keys.get(&direct_id), Some(&direct_key));
+        assert_eq!(user.kms.backend.keys.get(&raw_id), Some(&raw_key));
         assert_eq!(
             user.wallet.known_keys.get(&spending_id),
             Some(&spending.to_public_key())
@@ -245,7 +230,7 @@ mod tests {
             user.wallet.known_keys.get("explicit-spending"),
             Some(&alias_key.to_public_key())
         );
-        assert!(!user.wallet.known_keys.contains_key(&direct_id));
-        assert!(!user.wallet.known_keys.contains_key("explicit-direct"));
+        assert!(!user.wallet.known_keys.contains_key(&raw_id));
+        assert!(!user.wallet.known_keys.contains_key("explicit-raw"));
     }
 }

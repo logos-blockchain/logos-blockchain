@@ -709,7 +709,6 @@ fn build_run_config(
     config: Config,
     deployment_settings: &DeploymentSettings,
 ) -> Result<RunConfig, DynError> {
-    config.consensus_config.validate_spending_keys()?;
     let mut tracing = config.tracing_config.tracing_settings;
     tracing.level = Level::INFO;
 
@@ -744,10 +743,8 @@ fn build_run_config(
                 .keys
                 .iter()
                 .filter_map(|(key_id, key)| match key {
-                    Key::Zk(sk) if sk.is_spending_key() => {
-                        Some((key_id.clone(), sk.as_public_key()))
-                    }
-                    _ => None,
+                    Key::Zk(sk) => Some((key_id.clone(), sk.as_public_key())),
+                    Key::Ed25519(_) | Key::ZkRaw(_) => None,
                 })
                 .chain([
                     (
@@ -922,17 +919,16 @@ mod tests {
     use crate::config::deployment::DeploymentBuilder;
 
     #[test]
-    fn local_provisioning_keeps_direct_credentials_out_of_wallet_spending_keys() {
+    fn local_provisioning_keeps_raw_keys_out_of_wallet_spending_keys() {
         let topology = DeploymentBuilder::new(TopologyConfig::with_node_numbers(1))
             .build()
             .unwrap();
         let mut config = topology.nodes()[0].general.clone();
         let spending = ZkKey::new(123u64.into());
-        let direct = ZkKey::from_direct_secret(spending.nullifier_key());
         let spending_key = Key::Zk(spending.clone());
-        let direct_key = Key::Zk(direct);
+        let raw_key = Key::ZkRaw(spending.raw_key());
         let spending_id = key_id_for_preload_backend(&spending_key);
-        let direct_id = key_id_for_preload_backend(&direct_key);
+        let raw_id = key_id_for_preload_backend(&raw_key);
         config
             .kms_config
             .backend
@@ -942,7 +938,7 @@ mod tests {
             .kms_config
             .backend
             .keys
-            .insert(direct_id.clone(), direct_key.clone());
+            .insert(raw_id.clone(), raw_key.clone());
         let alias = ZkKey::new(456u64.into());
         config
             .kms_config
@@ -953,7 +949,7 @@ mod tests {
             .kms_config
             .backend
             .keys
-            .insert("explicit-direct".into(), direct_key.clone());
+            .insert("explicit-raw".into(), raw_key.clone());
         let genesis = topology.config().genesis_block.as_ref().unwrap();
         let deployment = deployment_settings_for_topology(genesis, topology.config());
         let consensus_id =
@@ -988,13 +984,6 @@ mod tests {
             error.contains(&consensus_id) && error.contains("does not match"),
             "{error}"
         );
-        let mut invalid = config.clone();
-        invalid
-            .consensus_config
-            .other_keys
-            .push(ZkKey::from_direct_secret(spending.nullifier_key()));
-        invalid.kms_config.backend.keys.remove(&direct_id);
-        assert!(build_run_config(invalid, &deployment).is_err());
         let run = build_run_config(config, &deployment).unwrap();
         assert_eq!(run.user.wallet.voucher_master_key_id, consensus_id);
         assert_eq!(
@@ -1006,7 +995,7 @@ mod tests {
             run.user.kms.backend.keys.get(&spending_id),
             Some(&spending_key)
         );
-        assert_eq!(run.user.kms.backend.keys.get(&direct_id), Some(&direct_key));
+        assert_eq!(run.user.kms.backend.keys.get(&raw_id), Some(&raw_key));
         assert_eq!(
             run.user.wallet.known_keys.get(&spending_id),
             Some(&spending.to_public_key())
@@ -1015,8 +1004,8 @@ mod tests {
             run.user.wallet.known_keys.get("explicit-spending"),
             Some(&alias.to_public_key())
         );
-        assert!(!run.user.wallet.known_keys.contains_key(&direct_id));
-        assert!(!run.user.wallet.known_keys.contains_key("explicit-direct"));
+        assert!(!run.user.wallet.known_keys.contains_key(&raw_id));
+        assert!(!run.user.wallet.known_keys.contains_key("explicit-raw"));
     }
 
     #[test]

@@ -601,8 +601,6 @@ async fn reward_keys_wait_for_the_saved_count_and_are_registered_again_on_startu
 }
 
 #[tokio::test]
-// Keep this regression when direct credentials gain nullifier derivation:
-// deriving a nullifier alone must not establish reward-key spending authority.
 async fn existing_reward_key_must_match_and_have_spending_authority() {
     use lb_key_management_system_service::backend::preload::PreloadKMSBackendSettings;
 
@@ -615,18 +613,18 @@ async fn existing_reward_key_must_match_and_have_spending_authority() {
     let reward = ZkKey::new(derived.await.unwrap());
     let public_key = reward.to_public_key();
     let key_id = hex::encode(fr_to_bytes(public_key.as_fr()));
-    let direct = ZkKey::from_direct_secret(reward.nullifier_key());
-    assert_eq!(direct.to_public_key(), public_key);
+    let raw = reward.raw_key();
+    assert_eq!(raw.to_public_key(), public_key);
 
     for (existing, accepted) in [
-        (direct, false),
-        (ZkKey::new(19u64.into()), false),
-        (reward.clone(), true),
+        (Key::ZkRaw(raw), false),
+        (Key::Zk(ZkKey::new(19u64.into())), false),
+        (Key::Zk(reward.clone()), true),
     ] {
         let mut backend = KmsBackend::new(PreloadKMSBackendSettings {
             keys: HashMap::from([
                 ("voucher-master".into(), Key::Zk(master.clone())),
-                (key_id.clone(), Key::Zk(existing)),
+                (key_id.clone(), existing),
             ]),
         });
         let (sender, mut receiver) = mpsc::channel(4);

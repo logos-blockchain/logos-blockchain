@@ -59,22 +59,22 @@ const SDP_RECOVERY_MARKER: &[u8] = b"recovery/test/sdp";
 const WALLET_RECOVERY_MARKER: &[u8] = b"recovery/test/wallet";
 
 #[test]
-fn keystore_keeps_direct_credentials_distinct_from_spending_keys() {
+fn keystore_keeps_raw_keys_distinct_from_spending_keys() {
     let spending = ZkKey::new(17u64.into());
-    let direct = ZkKey::from_direct_secret(spending.nullifier_key());
-    assert_eq!(spending.to_public_key(), direct.to_public_key());
+    let raw = spending.raw_key();
+    assert_eq!(spending.to_public_key(), raw.to_public_key());
     let mut store = Keystore::default();
     store.set("test-spending", Key::Zk(spending));
-    store.set("test-direct", Key::Zk(direct));
+    store.set("test-raw", Key::ZkRaw(raw));
     let (spending_id, _) = store.get("test-spending").unwrap();
-    let (direct_id, _) = store.get("test-direct").unwrap();
-    assert_ne!(spending_id, direct_id);
-    assert!(store.get_zk("test-direct").is_err());
+    let (raw_id, _) = store.get("test-raw").unwrap();
+    assert_ne!(spending_id, raw_id);
+    assert!(store.get_zk("test-raw").is_err());
     assert!(store.get_zk("test-spending").is_ok());
     let config = store.config_values().unwrap();
     let keys = config["kms"]["backend"]["keys"].as_mapping().unwrap();
     assert!(keys.contains_key(serde_yaml::Value::String(spending_id)));
-    assert!(keys.contains_key(serde_yaml::Value::String(direct_id)));
+    assert!(keys.contains_key(serde_yaml::Value::String(raw_id)));
 }
 
 fn recovery_data_fixture() -> RecoveryData {
@@ -259,9 +259,9 @@ fn wallet_known_keys_must_resolve_to_the_matching_spending_credential() {
 }
 
 #[test]
-fn direct_credentials_are_rejected_as_explicit_wallet_spending_keys_before_startup() {
+fn raw_keys_are_rejected_as_explicit_wallet_spending_keys_before_startup() {
     let spending = ZkKey::new(73u64.into());
-    let direct = ZkKey::from_direct_secret(spending.nullifier_key());
+    let raw = spending.raw_key();
     let mut config = minimal_user_config();
     config
         .kms
@@ -272,7 +272,7 @@ fn direct_credentials_are_rejected_as_explicit_wallet_spending_keys_before_start
         .kms
         .backend
         .keys
-        .insert("direct".into(), Key::Zk(direct.clone()));
+        .insert("raw".into(), Key::ZkRaw(raw.clone()));
     config
         .wallet
         .known_keys
@@ -282,10 +282,10 @@ fn direct_credentials_are_rejected_as_explicit_wallet_spending_keys_before_start
     config
         .wallet
         .known_keys
-        .insert("direct".into(), direct.to_public_key());
+        .insert("raw".into(), raw.to_public_key());
     let error = check_leader_funding_key(&config).unwrap_err().to_string();
     assert!(
-        error.contains("direct") && error.contains("cannot spend"),
+        error.contains("raw") && error.contains("cannot spend"),
         "{error}"
     );
     let run_config = RunConfig {
@@ -293,7 +293,7 @@ fn direct_credentials_are_rejected_as_explicit_wallet_spending_keys_before_start
         deployment: DeploymentSettings::default(),
     };
     let Err(error) = run_node_from_config(run_config, None) else {
-        panic!("node must reject the direct spending credential before startup");
+        panic!("node must reject a raw key as a spending key before startup");
     };
     assert!(error.to_string().contains("cannot spend"));
 }

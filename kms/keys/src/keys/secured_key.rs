@@ -1,4 +1,4 @@
-use std::fmt::Debug;
+use std::{borrow::Cow, fmt::Debug};
 
 use zeroize::ZeroizeOnDrop;
 
@@ -25,6 +25,11 @@ pub trait SecureMultiKeyOperator: Debug {
     fn validate_key_count(&self, count: usize) -> Result<(), Self::Error>;
 
     async fn execute(self: Box<Self>, keys: &[&Self::Key]) -> Result<(), Self::Error>;
+}
+
+/// Takes a key of this type out of the key enum `K`, for a multi-key operator.
+pub trait FromKeyEnum<K>: Clone {
+    fn from_key_enum(key: &K) -> Option<Cow<'_, Self>>;
 }
 
 pub type BoxedSecureMultiKeyOperator<Key> =

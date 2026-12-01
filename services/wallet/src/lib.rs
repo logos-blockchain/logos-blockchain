@@ -1945,8 +1945,8 @@ where
         // Pinned to keep the futures off the stack: a KMS message can carry a
         // ZkTransfer witness.
         if let Err(error) = Box::pin(kms.register(key_id.clone(), Key::Zk(key))).await {
-            // An existing identifier is reusable only when it is the same
-            // public key and still carries spending authority.
+            // An existing identifier is reusable only when it holds this
+            // spending key: a raw key has a different public key encoding.
             let existing = Box::pin(kms.public_key(key_id.clone()))
                 .await
                 .map_err(|_| WalletServiceError::KmsApi(error))?;
@@ -1955,21 +1955,6 @@ where
                     "Existing reward key has a different public key".into(),
                 ));
             }
-            let (output_tx, output_rx) = oneshot::channel();
-            Box::pin(kms.execute(
-                key_id.clone(),
-                KeyOperators::Zk(Box::new(DeriveNullifier::new(
-                    NoteCommitment(Fr::from(0u64)),
-                    output_tx,
-                ))),
-            ))
-            .await
-            .map_err(|error| WalletServiceError::KmsApi(Box::new(error)))?;
-            output_rx.await.map_err(|_| {
-                WalletServiceError::KmsApi(
-                    "KMS did not confirm reward-key spending authority".into(),
-                )
-            })?;
         }
         state.add_known_key(pk, key_id);
         Ok(pk)

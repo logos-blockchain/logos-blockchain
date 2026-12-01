@@ -291,7 +291,7 @@ mod tests {
     use bytes::Bytes;
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Key, KeyMultiOperators, KeyOperators, PayloadEncoding, PublicKeyEncoding,
-        SignatureEncoding, ZkKey, ZkPublicKey, errors::KeyError,
+        SignatureEncoding, ZkKey, ZkPublicKey, ZkRawKey, errors::KeyError,
         secured_key::SecureMultiKeyOperator,
     };
     use lb_zktransfer::test_utils::sample_unsigned_witness;
@@ -396,7 +396,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SecureMultiKeyOperator for ObserveKeys {
-        type Key = ZkKey;
+        type Key = ZkRawKey;
         type Error = KeyError;
 
         fn validate_key_count(&self, count: usize) -> Result<(), Self::Error> {
@@ -409,7 +409,7 @@ mod tests {
             }
         }
 
-        async fn execute(self: Box<Self>, keys: &[&ZkKey]) -> Result<(), Self::Error> {
+        async fn execute(self: Box<Self>, keys: &[&ZkRawKey]) -> Result<(), Self::Error> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             drop(
                 self.result
@@ -425,13 +425,13 @@ mod tests {
         use crate::api::KmsServiceApi;
 
         let first = ZkKey::new(7u64.into());
-        let second = ZkKey::from_direct_secret(11u64.into());
-        let third = ZkKey::from_direct_secret(13u64.into());
+        let second = ZkRawKey::new(11u64.into());
+        let third = ZkRawKey::new(13u64.into());
         let settings = PreloadKMSBackendSettings {
             keys: HashMap::from([
                 ("first".to_owned(), Key::Zk(first.clone())),
-                ("second".to_owned(), Key::Zk(second.clone())),
-                ("third".to_owned(), Key::Zk(third.clone())),
+                ("second".to_owned(), Key::ZkRaw(second.clone())),
+                ("third".to_owned(), Key::ZkRaw(third.clone())),
                 (
                     "other".to_owned(),
                     Key::Ed25519(Ed25519Key::generate(&mut OsRng)),
@@ -472,7 +472,7 @@ mod tests {
             let (result, received) = oneshot::channel();
             api.execute_multiple(
                 ids.into_iter().map(str::to_owned).collect(),
-                KeyMultiOperators::Zk(Box::new(ObserveKeys {
+                KeyMultiOperators::ZkRaw(Box::new(ObserveKeys {
                     calls: Arc::clone(&calls),
                     result,
                 })),
@@ -492,7 +492,7 @@ mod tests {
             assert!(
                 api.execute_multiple(
                     ids.into_iter().map(str::to_owned).collect(),
-                    KeyMultiOperators::Zk(Box::new(ObserveKeys {
+                    KeyMultiOperators::ZkRaw(Box::new(ObserveKeys {
                         calls: Arc::clone(&calls),
                         result
                     }))
@@ -518,7 +518,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            api.register("first".into(), Key::Zk(second.clone()))
+            api.register("first".into(), Key::ZkRaw(second.clone()))
                 .await
                 .is_err()
         );

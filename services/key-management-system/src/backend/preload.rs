@@ -141,7 +141,7 @@ mod tests {
 
     use bytes::{Bytes as RawBytes, Bytes};
     use lb_key_management_system_keys::keys::{
-        Ed25519Key, PayloadEncoding, ZkKey, secured_key::SecureKeyOperator,
+        Ed25519Key, PayloadEncoding, ZkKey, ZkRawKey, secured_key::SecureKeyOperator,
     };
     use num_bigint::BigUint;
     use rand::rngs::OsRng;
@@ -266,10 +266,7 @@ mod tests {
                     "test2".into(),
                     Key::Zk(ZkKey::new(BigUint::from_bytes_le(&[1u8; 32]).into())),
                 ),
-                (
-                    "direct".into(),
-                    Key::Zk(ZkKey::from_direct_secret(BigUint::from(5u64).into())),
-                ),
+                ("raw".into(), Key::ZkRaw(ZkRawKey::new(5u64.into()))),
             ]
             .into(),
         };

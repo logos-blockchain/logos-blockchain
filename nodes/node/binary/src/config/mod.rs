@@ -738,10 +738,8 @@ pub fn check_wallet_spending_keys(user_config: &UserConfig) -> Result<()> {
             Some(Key::Ed25519(_)) => {
                 bail!("wallet.known_keys references non-ZK credential '{key_id}'")
             }
-            Some(Key::Zk(key)) if !key.is_spending_key() => {
-                bail!(
-                    "wallet.known_keys references direct credential '{key_id}', which cannot spend"
-                );
+            Some(Key::ZkRaw(_)) => {
+                bail!("wallet.known_keys references raw key '{key_id}', which cannot spend")
             }
             Some(Key::Zk(key)) if key.to_public_key() != *expected_public_key => {
                 bail!("wallet.known_keys public key does not match KMS credential '{key_id}'");
