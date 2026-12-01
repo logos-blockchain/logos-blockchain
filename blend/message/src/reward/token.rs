@@ -2,7 +2,7 @@ use blake2::{
     Blake2bVar,
     digest::{Update as _, VariableOutput as _},
 };
-use lb_binary_codec::bincode::SerializeOp as _;
+use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
 use lb_key_management_system_keys::keys::Ed25519PublicKey;
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::reward::epoch::EpochRandomness;
 
 /// A blending token consisting of a proof of quota and a proof of selection.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, BinaryEncode)]
 pub struct BlendingToken {
     signing_key: Ed25519PublicKey,
     proof_of_quota: VerifiedProofOfQuota,
@@ -32,19 +32,16 @@ impl BlendingToken {
     }
 
     /// Computes the Hamming distance between this blending token and the next
-    /// epoch randomness.
+    /// epoch randomness, each hashed over its canonical encoding.
     #[must_use]
     pub fn hamming_distance(
         &self,
         token_count_byte_len: u64,
         next_epoch_randomness: EpochRandomness,
     ) -> HammingDistance {
-        let token = self
-            .to_bytes()
-            .expect("BlendingToken should be serializable");
-        let token_hash = hash(&token, token_count_byte_len as usize);
+        let token_hash = hash(&self.encode(), token_count_byte_len as usize);
         let epoch_randomness_hash = hash(
-            &next_epoch_randomness.as_bytes(),
+            &next_epoch_randomness.encode(),
             token_count_byte_len as usize,
         );
 
