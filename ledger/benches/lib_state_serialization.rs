@@ -16,7 +16,7 @@ use lb_binary_codec::bincode::SerializeOp as _;
 use lb_core::{
     era::{AcceptedForkDigests, ForkDigest},
     mantle::{
-        GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE, GenesisParameters, GenesisTime,
+        GenesisParameters, GenesisTime,
         gas::{Gas, GasProfile},
         note_set::NoteSetIndex,
         notes::{InputNullifiers, NoteCommitment, OutputCommitments},
@@ -123,8 +123,8 @@ fn genesis_parameters() -> GenesisParameters {
         max_supply: 10_000_000_000_000_000_000,
         pow_reward_pool: 0,
         rewards_reserve: 1_000_000_000_000_000_000,
-        storage_gas_price: GENESIS_STORAGE_GAS_PRICE,
-        execution_gas_price: GENESIS_EXECUTION_GAS_PRICE,
+        storage_gas_price: NonZero::new(1_000_000_000).unwrap(),
+        execution_gas_price: NonZero::new(1_000_000_000).unwrap(),
     }
 }
 

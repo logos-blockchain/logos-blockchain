@@ -16,7 +16,7 @@ use lb_core::{
     era::AcceptedForkDigests,
     events::{BlockEvent, Event},
     mantle::{
-        GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE, GenesisParameters, GenesisTime,
+        GenesisParameters, GenesisTime,
         gas::Gas,
         note_set::{CommitmentMmr, NoteSetUpdate},
         notes::derive_note_nullifier,
@@ -1109,8 +1109,8 @@ fn genesis_parameters() -> GenesisParameters {
         max_supply: 10_000_000_000_000_000_000,
         pow_reward_pool: 0,
         rewards_reserve: 1_000_000_000_000_000_000,
-        storage_gas_price: GENESIS_STORAGE_GAS_PRICE,
-        execution_gas_price: GENESIS_EXECUTION_GAS_PRICE,
+        storage_gas_price: NonZero::new(1_000_000_000).unwrap(),
+        execution_gas_price: NonZero::new(1_000_000_000).unwrap(),
     }
 }
 

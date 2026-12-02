@@ -497,23 +497,14 @@ pub struct GenesisParameters {
     /// `B_0`: the balance the rewards reserve starts with, `I_max · S_cap · Y`
     /// in the block rewards spec.
     pub rewards_reserve: Value,
-    /// `P_STR(0)`: the storage gas price of the first epoch, which must be
-    /// [`GENESIS_STORAGE_GAS_PRICE`]. The market moves the price by a fraction
-    /// of itself, so a zero price would stay zero.
+    /// `P_STR(0)`: the storage gas price of the first epoch. The market moves
+    /// the price by a fraction of itself, so a zero price would stay zero.
     pub storage_gas_price: NonZero<u64>,
-    /// The execution base fee of the first block, which must be
-    /// [`GENESIS_EXECUTION_GAS_PRICE`]. The market moves the fee by a fraction
-    /// of itself, so a zero fee would stay zero.
+    /// The execution base fee of the first block. The
+    /// market moves the fee by a fraction of itself, so a zero fee would stay
+    /// zero.
     pub execution_gas_price: NonZero<u64>,
 }
-
-/// `P_STR(0)` of Storage Markets: the storage gas price a chain starts with,
-/// in LEPTA per gas.
-pub const GENESIS_STORAGE_GAS_PRICE: NonZero<u64> = NonZero::new(800_000).unwrap();
-
-/// The execution base fee a chain starts with, in LEPTA per gas, of Execution
-/// Market.
-pub const GENESIS_EXECUTION_GAS_PRICE: NonZero<u64> = NonZero::new(1).unwrap();
 
 #[cfg(test)]
 mod tests {
