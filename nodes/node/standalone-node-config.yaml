@@ -32,8 +32,6 @@ network:
         opportunistic_graft_peers: 2
         gossip_retransimission: 3
         max_publish_messages: 5000
-        max_control_messages_sent: 5000
-        max_control_message_size: 16384 # 16KiB
         max_ihave_messages_heartbeat: 10
         iwant_followup_time: 3s
       kademlia:

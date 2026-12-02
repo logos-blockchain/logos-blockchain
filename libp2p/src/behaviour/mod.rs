@@ -5,7 +5,6 @@
 
 use std::{collections::HashMap, error::Error};
 
-use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
 use libp2p::{
     PeerId, StreamProtocol, autonat,
     connection_limits::{self, ConnectionLimits},
@@ -13,10 +12,7 @@ use libp2p::{
 };
 use rand_010::SeedableRng;
 
-use crate::{
-    ConnectionLimitsSettings, IdentifySettings, KademliaSettings, NatSettings,
-    behaviour::gossipsub::compute_message_id,
-};
+use crate::{ConnectionLimitsSettings, IdentifySettings, KademliaSettings, NatSettings};
 
 pub mod chainsync;
 pub mod gossipsub;
@@ -105,22 +101,8 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Behaviour<Rng> {
         );
 
         let peer_id = PeerId::from(public_key.clone());
-        let gossipsub_config = gossipsub::configure_topic_size_limits(
-            gossipsub_config,
-            peer_id,
-            max_data_size_by_topic,
-        )?;
-
-        let gossipsub = libp2p::gossipsub::Behaviour::new(
-            libp2p::gossipsub::MessageAuthenticity::Author(peer_id),
-            libp2p::gossipsub::ConfigBuilder::from(gossipsub_config)
-                .validation_mode(libp2p::gossipsub::ValidationMode::None)
-                .message_id_fn(compute_message_id)
-                // This is only the fallback for topics without an explicit
-                // application-data limit; known topics retain their overrides.
-                .max_transmit_size(MAX_WIRE_MESSAGE_SIZE)
-                .build()?,
-        )?;
+        let gossipsub =
+            gossipsub::new_behaviour(gossipsub_config, peer_id, max_data_size_by_topic)?;
 
         let identify = identify::Behaviour::new(
             identify_config.to_libp2p_config(public_key, &identify_protocol_name),
