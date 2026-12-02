@@ -692,13 +692,13 @@ impl Cryptarchia {
     }
 
     /// Keeps in memory only the ledger states of the LIB, and of the blocks
-    /// from every tip down to its potential LIB.
+    /// from every tip down to its LIB candidate.
     ///
     /// It is for the Bootstrapping mode, in which the LIB does not move.
     pub(crate) fn keep_recent_ledger_states(&mut self) {
         debug_assert!(self.is_bootstrapping());
 
-        let mut blocks = self.consensus.blocks_within_k_of_tips();
+        let mut blocks = self.consensus.blocks_down_to_lib_candidates();
         blocks.insert(self.lib());
         self.ledger.retain_states(&blocks);
     }
