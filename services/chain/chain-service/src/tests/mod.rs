@@ -667,10 +667,11 @@ fn tampered_signature_is_rejected() {
     let mut signature = block.signature().to_bytes();
     signature[0] ^= 1;
 
-    let result = cryptarchia.verify_header(
+    let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
         block.uncle_headers().clone(),
         Ed25519Signature::from_bytes(&signature),
+        &cryptarchia,
         block.header().slot(),
     );
     assert!(matches!(result, Err(Error::InvalidSignature)));
@@ -708,10 +709,11 @@ fn header_of_applied_block_is_reported_already_applied() {
         .try_apply_block(block.clone(), slot)
         .expect("the block should be applied");
 
-    let result = cryptarchia.verify_header(
+    let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
         block.uncle_headers().clone(),
         *block.signature(),
+        &cryptarchia,
         slot,
     );
     assert!(matches!(
@@ -751,14 +753,15 @@ fn stateless_checks_need_no_ledger_state() {
 fn transactions_not_committed_to_are_rejected() {
     let (cryptarchia, block) = test_chain_with_next_block();
     let (zk_key, utxo) = utxo();
-    let header = cryptarchia
-        .verify_header(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            *block.signature(),
-            block.header().slot(),
-        )
-        .expect("the header is valid");
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .and_then(|header| header.verify(&cryptarchia))
+    .expect("the header is valid");
 
     let result = BlockWithVerifiedHeader::new(
         header,

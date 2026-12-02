@@ -554,21 +554,6 @@ impl Cryptarchia {
         ))
     }
 
-    /// Verifies a block header against the block tree at `current_slot`.
-    ///
-    /// Returns [`Error::AlreadyApplied`] without verifying it, if the block is
-    /// already applied.
-    pub fn verify_header(
-        &self,
-        header: Header,
-        uncle_headers: UncleHeaders,
-        signature: Ed25519Signature,
-        current_slot: Slot,
-    ) -> Result<VerifiedBlockHeader, Error> {
-        StatelessVerifiedBlockHeader::new(header, uncle_headers, signature, self, current_slot)?
-            .verify(self)
-    }
-
     /// Verifies the header of `block` against the block tree at
     /// `current_slot`, as chain-network does for a block received in full.
     #[cfg(test)]
@@ -580,12 +565,14 @@ impl Cryptarchia {
     where
         Tx: StorageSize + lb_core::mantle::traits::Hashable<Hash = TxHash>,
     {
-        let header = self.verify_header(
+        let header = StatelessVerifiedBlockHeader::new(
             block.header().clone(),
             block.uncle_headers().clone(),
             *block.signature(),
+            self,
             current_slot,
-        )?;
+        )?
+        .verify(self)?;
         let transactions =
             lb_core::block::BlockTransactions::try_new(block.into_transactions(), u16::MAX)
                 .map_err(|err| Error::InvalidBlock(err.to_string()))?;
