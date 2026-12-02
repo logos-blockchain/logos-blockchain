@@ -34,7 +34,7 @@ tracing             = { workspace = true }
 utoipa              = { features = ["macros"], optional = true, workspace = true }
 
 [dev-dependencies]
-chrono                  = { features = ["now"], workspace = true }
+jiff                    = { features = ["std"], workspace = true }
 lb-utils                = { workspace = true }
 testing-framework-tools = { workspace = true }
 time                    = { workspace = true }

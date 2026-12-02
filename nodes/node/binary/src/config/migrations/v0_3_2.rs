@@ -2,7 +2,7 @@
 //!
 //! 0.3.2 wrote every duration as serde's `{secs, nanos}` or as a
 //! `"<secs>.<9 digit nanos>"` string, a few as bare integers, some under
-//! unit-suffixed keys; they are all humantime strings (`5s`, `250ms`) now.
+//! unit-suffixed keys; they are all duration strings (`5s`, `250ms`) now.
 //! Kademlia's `caching` became `cache_size`, `enable_open_metrics` is gone and
 //! the built-in log filter 0.3.2 wrote into every config is no longer written.
 //! libp2p renamed three gossipsub limits and dropped
@@ -22,6 +22,7 @@
 use core::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr as _, eyre};
+use jiff::fmt::friendly::SpanPrinter;
 use lb_tracing::filter::envfilter::default_envfilter_config;
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
@@ -135,7 +136,7 @@ pub fn migrate(config: &mut Value) -> Result<()> {
                 let units = units
                     .as_u64()
                     .ok_or_else(|| eyre!("`{old}`: {units} is not a whole, positive duration"))?;
-                humantime(Duration::from_millis(units * unit_ms))
+                duration_string(Duration::from_millis(units * unit_ms))
             }
             value => value,
         };
@@ -204,7 +205,7 @@ fn humanize_std_durations(value: &mut Value) {
         _ => None,
     };
     if let Some(duration) = duration {
-        *value = humantime(duration);
+        *value = duration_string(duration);
         return;
     }
     match value {
@@ -215,8 +216,8 @@ fn humanize_std_durations(value: &mut Value) {
     }
 }
 
-fn humantime(duration: Duration) -> Value {
-    Value::String(humantime::format_duration(duration).to_string())
+fn duration_string(duration: Duration) -> Value {
+    Value::String(SpanPrinter::new().unsigned_duration_to_string(&duration))
 }
 
 /// 0.3.2 named the log files after the time `init-config` ran, in Unix
