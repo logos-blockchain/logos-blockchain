@@ -1368,7 +1368,13 @@ pub mod tests {
     pub const GENESIS_STAKE_SUPPLY: Value =
         MAX_SUPPLY - GENESIS_POW_REWARD_POOL - GENESIS_REWARDS_RESERVE;
 
-    pub use lb_core::mantle::{GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE};
+    /// The storage gas price a test chain starts with, that of the
+    /// deployments.
+    pub const GENESIS_STORAGE_GAS_PRICE: NonZero<u64> = NonZero::new(800_000).unwrap();
+
+    /// The execution base fee a test chain starts with, that of the
+    /// deployments.
+    pub const GENESIS_EXECUTION_GAS_PRICE: NonZero<u64> = NonZero::new(1).unwrap();
 
     /// The genesis parameters of a test chain.
     #[must_use]

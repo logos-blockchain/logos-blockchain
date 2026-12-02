@@ -45,7 +45,7 @@ use lb_core::{
         },
         traits::{GenesisTx, PreverifiedMantleTransaction, StorageSize, genesis::GenesisOps},
         transactions::{
-            GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE, GasPrices,
+            GasPrices,
             hash::TxHash,
             states::Verified,
             thresholds::TxGasState,
@@ -201,13 +201,6 @@ pub enum LedgerError<Id> {
         "The PoW reward pool and the rewards reserve the genesis starts with exceed its maximum supply"
     )]
     GenesisReservesExceedMaxSupply,
-    #[error(
-        "The genesis starts the storage gas price at {storage} and the execution base fee at \
-         {execution}, the protocol at {expected_storage} and {expected_execution}",
-        expected_storage = GENESIS_STORAGE_GAS_PRICE,
-        expected_execution = GENESIS_EXECUTION_GAS_PRICE
-    )]
-    GenesisGasPricesMismatch { storage: u64, execution: u64 },
     #[error("The first Transfer Operation is missing in genesis tx")]
     MissingTransferGenesis(),
     #[error("Fees don't cover the minimal execution base fee cost")]
@@ -256,7 +249,6 @@ impl<Id> LedgerError<Id> {
             | Self::GasOverflow(_)
             | Self::GenesisSupplyMismatch { .. }
             | Self::GenesisReservesExceedMaxSupply
-            | Self::GenesisGasPricesMismatch { .. }
             | Self::MissingTransferGenesis()
             | Self::InsufficientExecutionFee
             | Self::TooMuchTransactionExecutionGas { .. }
@@ -1236,16 +1228,6 @@ impl LedgerState {
                 expected,
             });
         }
-        // Storage Markets and Execution Market fix the prices a chain starts
-        // with.
-        if parameters.storage_gas_price != GENESIS_STORAGE_GAS_PRICE
-            || parameters.execution_gas_price != GENESIS_EXECUTION_GAS_PRICE
-        {
-            return Err(LedgerError::GenesisGasPricesMismatch {
-                storage: parameters.storage_gas_price.get(),
-                execution: parameters.execution_gas_price.get(),
-            });
-        }
         let cryptarchia_ledger =
             CryptarchiaLedger::from_genesis_notes(&initial_notes, total_stake, config, &parameters);
         let genesis_epoch_slots = config.genesis_epoch_slots();
@@ -1716,8 +1698,9 @@ mod tests {
     use std::num::NonZero;
 
     use cryptarchia::tests::{
-        GAS_PROFILE, GENESIS_POW_REWARD_POOL, GENESIS_REWARDS_RESERVE, GENESIS_STAKE_SUPPLY,
-        MAX_SUPPLY, config, generate_proof, genesis_parameters,
+        GAS_PROFILE, GENESIS_EXECUTION_GAS_PRICE, GENESIS_POW_REWARD_POOL, GENESIS_REWARDS_RESERVE,
+        GENESIS_STAKE_SUPPLY, GENESIS_STORAGE_GAS_PRICE, MAX_SUPPLY, config, generate_proof,
+        genesis_parameters,
     };
     use lb_binary_codec::canonical::BinaryEncode as _;
     use lb_core::{
@@ -2896,43 +2879,6 @@ mod tests {
             LedgerState::from_genesis_tx::<HeaderId>(block.genesis_tx().clone(), &config()).err(),
             Some(LedgerError::GenesisReservesExceedMaxSupply)
         );
-    }
-
-    // The genesis starts the gas prices where Storage Markets and Execution
-    // Market do, or the chain is refused.
-    #[test]
-    fn genesis_rejects_other_starting_gas_prices() {
-        let other = NonZero::new(1_000_000_000).unwrap();
-        for parameters in [
-            GenesisParameters {
-                storage_gas_price: other,
-                ..genesis_parameters()
-            },
-            GenesisParameters {
-                execution_gas_price: other,
-                ..genesis_parameters()
-            },
-        ] {
-            let (_, allocations, declaration) = genesis_with_a_declaration();
-            let expected = LedgerError::GenesisGasPricesMismatch {
-                storage: parameters.storage_gas_price.get(),
-                execution: parameters.execution_gas_price.get(),
-            };
-            let block = GenesisBlockBuilder::new()
-                .add_notes(allocations)
-                .set_inscription(InscriptionOp {
-                    inscription: Inscription::new_unchecked(parameters.encode_to_vec()),
-                    ..cryptarchia_inscription()
-                })
-                .add_declaration(declaration)
-                .build()
-                .unwrap();
-            assert_eq!(
-                LedgerState::from_genesis_tx::<HeaderId>(block.genesis_tx().clone(), &config())
-                    .err(),
-                Some(expected)
-            );
-        }
     }
     #[test]
     fn genesis_initializes_the_block_reward_stocks() {
