@@ -699,18 +699,9 @@ where
             Query::GetBlockEvents { id, reply_channel } => {
                 let storage = self.relays.storage().clone();
                 self.pending_queries.push(Box::pin(async move {
-                    let events = match storage.get_block_events(&id).await {
-                        Ok(events) => events,
-                        Err(error) => {
-                            warn!(
-                                target: LOG_TARGET,
-                                block_id = %id,
-                                %error,
-                                "Failed to load block events"
-                            );
-                            None
-                        }
-                    };
+                    let events = storage.get_block_events(&id).await.inspect_err(|error| {
+                        warn!(target: LOG_TARGET, block_id = %id, %error, "Failed to load block events");
+                    });
                     reply_channel.send(events).unwrap_or_else(|_| {
                         error!(target: LOG_TARGET, "Could not send block events through channel");
                     });
@@ -1921,12 +1912,16 @@ mod tests {
     use std::{iter, sync::mpsc as std_mpsc};
 
     use futures::channel::mpsc as slot_tick_channel;
-    use lb_core::mantle::{Note, SignedOps};
+    use lb_core::{
+        events::Events,
+        mantle::{Note, SignedOps},
+    };
     use lb_cryptarchia_engine::{Era, State};
     use lb_cryptarchia_sync::AdditionalBlocks;
     use lb_groth16::Fr;
+    use lb_kv_store::MemKv;
     use lb_storage_service::StorageMsg;
-    use lb_time_service::SlotTick;
+    use lb_time_service::{SlotTick, backends::SystemTimeBackend};
     use overwatch::services::relay::{OutboundRelay, Relay};
     use tempfile::TempDir;
     use tokio::{
@@ -1941,11 +1936,12 @@ mod tests {
         *,
     };
     use crate::{
-        CryptarchiaInfo,
+        CryptarchiaConsensus, CryptarchiaInfo,
+        api::{ApiError, CryptarchiaServiceApi},
         sync::config::BlockProviderConfig,
         tests::{
-            genesis_block_with, genesis_cryptarchia, note, signed_header, spawn_storage_service,
-            try_build_block,
+            TestRuntimeServiceId, genesis_block_with, genesis_cryptarchia, note, signed_header,
+            spawn_storage_service, try_build_block,
         },
     };
 
@@ -2231,7 +2227,38 @@ mod tests {
         assert_eq!(handle.info().await.tip, genesis);
 
         response_tx.send(Ok(None)).unwrap();
-        assert!(replied(events).await.is_none());
+        assert!(replied(events).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn block_events_query_distinguishes_missing_and_corrupt_records() {
+        type Chain = CryptarchiaConsensus<TestTx, SystemTimeBackend, MemKv, TestRuntimeServiceId>;
+        let (_, note) = note();
+        let chain = genesis_cryptarchia(note);
+        let genesis = chain.tip();
+        let id = HeaderId::from([1; 32]);
+        let (service, handle) = service_in(Following, chain, Slot::genesis(), Duration::ZERO);
+        let storage = service.relays.storage().clone();
+        let api = CryptarchiaServiceApi::<Chain>::new(handle.relay.clone());
+        let task = tokio::spawn(service.process_following());
+
+        assert!(api.get_block_events(id).await.unwrap().is_none());
+
+        let store_events = async |events| {
+            storage
+                .store_block_data(id, genesis, Bytes::new(), events, BTreeMap::new())
+                .await
+                .unwrap();
+        };
+        store_events(Bytes::try_from(Events::new()).unwrap()).await;
+        assert!(api.get_block_events(id).await.unwrap().unwrap().is_empty());
+
+        store_events(Bytes::new()).await;
+        assert!(matches!(
+            api.get_block_events(id).await,
+            Err(ApiError::BlockEventsRead { id: failed, .. }) if failed == id
+        ));
+        task.abort();
     }
 
     #[tokio::test]
