@@ -24,20 +24,25 @@ pub async fn cryptarchia_info(State(handle): State<Handle>) -> Response {
     make_request_and_return_response!(cryptarchia::info(&handle))
 }
 
-/// The era in force comes from the time service's clock, and its fork digest
-/// from the deployment, handed to the API backend like the chain ID.
+/// The era in force comes from the time service's clock. Its fork digest, and
+/// that of the last era, come from the deployment, handed to the API backend
+/// like the chain ID.
 #[utoipa::path(
     get,
     path = paths::CHAIN_FORK,
     responses(
-        (status = 200, description = "The fork digest a transaction signed now carries", body = ChainForkResponseBody),
+        (status = 200, description = "The fork digest a transaction signed now carries, and the schedule fingerprint the node's blocks carry", body = ChainForkResponseBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
 pub async fn chain_fork(State(handle): State<Handle>) -> Response {
     make_request_and_return_response!(async {
         let fork_digest = time::fork_digest_in_force(&handle).await?;
-        Ok::<_, calls::Error>(ChainForkResponseBody { fork_digest })
+        let schedule_fingerprint = time::schedule_fingerprint(&handle)?;
+        Ok::<_, calls::Error>(ChainForkResponseBody {
+            fork_digest,
+            schedule_fingerprint,
+        })
     })
 }
 

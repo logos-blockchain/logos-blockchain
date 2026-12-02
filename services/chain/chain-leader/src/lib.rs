@@ -25,6 +25,7 @@ use lb_chain_service::{
 };
 use lb_core::{
     block::{Block, BlockTransactions, Error as BlockError, UncleHeaders},
+    era::ForkFingerprint,
     header::HeaderId,
     mantle::{
         Note, OpRef, SignedOps,
@@ -249,6 +250,7 @@ impl Debug for LeaderMsg {
 pub struct LeaderSettings {
     /// The ledger config of every era.
     pub era_schedule: Arc<EraScheduledConfig>,
+    pub schedule_fingerprint: ForkFingerprint,
     pub wallet_config: LeaderWalletConfig,
 }
 
@@ -470,6 +472,7 @@ where
 
         let LeaderSettings {
             era_schedule,
+            schedule_fingerprint,
             wallet_config,
         } = self
             .service_resources_handle
@@ -522,6 +525,7 @@ where
                 |slot| {
                     Self::build_block_for(
                         slot,
+                        schedule_fingerprint,
                         &cryptarchia_api,
                         &wallet_api,
                         &kms_api,
@@ -667,9 +671,11 @@ where
         + AsServiceId<PreloadKmsService<RuntimeServiceId>>,
 {
     /// Builds the block of `slot` on the current tip, if a note of the node's
-    /// wins it, with its reward note.
+    /// wins it, with its reward note. The block reports `schedule_fingerprint`.
+    #[expect(clippy::too_many_arguments, reason = "Need all args")]
     async fn build_block_for(
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
         wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
         kms_api: &KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>,
@@ -715,6 +721,7 @@ where
         Box::pin(Self::propose_block(
             wallet_tip,
             slot,
+            schedule_fingerprint,
             winning,
             cryptarchia_api,
             wallet_api,
@@ -810,6 +817,7 @@ where
     async fn propose_block(
         parent: HeaderId,
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         winning: WinningNote,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
         wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
@@ -905,6 +913,7 @@ where
             let msg = block_msg(
                 &parent,
                 slot,
+                schedule_fingerprint,
                 &uncle_headers,
                 txs.as_slice(),
                 &reward.commitment(),
@@ -914,6 +923,7 @@ where
             assemble_block(
                 parent,
                 slot,
+                schedule_fingerprint,
                 uncle_headers,
                 txs,
                 max_transactions_size,

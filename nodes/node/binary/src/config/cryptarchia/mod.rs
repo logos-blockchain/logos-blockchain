@@ -12,7 +12,7 @@ use lb_services_utils::overwatch::RecoveryData;
 
 use crate::config::{
     cryptarchia::serde::Config,
-    deployment::{EraDefinition, era::ruleset::EraRuleset},
+    deployment::{EraDefinition, EraScheduleExt as _, era::ruleset::EraRuleset},
     state::Config as StateConfig,
 };
 
@@ -88,9 +88,11 @@ impl ServiceConfig {
         }
     }
 
-    /// The settings of the chain service and the leader: the user's, and the
-    /// ledger config of every era of `eras`, which both share. The chain
-    /// service keeps its nullifier store in the state folder of `state`.
+    /// The settings of the chain service and the leader: the user's, the
+    /// ledger config of every era of `eras`, which both share, and for the
+    /// leader the schedule fingerprint of `eras`, whose last era need not have
+    /// begun. The chain service keeps its nullifier store in the state folder
+    /// of `state`.
     #[must_use]
     pub fn into_cryptarchia_services_settings(
         self,
@@ -137,6 +139,7 @@ impl ServiceConfig {
         };
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
             era_schedule,
+            schedule_fingerprint: eras.fingerprint(),
             wallet_config: lb_chain_leader_service::LeaderWalletConfig {
                 funding_pk: user.leader.wallet.funding_pk,
             },

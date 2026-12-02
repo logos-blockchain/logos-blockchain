@@ -1,3 +1,4 @@
+use lb_core::era::ForkFingerprint;
 use lb_cryptarchia_engine::Cryptarchia;
 use lb_cryptarchia_sync::HeaderId;
 use lb_ledger::Ledger;
@@ -21,6 +22,19 @@ pub fn emit_consensus_metrics(consensus: &Cryptarchia<HeaderId>, ledger: &Ledger
 
 pub fn emit_block_imported_metric() {
     lb_tracing::increase_counter_u64!(consensus_blocks_imported_total, 1);
+}
+
+/// Counts an applied block under the schedule fingerprint its proposer
+/// reported, in hex: the first four digits of the fork digest it is taken from,
+/// as the API serves fork digests. Leaders win slots in proportion to their
+/// stake, so the share of the blocks of a window that carry a fingerprint
+/// estimates the share of the stake whose nodes run the schedule it names.
+pub fn emit_block_schedule_fingerprint_metric(schedule_fingerprint: ForkFingerprint) {
+    lb_tracing::increase_counter_u64!(
+        consensus_block_schedule_fingerprints_total,
+        1,
+        schedule_fingerprint = schedule_fingerprint.to_string(),
+    );
 }
 
 pub fn emit_block_transactions_metric(tx_count: usize) {

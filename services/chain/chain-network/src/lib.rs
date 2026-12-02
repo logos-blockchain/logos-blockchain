@@ -1008,6 +1008,7 @@ mod tests {
     use lb_binary_codec::canonical::BinaryDecodeExt as _;
     use lb_core::{
         block::{TxInBlock, UncleHeaders},
+        era::ForkFingerprint,
         mantle::{traits::Hasher, transactions::hash::REFERENCE_PREFIX_BYTES},
         proofs::leader_proof::Groth16LeaderProof,
     };
@@ -1239,6 +1240,7 @@ mod tests {
         Block::create(
             HeaderId::from([0; 32]),
             Slot::new(slot),
+            ForkFingerprint::new([0; 2]),
             UncleHeaders::empty(),
             leader_proof(),
             BlockTransactions::empty(),

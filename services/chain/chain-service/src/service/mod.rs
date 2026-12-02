@@ -20,7 +20,7 @@ use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::{BlockBroadcastMsg, BlockInfo};
 use lb_core::{
     block::{Block, TxInBlock, UncleHeaders, genesis::GenesisBlock},
-    era::ForkDigest,
+    era::{ForkDigest, ForkFingerprint},
     header::{Header, HeaderId},
     mantle::{
         OpRef, TxHash,
@@ -129,6 +129,7 @@ struct PreparedBlock<Tx> {
     candidate: Cryptarchia,
     block_id: HeaderId,
     block_slot: Slot,
+    schedule_fingerprint: ForkFingerprint,
     tx_count: usize,
     outcome: ProcessBlockOutcome<Tx>,
 }
@@ -571,6 +572,7 @@ where
         prepared: PreparedBlock<Tx>,
     ) -> ProcessBlockOutcome<Tx> {
         let previous_lib_slot = self.cryptarchia.lib_branch().slot();
+        let schedule_fingerprint = prepared.schedule_fingerprint;
         let outcome = commit_block(
             &mut self.cryptarchia,
             prepared,
@@ -579,6 +581,9 @@ where
             &self.lib_subscription_sender,
         )
         .await;
+        // Here rather than in `commit_block`, so that the blocks replayed
+        // from storage at startup are not counted twice.
+        metrics::emit_block_schedule_fingerprint_metric(schedule_fingerprint);
 
         self.log_epoch_state_query_sources_became_stale(
             outcome
@@ -1440,6 +1445,7 @@ where
         candidate,
         block_id: header.id(),
         block_slot: header.slot(),
+        schedule_fingerprint: header.schedule_fingerprint(),
         tx_count,
         outcome: ProcessBlockOutcome {
             pruned_blocks,
@@ -1467,6 +1473,7 @@ async fn commit_block<Tx>(
         block_slot,
         tx_count,
         outcome,
+        ..
     }: PreparedBlock<Tx>,
     broadcast_relay: &BroadcastRelay,
     new_block_subscription_sender: &broadcast::Sender<ProcessedBlockEvent>,

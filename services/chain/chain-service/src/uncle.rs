@@ -266,9 +266,9 @@ mod tests {
 
     use super::*;
     use crate::tests::{
-        GENESIS_ID, chain_with_fork, chain_with_fork_on, genesis_cryptarchia_on, ledger_config,
-        ledger_config_with_max_uncles, ledger_config_with_uncle_reference_window, note, schedule,
-        single_era, try_build_block,
+        GENESIS_ID, SCHEDULE_FINGERPRINT, chain_with_fork, chain_with_fork_on,
+        genesis_cryptarchia_on, ledger_config, ledger_config_with_max_uncles,
+        ledger_config_with_uncle_reference_window, note, schedule, single_era, try_build_block,
     };
 
     #[test]
@@ -494,6 +494,7 @@ mod tests {
             HeaderId::from([9u8; 32]),
             ContentId::from([0u8; 32]),
             u1.header().slot(),
+            u1.header().schedule_fingerprint(),
             u1.header().leader_proof().clone(),
         );
         let block = craft_block_with_uncles(
@@ -564,6 +565,7 @@ mod tests {
             HeaderId::from([0u8; 32]),
             ContentId::from([0u8; 32]),
             wrong_uncle_slot,
+            u1.header().schedule_fingerprint(),
             u1.header().leader_proof().clone(),
         );
         let block = craft_block_with_uncles(
@@ -773,6 +775,7 @@ mod tests {
         Block::create(
             parent,
             slot,
+            SCHEDULE_FINGERPRINT,
             uncle_headers,
             proof.clone(),
             BlockTransactions::empty(),

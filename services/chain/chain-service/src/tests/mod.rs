@@ -14,7 +14,7 @@ use lb_core::{
         genesis::{GenesisBlock, GenesisBlockBuilder},
     },
     crypto::ZkHasher,
-    era::{AcceptedForkDigests, ForkDigest},
+    era::{AcceptedForkDigests, ForkDigest, ForkFingerprint},
     header::{ContentId, Header, block_id, pol_msg},
     mantle::{
         GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Value,
@@ -571,6 +571,39 @@ async fn future_block_is_rejected_only_from_network() {
         .try_apply_block_with_state_retention(&stored)
         .expect("a stored block should be replayed regardless of the current slot");
     assert_eq!(cryptarchia.tip(), block.header().id());
+}
+
+/// No rule reads the schedule fingerprint: a block is valid whether it carries
+/// the fingerprint of no known fork or the zero bytes of the genesis block.
+#[test]
+fn a_block_is_valid_whatever_schedule_fingerprint_it_carries() {
+    for schedule_fingerprint in [ForkFingerprint::new([0xde, 0xad]), ForkFingerprint::GENESIS] {
+        let (secret_key, note) = note();
+        let mut cryptarchia = genesis_cryptarchia(note);
+        let (_, aged_path) = CommitmentMmr::new()
+            .push_with_paths(note.commitment(), &mut [])
+            .unwrap();
+        let (block, _) = build_block_paying(
+            &cryptarchia,
+            cryptarchia.tip(),
+            &note,
+            secret_key,
+            &aged_path,
+            Slot::new(1),
+            schedule_fingerprint,
+            UncleHeaders::empty(),
+            BlockTransactions::empty(),
+            0,
+        )
+        .expect("should find a winning slot");
+        assert_eq!(block.header().schedule_fingerprint(), schedule_fingerprint);
+
+        let slot = block.header().slot();
+        cryptarchia
+            .try_apply_block(block.clone(), slot)
+            .expect("the block should be applied");
+        assert_eq!(cryptarchia.tip(), block.header().id());
+    }
 }
 
 /// A block whose parent this node does not have is reported as missing its
@@ -1388,6 +1421,7 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
         genesis_id,
         ContentId::from([1; 32]),
         slot,
+        header.schedule_fingerprint(),
         header.leader_proof().clone(),
     );
     assert!(matches!(
@@ -1400,6 +1434,7 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
         unknown_parent,
         *header.body_root(),
         slot,
+        header.schedule_fingerprint(),
         header.leader_proof().clone(),
     );
     assert!(matches!(
@@ -1571,6 +1606,10 @@ fn transfer_tx_with_fake_sig(
 
 /// The fork digest the transactions of these tests carry.
 const FORK_DIGEST: ForkDigest = ForkDigest::new([0x11; 32]);
+
+/// The schedule fingerprint the blocks of these tests carry: that of
+/// [`FORK_DIGEST`].
+pub const SCHEDULE_FINGERPRINT: ForkFingerprint = FORK_DIGEST.fingerprint();
 
 /// The Operation spending `note` with no outputs.
 fn burn_op(note: &Note, secret_key: Fr, path: &MerklePath) -> Op {
@@ -1946,6 +1985,7 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
         secret_key,
         &aged_path,
         Slot::new(1),
+        SCHEDULE_FINGERPRINT,
         UncleHeaders::empty(),
         BlockTransactions::empty(),
         1,
@@ -2018,6 +2058,7 @@ pub fn try_build_block_with_transactions(
         secret_key,
         aged_path,
         start_slot,
+        SCHEDULE_FINGERPRINT,
         uncle_headers,
         transactions,
         0,
@@ -2046,7 +2087,8 @@ fn computed_reward_value(
         .unwrap_or(0)
 }
 
-/// Builds a block whose header overstates its reward by `excess_reward`.
+/// Builds a block reporting `schedule_fingerprint` whose header overstates its
+/// reward by `excess_reward`.
 #[expect(clippy::too_many_arguments, reason = "a test helper")]
 fn build_block_paying(
     cryptarchia: &Cryptarchia,
@@ -2055,6 +2097,7 @@ fn build_block_paying(
     secret_key: Fr,
     aged_path: &MerklePath,
     start_slot: Slot,
+    schedule_fingerprint: ForkFingerprint,
     uncle_headers: UncleHeaders,
     transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
     excess_reward: Value,
@@ -2110,6 +2153,7 @@ fn build_block_paying(
         let id = block_id(
             &parent,
             slot.into(),
+            schedule_fingerprint,
             &body_root(&uncle_headers, transactions.as_slice()),
             &reward.commitment(),
             reward.value,
@@ -2120,6 +2164,7 @@ fn build_block_paying(
         let block = Block::create(
             parent,
             slot.into(),
+            schedule_fingerprint,
             uncle_headers,
             proof,
             transactions,
