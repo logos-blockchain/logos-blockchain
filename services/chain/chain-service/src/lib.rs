@@ -13,7 +13,7 @@ mod verified;
 
 use core::fmt::Debug;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fmt::Display,
     num::NonZeroU64,
     pin::Pin,
@@ -545,7 +545,7 @@ impl Cryptarchia {
         let outcome = self.try_apply_block_with_state_retention(&block)?;
         self.prune_ledger_states(outcome.pruned_blocks.all());
         if self.is_bootstrapping() {
-            self.keep_recent_ledger_states(block.header().id());
+            self.keep_recent_ledger_states();
         }
         Ok((
             outcome.pruned_blocks,
@@ -692,19 +692,13 @@ impl Cryptarchia {
     }
 
     /// Keeps in memory only the ledger states of the LIB, and of the blocks
-    /// from the local tip and from `applied_block` down to their potential
-    /// LIBs.
+    /// from every tip down to its potential LIB.
     ///
     /// It is for the Bootstrapping mode, in which the LIB does not move.
-    pub(crate) fn keep_recent_ledger_states(&mut self, applied_block: HeaderId) {
+    pub(crate) fn keep_recent_ledger_states(&mut self) {
         debug_assert!(self.is_bootstrapping());
 
-        let consensus = &self.consensus;
-        let mut blocks: HashSet<_> = HashSet::from([self.tip(), applied_block])
-            .iter()
-            .filter_map(|block| consensus.branches().get(block))
-            .flat_map(|block| consensus.blocks_within_k_of(block))
-            .collect();
+        let mut blocks = self.consensus.blocks_within_k_of_tips();
         blocks.insert(self.lib());
         self.ledger.retain_states(&blocks);
     }
