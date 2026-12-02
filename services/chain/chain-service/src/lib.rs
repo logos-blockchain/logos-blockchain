@@ -691,12 +691,14 @@ impl Cryptarchia {
         log_pruned_ledger_states(pruned_states_count);
     }
 
-    /// Keeps in memory only the ledger states of the LIB and of the blocks that
-    /// are at most `k` blocks below the local tip or below `applied_block`.
+    /// Keeps in memory only the ledger states of the LIB, and of the blocks
+    /// from the local tip and from `applied_block` down to their potential
+    /// LIBs.
     ///
-    /// It is for the Bootstrapping mode, in which the LIB does not move. A
-    /// removed state is rebuilt from stored blocks when it is needed again.
+    /// It is for the Bootstrapping mode, in which the LIB does not move.
     pub(crate) fn keep_recent_ledger_states(&mut self, applied_block: HeaderId) {
+        debug_assert!(self.is_bootstrapping());
+
         let consensus = &self.consensus;
         let mut blocks: HashSet<_> = [self.tip(), applied_block]
             .iter()
