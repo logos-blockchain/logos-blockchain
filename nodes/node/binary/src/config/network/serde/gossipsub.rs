@@ -14,53 +14,6 @@ use serde_with::serde_as;
 /// re-propagated through the mesh, so we keep entries for a full day.
 const DEFAULT_DUPLICATE_CACHE_TIME: Duration = Duration::from_hours(24);
 
-/// How many message IDs the node advertises to a peer in one IHAVE, and asks a
-/// peer for in one heartbeat: at most [`Self::MAX`], which is the default.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(try_from = "usize", into = "usize")]
-pub struct MaxControlMessagesSent(usize);
-
-impl MaxControlMessagesSent {
-    /// The most message IDs the node puts in an IHAVE: few enough for peers to
-    /// accept it.
-    pub const MAX: usize = 400;
-
-    #[must_use]
-    pub const fn new(ids: usize) -> Option<Self> {
-        if ids <= Self::MAX {
-            Some(Self(ids))
-        } else {
-            None
-        }
-    }
-}
-
-impl Default for MaxControlMessagesSent {
-    fn default() -> Self {
-        Self(Self::MAX)
-    }
-}
-
-impl TryFrom<usize> for MaxControlMessagesSent {
-    type Error = String;
-
-    fn try_from(ids: usize) -> Result<Self, Self::Error> {
-        Self::new(ids).ok_or_else(|| {
-            format!(
-                "The gossipsub `max_control_messages_sent`, {ids}, must be at most {}: peers \
-                 reject an IHAVE over 16 KiB.",
-                Self::MAX
-            )
-        })
-    }
-}
-
-impl From<MaxControlMessagesSent> for usize {
-    fn from(ids: MaxControlMessagesSent) -> Self {
-        ids.0
-    }
-}
-
 // A partial copy of gossipsub::Config for deriving Serialize/Deserialize
 // remotely https://serde.rs/remote-derive.html
 #[serde_as]
@@ -105,8 +58,6 @@ pub struct Config {
     pub opportunistic_graft_peers: usize,
     pub gossip_retransimission: u32,
     pub max_publish_messages: usize,
-    pub max_control_messages_sent: MaxControlMessagesSent,
-    pub max_control_message_size: usize,
     pub max_ihave_messages_heartbeat: usize,
     #[serde_as(as = "MinimalBoundedDuration<0, SECOND>")]
     pub iwant_followup_time: Duration,
@@ -143,8 +94,6 @@ impl Default for Config {
             opportunistic_graft_peers: inner_default.opportunistic_graft_peers(),
             gossip_retransimission: inner_default.gossip_retransimission(),
             max_publish_messages: inner_default.max_publish_messages(),
-            max_control_messages_sent: MaxControlMessagesSent::default(),
-            max_control_message_size: inner_default.max_control_message_size(),
             max_ihave_messages_heartbeat: inner_default.max_ihave_messages_heartbeat(),
             iwant_followup_time: inner_default.iwant_followup_time(),
         }
@@ -175,8 +124,6 @@ impl From<Config> for gossipsub::Config {
             history_length,
             iwant_followup_time,
             max_publish_messages,
-            max_control_messages_sent,
-            max_control_message_size,
             max_ihave_messages_heartbeat,
             mesh_n,
             mesh_n_high,
@@ -219,8 +166,6 @@ impl From<Config> for gossipsub::Config {
             .opportunistic_graft_peers(opportunistic_graft_peers)
             .gossip_retransimission(gossip_retransimission)
             .max_publish_messages(max_publish_messages)
-            .max_control_messages_sent(max_control_messages_sent.into())
-            .max_control_message_size(max_control_message_size)
             .max_ihave_messages_heartbeat(max_ihave_messages_heartbeat)
             .iwant_followup_time(iwant_followup_time);
 
