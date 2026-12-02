@@ -47,7 +47,7 @@ fn main() {
 
 /// Verifies a batch of `batch_size` proofs.
 #[divan::bench(args = BATCH_SIZES)]
-fn bench_batch_verify(bencher: divan::Bencher, batch_size: usize) {
+fn bench_batch_verify(bencher: divan::Bencher<'_, '_>, batch_size: usize) {
     let batch = &PROOFS[..batch_size];
     bencher
         .counter(ItemsCount::new(batch_size))
@@ -57,7 +57,7 @@ fn bench_batch_verify(bencher: divan::Bencher, batch_size: usize) {
 /// Verifies `batch_size` proofs one at a time, as the baseline
 /// [`bench_batch_verify`] is compared against.
 #[divan::bench(args = BATCH_SIZES)]
-fn bench_sequential_verify(bencher: divan::Bencher, batch_size: usize) {
+fn bench_sequential_verify(bencher: divan::Bencher<'_, '_>, batch_size: usize) {
     let batch = &PROOFS[..batch_size];
     bencher.counter(ItemsCount::new(batch_size)).bench(|| {
         for (proof, inputs) in batch {

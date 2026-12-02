@@ -8,7 +8,7 @@ fn main() {
 }
 
 #[divan::bench]
-fn bench_prove(bencher: divan::Bencher) {
+fn bench_prove(bencher: divan::Bencher<'_, '_>) {
     let sk_arr: [Fr; 32] = core::array::from_fn(|i| BigUint::from(i as u64 + 1).into());
     let msg_hash = Poseidon2Bn254Hasher::digest(&[BigUint::from_bytes_le(b"foo_bar").into()]);
 

@@ -367,7 +367,6 @@ expect_used                       = { level = "allow" }
 field_scoped_visibility_modifiers = { level = "allow" }
 float_arithmetic                  = { level = "allow" }
 get_unwrap                        = { level = "allow" }
-host_endian_bytes                 = { level = "allow" }
 implicit_return                   = { level = "allow" }
 integer_division_remainder_used   = { level = "allow" }
 iter_over_hash_type               = { level = "allow" }
@@ -407,8 +406,6 @@ wildcard_enum_match_arm           = { level = "allow" }
 # TODO: Address these lints at some point. To allow them, move them to the section where they belong (e.g., pedantic), and keep allowing them. To enforce them, since all lints are "warn" by default, just remove them from this list.
 arithmetic_side_effects            = { level = "allow" }
 as_conversions                     = { level = "allow" }
-as_pointer_underscore              = { level = "allow" }
-as_underscore                      = { level = "allow" }
 assertions_on_result_states        = { level = "allow" }
 cast_possible_truncation           = { level = "allow" }
 cast_possible_wrap                 = { level = "allow" }
@@ -446,14 +443,15 @@ unwrap_used                        = { level = "allow" }
 
 # Explicitly allowed lints
 
-unused_crate_dependencies = { level = "allow" } # Too many false positives especially around benchmarking and binaries, which do not have their own `dependencies` section yet. Plus, we have cargo-machete checking unused deps.
-unused_results            = { level = "allow" } # We have Clippy lints to warn on unused `must_use` results. This is too pedantic as it complains on EVERY unused result.
+unused_results = { level = "allow" } # We have Clippy lints to warn on unused `must_use` results. This is too pedantic as it complains on EVERY unused result.
 
 # Lints which are allow-by-default but have been changed to "warn"
 ambiguous_negative_literals   = { level = "warn" }
 closure_returning_async_block = { level = "warn" }
 deref_into_dyn_supertrait     = { level = "warn" }
+elided_lifetimes_in_paths     = { level = "warn" }
 ffi_unwind_calls              = { level = "warn" }
+impl_trait_overcaptures       = { level = "warn" }
 impl_trait_redundant_captures = { level = "warn" }
 let_underscore_drop           = { level = "warn" }
 linker_messages               = { level = "warn" }
@@ -470,6 +468,7 @@ unsafe_attr_outside_unsafe    = { level = "warn" }
 unsafe_code                   = { level = "warn" }
 unsafe_op_in_unsafe_fn        = { level = "warn" }
 unstable_features             = { level = "warn" }
+unused_crate_dependencies     = { level = "warn" }
 unused_extern_crates          = { level = "warn" }
 unused_import_braces          = { level = "warn" }
 unused_lifetimes              = { level = "warn" }
@@ -478,14 +477,11 @@ unused_qualifications         = { level = "warn" }
 
 # TODO: Address these allow-by-default Rustc lints at some point. To allow them, simply remove them from this list. To enforce them, move them to the list of explicitly warned ones and mark them as "warn" level.
 absolute_paths_not_starting_with_crate = { level = "allow" }
-elided_lifetimes_in_paths              = { level = "allow" }
-impl_trait_overcaptures                = { level = "allow" }
 missing_copy_implementations           = { level = "allow" }
 missing_debug_implementations          = { level = "allow" }
 missing_docs                           = { level = "allow" }
 trivial_casts                          = { level = "allow" }
 unreachable_pub                        = { level = "allow" }
-variant_size_differences               = { level = "allow" }
 
 [workspace.lints.cargo]
 
