@@ -674,6 +674,14 @@ where
             .map(Branch::id)
     }
 
+    /// Returns the blocks from every tip down to its potential LIB.
+    pub fn blocks_within_k_of_tips(&self) -> HashSet<Id> {
+        self.branches
+            .branches()
+            .flat_map(|tip| self.blocks_within_k_of(tip))
+            .collect()
+    }
+
     /// Remove all blocks of a fork from `tip` to `lca`, excluding `lca`.
     fn prune_fork(&mut self, ForkDivergenceInfo { lca, tip }: &ForkDivergenceInfo<Id>) -> Vec<Id> {
         let tip_removed = self.branches.tips.remove_mut(&tip.id);
@@ -1433,6 +1441,23 @@ pub mod tests {
         );
         assert!(!cryptarchia.branches.tips.contains(&hash(&0u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&0u64)));
+    }
+
+    #[test]
+    fn blocks_within_k_of_tips_are_the_last_blocks_of_every_branch() {
+        // k=2
+        // b0(LIB) - b1 - b2 - b3 - b4 - b5
+        //                  \
+        //                   b100
+        let mut cryptarchia = create_canonical_chain(6.try_into().unwrap(), Some(config_with(2)));
+        cryptarchia
+            .receive_block(hash(&100u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .expect("test block to be applied successfully.");
+
+        assert_eq!(
+            cryptarchia.blocks_within_k_of_tips(),
+            [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
+        );
     }
 
     #[test]

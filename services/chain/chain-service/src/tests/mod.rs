@@ -1525,7 +1525,7 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
     assert!(has_state(&cryptarchia, &b3));
     assert!(!has_state(&cryptarchia, &b2));
 
-    // The states of the fork are removed once another branch is extended.
+    // The states of the fork are kept when another branch is extended.
     let (b6, _) = try_build_block(
         &cryptarchia,
         b5,
@@ -1537,8 +1537,8 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
     .unwrap();
     apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
     assert!(has_state(&cryptarchia, &b5));
-    assert!(!has_state(&cryptarchia, &f4_id));
-    assert!(!has_state(&cryptarchia, &b3));
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
 }
 
 async fn verify_and_process_block(
