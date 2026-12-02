@@ -38,7 +38,7 @@ const MAX_CONCURRENT_READS: u32 = 16;
 pub enum StorageServiceError {
     #[error("Couldn't send a reply [{message:?}]")]
     ReplyError { message: String },
-    #[error("Storage backend error")]
+    #[error("Storage backend error: {0}")]
     BackendError(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -149,17 +149,21 @@ impl<RuntimeServiceId> ServiceData for StorageService<RuntimeServiceId> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{collections::BTreeMap, time::Duration};
 
     use bytes::Bytes;
+    use futures::{StreamExt as _, stream};
+    use lb_binary_codec::bincode::{Error as CodecError, SerializeOp as _};
     use lb_core::{
         era::ForkDigest,
+        header::HeaderId,
         mantle::{
-            Op, ops::channel::inscribe::InscriptionOp, traits::Hashable as _,
+            Op, TxHash, ops::channel::inscribe::InscriptionOp, traits::Hashable,
             transactions::tx_list::ops::Ops,
         },
     };
     use overwatch::services::relay::{OutboundRelay, Relay};
+    use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
     use tokio::{
         sync::oneshot,
@@ -226,7 +230,7 @@ mod tests {
             response
         }
 
-        async fn send_load(&self) -> oneshot::Receiver<Option<Bytes>> {
+        async fn send_load(&self) -> oneshot::Receiver<Result<Option<Bytes>, String>> {
             let (reply_channel, reply) = oneshot::channel();
             self.requests
                 .send(StorageMsg::Load {
@@ -246,7 +250,10 @@ mod tests {
 
         let loaded = service.send_load().await;
 
-        assert_eq!(timeout(REPLY_TIMEOUT, loaded).await.unwrap().unwrap(), None);
+        assert_eq!(
+            timeout(REPLY_TIMEOUT, loaded).await.unwrap().unwrap(),
+            Ok(None)
+        );
     }
 
     #[tokio::test]
@@ -269,8 +276,105 @@ mod tests {
             .unwrap();
         assert_eq!(
             timeout(REPLY_TIMEOUT, loaded).await.unwrap().unwrap(),
-            Some("value".into())
+            Ok(Some("value".into()))
         );
+    }
+
+    #[tokio::test]
+    async fn typed_load_distinguishes_missing_and_undecodable_values() {
+        let service = RunningService::start();
+        let storage = StorageApi::<()>::new(service.requests.clone());
+        let key = Bytes::from_static(b"key");
+
+        assert_eq!(storage.load::<u64>(key.clone()).await.unwrap(), None);
+
+        service.send_store("").await.await.unwrap().unwrap();
+        assert!(storage.load::<u64>(key.clone()).await.is_err());
+
+        storage.store(key.clone(), 42u64).await.unwrap();
+        assert_eq!(storage.load::<u64>(key).await.unwrap(), Some(42));
+    }
+
+    #[tokio::test]
+    async fn typed_transaction_reads_preserve_backend_and_decode_failures() {
+        #[derive(Debug, Deserialize, PartialEq, Serialize)]
+        struct Transaction(TxHash);
+
+        impl Hashable for Transaction {
+            type Hash = TxHash;
+            const HASHER: fn(&Self) -> TxHash = |transaction| transaction.0;
+
+            fn as_signing(&self) -> Vec<u8> {
+                self.0.0.to_vec()
+            }
+        }
+
+        let transaction = Transaction(TxHash::from([1; 32]));
+        let hashes = vec![
+            transaction.hash(),
+            TxHash::from([2; 32]),
+            TxHash::from([3; 32]),
+        ];
+        let encoded = transaction.to_bytes().unwrap();
+
+        let Relay {
+            mut inbound_relay,
+            outbound_relay,
+            ..
+        } = Relay::new(1);
+        let storage = StorageApi::<Transaction>::new(outbound_relay);
+        let storage_task = tokio::spawn(async move {
+            let Some(StorageMsg::GetTransactions { response_tx, .. }) = inbound_relay.recv().await
+            else {
+                panic!("expected a transaction read");
+            };
+            let results = stream::iter([
+                Ok(encoded),
+                Err("database read failed".to_owned()),
+                Ok(Bytes::new()),
+            ]);
+            assert!(response_tx.send(Box::pin(results)).is_ok());
+        });
+
+        let mut results = storage.try_get_transactions(hashes).await.unwrap();
+
+        assert_eq!(results.next().await.unwrap().unwrap(), transaction);
+        let backend_error = results.next().await.unwrap().unwrap_err();
+        assert_eq!(backend_error.to_string(), "database read failed");
+        let decode_error = results.next().await.unwrap().unwrap_err();
+        assert!(decode_error.is::<CodecError>());
+        assert!(results.next().await.is_none());
+
+        storage_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn block_events_distinguish_missing_and_undecodable_records() {
+        let service = RunningService::start();
+        let storage = StorageApi::<()>::new(service.requests.clone());
+        let header_id = HeaderId::from([1; 32]);
+
+        assert!(
+            storage
+                .get_block_events(&header_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        service
+            .backend
+            .store_block_data_and_recovery(
+                header_id,
+                HeaderId::from([0; 32]),
+                Bytes::new(),
+                Bytes::new(),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        assert!(storage.get_block_events(&header_id).await.is_err());
     }
 
     #[tokio::test]
@@ -304,7 +408,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             timeout(REPLY_TIMEOUT, loaded).await.unwrap().unwrap(),
-            Some("second".into())
+            Ok(Some("second".into()))
         );
     }
 

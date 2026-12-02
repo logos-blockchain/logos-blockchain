@@ -2122,7 +2122,7 @@ fn a_submission_burst_and_view_finish_after_a_full_storage_relay_drains() {
                 release.send(()).unwrap();
                 assert!(gate_reply.await.unwrap().unwrap().is_none());
                 for reply in loads {
-                    assert!(reply.await.unwrap().is_none());
+                    assert!(reply.await.unwrap().unwrap().is_none());
                 }
 
                 for reply in replies {

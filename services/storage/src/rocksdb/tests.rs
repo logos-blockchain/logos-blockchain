@@ -1,10 +1,11 @@
 use std::iter;
 
+use rocksdb::MergeOperands;
 use tempfile::TempDir;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::StorageMsg;
+use crate::{StorageMsg, StorageServiceError};
 
 #[test]
 fn loads_prefix_entries() {
@@ -598,11 +599,67 @@ async fn test_transaction_basic_flow() {
 
     let retrieved_stream = backend.get_transactions(iter::once(tx_hash).collect());
     let retrieved: Vec<_> = retrieved_stream.collect().await;
-    assert_eq!(retrieved, vec![tx_bytes]);
+    assert_eq!(retrieved, vec![Ok(tx_bytes)]);
 
     backend.remove_transactions(&[tx_hash]).unwrap();
 
-    let empty_stream = backend.get_transactions(iter::once(tx_hash).collect());
-    let empty: Vec<_> = empty_stream.collect().await;
-    assert_eq!(empty, Vec::<Bytes>::new());
+    let mut empty_stream = backend.get_transactions(iter::once(tx_hash).collect());
+    assert_eq!(empty_stream.next().await, None);
+}
+
+#[tokio::test]
+async fn transaction_reads_keep_backend_errors_in_order_and_skip_missing_keys() {
+    let directory = TempDir::new().unwrap();
+    let mut options = Options::default();
+    options.create_if_missing(true);
+    options.set_merge_operator_associative(
+        "failing merge",
+        |_: &[u8], _: Option<&[u8]>, _: &MergeOperands| None,
+    );
+    let backend = RocksBackend {
+        rocks: Arc::new(DB::open(&options, directory.path()).unwrap()),
+    };
+
+    let first = TxHash::from([1; 32]);
+    let missing = TxHash::from([2; 32]);
+    let unreadable = TxHash::from([3; 32]);
+    let last = TxHash::from([4; 32]);
+    backend
+        .store_transactions(
+            [
+                (first, Bytes::from_static(b"first")),
+                (unreadable, Bytes::from_static(b"original")),
+                (last, Bytes::from_static(b"last")),
+            ]
+            .into(),
+        )
+        .unwrap();
+
+    let key: Bytes = unreadable.into();
+    backend.rocks.merge(&key, b"operand").unwrap();
+
+    let (reply_channel, response) = oneshot::channel();
+    assert!(matches!(
+        handle_request(StorageMsg::Load { key, reply_channel }, &backend),
+        Err(StorageServiceError::BackendError(_))
+    ));
+    assert!(
+        response
+            .await
+            .unwrap()
+            .unwrap_err()
+            .contains("Merge operator failed")
+    );
+
+    let results = backend
+        .get_transactions(vec![first, missing, unreadable, last])
+        .collect::<Vec<_>>()
+        .await;
+
+    let [Ok(first), Err(error), Ok(last)] = results.as_slice() else {
+        panic!("expected the stored transactions and the read error, got {results:?}");
+    };
+    assert_eq!(first, &Bytes::from_static(b"first"));
+    assert!(error.contains("Merge operator failed"), "{error}");
+    assert_eq!(last, &Bytes::from_static(b"last"));
 }
