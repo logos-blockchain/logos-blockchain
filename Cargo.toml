@@ -116,8 +116,8 @@ resolver = "2"
 # Internal
 blockchain-test-nimbos             = { default-features = false, path = "./tests/tf_integration/nimbos" }
 blockchain-test-support            = { default-features = false, path = "./tests/tf_integration/support" }
-cfgsync-adapter                    = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
-cfgsync-artifacts                  = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+cfgsync-adapter                    = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
+cfgsync-artifacts                  = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
 common-http-client                 = { default-features = false, package = "logos-blockchain-common-http-client", path = "./nodes/node/http-client" }
 hasher                             = { default-features = false, version = "0.1.4" }
 jf-poseidon2                       = { default-features = false, git = "https://github.com/EspressoSystems/jellyfish.git", rev = "8d80230358e900f8d63765a937f63f4978ca1daa" }
@@ -184,12 +184,12 @@ lb-wallet                          = { default-features = false, package = "logo
 lb-wallet-service                  = { default-features = false, package = "logos-blockchain-wallet-service", path = "./services/wallet" }
 lb-zksign                          = { default-features = false, package = "logos-blockchain-zksign", path = "./zk/proofs/zksign" }
 logos-blockchain-tests             = { default-features = false, path = "./tests" }
-testing-framework-app              = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
-testing-framework-core             = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
-testing-framework-runner-compose   = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
-testing-framework-runner-k8s       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
-testing-framework-runner-local     = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
-testing-framework-tools            = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+testing-framework-app              = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
+testing-framework-core             = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
+testing-framework-runner-compose   = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
+testing-framework-runner-k8s       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
+testing-framework-runner-local     = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
+testing-framework-tools            = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "182c8554c0e4871100954a31e5009979e18282d2" }
 
 # When bumping, use the commit of the new release tag, also update the logos-blockchain-circuits flake input tag in flake.nix
 # and run `nix flake lock --update-input logos-blockchain-circuits`.

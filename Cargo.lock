@@ -588,43 +588,11 @@ dependencies = [
 
 [[package]]
 name = "axum"
-version = "0.7.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edca88bc138befd0323b20752846e6587272d3b03b0343c8ea28a6f819e6e71f"
-dependencies = [
- "async-trait",
- "axum-core 0.4.5",
- "bytes",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "itoa",
- "matchit 0.7.3",
- "memchr",
- "mime",
- "percent-encoding",
- "pin-project-lite",
- "rustversion",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "sync_wrapper",
- "tokio",
- "tower",
- "tower-layer",
- "tower-service",
-]
-
-[[package]]
-name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
- "axum-core 0.5.6",
+ "axum-core",
  "bytes",
  "form_urlencoded",
  "futures-util",
@@ -634,7 +602,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itoa",
- "matchit 0.8.4",
+ "matchit",
  "memchr",
  "mime",
  "percent-encoding",
@@ -646,26 +614,6 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tower",
- "tower-layer",
- "tower-service",
-]
-
-[[package]]
-name = "axum-core"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09f2bd6146b97ae3359fa0cc6d6b376d9539582c7b4220f041a33ec24c226199"
-dependencies = [
- "async-trait",
- "bytes",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "mime",
- "pin-project-lite",
- "rustversion",
- "sync_wrapper",
  "tower-layer",
  "tower-service",
 ]
@@ -1102,7 +1050,7 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 [[package]]
 name = "cfgsync-adapter"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "cfgsync-artifacts",
  "cfgsync-core",
@@ -1113,7 +1061,7 @@ dependencies = [
 [[package]]
 name = "cfgsync-artifacts"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1122,12 +1070,12 @@ dependencies = [
 [[package]]
 name = "cfgsync-core"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "anyhow",
- "axum 0.7.9",
+ "axum",
  "cfgsync-artifacts",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2277,21 +2225,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "foreign-types"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6f339eb8adc052cd2ca78910fda869aefa38d22d5cb648e6485e4d3fc06f3b1"
-dependencies = [
- "foreign-types-shared",
-]
-
-[[package]]
-name = "foreign-types-shared"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
-
-[[package]]
 name = "fork_stream"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2916,7 +2849,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
 ]
 
 [[package]]
@@ -2929,22 +2861,6 @@ dependencies = [
  "hyper-util",
  "pin-project-lite",
  "tokio",
- "tower-service",
-]
-
-[[package]]
-name = "hyper-tls"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70206fc6890eaca9fde8a0bf71caa2ddfc9fe045ac9e5c70df101a7dbde866e0"
-dependencies = [
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
- "native-tls",
- "tokio",
- "tokio-native-tls",
  "tower-service",
 ]
 
@@ -4928,7 +4844,7 @@ dependencies = [
 name = "logos-blockchain-faucet"
 version = "0.0.0"
 dependencies = [
- "axum 0.8.9",
+ "axum",
  "clap",
  "hex",
  "logos-blockchain-api-common",
@@ -5185,7 +5101,7 @@ name = "logos-blockchain-node"
 version = "0.0.0"
 dependencies = [
  "async-trait",
- "axum 0.8.9",
+ "axum",
  "boon",
  "bytes",
  "clap",
@@ -5447,7 +5363,7 @@ name = "logos-blockchain-tests"
 version = "0.0.0"
 dependencies = [
  "async-trait",
- "axum 0.8.9",
+ "axum",
  "bincode",
  "blockchain-test-logos",
  "blockchain-test-support",
@@ -5854,12 +5770,6 @@ dependencies = [
 
 [[package]]
 name = "matchit"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
-
-[[package]]
-name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
@@ -6018,23 +5928,6 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
-
-[[package]]
-name = "native-tls"
-version = "0.2.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465500e14ea162429d264d44189adc38b199b62b1c21eea9f69e4b73cb03bbf2"
-dependencies = [
- "libc",
- "log",
- "openssl",
- "openssl-probe",
- "openssl-sys",
- "schannel",
- "security-framework",
- "security-framework-sys",
- "tempfile",
-]
 
 [[package]]
 name = "natpmp"
@@ -6484,47 +6377,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
-name = "openssl"
-version = "0.10.82"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4de8111e94a56adca7ebfe6c365b6d42f99deb69b74b6becacd4204e2f193aa2"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "foreign-types",
- "libc",
- "openssl-macros",
- "openssl-sys",
-]
-
-[[package]]
-name = "openssl-macros"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a948666b637a0f465e8564c73e89d4dde00d72d4d473cc972f390fc3dcee7d9c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
-
-[[package]]
-name = "openssl-sys"
-version = "0.9.118"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19c413d6ec9ebaf5e1c829d355cb3e9f783778d700f135be0921d52fce3c60ae"
-dependencies = [
- "cc",
- "libc",
- "pkg-config",
- "vcpkg",
-]
 
 [[package]]
 name = "opentelemetry"
@@ -7092,13 +6948,13 @@ dependencies = [
 
 [[package]]
 name = "prometheus-http-query"
-version = "0.8.3"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fcebfa99f03ae51220778316b37d24981e36322c82c24848f48c5bd0f64cbdb"
+checksum = "198100266d50548bf47d2bc155a3c41dcae1b1e1d3033e40b86293f4e91e0b00"
 dependencies = [
  "enum-as-inner",
  "mime",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "serde",
  "time",
  "url",
@@ -7630,24 +7486,16 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
- "hyper-rustls",
- "hyper-tls",
  "hyper-util",
  "js-sys",
  "log",
- "native-tls",
  "percent-encoding",
  "pin-project-lite",
- "quinn",
- "rustls",
- "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
- "tokio-native-tls",
- "tokio-rustls",
  "tower",
  "tower-http 0.6.11",
  "tower-service",
@@ -7655,7 +7503,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "webpki-roots",
 ]
 
 [[package]]
@@ -7686,6 +7533,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -8771,10 +8619,10 @@ dependencies = [
 [[package]]
 name = "testing-framework-app"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "async-trait",
- "rand 0.8.8",
+ "rand 0.10.4",
  "testing-framework-container",
  "testing-framework-core",
  "testing-framework-runner-local",
@@ -8785,7 +8633,7 @@ dependencies = [
 [[package]]
 name = "testing-framework-container"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "async-trait",
  "testing-framework-core",
@@ -8794,7 +8642,7 @@ dependencies = [
 [[package]]
 name = "testing-framework-core"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8802,10 +8650,10 @@ dependencies = [
  "cfgsync-artifacts",
  "cfgsync-core",
  "futures",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "prometheus-http-query",
- "rand 0.8.8",
- "reqwest 0.12.28",
+ "rand 0.10.4",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -8817,12 +8665,12 @@ dependencies = [
 [[package]]
 name = "testing-framework-runner-compose"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "anyhow",
  "async-trait",
  "futures",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "tempfile",
@@ -8841,7 +8689,7 @@ dependencies = [
 [[package]]
 name = "testing-framework-runner-k8s"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8849,7 +8697,7 @@ dependencies = [
  "cfgsync-core",
  "k8s-openapi",
  "kube",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
@@ -8866,14 +8714,14 @@ dependencies = [
 [[package]]
 name = "testing-framework-runner-local"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 dependencies = [
  "async-trait",
  "fs_extra",
- "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "serde",
  "serde_yaml",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "testing-framework-core",
  "thiserror 2.0.21",
@@ -8885,7 +8733,7 @@ dependencies = [
 [[package]]
 name = "testing-framework-tools"
 version = "0.1.0"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=a52bdcae811a83313d0524f6495f1a41ee422284#a52bdcae811a83313d0524f6495f1a41ee422284"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-testing.git?rev=182c8554c0e4871100954a31e5009979e18282d2#182c8554c0e4871100954a31e5009979e18282d2"
 
 [[package]]
 name = "textwrap"
@@ -9069,16 +8917,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tokio-native-tls"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbae76ab933c85776efabc971569dd6119c580d8f5d448769dec1764bf796ef2"
-dependencies = [
- "native-tls",
- "tokio",
-]
-
-[[package]]
 name = "tokio-retry"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9196,7 +9034,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2cdfc673aabd30fe8fee92e65837b644c37c5d47f0f97ae6d5e0f1237d15e1b"
 dependencies = [
  "async-trait",
- "axum 0.8.9",
+ "axum",
  "base64 0.22.1",
  "bytes",
  "h2",
@@ -9693,7 +9531,7 @@ version = "10.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f1fd2f9615838885c6ff4115fde8a2b58825dc7b4617f78d29c167377a15c92"
 dependencies = [
- "axum 0.8.9",
+ "axum",
  "base64 0.23.1",
  "mime_guess",
  "regex",
