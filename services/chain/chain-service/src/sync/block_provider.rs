@@ -567,6 +567,7 @@ mod tests {
     use lb_core::{
         block::{BlockTransactions, UncleHeaders},
         crypto::ZkHasher,
+        era::ForkFingerprint,
         events::Events,
         mantle::{
             Note,
@@ -898,6 +899,7 @@ mod tests {
             Block::create(
                 prev_header,
                 slot,
+                ForkFingerprint::new([0; 2]),
                 UncleHeaders::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),

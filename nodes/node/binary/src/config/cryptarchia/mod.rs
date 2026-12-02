@@ -13,7 +13,7 @@ use lb_services_utils::overwatch::RecoveryData;
 
 use crate::config::{
     cryptarchia::serde::Config,
-    deployment::{EraDefinition, era::ruleset::EraRuleset},
+    deployment::{EraDefinition, EraScheduleExt as _, era::ruleset::EraRuleset},
 };
 
 pub mod serde;
@@ -86,7 +86,8 @@ impl ServiceConfig {
 
     /// The settings of the chain service and the leader: the user's, the
     /// ledger config of every era of `eras`, which both share, and for the
-    /// leader the consensus-excluded keys of `genesis_block`.
+    /// leader the consensus-excluded keys of `genesis_block` and the schedule
+    /// fingerprint of `eras`, whose last era need not have begun.
     #[must_use]
     pub fn into_cryptarchia_services_settings(
         self,
@@ -129,6 +130,7 @@ impl ServiceConfig {
         };
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
             era_schedule,
+            schedule_fingerprint: eras.fingerprint(),
             consensus_excluded_keys: genesis_block
                 .genesis_tx()
                 .genesis_parameters()

@@ -13,12 +13,14 @@ mod fixtures;
 
 use crate::{
     crypto::Hasher,
+    era::ForkFingerprint,
     mantle::transactions::GenesisTx,
     proofs::leader_proof::Groth16LeaderProof,
     utils::{display_hex_bytes_newtype, serde_bytes_newtype},
 };
 
 pub const HEADER_BINCODE_SIZE: usize = <Slot as BoundedSerializeOp>::MAX_ENCODED_SIZE
+    + <ForkFingerprint as BoundedSerializeOp>::MAX_ENCODED_SIZE
     + <HeaderId as BoundedSerializeOp>::MAX_ENCODED_SIZE
     + <ContentId as BoundedSerializeOp>::MAX_ENCODED_SIZE
     + <Groth16LeaderProof as BoundedSerializeOp>::MAX_ENCODED_SIZE;
@@ -65,6 +67,7 @@ pub struct Header {
     // The first field, which must never change across eras. A node reads the slot
     // to learn which era's rules parse the rest of the header.
     slot: Slot,
+    schedule_fingerprint: ForkFingerprint,
     parent_block: HeaderId,
     body_root: ContentId,
     proof_of_leadership: Groth16LeaderProof,
@@ -73,6 +76,7 @@ pub struct Header {
 impl Header {
     /// The fixed-size canonical representation of a header.
     pub const CANONICAL_ENCODED_SIZE: usize = Slot::CANONICAL_ENCODED_SIZE
+        + ForkFingerprint::CANONICAL_ENCODED_SIZE
         + HeaderId::CANONICAL_ENCODED_SIZE
         + ContentId::CANONICAL_ENCODED_SIZE
         + Groth16LeaderProof::CANONICAL_ENCODED_SIZE;
@@ -107,6 +111,14 @@ impl Header {
         self.slot
     }
 
+    /// The schedule fingerprint of the block's proposer: the fingerprint of
+    /// the last fork in its schedule, which shows which schedule it runs. No
+    /// rule reads it.
+    #[must_use]
+    pub const fn schedule_fingerprint(&self) -> ForkFingerprint {
+        self.schedule_fingerprint
+    }
+
     /// Signs the canonical encoding of the header.
     #[must_use]
     pub fn sign(&self, signing_key: &Ed25519Key) -> Ed25519Signature {
@@ -123,10 +135,12 @@ impl Header {
         parent_block: HeaderId,
         body_root: ContentId,
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         proof_of_leadership: Groth16LeaderProof,
     ) -> Self {
         Self {
             slot,
+            schedule_fingerprint,
             parent_block,
             body_root,
             proof_of_leadership,
@@ -138,7 +152,8 @@ impl Header {
         Self::new(
             HeaderId([0; 32]),
             crate::block::body_root(&crate::block::UncleHeaders::empty(), &[tx]),
-            Slot::from(0u64),
+            Slot::genesis(),
+            ForkFingerprint::GENESIS,
             Groth16LeaderProof::genesis(),
         )
     }
@@ -303,6 +318,26 @@ fn test_serde_json_rejects_oversized_hex() {
     assert!(serde_json::from_str::<HeaderId>(&json).is_err());
 }
 
+/// The schedule fingerprint takes bytes 8 and 9 of the encoded header, right
+/// after the slot and in the order it is carried, so that a reader finds it
+/// without decoding the rest.
+#[test]
+fn schedule_fingerprint_follows_the_slot_and_round_trips() {
+    let header = Header::new(
+        HeaderId([0x11; 32]),
+        ContentId([0x22; 32]),
+        Slot::from(42u64),
+        ForkFingerprint::new([0x88, 0x99]),
+        Groth16LeaderProof::genesis(),
+    );
+
+    let encoded = header.encode();
+
+    assert_eq!(encoded[..8], 42u64.to_le_bytes());
+    assert_eq!(encoded[8..10], [0x88, 0x99]);
+    assert_eq!(Header::decode_all(&encoded, &()).unwrap(), header);
+}
+
 /// Body-root / `HeaderId` test-vector generator.
 ///
 /// This module does not assert library behaviour: it *emits* reference test
@@ -321,8 +356,8 @@ fn test_serde_json_rejects_oversized_hex() {
 ///   previous tx root;
 /// - **`body_root` with uncles**: the same tx root over two uncle headers;
 /// - **`HeaderId`**: a header reusing the `body_root` without uncles, with a
-///   fixed parent, slot and a deterministic genesis proof of leadership, for
-///   which we print the inputs and the resulting `HeaderId`.
+///   fixed parent, slot, schedule fingerprint and a deterministic genesis proof
+///   of leadership, for which we print the inputs and the resulting `HeaderId`.
 ///
 /// `transaction_root = Merkle(blake2b256(b"MANTLE_TXHASH_V1" || tx_bytes)
 /// leaves)`, where the Merkle tree pads the leaf set to the next power of two
@@ -330,12 +365,12 @@ fn test_serde_json_rejects_oversized_hex() {
 ///
 /// `body_root = blake2b256( b"BODY_ROOT_V1" || uncle_headers ||
 /// transactions_root )`, where `uncle_headers` is the list encoding: a 1-byte
-/// little-endian element count followed by that many fixed 360-byte entries.
+/// little-endian element count followed by that many fixed 362-byte entries.
 ///
 /// `HeaderId (block_id) = blake2b256( b"BLOCK_ID_V1" || header )`, over the
-/// canonical encoding of the header: `slot_le (8B) || parent_block (32B) ||`
-/// `body_root (32B) || proof (128B) || entropy_contribution (32B) ||`
-/// `leader_key (32B) || leader_voucher (32B)`.
+/// canonical encoding of the header: `slot_le (8B) || schedule_fingerprint
+/// (2B) || parent_block (32B) || body_root (32B) || proof (128B) ||`
+/// `entropy_contribution (32B) || leader_key (32B) || leader_voucher (32B)`.
 ///
 /// The test is `#[ignore]`d so it is skipped by `cargo test --all-features`.
 /// Run it on demand with:
@@ -360,12 +395,17 @@ mod body_root_test_vectors {
     /// The uncle maximum of the vectors' era.
     const VECTOR_MAX_UNCLES: u8 = 4;
 
+    /// An uncle whose header is built from `byte`, but for its schedule
+    /// fingerprint: the two bytes that follow `byte`, neither a palindrome nor
+    /// a match for the runs around it, so that a fingerprint written at the
+    /// wrong offset or in the wrong order changes the vector.
     fn uncle(byte: u8) -> SignedHeader {
         let signing_key = Ed25519Key::from_bytes(&[byte; 32]);
         let header = Header::new(
             HeaderId([byte; 32]),
             ContentId([byte; 32]),
             Slot::from(u64::from(byte)),
+            ForkFingerprint::new([byte + 1, byte + 2]),
             Groth16LeaderProof::from_parts(
                 lb_pol::PoLProof::from_bytes(&[byte; 128]),
                 Fr::from(u64::from(byte)),
@@ -393,8 +433,9 @@ mod body_root_test_vectors {
             "body_root  = blake2b256( b\"BODY_ROOT_V1\" || uncle_headers || transactions_root )"
         );
         println!(
-            "block_id   = blake2b256( b\"BLOCK_ID_V1\" || slot_le || parent_block || body_root \
-             || proof || entropy_contribution || leader_key || leader_voucher )"
+            "block_id   = blake2b256( b\"BLOCK_ID_V1\" || slot_le || schedule_fingerprint \
+             || parent_block || body_root || proof || entropy_contribution || leader_key \
+             || leader_voucher )"
         );
 
         // 1. Empty block: no transactions.
@@ -463,13 +504,15 @@ mod body_root_test_vectors {
         //    synthetic (non-verifying) proof built only to exercise the hash.
         let parent_block = HeaderId([0x11u8; 32]);
         let slot = Slot::from(42u64);
+        // A value no other field of the vector contains.
+        let schedule_fingerprint = ForkFingerprint::new([0x88, 0x99]);
         let proof = Groth16LeaderProof::from_parts(
             lb_pol::PoLProof::from_bytes(&[0x22u8; 128]),
             Fr::from(0x5555u64), // entropy_contribution
             Ed25519Key::from_bytes(&[0x33u8; 32]).public_key(), // leader_key
             VoucherCm::from(Fr::from(0x4444u64)), // leader_voucher
         );
-        let header = Header::new(parent_block, body_root, slot, proof);
+        let header = Header::new(parent_block, body_root, slot, schedule_fingerprint, proof);
         let header_id = header.id();
 
         // Self-check: recompute the preimage from the public accessors and make
@@ -479,6 +522,7 @@ mod body_root_test_vectors {
         let mut h = Hasher::new();
         h.update(b"BLOCK_ID_V1");
         h.update(slot.to_le_bytes());
+        h.update(header.schedule_fingerprint());
         h.update(parent_block.0);
         h.update(body_root.0);
         h.update(proof.proof().to_bytes());
@@ -496,6 +540,7 @@ mod body_root_test_vectors {
         // specification.
         println!("vector 5  : HeaderId (block_id) reusing vector 3's body_root");
         println!("{:20}: {}", "slot", u64::from(slot));
+        println!("{:20}: {}", "schedule_fingerprint", schedule_fingerprint);
         println!("{:20}: {}", "parent_block", hex::encode(parent_block.0));
         println!("{:20}: {}", "body_root", hex::encode(body_root.0));
         // proof_of_leadership fields (here, the deterministic genesis proof).

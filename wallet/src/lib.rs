@@ -956,7 +956,7 @@ mod tests {
 
     use lb_core::{
         crypto::ZkDigest as _,
-        era::{AcceptedForkDigests, ForkDigest},
+        era::{AcceptedForkDigests, ForkDigest, ForkFingerprint},
         mantle::{
             Note, Op, OpProof, SignedOps,
             channel::Channels,
@@ -2599,6 +2599,7 @@ mod tests {
         let source_block = Block::create(
             HeaderId::from([0; 32]),
             Slot::from(1),
+            ForkFingerprint::new([0; 2]),
             lb_core::block::UncleHeaders::empty(),
             test_leader_proof(),
             source_transactions,
