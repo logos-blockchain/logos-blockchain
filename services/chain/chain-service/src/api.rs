@@ -260,7 +260,7 @@ where
     /// Get the ledger state of a block, if it is in memory.
     ///
     /// While bootstrapping, only the states of the LIB and of the blocks that
-    /// are at most `k` blocks below any tip are in memory.
+    /// are at most `k` blocks below the local tip are sure to be in memory.
     pub async fn get_ledger_state(
         &self,
         block_id: HeaderId,

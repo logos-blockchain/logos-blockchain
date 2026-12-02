@@ -1094,7 +1094,7 @@ where
     .await;
     candidate.prune_ledger_states(applied.pruned_blocks.all());
     if candidate.is_bootstrapping() {
-        candidate.keep_recent_ledger_states();
+        candidate.keep_recent_ledger_states(header.id());
     }
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
