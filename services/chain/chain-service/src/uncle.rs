@@ -39,71 +39,6 @@ impl Cryptarchia {
         }
         Ok(())
     }
-
-    /// Verifies the following rules:
-    /// - Each uncle must not be on the chain that the block extends.
-    /// - Each uncle's parent must be on the chain the block extends, within the
-    ///   uncle reference window.
-    fn verify_uncles_ancestry(
-        &self,
-        uncle_headers: &UncleHeaders,
-        parent: &Branch<HeaderId>,
-        window_start: u64,
-    ) -> Result<(), Error> {
-        let uncles: HashSet<_> = uncle_headers.ids().collect();
-        let uncle_parents: HashSet<_> = uncle_headers.parents().collect();
-
-        // Walk back the chain from the block's parent to the window boundary,
-        // collecting the uncle parents that are found during the walk-back.
-        let mut found_uncle_parents = HashSet::new();
-        let mut current = Some(parent);
-        while let Some(block) = current {
-            if block.slot().into_inner() < window_start {
-                break;
-            }
-            if uncles.contains(&block.id()) {
-                return Err(Error::InvalidUncle {
-                    uncle: block.id(),
-                    reason: UncleError::OnChain,
-                });
-            }
-            if uncle_parents.contains(&block.id()) {
-                found_uncle_parents.insert(block.id());
-            }
-            if block.parent() == block.id() {
-                break; // Reached the oldest block in the tree.
-            }
-            current = self.consensus.branches().get(&block.parent());
-        }
-
-        // Return an error if any uncle's parent was not found during the
-        // walk-back.
-        for uncle in uncle_headers.iter() {
-            if !found_uncle_parents.contains(&uncle.header().parent()) {
-                return Err(Error::InvalidUncle {
-                    uncle: uncle.header().id(),
-                    reason: UncleError::ParentNotOnChain,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Verifies the leadership proof carried by an uncle.
-    fn verify_uncle_pol(&self, uncle: &SignedHeader) -> Result<(), UncleError> {
-        // The proof of leadership must verify against the ledger state of the
-        // uncle's parent, which must exist since the parent is on the chain.
-        let public_inputs = self
-            .ledger
-            .leader_public(uncle.header().parent(), uncle.header().slot())
-            .map_err(|_| UncleError::InvalidProof)?;
-        uncle
-            .header()
-            .leader_proof()
-            .verify(&public_inputs)
-            .then_some(())
-            .ok_or(UncleError::InvalidProof)
-    }
 }
 
 /// Uncle headers that passed the uncle validity rules that need no ledger
@@ -215,6 +150,77 @@ impl VerifiedUncleHeaders {
 
     pub(crate) fn into_uncle_headers(self) -> UncleHeaders {
         self.0
+    }
+}
+
+#[expect(
+    clippy::multiple_inherent_impl,
+    reason = "grouping the uncle validity rules separately from the main impl"
+)]
+impl Cryptarchia {
+    /// Verifies the following rules:
+    /// - Each uncle must not be on the chain that the block extends.
+    /// - Each uncle's parent must be on the chain the block extends, within the
+    ///   uncle reference window.
+    fn verify_uncles_ancestry(
+        &self,
+        uncle_headers: &UncleHeaders,
+        parent: &Branch<HeaderId>,
+        window_start: u64,
+    ) -> Result<(), Error> {
+        let uncles: HashSet<_> = uncle_headers.ids().collect();
+        let uncle_parents: HashSet<_> = uncle_headers.parents().collect();
+
+        // Walk back the chain from the block's parent to the window boundary,
+        // collecting the uncle parents that are found during the walk-back.
+        let mut found_uncle_parents = HashSet::new();
+        let mut current = Some(parent);
+        while let Some(block) = current {
+            if block.slot().into_inner() < window_start {
+                break;
+            }
+            if uncles.contains(&block.id()) {
+                return Err(Error::InvalidUncle {
+                    uncle: block.id(),
+                    reason: UncleError::OnChain,
+                });
+            }
+            if uncle_parents.contains(&block.id()) {
+                found_uncle_parents.insert(block.id());
+            }
+            if block.parent() == block.id() {
+                break; // Reached the oldest block in the tree.
+            }
+            current = self.consensus.branches().get(&block.parent());
+        }
+
+        // Return an error if any uncle's parent was not found during the
+        // walk-back.
+        for uncle in uncle_headers.iter() {
+            if !found_uncle_parents.contains(&uncle.header().parent()) {
+                return Err(Error::InvalidUncle {
+                    uncle: uncle.header().id(),
+                    reason: UncleError::ParentNotOnChain,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Verifies the leadership proof carried by an uncle.
+    fn verify_uncle_pol(&self, uncle: &SignedHeader) -> Result<(), UncleError> {
+        // The proof of leadership must verify against the ledger state of the
+        // uncle's parent, which must exist since the parent is on the chain.
+        let public_inputs = self
+            .ledger
+            .leader_public(uncle.header().parent(), uncle.header().slot())
+            .map_err(|_| UncleError::InvalidProof)?;
+        uncle
+            .header()
+            .leader_proof()
+            .verify(&public_inputs)
+            .then_some(())
+            .ok_or(UncleError::InvalidProof)
     }
 }
 
