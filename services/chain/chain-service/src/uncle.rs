@@ -11,6 +11,118 @@ use lb_cryptarchia_engine::Branch;
 
 use crate::{Cryptarchia, Error};
 
+/// Uncle headers that passed the uncle validity rules that need no ledger
+/// state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatelessVerifiedUncleHeaders(UncleHeaders);
+
+impl StatelessVerifiedUncleHeaders {
+    /// Checks the uncles carried by the block of `header` against the block
+    /// tree of `cryptarchia`.
+    ///
+    /// # Rules
+    /// - The block carries at most as many uncles as the era of its slot
+    ///   allows.
+    /// - Each uncle's slot must be older than the block's slot.
+    /// - Each uncle must be of the era of the block.
+    /// - Each uncle must not be on the chain that the block extends.
+    /// - Each uncle's parent must be on the chain the block extends, within the
+    ///   uncle reference window.
+    /// - Each uncle's header signature must be valid.
+    pub(crate) fn new(
+        header: &Header,
+        uncle_headers: UncleHeaders,
+        cryptarchia: &Cryptarchia,
+    ) -> Result<Self, Error> {
+        if uncle_headers.is_empty() {
+            return Ok(Self(uncle_headers));
+        }
+
+        cryptarchia.verify_uncle_count(header, &uncle_headers)?;
+
+        let slot = header.slot();
+        let parent = cryptarchia
+            .consensus
+            .branches()
+            .get(&header.parent())
+            .ok_or_else(|| Error::ParentMissing {
+                parent: header.parent(),
+                info: Box::new(cryptarchia.info()),
+            })?;
+
+        // Each uncle's slot must be older than the block's slot, and of the
+        // block's era, which starts at its first slot.
+        let era = cryptarchia.ledger.era_schedule().at_slot(slot);
+        for uncle in uncle_headers.iter() {
+            let uncle_slot = uncle.header().slot();
+            if uncle_slot >= slot {
+                return Err(Error::InvalidUncle {
+                    uncle: uncle.header().id(),
+                    reason: UncleError::NotStrictlyOlder,
+                });
+            }
+            if uncle_slot < era.first_slot {
+                return Err(Error::InvalidUncle {
+                    uncle: uncle.header().id(),
+                    reason: UncleError::OtherEra,
+                });
+            }
+        }
+
+        // Each uncle's parent must be on the chain the block extends, within
+        // the uncle reference window of the block's era.
+        let uncle_reference_window = era
+            .parameters
+            .consensus_config
+            .uncle_reference_window_in_slot();
+        let window_start = slot.into_inner().saturating_sub(uncle_reference_window);
+        cryptarchia.verify_uncles_ancestry(&uncle_headers, parent, window_start)?;
+
+        // Each uncle's header (including its signature) must be valid.
+        for uncle in uncle_headers.iter() {
+            uncle.verify().map_err(|error| Error::InvalidUncle {
+                uncle: uncle.header().id(),
+                reason: UncleError::from(error),
+            })?;
+        }
+
+        Ok(Self(uncle_headers))
+    }
+
+    /// The blocks whose ledger states [`Self::verify`] reads.
+    pub(crate) fn required_ledger_states(&self) -> impl Iterator<Item = HeaderId> {
+        self.0.parents()
+    }
+
+    /// Verifies the proof of leadership of every uncle against the ledger of
+    /// `cryptarchia`.
+    pub(crate) fn verify(self, cryptarchia: &Cryptarchia) -> Result<VerifiedUncleHeaders, Error> {
+        for uncle in self.0.iter() {
+            cryptarchia
+                .verify_uncle_pol(uncle)
+                .map_err(|reason| Error::InvalidUncle {
+                    uncle: uncle.header().id(),
+                    reason,
+                })?;
+        }
+        Ok(VerifiedUncleHeaders(self.0))
+    }
+}
+
+/// Uncle headers that passed every uncle validity rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedUncleHeaders(UncleHeaders);
+
+impl VerifiedUncleHeaders {
+    pub(crate) const fn as_uncle_headers(&self) -> &UncleHeaders {
+        &self.0
+    }
+
+    pub(crate) fn into_uncle_headers(self) -> UncleHeaders {
+        self.0
+    }
+}
+
 #[expect(
     clippy::multiple_inherent_impl,
     reason = "grouping the uncle validity rules separately from the main impl"
@@ -36,97 +148,6 @@ impl Cryptarchia {
                 count: uncle_count,
                 max: max_uncles,
             });
-        }
-        Ok(())
-    }
-
-    /// Verifies every uncle carried by the block against the chain the block
-    /// extends.
-    #[cfg(test)]
-    fn verify_uncles(&self, header: &Header, uncle_headers: &UncleHeaders) -> Result<(), Error> {
-        self.verify_uncles_without_ledger_state(header, uncle_headers)?;
-        self.verify_uncles_pol(uncle_headers)
-    }
-
-    /// Verifies the rules of the uncles carried by the block that need no
-    /// ledger state.
-    ///
-    /// # Rules
-    /// - The block carries at most as many uncles as the era of its slot
-    ///   allows.
-    /// - Each uncle's slot must be older than the block's slot.
-    /// - Each uncle must be of the era of the block.
-    /// - Each uncle must not be on the chain that the block extends.
-    /// - Each uncle's parent must be on the chain the block extends, within the
-    ///   uncle reference window.
-    /// - Each uncle's header signature must be valid.
-    pub(crate) fn verify_uncles_without_ledger_state(
-        &self,
-        header: &Header,
-        uncle_headers: &UncleHeaders,
-    ) -> Result<(), Error> {
-        if uncle_headers.is_empty() {
-            return Ok(());
-        }
-
-        self.verify_uncle_count(header, uncle_headers)?;
-
-        let slot = header.slot();
-        let parent = self
-            .consensus
-            .branches()
-            .get(&header.parent())
-            .ok_or_else(|| Error::ParentMissing {
-                parent: header.parent(),
-                info: Box::new(self.info()),
-            })?;
-
-        // Each uncle's slot must be older than the block's slot, and of the
-        // block's era, which starts at its first slot.
-        let era = self.ledger.era_schedule().at_slot(slot);
-        for uncle in uncle_headers.iter() {
-            let uncle_slot = uncle.header().slot();
-            if uncle_slot >= slot {
-                return Err(Error::InvalidUncle {
-                    uncle: uncle.header().id(),
-                    reason: UncleError::NotStrictlyOlder,
-                });
-            }
-            if uncle_slot < era.first_slot {
-                return Err(Error::InvalidUncle {
-                    uncle: uncle.header().id(),
-                    reason: UncleError::OtherEra,
-                });
-            }
-        }
-
-        // Each uncle's parent must be on the chain the block extends, within
-        // the uncle reference window of the block's era.
-        let uncle_reference_window = era
-            .parameters
-            .consensus_config
-            .uncle_reference_window_in_slot();
-        let window_start = slot.into_inner().saturating_sub(uncle_reference_window);
-        self.verify_uncles_ancestry(uncle_headers, parent, window_start)?;
-
-        // Each uncle's header (including its signature) must be valid.
-        for uncle in uncle_headers.iter() {
-            uncle.verify().map_err(|error| Error::InvalidUncle {
-                uncle: uncle.header().id(),
-                reason: UncleError::from(error),
-            })?;
-        }
-        Ok(())
-    }
-
-    /// Verifies the `PoL` of every uncle carried by a block.
-    pub(crate) fn verify_uncles_pol(&self, uncle_headers: &UncleHeaders) -> Result<(), Error> {
-        for uncle in uncle_headers.iter() {
-            self.verify_uncle_pol(uncle)
-                .map_err(|reason| Error::InvalidUncle {
-                    uncle: uncle.header().id(),
-                    reason,
-                })?;
         }
         Ok(())
     }
@@ -298,7 +319,11 @@ mod tests {
         )
         .unwrap();
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -347,7 +372,11 @@ mod tests {
             &u1_key,
         );
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -377,7 +406,11 @@ mod tests {
             &u1_key,
         );
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -413,7 +446,11 @@ mod tests {
             &u1_key,
         );
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -438,7 +475,11 @@ mod tests {
             &u1_key,
         );
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -470,7 +511,11 @@ mod tests {
             &u1_key,
         );
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -498,7 +543,11 @@ mod tests {
             &u1_key,
         );
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -532,7 +581,13 @@ mod tests {
             &u1_key,
         );
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let uncle_headers = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        )
+        .expect("the uncle should pass the rules that need no ledger state");
+        let Err(err) = uncle_headers.verify(&cryptarchia) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(
@@ -560,7 +615,11 @@ mod tests {
         )
         .unwrap();
 
-        let Err(err) = cryptarchia.verify_uncles(block.header(), block.uncle_headers()) else {
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
             panic!("expected the block to be rejected");
         };
         assert!(matches!(err, Error::TooManyUncles { count: 2, max: 1 }));

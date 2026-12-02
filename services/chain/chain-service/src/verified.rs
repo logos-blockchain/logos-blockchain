@@ -16,7 +16,10 @@ use lb_ledger::{LedgerError, PreparedUpdate, VerifiedUpdate};
 use lb_storage_service::api::StorageApi;
 use overwatch::DynError;
 
-use crate::{Cryptarchia, Error};
+use crate::{
+    Cryptarchia, Error,
+    uncle::{StatelessVerifiedUncleHeaders, VerifiedUncleHeaders},
+};
 
 /// A header that passed Block Header Verification, with the uncles and the
 /// signature it was verified with.
@@ -24,7 +27,7 @@ use crate::{Cryptarchia, Error};
 pub struct VerifiedBlockHeader {
     header: Header,
     signature: Ed25519Signature,
-    uncle_headers: UncleHeaders,
+    uncle_headers: VerifiedUncleHeaders,
 }
 
 impl VerifiedBlockHeader {
@@ -35,7 +38,7 @@ impl VerifiedBlockHeader {
 
     #[must_use]
     pub const fn uncle_headers(&self) -> &UncleHeaders {
-        &self.uncle_headers
+        self.uncle_headers.as_uncle_headers()
     }
 
     #[must_use]
@@ -55,7 +58,7 @@ impl VerifiedBlockHeader {
 pub struct StatelessVerifiedBlockHeader {
     header: Header,
     signature: Ed25519Signature,
-    uncle_headers: UncleHeaders,
+    uncle_headers: StatelessVerifiedUncleHeaders,
 }
 
 impl StatelessVerifiedBlockHeader {
@@ -99,7 +102,8 @@ impl StatelessVerifiedBlockHeader {
 
         verify_header_signature(&header, &signature).map_err(|_| Error::InvalidSignature)?;
 
-        cryptarchia.verify_uncles_without_ledger_state(&header, &uncle_headers)?;
+        let uncle_headers =
+            StatelessVerifiedUncleHeaders::new(&header, uncle_headers, cryptarchia)?;
 
         Ok(Self {
             header,
@@ -111,8 +115,7 @@ impl StatelessVerifiedBlockHeader {
     /// The blocks whose ledger states [`Self::verify`] reads.
     pub(crate) fn required_ledger_states(&self) -> impl Iterator<Item = HeaderId> {
         self.uncle_headers
-            .iter()
-            .map(|uncle| uncle.header().parent())
+            .required_ledger_states()
             .chain([self.header.parent()])
     }
 
@@ -140,7 +143,7 @@ impl StatelessVerifiedBlockHeader {
             return Err(Error::InvalidLeaderProof);
         }
 
-        cryptarchia.verify_uncles_pol(&uncle_headers)?;
+        let uncle_headers = uncle_headers.verify(cryptarchia)?;
 
         Ok(VerifiedBlockHeader {
             header,
@@ -172,10 +175,14 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
     where
         Tx: Hashable<Hash = TxHash> + StorageSize,
     {
-        Block::validate_body_root(&header.header, &header.uncle_headers, &transactions)?;
+        Block::validate_body_root(
+            &header.header,
+            header.uncle_headers.as_uncle_headers(),
+            &transactions,
+        )?;
         Ok(Self(Block::reconstruct(
             header.header,
-            header.uncle_headers,
+            header.uncle_headers.into_uncle_headers(),
             transactions,
             header.signature,
         )))
