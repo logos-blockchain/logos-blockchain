@@ -388,10 +388,14 @@ where
             .max()
             .expect("The schedule has the genesis era.");
 
-        // Every block deeper than the largest `k` of all eras is too deep.
-        let mut blocks: Vec<_> = core::iter::successors(Some(tip), |block| self.parent(block))
-            .take_while(|block| depth(block) <= max_k)
-            .collect();
+        // The walk ends at the LIB, since no block below it can become the
+        // LIB, and every block deeper than the largest `k` of all eras is too
+        // deep.
+        let mut blocks: Vec<_> = core::iter::successors(Some(tip), |block| {
+            (block.id != self.lib).then(|| self.parent(block)).flatten()
+        })
+        .take_while(|block| depth(block) <= max_k)
+        .collect();
         // Moves up from the deepest block while it is deeper than the `k` of
         // its era.
         let too_deep = blocks
