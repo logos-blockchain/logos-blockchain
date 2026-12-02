@@ -13,6 +13,7 @@ use lb_core::{
         transactions::{MantleTxBuilder, tx_list::ops::OpsContext},
     },
 };
+use lb_cryptarchia_engine::Epoch;
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_ledger::LedgerState;
 use lb_log_targets::wallet;
@@ -291,21 +292,20 @@ impl RecoveryState {
     }
 
     /// This state with its vouchers brought forward from the block they were
-    /// saved at to `block`, over `blocks_since`: the blocks after the saved
-    /// one up to `block`, oldest first.
+    /// saved at to `block`, using the epoch and voucher commitment of each
+    /// block after the saved one up to `block`, oldest first.
     ///
     /// A ledger state does not hold the paths of vouchers, so they can only
     /// follow the chain block by block. A state without saved vouchers is
     /// returned as it is.
-    pub fn with_vouchers_at<'b>(
+    pub fn with_vouchers_at(
         mut self,
         block: HeaderId,
-        blocks_since: impl IntoIterator<Item = &'b WalletBlock>,
+        vouchers_since: impl IntoIterator<Item = (Epoch, VoucherCm)>,
     ) -> Result<Self, WalletError> {
         if let Some((saved_at, voucher_state)) = &mut self.lib_voucher_state {
-            for applied in blocks_since {
-                *voucher_state =
-                    voucher_state.apply_block(&self.vouchers, applied.epoch, applied.voucher_cm)?;
+            for (epoch, voucher_cm) in vouchers_since {
+                *voucher_state = voucher_state.apply_block(&self.vouchers, epoch, voucher_cm)?;
             }
             *saved_at = block;
         }
@@ -558,7 +558,7 @@ impl<'u> ServiceState<'u> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use lb_core::era::{AcceptedForkDigests, ForkDigest};
     use lb_groth16::{Field as _, Fr};
     use lb_ledger::ConsensusExcludedKeys;
@@ -686,7 +686,7 @@ mod tests {
         assert!(pending_notes.note_ids().is_empty());
     }
 
-    fn ledger_config() -> lb_ledger::Config {
+    pub fn ledger_config() -> lb_ledger::Config {
         use std::{num::NonZeroU32, sync::Arc};
 
         use lb_core::sdp::{MinStake, ServiceParameters, ServiceType};
@@ -842,7 +842,7 @@ mod tests {
         // WalletState exists.
         assert_eq!(state.lib(), genesis);
     }
-    fn fresh_settings() -> WalletServiceSettings {
+    pub fn fresh_settings() -> WalletServiceSettings {
         WalletServiceSettings {
             known_keys: HashMap::new(),
             voucher_master_key_id: "voucher-master".into(),
@@ -861,7 +861,7 @@ mod tests {
         )
     }
 
-    fn fill_voucher_lookahead(state: &mut ServiceState<'_>) {
+    pub fn fill_voucher_lookahead(state: &mut ServiceState<'_>) {
         for index in state.missing_voucher_lookahead() {
             let (cm, nf) = voucher(index);
             state.add_voucher_to_lookahead(cm, nf, "voucher-master".into(), index);
@@ -1029,7 +1029,9 @@ mod tests {
 
         // Brought forward to that block first, they are, and the voucher's
         // path has followed the block in between.
-        let saved = saved.with_vouchers_at(lib.id, [&lib]).unwrap();
+        let saved = saved
+            .with_vouchers_at(lib.id, [(lib.epoch, lib.voucher_cm)])
+            .unwrap();
         assert_eq!(saved.saved_at(), Some(lib.id));
         let state = ServiceState::new(saved, &settings(bob), lib.id, &ledger, &updater).unwrap();
         assert_eq!(state.lib(), lib.id);
