@@ -1368,9 +1368,13 @@ pub mod tests {
     pub const GENESIS_STAKE_SUPPLY: Value =
         MAX_SUPPLY - GENESIS_POW_REWARD_POOL - GENESIS_REWARDS_RESERVE;
 
-    /// The storage gas price and the execution base fee a test chain starts
-    /// with, those of the deployments.
-    pub const GENESIS_GAS_PRICE: NonZero<u64> = NonZero::new(1_000_000_000).unwrap();
+    /// The storage gas price a test chain starts with, that of the
+    /// deployments.
+    pub const GENESIS_STORAGE_GAS_PRICE: NonZero<u64> = NonZero::new(800_000).unwrap();
+
+    /// The execution base fee a test chain starts with, that of the
+    /// deployments.
+    pub const GENESIS_EXECUTION_GAS_PRICE: NonZero<u64> = NonZero::new(1).unwrap();
 
     /// The genesis parameters of a test chain.
     #[must_use]
@@ -1382,8 +1386,8 @@ pub mod tests {
             max_supply: MAX_SUPPLY,
             pow_reward_pool: GENESIS_POW_REWARD_POOL,
             rewards_reserve: GENESIS_REWARDS_RESERVE,
-            storage_gas_price: GENESIS_GAS_PRICE,
-            execution_gas_price: GENESIS_GAS_PRICE,
+            storage_gas_price: GENESIS_STORAGE_GAS_PRICE,
+            execution_gas_price: GENESIS_EXECUTION_GAS_PRICE,
         }
     }
 
@@ -2688,7 +2692,7 @@ pub mod tests {
     /// expensive.
     #[test]
     fn storage_price_rises_under_sustained_heavy_usage() {
-        let genesis_price = GENESIS_GAS_PRICE.get();
+        let genesis_price = GENESIS_STORAGE_GAS_PRICE.get();
         let mut price = GasPrice::new(genesis_price);
         let mut ema: Gas = 0.into();
         let heavy_usage: Gas = 1_000_000.into();
@@ -2708,7 +2712,7 @@ pub mod tests {
     /// price back up.
     #[test]
     fn storage_price_recovers_when_usage_returns_after_quiet_epochs() {
-        let mut price = GasPrice::new(GENESIS_GAS_PRICE.get());
+        let mut price = GasPrice::new(GENESIS_STORAGE_GAS_PRICE.get());
         let mut ema: Gas = 0.into();
         let heavy_usage: Gas = 1_000_000.into();
 

@@ -218,7 +218,7 @@ pub async fn prepared_transaction_percentage_reserve_covers_repriced_fee(
             ),
         })?;
 
-    // The execution price decays over the near empty blocks, so the storage
+    // The execution price does not follow the storage price, so the storage
     // rise is priced at the execution price the transaction was prepared at.
     let peak_storage_price = recorded_gas_prices(world, step)?
         .iter()
