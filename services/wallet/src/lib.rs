@@ -1451,7 +1451,7 @@ where
             .parameters
             .security_param;
         let voucher_nullifier =
-            Self::reserve_claimable_voucher(state, request.tip, security_param)?
+            Self::reserve_claimable_voucher(state, request.tip, &ledger, security_param)?
                 .ok_or(WalletServiceError::NoClaimableVoucher)?;
 
         let result =
@@ -1472,9 +1472,11 @@ where
     fn reserve_claimable_voucher(
         state: &mut ServiceState<'_>,
         tip: HeaderId,
+        ledger: &LedgerState,
         security_param: NonZero<u32>,
     ) -> Result<Option<VoucherNullifier>, WalletServiceError> {
-        let claimable_vouchers = state.claimable_vouchers(tip)?;
+        let claimed = ledger.mantle_ledger().leaders.nullifiers();
+        let claimable_vouchers = state.claimable_vouchers(tip, |nf| claimed.contains(nf))?;
 
         match (
             claimable_vouchers.available.into_iter().next(),
@@ -1517,18 +1519,22 @@ where
             }
         };
 
-        // The per-voucher payout is a property of the ledger at `tip`, not of
-        // the wallet, and it is the same figure the leader claim transaction
-        // is built with.
-        let reward_amount = match Self::ledger_state_at(tip, cryptarchia).await {
-            Ok(ledger_state) => ledger_state.mantle_ledger().leader_reward_amount(),
+        let ledger_state = match Self::ledger_state_at(tip, cryptarchia).await {
+            Ok(ledger_state) => ledger_state,
             Err(err) => {
                 Self::send_err(resp_tx, err);
                 return;
             }
         };
+        // The per-voucher payout is a property of the ledger at `tip`, not of
+        // the wallet, and it is the same figure the leader claim transaction
+        // is built with.
+        let reward_amount = ledger_state.mantle_ledger().leader_reward_amount();
+        let claimed = ledger_state.mantle_ledger().leaders.nullifiers();
 
-        let response = state.claimable_vouchers(tip).map(|vouchers| TipResponse {
+        let claimable = state.claimable_vouchers(tip, |nf| claimed.contains(nf));
+
+        let response = claimable.map(|vouchers| TipResponse {
             tip,
             response: ClaimableVouchersInfo::new(
                 vouchers
