@@ -13,7 +13,7 @@ mod verified;
 
 use core::fmt::Debug;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     fmt::Display,
     num::NonZeroU64,
     pin::{Pin, pin},
@@ -542,11 +542,10 @@ impl Cryptarchia {
         Tx: PreverifiedMantleTransaction + StorageSize + Clone,
     {
         let block = self.verify_block(block, current_slot)?;
-        let block_id = block.header().id();
         let outcome = self.try_apply_block_with_state_retention(&block)?;
         self.prune_ledger_states(outcome.pruned_blocks.all());
         if self.is_bootstrapping() {
-            self.keep_recent_ledger_states(&block_id);
+            self.keep_recent_ledger_states();
         }
         Ok((
             outcome.pruned_blocks,
@@ -693,18 +692,12 @@ impl Cryptarchia {
     }
 
     /// Keeps in memory only the ledger states of the LIB and of the blocks that
-    /// are at most `k` blocks below the local chain tip or below `applied`.
+    /// are at most `k` blocks below any tip.
     ///
     /// It is for the Bootstrapping mode, in which the LIB does not move. A
     /// removed state is rebuilt from stored blocks when it is needed again.
-    pub(crate) fn keep_recent_ledger_states(&mut self, applied: &HeaderId) {
-        let mut blocks: HashSet<_> = self
-            .consensus
-            .blocks_within_k_of(self.consensus.tip_branch())
-            .collect();
-        if let Some(applied) = self.consensus.branches().get(applied) {
-            blocks.extend(self.consensus.blocks_within_k_of(applied));
-        }
+    pub(crate) fn keep_recent_ledger_states(&mut self) {
+        let mut blocks = self.consensus.blocks_within_k_of_tips();
         blocks.insert(self.lib());
         self.ledger.retain_states(&blocks);
     }
