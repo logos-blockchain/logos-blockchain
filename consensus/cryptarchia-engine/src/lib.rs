@@ -661,10 +661,10 @@ where
             .filter(|fork_tip| fork_tip.id != self.tip())
     }
 
-    /// Returns `block` and its ancestors that are at most `k` blocks below it.
+    /// Returns `block` and its ancestors down to the potential LIB of `block`.
     ///
-    /// If `block` is the tip of the local chain in Online mode, the deepest of
-    /// them is the LIB.
+    /// The potential LIB of `block` is the block that would be the LIB if
+    /// `block` were the tip of the local chain in Online mode.
     pub fn blocks_within_k_of<'a>(
         &'a self,
         block: &'a Branch<Id>,
