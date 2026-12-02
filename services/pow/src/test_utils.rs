@@ -19,7 +19,7 @@ pub const SLOTS_PER_EPOCH: u64 = 100;
 
 /// The size of a Blend payload body in the eras [`era_schedule`] builds: the
 /// largest block proposal of an era that allows four uncles.
-pub const PAYLOAD_BODY_SIZE: usize = 18_187;
+pub const PAYLOAD_BODY_SIZE: usize = 18_197;
 
 /// The costs of the deployments' current gas profile.
 pub const GAS_PROFILE: GasProfile = GasProfile {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use lb_chain_service::TipEra;
 use lb_core::{
     block::genesis::GenesisBlock,
-    era::{AcceptedForkDigests, EraDigest, ForkDigest},
+    era::{AcceptedForkDigests, EraDigest, ForkDigest, ForkFingerprint},
     header::HeaderId,
     mantle::{
         traits::GenesisTx as _,
@@ -318,6 +318,24 @@ impl EpochLength for EraDefinition {
     }
 }
 
+/// The schedule of eras the node runs.
+pub(crate) trait EraScheduleExt {
+    /// The fingerprint of the last fork in the schedule, whether or not its era
+    /// has begun: that fork's digest commits to every era of the schedule.
+    fn fingerprint(&self) -> ForkFingerprint;
+}
+
+impl EraScheduleExt for EraSchedule {
+    fn fingerprint(&self) -> ForkFingerprint {
+        self.iter()
+            .next_back()
+            .expect("A schedule has at least its genesis era.")
+            .parameters
+            .fork_digest
+            .fingerprint()
+    }
+}
+
 impl Default for DeploymentSettings {
     fn default() -> Self {
         deserialize_embedded_value(SERIALIZED_DEPLOYMENT, SERIALIZED_ERAS, OnUnknownKeys::Fail)
@@ -335,9 +353,11 @@ mod tests {
     use lb_time::{Epoch, Era, Slot, era::EpochLength as _};
     use lb_utils::{math::NonNegativeRatio, yaml::INCLUDE_TAG};
     use serde_yaml::Value;
+    use time::OffsetDateTime;
 
     use super::{
-        EraDeclarations, EraDefinitions, InvalidDeployment, SERIALIZED_DEPLOYMENT, SERIALIZED_ERAS,
+        EraDeclarations, EraDefinitions, EraScheduleExt as _, InvalidDeployment,
+        SERIALIZED_DEPLOYMENT, SERIALIZED_ERAS,
     };
     use crate::config::{
         DeploymentSettings,
@@ -494,6 +514,20 @@ mod tests {
                 settings.genesis_id(),
                 [genesis.parameters.digest, second.parameters.digest].into_iter()
             )
+        );
+    }
+
+    #[test]
+    fn the_schedule_reports_the_fingerprint_of_its_last_fork_before_its_era_begins() {
+        let genesis = ruleset(|_| ());
+        let settings = deployment([(0, genesis.clone()), (1_000_000, genesis)]).unwrap();
+        let schedule = settings.era_schedule();
+        let pending_era = schedule.get(Era::new(1)).unwrap();
+        assert!(pending_era.start_time > OffsetDateTime::now_utc());
+
+        assert_eq!(
+            schedule.fingerprint(),
+            pending_era.parameters.fork_digest.fingerprint()
         );
     }
 

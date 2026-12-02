@@ -20,6 +20,7 @@ use lb_chain_service::{
 };
 use lb_core::{
     block::{Block, BlockTransactions, Error as BlockError, UncleHeaders},
+    era::ForkFingerprint,
     header::HeaderId,
     mantle::{
         OpRef, SignedOps,
@@ -192,6 +193,7 @@ impl Debug for LeaderMsg {
 pub struct LeaderSettings {
     /// The ledger config of every era.
     pub era_schedule: Arc<EraScheduledConfig>,
+    pub schedule_fingerprint: ForkFingerprint,
     pub consensus_excluded_keys: ConsensusExcludedKeys,
     pub wallet_config: LeaderWalletConfig,
 }
@@ -409,6 +411,7 @@ where
 
         let LeaderSettings {
             era_schedule,
+            schedule_fingerprint,
             consensus_excluded_keys,
             wallet_config,
         } = self
@@ -524,6 +527,7 @@ where
                             match Self::propose_block(
                                 wallet_tip,
                                 slot,
+                                schedule_fingerprint,
                                 proof,
                                 &signing_key,
                                 &cryptarchia_api,
@@ -651,6 +655,7 @@ where
     async fn propose_block(
         parent: HeaderId,
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         proof: Groth16LeaderProof,
         signing_key: &Ed25519Key,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
@@ -716,6 +721,7 @@ where
         let block = Block::create(
             parent,
             slot,
+            schedule_fingerprint,
             uncle_headers,
             proof,
             txs,

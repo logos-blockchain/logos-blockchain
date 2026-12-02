@@ -2,6 +2,7 @@ use lb_api_service::http::mantle::BlockWithChainState;
 use lb_chain_service::Slot;
 use lb_core::{
     block::{Block, SignedHeader},
+    era::ForkFingerprint,
     header::{ContentId, Header, HeaderId},
     mantle::{
         SignedOps, ledger::verification_mode::VerificationMode,
@@ -92,6 +93,8 @@ pub struct ApiHeaderSerializer {
     parent_block: HeaderId,
     #[serde(getter = "Header::slot")]
     slot: Slot,
+    #[serde(getter = "Header::schedule_fingerprint")]
+    schedule_fingerprint: ForkFingerprint,
     #[serde(getter = "Header::body_root")]
     body_root: ContentId,
     #[serde(getter = "Header::leader_proof")]

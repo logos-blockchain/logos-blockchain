@@ -6,7 +6,7 @@ mod tests {
     use crate::{
         block::{
             Block, BlockTransactions, UncleHeaders,
-            tests::{TEST_MAX_TRANSACTIONS_SIZE, create_proof},
+            tests::{TEST_MAX_TRANSACTIONS_SIZE, TEST_SCHEDULE_FINGERPRINT, create_proof},
         },
         mantle::transactions::Ops,
     };
@@ -16,6 +16,7 @@ mod tests {
         Block::create(
             [0u8; 32].into(),
             Slot::from(1u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             create_proof(),
             BlockTransactions::empty(),
@@ -79,6 +80,7 @@ mod tests {
     fn test_bincode_fixed_size_fields_have_no_length_prefix() {
         const PARENT_BLOCK: usize = 32;
         const SLOT: usize = 8;
+        const SCHEDULE_FINGERPRINT: usize = 2;
         const BODY_ROOT: usize = 32;
         const POL_PROOF: usize = 128;
         const ENTROPY_CONTRIBUTION: usize = 32;
@@ -90,6 +92,7 @@ mod tests {
         const UNCLE_HEADERS_COUNT: usize = 8;
         const EXPECTED: usize = PARENT_BLOCK
             + SLOT
+            + SCHEDULE_FINGERPRINT
             + BODY_ROOT
             + UNCLE_HEADERS_COUNT
             + POL_PROOF

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     block::{Block, BlockTransactions, UncleHeaders},
+    era::ForkFingerprint,
     header::Header,
     mantle::{
         Note, Op, OpProof,
@@ -133,6 +134,12 @@ impl<'de> Deserialize<'de> for GenesisBlock {
 
         if raw.header.slot() != Slot::genesis() {
             return Err(serde::de::Error::custom("expected genesis slot"));
+        }
+
+        if raw.header.schedule_fingerprint() != ForkFingerprint::GENESIS {
+            return Err(serde::de::Error::custom(
+                "genesis block must carry a zero schedule fingerprint",
+            ));
         }
 
         if !raw.uncle_headers.is_empty() {
@@ -1844,6 +1851,25 @@ mod tests {
         let err = serde_json::from_value::<GenesisBlock>(value).unwrap_err();
         assert!(
             err.to_string().contains("expected genesis slot"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn genesis_block_deserialize_rejects_nonzero_schedule_fingerprint() {
+        let block = GenesisBlockBuilder::new()
+            .with_genesis_tx(make_genesis_tx(vec![]))
+            .build();
+
+        // Every fork digest hashes the genesis block ID, so the genesis block
+        // cannot carry the fingerprint of one.
+        let mut value = serde_json::to_value(&block).expect("to_value should work");
+        value["header"]["schedule_fingerprint"] = serde_json::json!("8899");
+
+        let err = serde_json::from_value::<GenesisBlock>(value).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("genesis block must carry a zero schedule fingerprint"),
             "unexpected error: {err}"
         );
     }

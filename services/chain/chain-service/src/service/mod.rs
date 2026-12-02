@@ -309,6 +309,7 @@ where
         block: BlockWithVerifiedHeader<Tx>,
     ) -> Result<ProcessBlockOutcome<Tx>, Error> {
         let previous_lib_slot = self.cryptarchia.lib_branch().slot();
+        let schedule_fingerprint = block.header().schedule_fingerprint();
         let outcome = process_block(
             &mut self.cryptarchia,
             block,
@@ -318,6 +319,9 @@ where
             Some((&mut self.recovery_recorder, &self.storage_blocks_to_remove)),
         )
         .await?;
+        // Here rather than in `process_block`, so that the blocks replayed
+        // from storage at startup are not counted twice.
+        metrics::emit_block_schedule_fingerprint_metric(schedule_fingerprint);
 
         self.log_epoch_state_query_sources_became_stale(
             outcome

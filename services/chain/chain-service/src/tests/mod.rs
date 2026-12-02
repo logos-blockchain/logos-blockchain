@@ -17,7 +17,7 @@ use lb_core::{
         Block, BlockTransactions, SignedHeader, TxInBlock, UncleHeaders,
         genesis::GenesisBlockBuilder,
     },
-    era::{AcceptedForkDigests, ForkDigest},
+    era::{AcceptedForkDigests, ForkDigest, ForkFingerprint},
     mantle::{
         GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Utxo,
         channel::Channels,
@@ -675,6 +675,43 @@ fn tampered_signature_is_rejected() {
         block.header().slot(),
     );
     assert!(matches!(result, Err(Error::InvalidSignature)));
+}
+
+/// No rule reads the schedule fingerprint: a block is valid whether it carries
+/// the fingerprint of no known fork or the zero bytes of the genesis block.
+#[test]
+fn a_block_is_valid_whatever_schedule_fingerprint_it_carries() {
+    for schedule_fingerprint in [ForkFingerprint::new([0xde, 0xad]), ForkFingerprint::GENESIS] {
+        let (zk_key, utxo) = utxo();
+        let mut cryptarchia = genesis_cryptarchia(utxo);
+        let (block, signing_key) = try_build_block(
+            &cryptarchia,
+            cryptarchia.tip(),
+            utxo,
+            &zk_key,
+            Slot::new(1),
+            UncleHeaders::empty(),
+        )
+        .unwrap();
+        // The same block but for the fingerprint, which its proof of
+        // leadership does not cover.
+        let block: Block<SignedOps<Preverified, StandardMode>> = Block::create(
+            block.header().parent(),
+            block.header().slot(),
+            schedule_fingerprint,
+            UncleHeaders::empty(),
+            block.header().leader_proof().clone(),
+            BlockTransactions::empty(),
+            u32::MAX,
+            &signing_key,
+        )
+        .unwrap();
+
+        cryptarchia
+            .try_apply_block(block.clone(), block.header().slot())
+            .expect("the block should be applied");
+        assert_eq!(cryptarchia.tip(), block.header().id());
+    }
 }
 
 /// A block whose parent this node does not have is reported as missing its
@@ -1480,6 +1517,10 @@ fn transfer_tx_with_fake_sig(utxo: Utxo, fake_key: &ZkKey) -> SignedOps<Preverif
 /// The fork digest the transactions of these tests carry.
 const FORK_DIGEST: ForkDigest = ForkDigest::new([0x11; 32]);
 
+/// The schedule fingerprint the blocks of these tests carry: that of
+/// [`FORK_DIGEST`].
+pub const SCHEDULE_FINGERPRINT: ForkFingerprint = FORK_DIGEST.fingerprint();
+
 /// Creates a tx spending `utxo` with no outputs, so its whole value pays the
 /// fee.
 fn burn_tx(utxo: Utxo, key: &ZkKey) -> SignedOps<Preverified, StandardMode> {
@@ -1792,6 +1833,7 @@ pub fn try_build_block_with_transactions(
         let block = Block::create(
             parent,
             slot.into(),
+            SCHEDULE_FINGERPRINT,
             uncle_headers,
             proof,
             transactions,
