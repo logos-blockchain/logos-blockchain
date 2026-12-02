@@ -700,7 +700,7 @@ impl Cryptarchia {
         debug_assert!(self.is_bootstrapping());
 
         let consensus = &self.consensus;
-        let mut blocks: HashSet<_> = [self.tip(), applied_block]
+        let mut blocks: HashSet<_> = HashSet::from([self.tip(), applied_block])
             .iter()
             .filter_map(|block| consensus.branches().get(block))
             .flat_map(|block| consensus.blocks_within_k_of(block))
