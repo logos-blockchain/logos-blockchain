@@ -695,6 +695,8 @@ pub struct Wallet<KeyId, VoucherId> {
     known_keys: HashMap<ZkPublicKey, KeyId>,
     known_vouchers: Vouchers<VoucherId>,
     wallet_states: BTreeMap<HeaderId, WalletState>,
+    /// The parent of each block that the wallet applied.
+    parents: HashMap<HeaderId, HeaderId>,
 }
 
 impl<KeyId, VoucherId> Wallet<KeyId, VoucherId>
@@ -755,6 +757,7 @@ where
             known_keys,
             known_vouchers,
             wallet_states: [(lib, wallet_state)].into(),
+            parents: HashMap::new(),
         }
     }
 
@@ -789,6 +792,7 @@ where
             known_keys,
             known_vouchers,
             wallet_states: [(lib, wallet_state)].into(),
+            parents: HashMap::new(),
         }
     }
 
@@ -832,6 +836,7 @@ where
             block,
         )?;
         self.wallet_states.insert(block.id, block_wallet_state);
+        self.parents.insert(block.id, block.parent);
         Ok(())
     }
 
@@ -904,26 +909,39 @@ where
             .ok_or(WalletError::UnknownBlock(tip))
     }
 
-    /// Prune wallet states for blocks that have been pruned from the chain.
+    /// Keeps only the wallet states of `lib`, and of the blocks from each tip
+    /// down to its oldest kept ancestor.
     ///
-    /// This removes wallet states for blocks that are no longer part of the
-    /// chain after LIB advancement. Both stale blocks (from abandoned
-    /// forks) and immutable blocks (before the new LIB) are removed.
-    pub fn prune_states(&mut self, pruned_blocks: impl IntoIterator<Item = HeaderId>) {
-        let mut removed_count = 0;
-
-        for block_id in pruned_blocks {
-            if self.wallet_states.remove(&block_id).is_some() {
-                removed_count += 1;
+    /// `branches` holds each tip with its oldest kept ancestor. A tip that the
+    /// wallet has not applied keeps nothing.
+    pub fn prune_states(
+        &mut self,
+        lib: HeaderId,
+        branches: impl IntoIterator<Item = (HeaderId, HeaderId)>,
+    ) {
+        let mut kept = HashSet::from([lib]);
+        for (tip, oldest_kept_ancestor) in branches {
+            if !self.wallet_states.contains_key(&tip) {
+                continue;
             }
+            kept.extend(core::iter::successors(Some(tip), |block| {
+                (*block != oldest_kept_ancestor)
+                    .then(|| self.parents.get(block).copied())
+                    .flatten()
+            }));
         }
 
+        let held = self.wallet_states.len();
+        self.wallet_states.retain(|block, _| kept.contains(block));
+        self.parents.retain(|block, _| kept.contains(block));
+
+        let removed_count = held - self.wallet_states.len();
         if removed_count > 0 {
             tracing::trace!(
                 target: LOG_TARGET,
                 removed_states = removed_count,
                 remaining_states = self.wallet_states.len(),
-                "Pruned wallet states for pruned blocks"
+                "Pruned wallet states"
             );
         }
     }
@@ -1082,6 +1100,55 @@ mod tests {
         assert!(built.vouchers.paths.contains_key(&voucher_cm));
         // It holds the state of that block alone.
         assert!(!wallet.has_processed_block(genesis));
+    }
+
+    #[test]
+    fn prune_states_keeps_the_blocks_from_each_tip_down_to_its_oldest_kept_ancestor() {
+        //                  g4
+        //                 /
+        // G - b1 - b2 - b3 - b4
+        //      \
+        //       f2 - f3
+        let ledger =
+            LedgerState::from_utxos([], &ledger_config(), 0, &ConsensusExcludedKeys::empty());
+        let [genesis, b1, b2, b3, b4, g4, f2, f3] =
+            [0, 1, 2, 3, 4, 14, 22, 23].map(|i| HeaderId::from([i; 32]));
+        let mut wallet = Wallet::<_, TestVoucherId>::from_lib_ledger_state(
+            empty::<(ZkPublicKey, u64)>(),
+            Vouchers::default(),
+            genesis,
+            &ledger,
+        );
+        let chain = [
+            (b1, genesis),
+            (b2, b1),
+            (b3, b2),
+            (b4, b3),
+            (g4, b3),
+            (f2, b1),
+            (f3, f2),
+        ];
+        for (i, (id, parent)) in (0u64..).zip(chain) {
+            wallet
+                .apply_block(&WalletBlock {
+                    id,
+                    parent,
+                    epoch: 0.into(),
+                    voucher_cm: voucher(i, 0).0,
+                    header_ops: vec![],
+                    txs: BlockTransactions::empty(),
+                })
+                .unwrap();
+        }
+
+        wallet.prune_states(genesis, [(b4, b3), (g4, b3), (f3, f2)]);
+
+        for kept in [genesis, b3, b4, g4, f2, f3] {
+            assert!(wallet.has_processed_block(kept));
+        }
+        for removed in [b1, b2] {
+            assert!(!wallet.has_processed_block(removed));
+        }
     }
 
     #[test]

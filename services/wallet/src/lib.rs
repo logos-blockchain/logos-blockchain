@@ -8,7 +8,7 @@ use bytes::Bytes;
 use futures::{StreamExt as _, TryStreamExt as _};
 use lb_binary_codec::canonical::BinaryDecode;
 use lb_chain_service::{
-    ChainServiceInfo, LibUpdate,
+    ChainServiceInfo, LibUpdate, ProcessedBlockEvent,
     api::{CryptarchiaServiceApi, CryptarchiaServiceData},
 };
 use lb_core::{
@@ -596,7 +596,7 @@ where
                 // one and is backfilled from there; the log line is what tells
                 // an operator why the wallet fell behind.
                 Some(event) = new_blocks.next() => match event {
-                    Ok(event) => Self::handle_new_block(event.block_id, &mut state, &storage, &cryptarchia_api, &settings.era_schedule, &voucher_source).await,
+                    Ok(event) => Self::handle_new_block(&event, &mut state, &storage, &cryptarchia_api, &settings.era_schedule, &voucher_source).await,
                     Err(BroadcastStreamRecvError::Lagged(skipped)) => warn_lagged("new-block", skipped),
                 },
                 Some(lib_update) = lib_updates.next() => match lib_update {
@@ -1722,13 +1722,14 @@ where
         reason = "TODO: address this in a dedicated refactor"
     )]
     async fn handle_new_block(
-        header_id: HeaderId,
+        event: &ProcessedBlockEvent,
         state: &mut ServiceState<'_>,
         storage: &StorageApi<Tx>,
         cryptarchia_api: &CryptarchiaServiceApi<Cryptarchia>,
         era_schedule: &ServiceEraSchedule,
         voucher_source: &VoucherSource<'_, Kms, RuntimeServiceId>,
     ) {
+        let header_id = event.block_id;
         let Ok(block) = Self::load_block(header_id, storage).await.inspect_err(|e| {
             error!(
                 target: LOG_TARGET,
@@ -1783,6 +1784,8 @@ where
                 );
             }
         }
+
+        state.prune_states(event);
     }
 
     async fn load_block(
@@ -1864,7 +1867,6 @@ where
         let new_immutable_blocks_count = lib_update.pruned_blocks.immutable_blocks.len() as u64;
         state.advance_lib(
             lib_update.new_lib,
-            lib_update.pruned_blocks.all(),
             new_immutable_blocks_count,
             claimed_nullifiers,
         );

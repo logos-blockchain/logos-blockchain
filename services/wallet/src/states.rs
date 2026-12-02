@@ -5,6 +5,7 @@ use std::{
     num::NonZero,
 };
 
+use lb_chain_service::ProcessedBlockEvent;
 use lb_core::{
     header::HeaderId,
     mantle::{
@@ -436,10 +437,21 @@ impl<'u> ServiceState<'u> {
         Ok(())
     }
 
+    /// Keeps only the wallet states of the LIB and of the blocks whose ledger
+    /// states the chain keeps, as of `event`.
+    pub fn prune_states(&mut self, event: &ProcessedBlockEvent) {
+        self.wallet.prune_states(
+            self.lib,
+            event
+                .kept_branches
+                .iter()
+                .map(|branch| (branch.tip, branch.oldest_kept_ancestor)),
+        );
+    }
+
     pub fn advance_lib(
         &mut self,
         new_lib: HeaderId,
-        pruned_blocks: impl IntoIterator<Item = HeaderId>,
         new_immutable_blocks_count: u64,
         pruned_nullifiers: impl IntoIterator<Item = VoucherNullifier>,
     ) {
@@ -461,7 +473,6 @@ impl<'u> ServiceState<'u> {
         }
 
         self.lib = new_lib;
-        self.wallet.prune_states(pruned_blocks);
         self.wallet.prune_vouchers(pruned_nullifiers);
         self.pending_claims
             .evict_expired(new_immutable_blocks_count);
@@ -831,12 +842,7 @@ mod tests {
         // The first post-online LibUpdate delivers a new_lib the wallet never
         // applied (the silent bootstrap->online LIB jump outran the wallet).
         let unseen_lib = HeaderId::from([42; 32]);
-        state.advance_lib(
-            unseen_lib,
-            Vec::<HeaderId>::new(),
-            1,
-            Vec::<VoucherNullifier>::new(),
-        );
+        state.advance_lib(unseen_lib, 1, Vec::<VoucherNullifier>::new());
 
         // No panic: the advance is skipped and the LIB stays at a block whose
         // WalletState exists.
@@ -993,7 +999,7 @@ mod tests {
         );
         let saved_at = block(1, genesis, voucher_cm);
         state.apply_block(&saved_at).unwrap();
-        state.advance_lib(saved_at.id, [genesis], 1, Vec::<VoucherNullifier>::new());
+        state.advance_lib(saved_at.id, 1, Vec::<VoucherNullifier>::new());
         let saved: RecoveryState = receiver.borrow().clone().unwrap();
         assert_eq!(saved.saved_at(), Some(saved_at.id));
 

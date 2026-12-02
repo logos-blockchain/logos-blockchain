@@ -1099,18 +1099,7 @@ where
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
 
-    let processed_block_event = {
-        let tip = cryptarchia.tip_branch();
-        let lib = cryptarchia.lib_branch();
-        ProcessedBlockEvent {
-            block_id: header.id(),
-            block_slot: header.slot(),
-            tip: tip.id(),
-            tip_slot: tip.slot(),
-            lib: lib.id(),
-            lib_slot: lib.slot(),
-        }
-    };
+    let processed_block_event = cryptarchia.processed_block_event(header.id(), header.slot());
     if let Err(e) = new_block_subscription_sender.send(processed_block_event) {
         debug!(target: LOG_TARGET, "No new-block subscribers to notify: {e}");
     }
