@@ -47,8 +47,8 @@ use crate::{
         EpochState, LedgerState,
         block_density::BlockDensity,
         tests::{
-            GENESIS_GAS_PRICE, GENESIS_POW_REWARD_POOL, GENESIS_REWARDS_RESERVE,
-            computed_reward_value, config, generate_proof,
+            GENESIS_EXECUTION_GAS_PRICE, GENESIS_POW_REWARD_POOL, GENESIS_REWARDS_RESERVE,
+            GENESIS_STORAGE_GAS_PRICE, computed_reward_value, config, generate_proof,
         },
     },
     mantle::sdp::SdpLedger,
@@ -236,9 +236,9 @@ fn genesis_ledger(config: &Config, leader_utxo: Note) -> Ledger<HeaderId> {
             config.block_rewards.pooled_fees_window(),
         ),
         average_execution_gas: 0.into(),
-        execution_base_fee: GasPrice::new(GENESIS_GAS_PRICE.get()),
+        execution_base_fee: GasPrice::new(GENESIS_EXECUTION_GAS_PRICE.get()),
         storage_gas_ema: 0.into(),
-        storage_gas_price: GasPrice::new(GENESIS_GAS_PRICE.get()),
+        storage_gas_price: GasPrice::new(GENESIS_STORAGE_GAS_PRICE.get()),
         storage_gas_consumed_in_epoch: 0.into(),
     };
     let state = crate::LedgerState {

@@ -4,7 +4,7 @@
 use std::str::FromStr;
 
 use cucumber::{Parameter, gherkin::Step, then, when};
-use lb_config::consensus::GENESIS_GAS_PRICE;
+use lb_config::consensus::{GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE};
 use lb_core::mantle::gas::GasPrice;
 
 use crate::cucumber::{
@@ -32,8 +32,8 @@ impl GasPricesReference {
     const fn expected(&self) -> (GasPrice, GasPrice) {
         match self {
             Self::Genesis => (
-                GasPrice::new(GENESIS_GAS_PRICE.get()),
-                GasPrice::new(GENESIS_GAS_PRICE.get()),
+                GasPrice::new(GENESIS_EXECUTION_GAS_PRICE.get()),
+                GasPrice::new(GENESIS_STORAGE_GAS_PRICE.get()),
             ),
         }
     }
@@ -156,8 +156,8 @@ async fn step_submit_exactly_funded_self_transfer(
 }
 
 #[when(
-    expr = "I submit a self-transfer underfunded by {int} LGO from wallet {string} via node \
-            {string} as {string}"
+    expr = "I submit a self-transfer underfunded by {int} unit(s) from wallet {string} via \
+            node {string} as {string}"
 )]
 async fn step_submit_underfunded_self_transfer(
     world: &mut CucumberWorld,
@@ -173,7 +173,7 @@ async fn step_submit_underfunded_self_transfer(
         &wallet_name,
         &node_name,
         transaction_alias,
-        -i128::from(lgo_to_units(shortfall)),
+        -i128::from(shortfall),
     )
     .await
 }

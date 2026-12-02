@@ -128,6 +128,12 @@ impl TrackedWallets {
     }
 
     #[must_use]
+    pub fn tracked_spent_fees_for(&self, wallet_name: &str) -> Option<u64> {
+        self.wallet(wallet_name)
+            .map(TrackedWallet::total_spent_fees)
+    }
+
+    #[must_use]
     pub fn diagnostics(&self) -> WalletDiagnostics {
         let pending_states = self
             .wallets
