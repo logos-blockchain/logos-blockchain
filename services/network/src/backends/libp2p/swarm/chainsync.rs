@@ -2,7 +2,9 @@ use std::{collections::HashSet, fmt::Debug};
 
 use lb_libp2p::{
     PeerId,
-    cryptarchia_sync::{BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse},
+    cryptarchia_sync::{
+        AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse,
+    },
 };
 use lb_log_targets::network_service;
 use rand_010::SeedableRng;
@@ -27,7 +29,7 @@ pub enum ChainSyncCommand {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
         reply_sender: oneshot::Sender<SerialisedBlockStream>,
     },
 }
@@ -59,19 +61,13 @@ impl Debug for ChainSyncCommand {
 }
 
 impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "The command handler keeps all chainsync command dispatch in one place."
-    )]
     pub(super) fn handle_chainsync_command(&self, command: ChainSyncCommand) {
         match command {
             ChainSyncCommand::EligiblePeers { reply_sender } => {
                 log_error!(reply_sender.send(self.chainsync_eligible_peers()));
             }
             ChainSyncCommand::RequestTip { peer, reply_sender } => {
-                if let Err(e) = self.swarm.request_tip(peer, reply_sender) {
-                    tracing::error!(target: LOG_TARGET, "failed to request tip: {e:?}");
-                }
+                self.swarm.request_tip(peer, reply_sender);
             }
             ChainSyncCommand::DownloadBlocks {
                 peer,
@@ -81,19 +77,14 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
                 additional_blocks,
                 reply_sender,
             } => {
-                if let Err(e) = self.swarm.request_blocks(
+                self.swarm.request_blocks(
                     peer,
                     target_block,
                     local_tip,
                     latest_immutable_block,
                     additional_blocks,
                     reply_sender,
-                ) {
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "failed to request blocks download: {e:?}"
-                    );
-                }
+                );
             }
         }
     }

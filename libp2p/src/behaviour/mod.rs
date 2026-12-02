@@ -5,7 +5,6 @@
 
 use std::{collections::HashMap, error::Error};
 
-use lb_cryptarchia_sync::ChainSyncError;
 use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
 use libp2p::{
     PeerId, StreamProtocol, autonat,
@@ -13,7 +12,6 @@ use libp2p::{
     identify, identity, kad,
 };
 use rand_010::SeedableRng;
-use thiserror::Error;
 
 use crate::{
     ConnectionLimitsSettings, IdentifySettings, KademliaSettings, NatSettings,
@@ -41,14 +39,6 @@ pub(crate) struct BehaviourConfig {
     pub chain_sync_config: lb_cryptarchia_sync::Config,
     pub chain_sync_max_block_size: usize,
     pub max_data_size_by_topic: HashMap<libp2p::gossipsub::TopicHash, usize>,
-}
-
-#[derive(Debug, Error)]
-pub enum BehaviourError {
-    #[error("Operation not supported")]
-    OperationNotSupported,
-    #[error("Chainsync error: {0}")]
-    ChainSyncError(#[from] ChainSyncError),
 }
 
 // A module of its own so the expectation covers only the derived code.

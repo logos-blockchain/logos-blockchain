@@ -5,10 +5,7 @@ mod uncle;
 
 use core::fmt::Debug;
 
-use lb_binary_codec::{
-    bincode::SerializeOp as _,
-    canonical::{BinaryDecode, BinaryEncode, DecodeError},
-};
+use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use lb_cryptarchia_engine::Slot;
 use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519Signature};
 use lb_utils::bounded::{BoundedError, UpperRuntimeBoundedVec};
@@ -43,8 +40,6 @@ pub struct BlockLimits {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Failed to serialize: {0}")]
-    Serialisation(#[from] lb_binary_codec::bincode::Error),
     #[error("Invalid block signature")]
     Signature,
     #[error("Failed to verify header alone: {0}")]
@@ -337,7 +332,7 @@ impl<Tx> Block<Tx> {
         );
 
         // 4. Signature over the header
-        let signature = header.sign(signing_key)?;
+        let signature = header.sign(signing_key);
 
         // 5. New block
         let block = Self {
@@ -487,13 +482,12 @@ pub fn verify_header_alone(header: &Header) -> Result<(), HeaderError> {
     Ok(())
 }
 
-/// Verifies the signature of block header.
+/// Verifies the leader's signature over the canonical encoding of the header.
 pub fn verify_header_signature(header: &Header, signature: &Ed25519Signature) -> Result<(), Error> {
-    let header_bytes = header.to_bytes()?;
     header
         .leader_proof()
         .leader_key()
-        .verify(&header_bytes, signature)
+        .verify(&header.encode(), signature)
         .map_err(|_| Error::Signature)
 }
 
@@ -651,9 +645,7 @@ mod tests {
             .expect("The signature of the leader should verify");
 
         let wrong_signing_key = Ed25519Key::from_bytes(&[1u8; 32]);
-        let invalid_signature = header
-            .sign(&wrong_signing_key)
-            .expect("Signing should work");
+        let invalid_signature = header.sign(&wrong_signing_key);
 
         assert!(
             verify_header_signature(&header, &invalid_signature).is_err(),
@@ -913,9 +905,7 @@ mod tests {
             Slot::genesis(),
             proof,
         );
-        let genesis_signature = genesis_header
-            .sign(&key)
-            .expect("header signing should succeed");
+        let genesis_signature = genesis_header.sign(&key);
 
         verify_header_signature(&genesis_header, &genesis_signature)
             .expect("the signature itself is consistent");
@@ -1031,10 +1021,7 @@ mod tests {
         );
 
         // Replace only the signature, leaving the header it signs untouched.
-        let other_signature = uncle
-            .header()
-            .sign(&Ed25519Key::from_bytes(&[1; 32]))
-            .expect("header signing should succeed");
+        let other_signature = uncle.header().sign(&Ed25519Key::from_bytes(&[1; 32]));
         block.uncle_headers = UncleHeaders::try_new(
             vec![SignedHeader::new(uncle.header().clone(), other_signature)],
             TEST_MAX_UNCLES,
@@ -1054,9 +1041,7 @@ mod tests {
             Slot::from(slot),
             proof.clone(),
         );
-        let signature = header
-            .sign(&Ed25519Key::from_bytes(&[0; 32]))
-            .expect("header signing should succeed");
+        let signature = header.sign(&Ed25519Key::from_bytes(&[0; 32]));
         SignedHeader::new(header, signature)
     }
 
