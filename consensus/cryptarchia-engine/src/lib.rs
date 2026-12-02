@@ -369,24 +369,30 @@ where
         &'a self,
         tip: &'a Branch<Id>,
         era_schedule: &EraSchedule<Config>,
-    ) -> Vec<&'a Branch<Id>> {
+    ) -> impl Iterator<Item = &'a Branch<Id>> {
         let k_of = |config: &Config| -> u64 { config.security_param().get().into() };
         let depth = |block: &Branch<Id>| tip.length.saturating_sub(block.length);
+        let is_within_the_k_of_its_era =
+            |block: &Branch<Id>| depth(block) <= k_of(era_schedule.at_slot(block.slot).parameters);
         let max_k = era_schedule
             .iter()
             .map(|era| k_of(era.parameters))
             .max()
             .expect("The schedule has the genesis era.");
 
+        // Every block deeper than the largest `k` of all eras is too deep.
         let mut blocks: Vec<_> = core::iter::successors(Some(tip), |block| self.parent(block))
             .take_while(|block| depth(block) <= max_k)
             .collect();
-        let deepest = blocks
+        // Moves up from the deepest block while it is deeper than the `k` of
+        // its era.
+        let too_deep = blocks
             .iter()
-            .rposition(|block| depth(block) <= k_of(era_schedule.at_slot(block.slot).parameters))
-            .expect("The tip is within the `k` of its era.");
-        blocks.truncate(deepest.saturating_add(1));
-        blocks
+            .rev()
+            .take_while(|block| !is_within_the_k_of_its_era(block))
+            .count();
+        blocks.truncate(blocks.len().saturating_sub(too_deep));
+        blocks.into_iter()
     }
 
     /// Walks back from `branch`, newest first, while the slot is newer than
@@ -665,7 +671,6 @@ where
     ) -> impl Iterator<Item = Id> + 'a {
         self.branches
             .blocks_within_k_of(block, &self.era_schedule)
-            .into_iter()
             .map(Branch::id)
     }
 
