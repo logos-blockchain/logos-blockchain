@@ -38,6 +38,10 @@ pub struct ChannelDepositRequestBody {
 /// Persist this whole response before publishing `transaction` through
 /// `/mempool/add/tx`. If submission needs retrying, submit the same saved
 /// transaction again.
+/// Release capabilities only when permanently abandoning an unsubmitted
+/// transaction. Retain them after successful or uncertain submission.
+/// Server-side response construction does not guarantee client receipt;
+/// reservations expire after LIB progress, by default 10 immutable blocks.
 #[derive(Serialize, Deserialize)]
 pub struct ChannelPrepareDepositResponseBody<Tx = SignedOps<Unverified, StandardMode>> {
     pub hash: TxHash,
@@ -110,6 +114,9 @@ pub struct ChannelStepResponseBody {
     /// funded, signed, or proven by the wallet that issued it. A sequencer
     /// using another wallet includes the step without this capability; the
     /// issuing wallet continues to manage its own reservation.
+    /// Release it only on permanent abandonment. Successful response
+    /// construction does not guarantee client receipt. LIB-based expiry is
+    /// the fallback.
     pub reservation_id: ReservationId,
     /// The openings of the notes the step creates, the change last. A payee
     /// whose wallet is not this node's imports its note to spend it.

@@ -140,6 +140,10 @@ pub mod transfer_funds {
     /// Persist this whole response before publishing `transaction` through
     /// `/mempool/add/tx`. If submission needs retrying, submit the same saved
     /// transaction again.
+    /// Release capabilities only when permanently abandoning an unsubmitted
+    /// transaction. Retain them after successful or uncertain submission.
+    /// Response construction does not guarantee client receipt. LIB-based
+    /// expiry is the fallback, by default after 10 immutable blocks.
     #[derive(Serialize, Deserialize)]
     pub struct WalletPrepareTransferResponseBody<Tx = SignedOps<Unverified, StandardMode>> {
         pub hash: TxHash,
@@ -208,10 +212,19 @@ pub mod fund {
         pub transfer_proof: Option<OpProof>,
         /// Wallet-local capabilities for abandoning this funded transaction's
         /// reservations. Use them only with the wallet that funded it.
+        /// Release only upon permanent abandonment before submission. Retain
+        /// them after successful or uncertain submission. Response construction
+        /// does not guarantee receipt. LIB-based expiry is the fallback.
         #[serde(default)]
         pub reservation_ids: Vec<ReservationId>,
     }
 
+    /// Permanently abandon a capability issued by this wallet.
+    ///
+    /// Do not release it after successful submission or while the submission
+    /// outcome is uncertain. Release cannot cancel a submitted transaction.
+    /// Reservations otherwise expire after LIB progress (10 immutable blocks
+    /// by default).
     #[derive(Serialize, Deserialize)]
     pub struct WalletReleaseReservationRequestBody {
         pub reservation_id: ReservationId,

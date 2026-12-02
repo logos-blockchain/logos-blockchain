@@ -748,6 +748,9 @@ pub type FfiTransferFundsResult = FfiStatusResult<TransferFunds>;
 
 /// Transfer funds from some addresses to another.
 ///
+/// This operation manages its reservations internally. The caller does not
+/// need to release reservation capabilities.
+///
 /// # Arguments
 ///
 /// - `node`: A non-null pointer to a [`LogosBlockchainNode`] instance.
@@ -946,8 +949,10 @@ pub(crate) fn channel_deposit_sync(
         let handle = node.get_overwatch_handle();
         let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
 
-        // 1. The wallet splits a note of exactly `amount`, change to the
-        //    funding key.
+        // 1. Prepare a note of exactly `amount`, returning change to the
+        //    funding key. Its inputs remain reserved until ownership transfers
+        //    to the funded transaction. The scope abandons unused claims on any
+        //    failure before submission.
         let signed_tx = api
             .clone()
             .with_reservations(async move |scope| {
@@ -1006,12 +1011,14 @@ pub(crate) fn channel_deposit_sync(
                         )
                     })?;
 
+                // 3. Fund the fees at the tip used to prepare the split.
                 let TipResponse {
                     tip,
                     response: funded_tx_builder,
                 } = fund_deposit(&api, split_tip, tx_builder, funding_public_key).await?;
                 scope.track_builder(&funded_tx_builder);
 
+                // 4. Sign at the tip used for funding.
                 let signed = api
                     .sign_tx(Some(tip), funded_tx_builder)
                     .await
@@ -1029,6 +1036,8 @@ pub(crate) fn channel_deposit_sync(
             })
             .await?;
 
+        // 5. Submit outside the scope. An error or lost response can still mean
+        //    the mempool accepted the transaction, so retain its claims.
         if let Err(error) = mempool::add_tx(handle, signed_tx.clone(), Hashable::hash).await {
             return Err(OperationStatus::error(
                 OperationStatusCode::DynError,
@@ -1041,7 +1050,8 @@ pub(crate) fn channel_deposit_sync(
 
 // Funds the fees of the deposit `tx_builder` from the notes of
 // `funding_public_key`, change to the same key, against `tip`, the tip of its
-// split. A funding that fails releases the notes of the split in the wallet.
+// split. Failure before transfer preserves the prepared reservations; the
+// enclosing deposit scope abandons them when the operation fails.
 async fn fund_deposit(
     api: &WalletApi<WalletService, RuntimeServiceId>,
     tip: CoreHeaderId,
@@ -1111,6 +1121,8 @@ async fn adopt_holder_note(
 /// pays the fees of the transaction from other funding notes. A deposit the
 /// funding notes cannot also pay the fees of fails, and releases the notes it
 /// reserved.
+/// This operation manages its reservations internally and does not require
+/// the caller to release reservation capabilities.
 ///
 /// # Arguments
 ///
@@ -1199,59 +1211,188 @@ pub unsafe extern "C" fn channel_deposit(
 pub(crate) fn wallet_fund_tx_sync(
     node: &LogosBlockchainNode,
     request: WalletFundRequestBody,
-) -> StatusResult<WalletFundResponseBody> {
+) -> StatusResult<CString> {
     let runtime_handle = node.get_runtime_handle()?;
     runtime_handle.block_on(async {
         let handle = node.get_overwatch_handle();
         let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
-
-        api.clone()
-            .with_reservations(async move |scope| {
-                let TipResponse {
-                    tip,
-                    response: funded_tx_builder,
-                } = api
-                    .fund_tx(
-                        request.tip,
-                        request.tx_builder,
-                        request.change_public_key,
-                        request.funding_public_keys,
-                        Some(request.priority_fee_percent),
-                        Some(request.max_tx_fee),
-                    )
-                    .await
-                    .map_err(|error| {
-                        OperationStatus::error(
-                            OperationStatusCode::DynError,
-                            format!("Failed to fund tx: {error}"),
-                        )
-                    })?;
-                scope.track_builder(&funded_tx_builder);
-                check_tx_fee(&funded_tx_builder, request.max_tx_fee)?;
-                let mut reservation_ids = funded_tx_builder.reservation_ids().collect::<Vec<_>>();
-                let proven = api
-                    .prove_funding(Some(tip), funded_tx_builder)
-                    .await
-                    .map_err(|error| {
-                        OperationStatus::error(
-                            OperationStatusCode::DynError,
-                            format!("Failed to prove fee transfer: {error}"),
-                        )
-                    })?
-                    .response;
-                if let Some(id) = proven.reservation_id {
-                    scope.track_reservation(id);
-                    reservation_ids.push(id);
-                }
-                Ok(WalletFundResponseBody {
-                    tip,
-                    funded_tx: proven.ops,
-                    transfer_proof: proven.proof,
-                    reservation_ids,
-                })
-            })
-            .await
+        fund_tx_response(api, request, encode_fund_response).await
     })
+}
+
+async fn fund_tx_response(
+    api: WalletApi<WalletService, RuntimeServiceId>,
+    request: WalletFundRequestBody,
+    encode: impl FnOnce(&WalletFundResponseBody) -> StatusResult<CString>,
+) -> StatusResult<CString> {
+    api.clone()
+        .with_reservations(async move |scope| {
+            let TipResponse {
+                tip,
+                response: funded_tx_builder,
+            } = api
+                .fund_tx(
+                    request.tip,
+                    request.tx_builder,
+                    request.change_public_key,
+                    request.funding_public_keys,
+                    Some(request.priority_fee_percent),
+                    Some(request.max_tx_fee),
+                )
+                .await
+                .map_err(|error| {
+                    OperationStatus::error(
+                        OperationStatusCode::DynError,
+                        format!("Failed to fund tx: {error}"),
+                    )
+                })?;
+            // Funding transfers prepared claims and acquires fee inputs.
+            // From here, the scope owns the funded group on failure.
+            scope.track_builder(&funded_tx_builder);
+            check_tx_fee(&funded_tx_builder, request.max_tx_fee)?;
+            let mut reservation_ids = funded_tx_builder.reservation_ids().collect::<Vec<_>>();
+            let proven = api
+                .prove_funding(Some(tip), funded_tx_builder)
+                .await
+                .map_err(|error| {
+                    OperationStatus::error(
+                        OperationStatusCode::DynError,
+                        format!("Failed to prove fee transfer: {error}"),
+                    )
+                })?
+                .response;
+            // Proof construction can acquire an additional reservation.
+            if let Some(id) = proven.reservation_id {
+                scope.track_reservation(id);
+                reservation_ids.push(id);
+            }
+            let response = WalletFundResponseBody {
+                tip,
+                funded_tx: proven.ops,
+                transfer_proof: proven.proof,
+                reservation_ids,
+            };
+            // Retain the capabilities only after the C response is ready.
+            encode(&response)
+        })
+        .await
+}
+
+fn encode_fund_response(response: &WalletFundResponseBody) -> StatusResult<CString> {
+    let response_json = serde_json::to_string(response).map_err(|error| {
+        OperationStatus::error(
+            OperationStatusCode::RuntimeError,
+            format!("Failed to serialize fund response: {error}"),
+        )
+    })?;
+    CString::new(response_json).map_err(|error| {
+        OperationStatus::error(
+            OperationStatusCode::RuntimeError,
+            format!("Failed to create response CString: {error}"),
+        )
+    })
+}
+
+#[cfg(test)]
+mod funding_response_tests {
+    use lb_core::era::ForkDigest;
+    use lb_wallet_service::{ProvenFunding, WalletMsg};
+    use overwatch::services::relay::OutboundRelay;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn response_construction_controls_funded_reservation_handoff() {
+        for succeeds in [false, true] {
+            let (sender, mut receiver) = mpsc::channel(4);
+            let api = WalletApi::<WalletService, RuntimeServiceId>::new(OutboundRelay::new(sender));
+            let request = WalletFundRequestBody {
+                tip: None,
+                tx_builder: MantleTxBuilder::new().with_reservation_id([1; 32]),
+                change_public_key: ZkPublicKey::zero(),
+                funding_public_keys: vec![ZkPublicKey::zero()],
+                max_tx_fee: GasCost::new(0),
+                priority_fee_percent: 0,
+            };
+            let mut task = Box::pin(fund_tx_response(api, request, move |response| {
+                if succeeds {
+                    encode_fund_response(response)
+                } else {
+                    Err(OperationStatus::error(
+                        OperationStatusCode::RuntimeError,
+                        "injected response failure",
+                    ))
+                }
+            }));
+            let message = tokio::select! {
+                result = &mut task => panic!("funding returned early: {}", result.is_ok()),
+                message = receiver.recv() => message.unwrap(),
+            };
+            let WalletMsg::FundTx { resp_tx, .. } = message else {
+                panic!("expected funding request");
+            };
+            let funded = MantleTxBuilder::new().with_reservation_id([3; 32]);
+            resp_tx
+                .send(Ok(TipResponse {
+                    tip: CoreHeaderId::from([0; 32]),
+                    response: funded,
+                }))
+                .unwrap();
+            let message = tokio::select! {
+                result = &mut task => panic!("proving returned early: {}", result.is_ok()),
+                message = receiver.recv() => message.unwrap(),
+            };
+            let WalletMsg::ProveFunding {
+                resp_tx,
+                tx_builder,
+                ..
+            } = message
+            else {
+                panic!("expected proving request");
+            };
+            let ops = tx_builder.build(ForkDigest::new([0; 32])).unwrap();
+            resp_tx
+                .send(Ok(TipResponse {
+                    tip: CoreHeaderId::from([0; 32]),
+                    response: ProvenFunding {
+                        ops,
+                        proof: None,
+                        reservation_id: Some(ReservationId::from_bytes([4; 32])),
+                    },
+                }))
+                .unwrap();
+            let result = task.await;
+            if succeeds {
+                let encoded = result.unwrap();
+                let response: WalletFundResponseBody =
+                    serde_json::from_str(encoded.to_str().unwrap()).unwrap();
+                assert_eq!(
+                    response.reservation_ids,
+                    vec![
+                        ReservationId::from_bytes([3; 32]),
+                        ReservationId::from_bytes([4; 32])
+                    ]
+                );
+                assert!(receiver.try_recv().is_err());
+            } else {
+                assert!(result.is_err());
+                let WalletMsg::CleanupReservations {
+                    reservation_ids, ..
+                } = receiver.recv().await.expect("expected reservation cleanup")
+                else {
+                    panic!("expected reservation cleanup");
+                };
+                assert_eq!(
+                    reservation_ids,
+                    vec![
+                        ReservationId::from_bytes([3; 32]),
+                        ReservationId::from_bytes([4; 32])
+                    ]
+                );
+            }
+        }
+    }
 }
 
 fn check_tx_fee(builder: &MantleTxBuilder, max_tx_fee: GasCost) -> StatusResult<()> {
@@ -1273,10 +1414,37 @@ fn check_tx_fee(builder: &MantleTxBuilder, max_tx_fee: GasCost) -> StatusResult<
 pub type FfiWalletFundResult = FfiStatusResult<*mut c_char>;
 pub type FfiReleaseReservationResult = FfiStatusResult<bool>;
 
-/// Requests release of an owned reservation returned by a wallet operation.
+/// Abandons a wallet-local reservation capability returned by that wallet.
+///
+/// Release each capability when an unsubmitted transaction is permanently
+/// abandoned. Retain it after successful submission or while submission is
+/// uncertain. Release cannot cancel a transaction submitted to the network.
+/// Only inputs still owned by the capability are affected. Cleanup can be
+/// deferred while an active operation requires them. Repeated requests are
+/// safe. Chain-state processing determines spendability, while reservation
+/// records expire after LIB progress (10 immutable blocks by default).
+///
+/// # Arguments
+///
+/// - `node`: The wallet's node, which must be the capability's issuer.
+/// - `reservation_id`: A pointer to the 32-byte wallet-local capability.
+///
+/// # Returns
+///
+/// `true` if the capability owned at least one live reservation when the
+/// request was processed. Active operations can defer cleanup. `false` if it
+/// owned none, including after expiry, transfer or release. A false result
+/// does not establish transaction confirmation. An error means the request
+/// could not be processed.
 ///
 /// # Safety
-/// Both pointers must be valid, and `reservation_id` must point to 32 bytes.
+/// Both pointers must be non-null, correctly aligned and valid for reads.
+/// `reservation_id` must point to a readable 32-byte array for the call.
+///
+/// # Memory Management
+///
+/// The caller retains ownership of both pointers. Free any returned error
+/// status using the usual operation-status release function.
 #[panic_to_error]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wallet_release_reservation(
@@ -1311,6 +1479,18 @@ pub unsafe extern "C" fn wallet_release_reservation(
 /// ops over the funded transaction hash, assembles the proofs in op order
 /// and submits the result via [`submit_signed_transaction`].
 ///
+/// The response also contains wallet-local `reservation_ids`. Keep these
+/// capabilities with the transaction and record the wallet that issued them.
+/// A separate list of reserved inputs is unnecessary. Complete the operation
+/// proofs and submit the signed transaction. Retain the capabilities while
+/// proving, signing or submission may be retried. If the transaction is
+/// permanently abandoned before submission, release each capability with
+/// [`wallet_release_reservation`]. Successful funding supersedes the prepared
+/// capabilities transferred to the funded transaction. Funding failure before
+/// transfer preserves prepared reservations. Failure after transfer cleans up
+/// the abandoned funded operation. Reservations expire after LIB progress,
+/// by default after 10 immutable blocks. Chain state determines spendability.
+///
 /// The request and response are JSON strings with the exact same schemas as
 /// the node's `POST /wallet/fund` HTTP request and response bodies. The
 /// optional `priority_fee_percent` field (default 0) is interpreted as a
@@ -1342,7 +1522,8 @@ pub unsafe extern "C" fn wallet_release_reservation(
 /// # Memory Management
 ///
 /// This function allocates the returned C string. The caller must free it
-/// using the [`free_cstring`](crate::api::free_cstring) function.
+/// using the [`free_cstring`](crate::api::free_cstring) function. Freeing the
+/// string does not release reservations.
 #[panic_to_error]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wallet_fund_tx(
@@ -1373,23 +1554,7 @@ pub unsafe extern "C" fn wallet_fund_tx(
     };
 
     let response = unwrap_or_return_error!(wallet_fund_tx_sync(node, request));
-
-    let response_json = match serde_json::to_string(&response) {
-        Ok(response_json) => response_json,
-        Err(error) => {
-            return FfiWalletFundResult::err(OperationStatus::error(
-                OperationStatusCode::RuntimeError,
-                format!("Failed to serialize fund response: {error}"),
-            ));
-        }
-    };
-    match CString::new(response_json) {
-        Ok(response_json) => FfiWalletFundResult::ok(response_json.into_raw()),
-        Err(error) => FfiWalletFundResult::err(OperationStatus::error(
-            OperationStatusCode::RuntimeError,
-            format!("Failed to create response CString: {error}"),
-        )),
-    }
+    FfiWalletFundResult::ok(response.into_raw())
 }
 
 pub type FfiSubmitTransactionResult = FfiStatusResult<Hash>;
@@ -1400,6 +1565,12 @@ pub type FfiSubmitTransactionResult = FfiStatusResult<Hash>;
 /// a JSON string with the exact same schema as the HTTP request body — for
 /// example, a transaction funded via [`wallet_fund_tx`] and completed with the
 /// caller's op proofs.
+///
+/// Reservation identifiers are not part of the signed transaction. Successful
+/// submission needs no explicit release. An unsuccessful response may follow
+/// acceptance; retry the same signed transaction when the outcome is uncertain.
+/// Abandon reservations only when the transaction is known not to have been
+/// submitted successfully and will not be submitted later.
 ///
 /// # Arguments
 ///

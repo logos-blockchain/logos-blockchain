@@ -7,7 +7,7 @@ use ::libp2p::PeerId;
 use axum::{
     Extension, Json,
     extract::{Path, Query, State, rejection::JsonRejection},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse as _, Response},
 };
 use futures::TryStreamExt as _;
@@ -73,7 +73,7 @@ use lb_tx_service::{
 use lb_version::BuildVersionInfo;
 use lb_wallet_service::{
     ChannelStepRequest,
-    api::{WalletApi, WalletServiceData},
+    api::{ReservationScope, WalletApi, WalletServiceData},
 };
 use overwatch::{
     overwatch::handle::OverwatchHandle,
@@ -101,6 +101,41 @@ use crate::{
 };
 
 const TARGET: &str = node::api::ROOT;
+
+// Construct the complete response while its reservation scope is still active.
+fn reservation_json<T: Serialize>(value: T) -> Result<Response, DynError> {
+    let body = serde_json::to_vec(&value)?;
+    Ok((
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body,
+    )
+        .into_response())
+}
+
+async fn with_reservation_json<Wallet, RuntimeServiceId, T>(
+    wallet: WalletApi<Wallet, RuntimeServiceId>,
+    operation: impl AsyncFnOnce(&mut ReservationScope) -> Result<T, DynError>,
+) -> Result<Response, DynError>
+where
+    Wallet: WalletServiceData,
+    RuntimeServiceId: AsServiceId<Wallet> + Debug + Display + Sync,
+    T: Serialize,
+{
+    wallet
+        .with_reservations(async |scope| {
+            let value = operation(scope).await?;
+            reservation_json(value)
+        })
+        .await
+}
+
+fn reservation_response(result: Result<Response, DynError>) -> Response {
+    match result {
+        Ok(response) => response,
+        Err(error) => ApiError::Internal(error).into_response(),
+    }
+}
 
 fn validate_max_tx_fee(
     tx_fee: lb_core::mantle::gas::GasCost,
@@ -1096,32 +1131,39 @@ where
     if req.payments.iter().all(|payment| payment.value == 0) {
         return ApiError::BadRequest("A channel step must pay a note".into()).into_response();
     }
-    make_request_and_return_response!(async {
-        let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
-            handle.relay::<WalletService>().await?,
-        );
-        let request = ChannelStepRequest {
-            channel_id: req.channel_id,
-            appended: req.appended,
-            payments: req
-                .payments
-                .into_iter()
-                .map(|payment| (payment.public_key, payment.value))
-                .collect(),
-            inscription: req.inscription,
-            change_pk: req.change_public_key,
-            holder_pks: req.holder_public_keys,
-        };
-        let lb_wallet_service::TipResponse { tip, response } =
-            wallet.prove_channel_step(req.tip, request).await?;
-        Ok::<_, DynError>(ChannelStepResponseBody {
-            tip,
-            step: response.step,
-            proof: response.proof,
-            reservation_id: response.reservation_id,
-            outputs: response.outputs,
-        })
-    })
+    reservation_response(
+        async {
+            let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
+                handle.relay::<WalletService>().await?,
+            );
+            let request = ChannelStepRequest {
+                channel_id: req.channel_id,
+                appended: req.appended,
+                payments: req
+                    .payments
+                    .into_iter()
+                    .map(|payment| (payment.public_key, payment.value))
+                    .collect(),
+                inscription: req.inscription,
+                change_pk: req.change_public_key,
+                holder_pks: req.holder_public_keys,
+            };
+            with_reservation_json(wallet.clone(), async move |scope| {
+                let lb_wallet_service::TipResponse { tip, response } =
+                    wallet.prove_channel_step(req.tip, request).await?;
+                scope.track_reservation(response.reservation_id);
+                Ok(ChannelStepResponseBody {
+                    tip,
+                    step: response.step,
+                    proof: response.proof,
+                    reservation_id: response.reservation_id,
+                    outputs: response.outputs,
+                })
+            })
+            .await
+        }
+        .await,
+    )
 }
 
 /// Builds and signs a deposit without submitting it. Save the whole response
@@ -1150,13 +1192,12 @@ where
         + AsServiceId<WalletService>
         + AsServiceId<Cryptarchia<RuntimeServiceId>>,
 {
-    make_request_and_return_response!(async {
-        let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
-            handle.relay::<WalletService>().await?,
-        );
-        wallet
-            .clone()
-            .with_reservations(async move |scope| {
+    reservation_response(
+        async {
+            let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
+                handle.relay::<WalletService>().await?,
+            );
+            with_reservation_json(wallet.clone(), async move |scope| {
                 let owner = *req
                     .funding_public_keys
                     .first()
@@ -1226,7 +1267,7 @@ where
                     scope.track_reservation(id);
                     reservation_ids.push(id);
                 }
-                Ok::<_, DynError>(ChannelPrepareDepositResponseBody {
+                Ok(ChannelPrepareDepositResponseBody {
                     hash: signed.transaction.hash(),
                     transaction: signed.transaction,
                     holder_note,
@@ -1234,7 +1275,9 @@ where
                 })
             })
             .await
-    })
+        }
+        .await,
+    )
 }
 
 #[utoipa::path(
@@ -2256,31 +2299,38 @@ pub mod wallet {
         RuntimeServiceId:
             Debug + Clone + Send + Sync + Display + 'static + AsServiceId<WalletService>,
     {
-        make_request_and_return_response!(async {
-            let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
-                get_relay::<WalletService, _>(&handle).await?,
-            );
-            let lb_wallet_service::TipResponse {
-                response: (transaction, recipient_note, reservation_ids),
-                ..
-            } = wallet
-                .transfer_funds(
-                    body.tip,
-                    body.change_public_key,
-                    body.funding_public_keys,
-                    body.recipient_public_key,
-                    body.amount,
-                )
+        reservation_response(
+            async {
+                let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
+                    handle.relay::<WalletService>().await?,
+                );
+                with_reservation_json(wallet.clone(), async move |scope| {
+                    let lb_wallet_service::TipResponse {
+                        response: (transaction, recipient_note, reservation_ids),
+                        ..
+                    } = wallet
+                        .transfer_funds(
+                            body.tip,
+                            body.change_public_key,
+                            body.funding_public_keys,
+                            body.recipient_public_key,
+                            body.amount,
+                        )
+                        .await?;
+                    for &id in &reservation_ids {
+                        scope.track_reservation(id);
+                    }
+                    Ok(WalletPrepareTransferResponseBody {
+                        hash: transaction.hash(),
+                        transaction,
+                        recipient_note,
+                        reservation_ids,
+                    })
+                })
                 .await
-                .map_err(ApiError::internal)?;
-
-            Ok::<_, ApiError>(WalletPrepareTransferResponseBody {
-                hash: transaction.hash(),
-                transaction,
-                recipient_note,
-                reservation_ids,
-            })
-        })
+            }
+            .await,
+        )
     }
 
     #[utoipa::path(
@@ -2386,13 +2436,12 @@ pub mod wallet {
                 >,
             >,
     {
-        make_request_and_return_response!(async {
-            let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
-                handle.relay::<WalletService>().await?,
-            );
-            wallet
-                .clone()
-                .with_reservations(async move |scope| {
+        reservation_response(
+            async {
+                let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
+                    handle.relay::<WalletService>().await?,
+                );
+                with_reservation_json(wallet.clone(), async move |scope| {
                     let lb_wallet_service::TipResponse {
                         tip,
                         response: funded_tx_builder,
@@ -2418,7 +2467,7 @@ pub mod wallet {
                         scope.track_reservation(id);
                         reservation_ids.push(id);
                     }
-                    Ok::<_, DynError>(WalletFundResponseBody {
+                    Ok(WalletFundResponseBody {
                         tip,
                         funded_tx: proven.ops,
                         transfer_proof: proven.proof,
@@ -2426,7 +2475,9 @@ pub mod wallet {
                     })
                 })
                 .await
-        })
+            }
+            .await,
+        )
     }
 
     #[utoipa::path(
@@ -2484,7 +2535,10 @@ pub mod wallet {
 mod tests {
     use std::{num::NonZeroUsize, sync::Arc};
 
-    use axum::{body, http::StatusCode};
+    use axum::{
+        body,
+        http::{StatusCode, header},
+    };
     use lb_api_service::http::DynError;
     use lb_chain_service::{CryptarchiaInfo, Slot};
     use lb_core::{
@@ -2493,15 +2547,105 @@ mod tests {
             channel::{ChannelState, SlotTimeframe, SlotTimeout},
             gas::GasCost,
             ops::channel::{MsgId, UnverifiedChannelKeys},
+            transactions::ReservationId,
         },
     };
     use lb_key_management_system_service::keys::UnverifiedEd25519PublicKey;
+    use lb_wallet_service::{WalletMsg, api::WalletApi};
+    use overwatch::services::relay::OutboundRelay;
+    use serde::{Serialize, Serializer, ser::Error as _};
+    use tokio::sync::mpsc;
 
-    use super::{channel_response, validate_max_tx_fee};
-    use crate::api::{
-        errors::BlocksStreamWindowError, handlers::resolve_blocks_stream_window,
-        queries::BlocksStreamRequest,
+    use super::{channel_response, validate_max_tx_fee, with_reservation_json};
+    use crate::{
+        RuntimeServiceId,
+        api::{
+            errors::BlocksStreamWindowError, handlers::resolve_blocks_stream_window,
+            queries::BlocksStreamRequest,
+        },
+        generic_services::{CryptarchiaService, WalletService},
     };
+
+    struct ResponseFixture {
+        fail: bool,
+        reservation_ids: Vec<ReservationId>,
+    }
+
+    impl Serialize for ResponseFixture {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            #[derive(Serialize)]
+            struct Body<'a> {
+                reservation_ids: &'a [ReservationId],
+            }
+            if self.fail {
+                return Err(S::Error::custom("injected serialization failure"));
+            }
+            Body {
+                reservation_ids: &self.reservation_ids,
+            }
+            .serialize(serializer)
+        }
+    }
+
+    #[tokio::test]
+    async fn reservation_response_serialization_controls_cleanup() {
+        type TestWallet = WalletService<CryptarchiaService<RuntimeServiceId>, RuntimeServiceId>;
+        let (sender, mut receiver) = mpsc::channel(4);
+        let api = WalletApi::<TestWallet, RuntimeServiceId>::new(OutboundRelay::new(sender));
+        let ids = vec![
+            ReservationId::from_bytes([3; 32]),
+            ReservationId::from_bytes([4; 32]),
+        ];
+
+        let result = with_reservation_json(api.clone(), async |scope| {
+            for id in &ids {
+                scope.track_reservation(*id);
+            }
+            Ok(ResponseFixture {
+                fail: true,
+                reservation_ids: ids.clone(),
+            })
+        })
+        .await;
+        assert!(result.is_err());
+        let WalletMsg::CleanupReservations {
+            reservation_ids, ..
+        } = tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("cleanup must reach the wallet")
+            .expect("cleanup relay must remain available")
+        else {
+            panic!("serialization failure must release the operation's capabilities");
+        };
+        assert_eq!(reservation_ids, ids);
+
+        let result = with_reservation_json(api.clone(), async |_scope| {
+            Err::<ResponseFixture, DynError>(DynError::from("funding failed before transfer"))
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(receiver.try_recv().is_err());
+
+        let response = with_reservation_json(api, async |scope| {
+            for id in &ids {
+                scope.track_reservation(*id);
+            }
+            Ok(ResponseFixture {
+                fail: false,
+                reservation_ids: ids.clone(),
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        let bytes = body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json, serde_json::json!({"reservation_ids": ids}));
+        assert!(receiver.try_recv().is_err());
+    }
 
     const TIP_SLOT: u64 = 100_000;
     const LIB_SLOT: u64 = 80_000;

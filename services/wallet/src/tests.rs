@@ -1572,6 +1572,92 @@ async fn funding_handoff_releases_only_an_unreceived_funded_group() {
 }
 
 #[tokio::test]
+async fn failed_funded_response_construction_releases_only_its_group() {
+    let key = ZkKey::new(Fr::from(7u64));
+    let owner = key.to_public_key();
+    let fee_note = known_note(&key, 1_000_000_000_000_000_000, 1);
+    let settings = wallet_settings(owner);
+    let era = settings.era_schedule.get(Era::genesis()).unwrap();
+    let chain = chain();
+    let signer = TestSigner::new(kms_api(key));
+    let updater = updater();
+    let prepared = NoteNullifier(Fr::from(8u64));
+    let builder = MantleTxBuilder::new()
+        .with_reservation_id([1; 32])
+        .push_op(Op::Transfer(TransferOp::new(
+            [prepared].into(),
+            [Note::new(1, Fr::ONE, owner).commitment()].into(),
+            Fr::ONE,
+            0,
+        )))
+        .unwrap();
+
+    for response_succeeds in [false, true] {
+        let mut state = wallet_state(&settings, &[fee_note], &updater);
+        state
+            .reserve_pending_notes([NoteSetNullifier::Ledger(prepared)], [1; 32])
+            .unwrap();
+        state
+            .reserve_pending_notes([NoteSetNullifier::Sdp(prepared)], [2; 32])
+            .unwrap();
+        let (storage, mut writes) = storage_api();
+        let (sender, mut messages) = mpsc::channel(1);
+        let api = WalletApi::<TestWallet, TestRuntimeServiceId>::new(OutboundRelay::new(sender));
+        let api_for_request = api.clone();
+        let mut request = Box::pin(api.with_reservations(async |scope| {
+            let funded = api_for_request
+                .fund_tx(Some(tip()), builder.clone(), owner, vec![owner], None, None)
+                .await
+                .unwrap()
+                .response;
+            scope.track_builder(&funded);
+            if response_succeeds { Ok(()) } else { Err(()) }
+        }));
+        assert!(poll!(request.as_mut()).is_pending());
+        let msg = messages.try_recv().unwrap();
+        let signings = FuturesUnordered::new();
+        let mut handler = Box::pin(TestWallet::handle_wallet_message(
+            msg,
+            &mut state,
+            &settings.voucher_master_key_id,
+            &storage,
+            &chain,
+            &signer,
+            &signings,
+            &settings.era_schedule,
+            era.parameters,
+        ));
+        let message = tokio::select! {
+            () = &mut handler => panic!("funding returned before change persistence"),
+            message = writes.recv() => message.unwrap(),
+        };
+        let StorageMsg::BulkStoreConfirmed { reply_channel, .. } = message else {
+            panic!("expected confirmed opening storage");
+        };
+        reply_channel.send(Ok(())).unwrap();
+        handler.await;
+        assert_eq!(request.await.is_ok(), response_succeeds);
+        if !response_succeeds {
+            let cleanup = timeout(REPLY_TIMEOUT, messages.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(cleanup, WalletMsg::CleanupReservations { .. }));
+            handle(cleanup, &mut state, &chain, &signer, &signings).await;
+        }
+        assert_eq!(
+            state.is_pending_note(NoteSetIndex::Ledger, &prepared),
+            response_succeeds
+        );
+        assert_eq!(
+            state.is_pending_note(NoteSetIndex::Ledger, &fee_note.nullifier),
+            response_succeeds
+        );
+        assert!(state.is_pending_note(NoteSetIndex::Sdp, &prepared));
+    }
+}
+
+#[tokio::test]
 async fn failed_change_persistence_keeps_prepared_claims_for_funding_retry() {
     let key = ZkKey::new(Fr::from(7u64));
     let fee_note = known_note(&key, 1_000_000_000_000_000_000, 1);
