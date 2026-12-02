@@ -480,7 +480,8 @@ pub async fn get_block(
     StorageApi::<UnvalidatedTx>::from_overwatch_handle(handle)
         .await?
         .try_get_block(&header_id)
-        .await?
+        .await
+        .map_err(Error::internal)?
         .ok_or_else(|| Error::NotFound("Block not found".into()))
 }
 

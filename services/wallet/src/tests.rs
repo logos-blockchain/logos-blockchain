@@ -698,7 +698,7 @@ pub fn storage_with_records(records: HashMap<Bytes, Bytes>) -> StorageApi<TestTx
         while let Some(request) = requests.recv().await {
             match request {
                 StorageMsg::Load { key, reply_channel } => {
-                    drop(reply_channel.send(records.get(&key).cloned()));
+                    drop(reply_channel.send(Ok(records.get(&key).cloned())));
                 }
                 StorageMsg::LoadPrefix {
                     prefix,
@@ -710,7 +710,7 @@ pub fn storage_with_records(records: HashMap<Bytes, Bytes>) -> StorageApi<TestTx
                         .filter(|(key, _)| key.starts_with(&prefix))
                         .map(|(_, value)| value.clone())
                         .collect();
-                    drop(reply_channel.send(values));
+                    drop(reply_channel.send(Ok(values)));
                 }
                 _ => panic!("unexpected storage request"),
             }
@@ -948,7 +948,9 @@ fn storage_for_backfill(
                 StorageMsg::GetBlock {
                     header_id,
                     response_tx,
-                } => response_tx.send(blocks.get(&header_id).cloned()).unwrap(),
+                } => response_tx
+                    .send(Ok(blocks.get(&header_id).cloned()))
+                    .unwrap(),
                 StorageMsg::GetBlockEvents {
                     header_id,
                     response_tx,
@@ -959,7 +961,7 @@ fn storage_for_backfill(
                     } else {
                         events.get(&header_id).cloned()
                     };
-                    response_tx.send(response).unwrap();
+                    response_tx.send(Ok(response)).unwrap();
                 }
                 _ => panic!("Unexpected storage request"),
             }
