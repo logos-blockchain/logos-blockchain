@@ -68,13 +68,10 @@ impl State {
         match cryptarchia.state {
             Self::Bootstrapping => cryptarchia.branches.lib,
             Self::Online => {
-                // The LIB moves up the local chain while it lies deeper than
-                // the `k` of the era of its own slot.
+                // The LIB is the LIB candidate of the local chain.
                 cryptarchia
                     .branches
-                    .blocks_within_k_of(&cryptarchia.local_chain, &cryptarchia.era_schedule)
-                    .last()
-                    .expect("The tip is within the `k` of its era.")
+                    .lib_candidate(&cryptarchia.local_chain, &cryptarchia.era_schedule)
                     .id
             }
         }
@@ -363,9 +360,20 @@ where
         })
     }
 
-    /// The blocks from `tip` down to its deepest ancestor that is at most `k`
+    /// The LIB candidate of `tip`: its deepest ancestor that is at most `k`
     /// blocks below `tip`, with the `k` of the era of that ancestor.
-    fn blocks_within_k_of<'a>(
+    fn lib_candidate<'a>(
+        &'a self,
+        tip: &'a Branch<Id>,
+        era_schedule: &EraSchedule<Config>,
+    ) -> &'a Branch<Id> {
+        self.blocks_down_to_lib_candidate(tip, era_schedule)
+            .last()
+            .expect("The tip is within the `k` of its era.")
+    }
+
+    /// The blocks from `tip` down to its LIB candidate.
+    fn blocks_down_to_lib_candidate<'a>(
         &'a self,
         tip: &'a Branch<Id>,
         era_schedule: &EraSchedule<Config>,
@@ -661,24 +669,24 @@ where
             .filter(|fork_tip| fork_tip.id != self.tip())
     }
 
-    /// Returns `block` and its ancestors down to the potential LIB of `block`.
+    /// Returns `block` and its ancestors down to the LIB candidate of `block`.
     ///
-    /// The potential LIB of `block` is the block that would be the LIB if
+    /// The LIB candidate of `block` is the block that would be the LIB if
     /// `block` were the tip of the local chain in Online mode.
-    pub fn blocks_within_k_of<'a>(
+    pub fn blocks_down_to_lib_candidate<'a>(
         &'a self,
         block: &'a Branch<Id>,
     ) -> impl Iterator<Item = Id> + 'a {
         self.branches
-            .blocks_within_k_of(block, &self.era_schedule)
+            .blocks_down_to_lib_candidate(block, &self.era_schedule)
             .map(Branch::id)
     }
 
-    /// Returns the blocks from every tip down to its potential LIB.
-    pub fn blocks_within_k_of_tips(&self) -> HashSet<Id> {
+    /// Returns the blocks from every tip down to its LIB candidate.
+    pub fn blocks_down_to_lib_candidates(&self) -> HashSet<Id> {
         self.branches
             .branches()
-            .flat_map(|tip| self.blocks_within_k_of(tip))
+            .flat_map(|tip| self.blocks_down_to_lib_candidate(tip))
             .collect()
     }
 
@@ -1444,7 +1452,7 @@ pub mod tests {
     }
 
     #[test]
-    fn blocks_within_k_of_tips_are_the_last_blocks_of_every_branch() {
+    fn blocks_down_to_lib_candidates_are_the_last_blocks_of_every_branch() {
         // k=2
         // b0(LIB) - b1 - b2 - b3 - b4 - b5
         //                  \
@@ -1455,13 +1463,13 @@ pub mod tests {
             .expect("test block to be applied successfully.");
 
         assert_eq!(
-            cryptarchia.blocks_within_k_of_tips(),
+            cryptarchia.blocks_down_to_lib_candidates(),
             [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
         );
     }
 
     #[test]
-    fn blocks_within_k_of_a_tip_reach_the_lib_when_the_next_era_lowers_k() {
+    fn lib_candidate_is_the_lib_when_the_next_era_lowers_k() {
         // k=10 up to slot 49, and k=5 from slot 50.
         // b0 - ... - b47 - ... - b57
         let eras = schedule(50, config_with(10), [(1, config_with(5))]);
@@ -1469,7 +1477,7 @@ pub mod tests {
 
         // b47 is 10 blocks below the tip, which is within the `k` of its era.
         let blocks: Vec<_> = cryptarchia
-            .blocks_within_k_of(cryptarchia.tip_branch())
+            .blocks_down_to_lib_candidate(cryptarchia.tip_branch())
             .collect();
         assert_eq!(
             blocks,
