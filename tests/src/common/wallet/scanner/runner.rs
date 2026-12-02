@@ -1180,7 +1180,7 @@ mod tests {
 
     use lb_common_http_client::{ApiBlock, ApiHeader, Slot};
     use lb_core::{
-        era::ForkDigest,
+        era::{ForkDigest, ForkFingerprint},
         header::{ContentId, HeaderId},
         mantle::{
             Note, SignedOps,
@@ -1218,6 +1218,7 @@ mod tests {
                 id: HeaderId::from([seed; 32]),
                 parent_block: HeaderId::from([seed.saturating_sub(1); 32]),
                 slot: Slot::from(u64::from(seed)),
+                schedule_fingerprint: ForkFingerprint::new([0; 2]),
                 body_root: ContentId::from([0; 32]),
                 proof_of_leadership: Groth16LeaderProof::genesis(),
             },

@@ -84,7 +84,7 @@ const NUM_BLEND_LAYERS: u64 = 3;
 /// The size the test messages pad their payload bodies to, the size the
 /// `BehaviourBuilder`s set: the largest block proposal of an era that allows
 /// four uncles, as in the deployments.
-pub const PAYLOAD_BODY_SIZE: u16 = 18_187;
+pub const PAYLOAD_BODY_SIZE: u16 = 18_197;
 
 pub struct TestSwarm<Behaviour>(Swarm<Behaviour>)
 where

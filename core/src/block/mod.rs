@@ -14,6 +14,7 @@ pub use uncle::{SignedHeader, UncleHeaders};
 
 use crate::{
     crypto::{Digest as _, Hasher},
+    era::ForkFingerprint,
     header::{ContentId, Header, HeaderId},
     mantle::{
         traits::{Hashable, StorageSize},
@@ -298,11 +299,16 @@ impl Proposal {
 pub type BlockTransactions<Tx> = UpperRuntimeBoundedVec<Tx, u16>;
 
 impl<Tx> Block<Tx> {
-    /// A block of `slot`, whose era allows its transactions
-    /// `max_transactions_size` bytes.
+    /// A block of `slot` carrying its leader's `schedule_fingerprint`, whose
+    /// era allows its transactions `max_transactions_size` bytes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Every field of the header and of the body, and the key that signs them."
+    )]
     pub fn create(
         parent_block: HeaderId,
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         uncle_headers: UncleHeaders,
         proof_of_leadership: Groth16LeaderProof,
         transactions: BlockTransactions<Tx>,
@@ -328,6 +334,7 @@ impl<Tx> Block<Tx> {
             parent_block,
             body_root(&uncle_headers, transactions.as_slice()),
             slot,
+            schedule_fingerprint,
             proof_of_leadership,
         );
 
@@ -533,6 +540,8 @@ mod tests {
     pub const TEST_MAX_TRANSACTIONS: u16 = 1024;
     /// The most bytes the tests' blocks' transactions may take.
     pub const TEST_MAX_TRANSACTIONS_SIZE: u32 = 2 * 1024 * 1024;
+    /// The schedule fingerprint the tests' blocks carry.
+    pub const TEST_SCHEDULE_FINGERPRINT: ForkFingerprint = ForkFingerprint::new([0x88, 0x99]);
 
     pub fn create_proof() -> Groth16LeaderProof {
         let leader_sk = UnsecuredZkKey::zero();
@@ -630,6 +639,7 @@ mod tests {
         let valid_block = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership,
             transactions,
@@ -664,6 +674,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership.clone(),
             transactions,
@@ -680,6 +691,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership,
             transactions,
@@ -726,6 +738,7 @@ mod tests {
         let proposal = Block::create(
             parent_block,
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             create_proof(),
             transactions,
@@ -748,6 +761,7 @@ mod tests {
         let block = Block::create(
             parent_block,
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             create_proof(),
             BlockTransactions::<Ops>::try_new(
@@ -799,6 +813,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership.clone(),
             transactions,
@@ -816,6 +831,7 @@ mod tests {
         let _valid_block = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership.clone(),
             transactions,
@@ -834,6 +850,7 @@ mod tests {
         let invalid_transaction_inputs_result = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership,
             oversized,
@@ -864,6 +881,7 @@ mod tests {
         let block_result = Block::create(
             parent_block,
             Slot::from(0u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof,
             txs,
@@ -889,6 +907,7 @@ mod tests {
         let valid = Block::create(
             parent_block,
             Slot::from(1u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof.clone(),
             BlockTransactions::<Ops>::empty(),
@@ -903,6 +922,7 @@ mod tests {
             parent_block,
             *valid.header().body_root(),
             Slot::genesis(),
+            TEST_SCHEDULE_FINGERPRINT,
             proof,
         );
         let genesis_signature = genesis_header.sign(&key);
@@ -926,6 +946,7 @@ mod tests {
         let proposal = Block::create(
             [0u8; 32].into(),
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::try_new(uncles, TEST_MAX_UNCLES).unwrap(),
             proof,
             BlockTransactions::<Ops>::try_new(
@@ -947,7 +968,48 @@ mod tests {
         assert_eq!(proposal.encoded_length(), max_size);
         assert_eq!(proposal.encode().len(), max_size);
         // Under 4 uncles, the size Blend pads every payload to.
-        assert_eq!(max_size, 18_187);
+        assert_eq!(max_size, 18_197);
+    }
+
+    /// The Block ID and the leader's signature cover the schedule fingerprint:
+    /// a copy of a header that carries another one is another block, which
+    /// the signature over the original does not sign.
+    #[test]
+    fn changing_the_schedule_fingerprint_changes_the_id_and_invalidates_the_signature() {
+        let signing_key = Ed25519Key::from_bytes(&[0; 32]);
+        let block = Block::create(
+            [0u8; 32].into(),
+            Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
+            UncleHeaders::empty(),
+            Groth16LeaderProof::from_parts(
+                lb_pol::PoLProof::from_bytes(&[0x22u8; _]),
+                Fr::from(0x5555u64),
+                signing_key.public_key(),
+                VoucherCm::from(Fr::from(0x4444u64)),
+            ),
+            BlockTransactions::<Ops>::empty(),
+            TEST_MAX_TRANSACTIONS_SIZE,
+            &signing_key,
+        )
+        .expect("valid block");
+        let header = block.header();
+        verify_header_signature(header, block.signature())
+            .expect("the signature of the leader should verify");
+
+        let changed = Header::new(
+            header.parent_block(),
+            *header.body_root(),
+            header.slot(),
+            ForkFingerprint::new([0x99, 0x88]),
+            header.leader_proof().clone(),
+        );
+
+        assert_ne!(changed.id(), header.id());
+        assert!(matches!(
+            verify_header_signature(&changed, block.signature()),
+            Err(Error::Signature)
+        ));
     }
 
     #[test]
@@ -1039,6 +1101,7 @@ mod tests {
             HeaderId::from([9u8; 32]),
             ContentId::from([9u8; 32]),
             Slot::from(slot),
+            TEST_SCHEDULE_FINGERPRINT,
             proof.clone(),
         );
         let signature = header.sign(&Ed25519Key::from_bytes(&[0; 32]));
@@ -1049,6 +1112,7 @@ mod tests {
         Block::create(
             [0u8; 32].into(),
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             uncle_headers,
             proof,
             BlockTransactions::empty(),
