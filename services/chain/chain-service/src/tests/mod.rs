@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use bytes::Bytes;
 use futures::StreamExt as _;
 use lb_binary_codec::canonical::BinaryEncode as _;
 use lb_core::{
@@ -67,7 +68,7 @@ use lb_ledger::{
 use lb_mmr::MerklePath;
 use lb_storage_service::{
     StorageMsg, StorageService,
-    api::StorageApi,
+    api::{StorageApi, StorageApiError},
     backend::StorageBackend as _,
     rocksdb::{RocksBackend, RocksBackendSettings},
 };
@@ -89,6 +90,10 @@ use crate::{
     relays::CryptarchiaConsensusRelays,
     service::{get_block_ids, go_online, process_block, store_immutable_blocks_index},
 };
+
+type TestTx = SignedOps<Preverified, StandardMode>;
+type RecoveryConsensus =
+    CryptarchiaConsensus<TestTx, SystemTimeBackend, MemKv, TestRuntimeServiceId>;
 
 /// A bootstrapping chain `G -- B1 -- B2 -- B3` with `k = 1`, and the slots and
 /// IDs of its blocks: going online finalizes `B2` and prunes `G` and `B1` as
@@ -430,13 +435,118 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     let lib = [0; 32].into();
     let missing_tip = [1; 32].into();
 
-    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, MemKv, TestRuntimeServiceId>::load_recovery_blocks_or_fall_back_to_lib(
-        missing_tip, lib, relays.storage().clone()
+    let recovery_blocks = RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(
+        missing_tip,
+        lib,
+        relays.storage().clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     assert!(recovery_blocks.fell_back_to_lib);
     assert_eq!(recovery_blocks.blocks, []);
+}
+
+#[tokio::test]
+async fn recovery_falls_back_to_lib_when_the_tip_block_cannot_be_read() {
+    let lib = HeaderId::from([0; 32]);
+    let tip = HeaderId::from([1; 32]);
+
+    for tip_reply in [
+        Ok(None),
+        Ok(Some(Bytes::from_static(&[0]))),
+        Err("forced read failure".to_owned()),
+    ] {
+        let (storage_tx, mut storage_rx) = mpsc::channel(1);
+        let storage = StorageApi::new(OutboundRelay::new(storage_tx));
+        let storage_task = tokio::spawn(async move {
+            let Some(StorageMsg::GetBlockParent {
+                header_id,
+                response_tx,
+            }) = storage_rx.recv().await
+            else {
+                panic!("expected parent lookup");
+            };
+            assert_eq!(header_id, tip);
+            response_tx.send(Ok(Some(lib))).unwrap();
+
+            let Some(StorageMsg::GetBlock {
+                header_id,
+                response_tx,
+            }) = storage_rx.recv().await
+            else {
+                panic!("expected block lookup");
+            };
+            assert_eq!(header_id, tip);
+            response_tx.send(tip_reply).unwrap();
+        });
+
+        let recovery =
+            RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(tip, lib, storage)
+                .await
+                .unwrap();
+
+        assert!(recovery.fell_back_to_lib);
+        assert!(recovery.blocks.is_empty());
+        storage_task.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn volatile_recovery_fails_if_the_storage_relay_is_closed() {
+    let (storage_tx, storage_rx) = mpsc::channel(1);
+    drop(storage_rx);
+    let storage = StorageApi::new(OutboundRelay::new(storage_tx));
+
+    let recovery = RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(
+        HeaderId::from([1; 32]),
+        HeaderId::from([0; 32]),
+        storage,
+    )
+    .await;
+
+    assert!(matches!(
+        recovery,
+        Err(Error::StorageRead {
+            source: StorageApiError::Unavailable(_),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn volatile_recovery_fails_if_storage_drops_the_reply() {
+    let (storage_tx, mut storage_rx) = mpsc::channel(1);
+    let storage = StorageApi::new(OutboundRelay::new(storage_tx));
+    let tip = HeaderId::from([1; 32]);
+    let drop_reply = async {
+        let Some(StorageMsg::GetBlockParent {
+            header_id,
+            response_tx,
+        }) = storage_rx.recv().await
+        else {
+            panic!("expected parent lookup");
+        };
+        assert_eq!(header_id, tip);
+        drop(response_tx);
+    };
+
+    let (recovery, ()) = tokio::join!(
+        RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(
+            tip,
+            HeaderId::from([0; 32]),
+            storage,
+        ),
+        drop_reply,
+    );
+
+    assert!(matches!(
+        recovery,
+        Err(Error::StorageRead {
+            source: StorageApiError::ReplyDropped(_),
+            ..
+        })
+    ));
 }
 
 /// The chain must be recovered successfully from storage by skipping the uncle
@@ -907,6 +1017,142 @@ const fn tx_in_block<Tx>(tx: Tx, slot: Slot) -> TxInBlock<Tx> {
 /// that the adopted branch does not carry.
 #[tokio::test(flavor = "multi_thread")]
 async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
+    let (mut node, blocks) = fork_switch_fixture();
+    let ForkBlocks {
+        local,
+        competing,
+        winning,
+        shared,
+        adopted,
+        displaced,
+    } = blocks;
+    let local_slot = local.header().slot();
+    let competing_slot = competing.header().slot();
+    let winning_slot = winning.header().slot();
+    let winning_id = winning.header().id();
+
+    let outcome = node.apply(local).await;
+    assert_eq!(
+        outcome.newly_canonical_txs,
+        HashMap::from([(shared.hash(), local_slot), (displaced.hash(), local_slot)])
+    );
+    assert!(outcome.reorged_txs.is_empty());
+
+    // The competing block only ties the local block, so nothing enters the
+    // chain.
+    let outcome = node.apply(competing).await;
+    assert!(outcome.newly_canonical_txs.is_empty());
+    assert!(outcome.reorged_txs.is_empty());
+
+    // The shared transaction is carried by both branches.
+    let outcome = node.apply(winning).await;
+    assert_eq!(
+        outcome.newly_canonical_txs,
+        HashMap::from([
+            (shared.hash(), competing_slot),
+            (adopted.hash(), winning_slot)
+        ])
+    );
+    assert_eq!(
+        outcome.reorged_txs,
+        vec![tx_in_block(displaced, local_slot)]
+    );
+    assert_eq!(node.chain.tip(), winning_id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_switch_adopts_tip_when_a_displaced_block_is_unreadable() {
+    let (mut node, blocks) = fork_switch_fixture();
+    let local_id = blocks.local.header().id();
+    let competing_slot = blocks.competing.header().slot();
+    let winning_slot = blocks.winning.header().slot();
+    let winning_id = blocks.winning.header().id();
+
+    node.apply(blocks.local).await;
+    node.apply(blocks.competing).await;
+    node.corrupt_body(local_id).await;
+
+    let outcome = node.apply(blocks.winning).await;
+
+    assert_eq!(node.chain.tip(), winning_id);
+    assert_eq!(outcome.reorged_block_ids, vec![local_id]);
+    assert_eq!(
+        outcome.newly_canonical_txs,
+        HashMap::from([
+            (blocks.shared.hash(), competing_slot),
+            (blocks.adopted.hash(), winning_slot),
+        ])
+    );
+    assert!(outcome.reorged_txs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_switch_skips_readmission_when_a_newly_canonical_block_is_unreadable() {
+    let (mut node, blocks) = fork_switch_fixture();
+    let local_id = blocks.local.header().id();
+    let competing_id = blocks.competing.header().id();
+    let winning_slot = blocks.winning.header().slot();
+    let winning_id = blocks.winning.header().id();
+
+    node.apply(blocks.local).await;
+    node.apply(blocks.competing).await;
+    node.corrupt_body(competing_id).await;
+
+    let outcome = node.apply(blocks.winning).await;
+
+    assert_eq!(node.chain.tip(), winning_id);
+    assert_eq!(outcome.reorged_block_ids, vec![local_id]);
+    assert_eq!(
+        outcome.newly_canonical_txs,
+        HashMap::from([(blocks.adopted.hash(), winning_slot)])
+    );
+    // The unreadable winning branch block carries the shared transaction.
+    assert!(outcome.reorged_txs.is_empty());
+}
+
+struct ForkSwitchNode {
+    chain: Cryptarchia,
+    relays: CryptarchiaConsensusRelays<TestTx>,
+    new_block_tx: broadcast::Sender<crate::ProcessedBlockEvent>,
+    lib_tx: broadcast::Sender<crate::LibUpdate>,
+    _storage_svc: (JoinHandle<()>, TempDir),
+}
+
+impl ForkSwitchNode {
+    async fn apply(&mut self, block: Block<TestTx>) -> crate::service::ProcessBlockOutcome<TestTx> {
+        let slot = block.header().slot();
+        verify_and_process_block(
+            &mut self.chain,
+            block,
+            slot,
+            &self.relays,
+            &self.new_block_tx,
+            &self.lib_tx,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn corrupt_body(&self, id: HeaderId) {
+        let key = <[u8; 32]>::from(id).to_vec().into();
+        self.relays.storage().store(key, 0u8).await.unwrap();
+        assert!(matches!(
+            self.relays.storage().try_get_block(&id).await,
+            Err(StorageApiError::Decode(_))
+        ));
+    }
+}
+
+struct ForkBlocks {
+    local: Block<TestTx>,
+    competing: Block<TestTx>,
+    winning: Block<TestTx>,
+    shared: TestTx,
+    adopted: TestTx,
+    displaced: TestTx,
+}
+
+fn fork_switch_fixture() -> (ForkSwitchNode, ForkBlocks) {
     // G - b1(tx1, tx3)       (local chain)
     //   \
     //    f1(tx1) - f2(tx2)   (f2 becomes the new tip)
@@ -970,9 +1216,8 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
     )
     .unwrap();
 
-    let mut cryptarchia = genesis;
     let (b1, _) = try_build_block_with_transactions(
-        &cryptarchia,
+        &genesis,
         genesis_id,
         &leader_note,
         secret_key,
@@ -983,42 +1228,22 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
     )
     .unwrap();
 
-    let mut apply = async |block: Block<SignedOps<Preverified, StandardMode>>| {
-        let slot = block.header().slot();
-        verify_and_process_block(
-            &mut cryptarchia,
-            block,
-            slot,
-            &relays,
-            &new_block_tx,
-            &lib_tx,
-        )
-        .await
-        .unwrap()
+    let node = ForkSwitchNode {
+        chain: genesis,
+        relays,
+        new_block_tx,
+        lib_tx,
+        _storage_svc,
     };
-
-    let (b1_slot, f1_slot, f2_slot) = (b1.header().slot(), f1.header().slot(), f2.header().slot());
-
-    let outcome = apply(b1).await;
-    assert_eq!(
-        outcome.newly_canonical_txs,
-        HashMap::from([(tx1.hash(), b1_slot), (tx3.hash(), b1_slot)])
-    );
-    assert_eq!(outcome.reorged_txs, vec![]);
-
-    // f1 only ties b1, so the local chain is kept and nothing enters it.
-    let outcome = apply(f1).await;
-    assert_eq!(outcome.newly_canonical_txs, HashMap::new());
-    assert_eq!(outcome.reorged_txs, vec![]);
-
-    // tx1 is carried by both branches, so only tx3 leaves the canonical chain.
-    let outcome = apply(f2.clone()).await;
-    assert_eq!(
-        outcome.newly_canonical_txs,
-        HashMap::from([(tx1.hash(), f1_slot), (tx2.hash(), f2_slot)])
-    );
-    assert_eq!(outcome.reorged_txs, vec![tx_in_block(tx3, b1_slot)]);
-    assert_eq!(cryptarchia.tip(), f2.header().id());
+    let blocks = ForkBlocks {
+        local: b1,
+        competing: f1,
+        winning: f2,
+        shared: tx1,
+        adopted: tx2,
+        displaced: tx3,
+    };
+    (node, blocks)
 }
 
 #[test]

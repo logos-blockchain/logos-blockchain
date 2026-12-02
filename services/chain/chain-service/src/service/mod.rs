@@ -699,7 +699,18 @@ where
             Query::GetBlockEvents { id, reply_channel } => {
                 let storage = self.relays.storage().clone();
                 self.pending_queries.push(Box::pin(async move {
-                    let events = storage.get_block_events(&id).await;
+                    let events = match storage.get_block_events(&id).await {
+                        Ok(events) => events,
+                        Err(error) => {
+                            warn!(
+                                target: LOG_TARGET,
+                                block_id = %id,
+                                %error,
+                                "Failed to load block events"
+                            );
+                            None
+                        }
+                    };
                     reply_channel.send(events).unwrap_or_else(|_| {
                         error!(target: LOG_TARGET, "Could not send block events through channel");
                     });
@@ -1265,9 +1276,20 @@ where
             );
         }
     }
-    let reorged_txs = reorged_txs(reorged_blocks.iter(), &newly_canonical_txs, storage)
-        .await
-        .collect();
+    let reorged_txs = if newly_canonical.len() == newly_canonical_blocks.len() {
+        reorged_txs(reorged_blocks.iter(), &newly_canonical_txs, storage)
+            .await
+            .collect()
+    } else {
+        // A transaction from a displaced block may also be in an unreadable
+        // canonical block. Do not send those transactions back to the mempool.
+        warn!(
+            target: LOG_TARGET,
+            block_id = %header.id(),
+            "Skipped reorg transaction readmission because canonical block bodies were unavailable"
+        );
+        Vec::new()
+    };
 
     Ok(PreparedBlock {
         candidate,
@@ -1399,7 +1421,7 @@ async fn load_uncles<Tx>(
         .expect("at most as many uncles as the era allows are selected")
 }
 
-/// Blocks of `block_ids`, loaded from storage.
+/// Loads blocks for the transaction update, skipping unavailable bodies.
 async fn load_blocks<'a, Tx>(
     block_ids: impl Iterator<Item = &'a HeaderId>,
     storage: &StorageApi<Tx>,
@@ -1418,11 +1440,17 @@ where
         + 'static,
 {
     let stored: Vec<(HeaderId, Bytes)> = join_all(block_ids.map(async move |block_id| {
-        let bytes = storage.get_block_bytes(block_id).await.ok().flatten();
-        if bytes.is_none() {
-            warn!(target: LOG_TARGET, %block_id, "Could not load a block from storage");
+        match storage.get_block_bytes(block_id).await {
+            Ok(Some(bytes)) => Some((*block_id, bytes)),
+            Ok(None) => {
+                warn!(target: LOG_TARGET, %block_id, "Block not found in storage for transaction update");
+                None
+            }
+            Err(error) => {
+                warn!(target: LOG_TARGET, %block_id, %error, "Failed to read block for transaction update");
+                None
+            }
         }
-        bytes.map(|bytes| (*block_id, bytes))
     }))
     .await
     .into_iter()
@@ -1437,12 +1465,21 @@ where
     spawn_blocking("logos/chain/block-decoding-blocking", move || {
         stored
             .into_iter()
-            .filter_map(|(block_id, bytes)| {
-                decode_stored_block(&bytes)
-                    .inspect_err(|error| {
-                        warn!(target: LOG_TARGET, %block_id, %error, "Could not decode a stored block");
-                    })
-                    .ok()
+            .filter_map(|(block_id, bytes)| match decode_stored_block::<Tx>(&bytes) {
+                Ok(block) if block.header().id() == block_id => Some(block),
+                Ok(block) => {
+                    warn!(
+                        target: LOG_TARGET,
+                        %block_id,
+                        actual_block_id = %block.header().id(),
+                        "Stored block does not match the requested ID"
+                    );
+                    None
+                }
+                Err(error) => {
+                    warn!(target: LOG_TARGET, %block_id, %error, "Could not decode a stored block");
+                    None
+                }
             })
             .collect::<Vec<_>>()
     })
@@ -1666,6 +1703,10 @@ where
                 let parent = storage
                     .get_block_parent(&current)
                     .await
+                    .map_err(|source| Error::StorageRead {
+                        context: format!("Failed to load parent of block {current}"),
+                        source,
+                    })?
                     .ok_or(Error::ParentIdNotFound(current))?;
 
                 if parent == current {
@@ -2209,7 +2250,7 @@ mod tests {
 
         assert_eq!(handle.info().await.tip, genesis);
 
-        response_tx.send(None).unwrap();
+        response_tx.send(Ok(None)).unwrap();
         assert!(replied(events).await.is_none());
     }
 
