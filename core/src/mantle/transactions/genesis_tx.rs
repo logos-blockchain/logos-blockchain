@@ -894,8 +894,8 @@ mod tests {
     }
 
     // The example of Cryptarchia Parameters in the genesis spec, followed by a
-    // supply cap of 10^10 LGO, a PoW reward pool of 5 * 10^7 LGO, a rewards
-    // reserve of 10^9 LGO and genesis gas prices of 1 LGO: the inscription
+    // supply cap of 10^10 LOGOS, a PoW reward pool of 5 * 10^7 LOGOS, a rewards
+    // reserve of 10^9 LOGOS and genesis gas prices of 1 LOGOS: the inscription
     // decodes to exactly the eight parameters.
     #[test]
     fn genesis_parameters_decode_the_spec_example() {

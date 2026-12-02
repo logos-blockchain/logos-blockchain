@@ -16,7 +16,7 @@ use crate::cucumber::{
             parse_u64_cell,
         },
     },
-    utils::lgo_to_units,
+    utils::logos_to_lepta,
     world::CucumberWorld,
 };
 
@@ -179,7 +179,7 @@ async fn step_submit_underfunded_self_transfer(
 }
 
 #[when(
-    expr = "I prepare a self-transfer with a {int} LGO tip from wallet {string} via node \
+    expr = "I prepare a self-transfer with a {int} LOGOS tip from wallet {string} via node \
             {string} as {string}"
 )]
 async fn step_prepare_self_transfer_with_tip(
@@ -196,7 +196,7 @@ async fn step_prepare_self_transfer_with_tip(
         &wallet_name,
         &node_name,
         transaction_alias,
-        i128::from(lgo_to_units(tip)),
+        i128::from(logos_to_lepta(tip)),
     )
     .await
 }
@@ -235,7 +235,7 @@ async fn step_submit_prepared_transaction(
 }
 
 #[then(
-    expr = "transaction {string} prepared with a {int} LGO tip remains funded with a smaller \
+    expr = "transaction {string} prepared with a {int} LOGOS tip remains funded with a smaller \
             tip at current prices on node {string}"
 )]
 #[expect(
@@ -253,7 +253,7 @@ async fn step_prepared_transaction_tip_absorbed_fee_increase(
         world,
         step,
         &transaction_alias,
-        lgo_to_units(original_tip),
+        logos_to_lepta(original_tip),
         &node_name,
     )
     .await
@@ -366,7 +366,7 @@ async fn step_concurrently_fund_transfers(world: &mut CucumberWorld, step: &Step
     let requests = parse_table_rows(step, HEADERS, "Concurrent transfer", |row| match row {
         [amount, funding_wallets, recipient_wallet, node, alias] => {
             Ok(actions::ConcurrentTransferRequest {
-                amount: lgo_to_units(parse_u64_cell(amount, "amount")?),
+                amount: logos_to_lepta(parse_u64_cell(amount, "amount")?),
                 funding_wallets: parse_list_cell(
                     funding_wallets,
                     "funding_wallets",

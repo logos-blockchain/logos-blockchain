@@ -59,4 +59,5 @@ pub type Declarations = rpds::RedBlackTreeMapSync<DeclarationId, Declaration>;
 /// Per-service provider-to-declaration index used by SDP Declare validation.
 pub type ProviderIndex = rpds::RedBlackTreeMapSync<ProviderId, DeclarationId>;
 
+/// A token amount, counted in LEPTA: one LOGOS is `10^9` LEPTA.
 pub type Value = u64;

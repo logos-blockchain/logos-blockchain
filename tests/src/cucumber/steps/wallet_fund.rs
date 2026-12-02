@@ -32,7 +32,7 @@ use crate::{
     cucumber::{
         error::{StepError, StepResult},
         steps::TARGET,
-        utils::lgo_to_units,
+        utils::logos_to_lepta,
         world::CucumberWorld,
     },
 };
@@ -41,7 +41,7 @@ use crate::{
 /// pull wallet inputs to cover the output, append the fee transfer and return
 /// a transfer proof that the ledger accepts.
 #[when(
-    expr = "I fund a transaction paying {int} LGO from node {string} wallet to wallet {string} as {string}"
+    expr = "I fund a transaction paying {int} LOGOS from node {string} wallet to wallet {string} as {string}"
 )]
 async fn step_fund_payment_transaction(
     world: &mut CucumberWorld,
@@ -77,7 +77,7 @@ async fn fund_and_submit_payment(
     let client = world.resolve_node_http_client(node_name)?;
 
     // The receiving test wallet adopts the note from its recorded opening.
-    let receiver_note = Note::new(lgo_to_units(amount), random_nonce(), receiver_pk);
+    let receiver_note = Note::new(logos_to_lepta(amount), random_nonce(), receiver_pk);
     record_note_openings([receiver_note]);
     let tx_builder = MantleTxBuilder::new()
         .add_ledger_output(receiver_note)
@@ -122,7 +122,7 @@ async fn fund_and_submit_payment(
 
     info!(
         target: TARGET,
-        "Submitted funded payment `{transaction_alias}` of {amount} LGO from node `{node_name}` wallet"
+        "Submitted funded payment `{transaction_alias}` of {amount} LOGOS from node `{node_name}` wallet"
     );
 
     Ok(tx_hash)
@@ -137,7 +137,7 @@ async fn fund_and_submit_payment(
     reason = "argument count mirrors the step expression"
 )]
 #[when(
-    expr = "I fund {int} transactions paying {int} LGO from node {string} wallet to wallet {string} waiting {int} seconds each as prefix {string}"
+    expr = "I fund {int} transactions paying {int} LOGOS from node {string} wallet to wallet {string} waiting {int} seconds each as prefix {string}"
 )]
 async fn step_fund_payment_transactions_serially(
     world: &mut CucumberWorld,
@@ -192,7 +192,7 @@ async fn step_fund_payment_transactions_serially(
     reason = "argument count mirrors the step expression"
 )]
 #[when(
-    expr = "I fund {int} transactions paying {int} LGO from node {string} wallet to wallet {string} retrying every {int} seconds for {int} seconds each as prefix {string}"
+    expr = "I fund {int} transactions paying {int} LOGOS from node {string} wallet to wallet {string} retrying every {int} seconds for {int} seconds each as prefix {string}"
 )]
 async fn step_fund_payment_transactions_with_retry(
     world: &mut CucumberWorld,

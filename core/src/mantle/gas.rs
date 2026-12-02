@@ -248,6 +248,7 @@ codec_fixtures!(
     } => GAS_PROFILE_HEX
 );
 
+/// A gas price, in LEPTA per gas unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct GasPrice(Value);
 

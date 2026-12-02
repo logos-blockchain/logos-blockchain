@@ -45,7 +45,7 @@ use lb_wallet::{KnownNote, KnownNotes, WalletState};
 
 use crate::common::wallet::{GenesisNotes, random_nonce};
 
-/// Execution Market: the base fee starts at 1, one unit of `10^-9` LGO.
+/// Execution Market: the base fee starts at 1 LEPTON.
 pub const SPEC_GENESIS_EXECUTION_PRICE: u128 = 1;
 /// Execution Market v1.3.0: EMA keeps 9/10 of history per block.
 pub const SPEC_EMA_PREV_WEIGHT: u128 = 9;
