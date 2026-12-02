@@ -15,7 +15,7 @@ use lb_core::{
     },
 };
 use lb_cryptarchia_engine::{Era, EraSchedule, Slot};
-use lb_cryptarchia_sync::TipResponse;
+use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
 use lb_log_targets::chain;
 use lb_network_service::{
     backends::libp2p::{
@@ -152,7 +152,7 @@ where
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     ) -> Result<BlockDownloadStream<Tx>, DynError>
     where
         Tx: SignedMantleTx<Preverified, StandardMode>
@@ -517,7 +517,7 @@ where
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
         let additional_blocks_len = additional_blocks.len();
         tracing::debug!(
@@ -563,7 +563,7 @@ where
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
         let connected_peers = Self::get_connected_peers(&self.network_relay).await?;
 
