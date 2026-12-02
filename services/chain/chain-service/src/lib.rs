@@ -145,8 +145,9 @@ struct InitializedCryptarchia {
     fell_back_to_lib: bool,
 }
 
-struct RecoveryBlocks<Tx> {
-    blocks: Vec<StoredBlock<Tx>>,
+struct RecoveryBlocks {
+    /// The blocks to replay, in LIB->tip order.
+    block_ids: Vec<HeaderId>,
     fell_back_to_lib: bool,
 }
 
@@ -1018,66 +1019,56 @@ where
         Ok((current_slot, slot_timer))
     }
 
-    async fn load_recovery_blocks_from_storage(
+    async fn load_recovery_block_ids_from_storage(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> Result<Vec<StoredBlock<Tx>>, Error> {
-        let ids = load_block_ids_from_storage(tip, lib, storage.clone())
+    ) -> Result<Vec<HeaderId>, Error> {
+        let ids = load_block_ids_from_storage(tip, lib, storage)
             .try_collect::<Vec<_>>()
             .await?;
 
-        let mut blocks = Vec::new();
         // `load_block_ids_from_storage` walks from tip back to LIB and includes
         // LIB. Replay recovery blocks in LIB->tip order, skipping LIB
         // because Cryptarchia is already initialized from it.
-        for id in ids.into_iter().rev().skip(1) {
-            let block = StoredBlock::load(&storage, &id)
-                .await
-                .ok()
-                .flatten()
-                .ok_or(Error::HeaderIdNotFound(id))?;
-            blocks.push(block);
-        }
-
-        Ok(blocks)
+        Ok(ids.into_iter().rev().skip(1).collect())
     }
 
-    async fn load_recovery_blocks_or_fall_back_to_lib(
+    async fn load_recovery_block_ids_or_fall_back_to_lib(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> RecoveryBlocks<Tx> {
+    ) -> RecoveryBlocks {
         if tip == lib {
             // Cryptarchia already starts from LIB, so there is no branch to
             // replay.
             return RecoveryBlocks {
-                blocks: Vec::new(),
+                block_ids: Vec::new(),
                 fell_back_to_lib: false,
             };
         }
 
-        match Self::load_recovery_blocks_from_storage(tip, lib, storage).await {
-            Ok(blocks) => RecoveryBlocks {
-                blocks,
+        match Self::load_recovery_block_ids_from_storage(tip, lib, storage).await {
+            Ok(block_ids) => RecoveryBlocks {
+                block_ids,
                 fell_back_to_lib: false,
             },
             // TODO: Check if it's safe to remove this. We shouldn't fall back to LIB
             // since uncle validations would fail without enough ancestor blocks.
-            Err(error @ (Error::ParentIdNotFound(_) | Error::HeaderIdNotFound(_))) => {
+            Err(error @ Error::ParentIdNotFound(_)) => {
                 warn!(
                     target: LOG_TARGET, ?tip, ?lib, ?error,
                     "could not reconstruct recovered tip branch from storage; falling back to recovered LIB",
                 );
 
                 RecoveryBlocks {
-                    blocks: Vec::new(),
+                    block_ids: Vec::new(),
                     fell_back_to_lib: true,
                 }
             }
             Err(error) => {
                 panic!(
-                    "failed to load recovery blocks from storage during initialization: {error:?}"
+                    "failed to load recovery block IDs from storage during initialization: {error:?}"
                 );
             }
         }
@@ -1153,15 +1144,15 @@ where
             debug!(target: LOG_TARGET, "No new-block subscribers to notify: {e}");
         }
 
-        // Phase 1: Collect and load blocks in (LIB, tip].
+        // Phase 1: Collect the IDs of the blocks in (LIB, tip].
         info!(
             target: LOG_TARGET, lib = ?lib_id, tip = ?progress.tip,
             "loading stored blocks for chain recovery",
         );
         let RecoveryBlocks {
-            blocks,
+            block_ids,
             fell_back_to_lib,
-        } = Self::load_recovery_blocks_or_fall_back_to_lib(
+        } = Self::load_recovery_block_ids_or_fall_back_to_lib(
             progress.tip,
             lib_id,
             relays.storage().clone(),
@@ -1170,14 +1161,19 @@ where
         info!(
             target: LOG_TARGET,
             "found {} stored blocks to replay during chain recovery",
-            blocks.len()
+            block_ids.len()
         );
 
-        // Phase 2: Apply each block in lib->tip order.
+        // Phase 2: Load and apply each block in lib->tip order.
         let mut pruned_blocks = PrunedBlocks::new();
-        let n_blocks = blocks.len();
-        for (i, block) in blocks.into_iter().enumerate() {
-            let block_id = block.as_block().header().id();
+        let n_blocks = block_ids.len();
+        for (i, block_id) in block_ids.into_iter().enumerate() {
+            let block = StoredBlock::load(relays.storage(), &block_id)
+                .await
+                .map_err(|error| {
+                    Error::Storage(format!("Failed to load block {block_id}: {error}"))
+                })?
+                .ok_or(Error::HeaderIdNotFound(block_id))?;
             let outcome = process_block(
                 &mut cryptarchia,
                 block,

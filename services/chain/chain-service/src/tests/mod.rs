@@ -303,13 +303,13 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     let lib = [0; 32].into();
     let missing_tip = [1; 32].into();
 
-    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, TestRuntimeServiceId>::load_recovery_blocks_or_fall_back_to_lib(
+    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, TestRuntimeServiceId>::load_recovery_block_ids_or_fall_back_to_lib(
         missing_tip, lib, relays.storage().clone()
     )
     .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
-    assert_eq!(recovery_blocks.blocks, []);
+    assert_eq!(recovery_blocks.block_ids, []);
 }
 
 /// An old checkpoint sets where replay begins. The compact progress still sets
