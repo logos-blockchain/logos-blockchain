@@ -1,19 +1,32 @@
 use std::{
     collections::BTreeMap,
+    io,
     num::NonZero,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use futures::stream::{self, StreamExt as _};
+use axum::{Router, body::Body, routing::get};
+use futures::{StreamExt as _, TryStreamExt as _, stream};
+use lb_api_service::http::mantle::BlockWithChainState;
+use lb_chain_service::Slot;
 use lb_common_http_client::{ApiBlock, CommonHttpClient, ProcessedBlockEvent};
-use lb_core::header::HeaderId;
+use lb_core::{
+    block::{Block, BlockTransactions, UncleHeaders},
+    header::{ContentId, Header, HeaderId},
+    mantle::{
+        SignedOps, ledger::verification_mode::StandardMode, transactions::states::Unverified,
+    },
+    proofs::leader_proof::Groth16LeaderProof,
+};
 use lb_http_api_common::{
     DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM, MAX_BLOCKS_STREAM_BLOCKS, MAX_BLOCKS_STREAM_CHUNK_SIZE,
     paths::BLOCKS_RANGE_STREAM,
     queries::{BlockFilter, BlockSortOrder, BlocksStreamQuery},
 };
-use lb_node::config::RunConfig;
+use lb_key_management_system_service::keys::Ed25519Signature;
+use lb_node::{api::serializers::blocks::ApiProcessedBlockEventOwned, config::RunConfig};
 use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, NodeHttpClient, TopologyConfig as TfTopologyConfig,
 };
@@ -25,7 +38,7 @@ use logos_blockchain_tests::{
 };
 use serial_test::serial;
 use testing_framework_core::scenario::{DynError, StartedNode};
-use tokio::time::timeout;
+use tokio::{net::TcpListener, sync::Notify, time::timeout};
 
 const NODE_COUNT: usize = 2;
 const SECURITY_PARAM: u32 = 7;
@@ -272,9 +285,10 @@ async fn request_stream_events(
         .await
         .expect("blocks stream request should succeed");
 
-    let events = timeout(Duration::from_secs(15), stream.collect::<Vec<_>>())
+    let events = timeout(Duration::from_secs(15), stream.try_collect::<Vec<_>>())
         .await
-        .expect("timed out collecting blocks stream events");
+        .expect("timed out collecting blocks stream events")
+        .expect("blocks stream should finish without a read error");
     println!(
         ", collected {} events in {:?}",
         events.len(),
@@ -404,6 +418,94 @@ fn assert_event_order_matches_expected(events: &[ProcessedBlockEvent], expected_
     assert_eq!(
         actual_ids, expected_ids,
         "streamed headers must match requested canonical order"
+    );
+}
+
+#[tokio::test]
+async fn blocks_range_client_reports_a_body_error_after_the_first_block() {
+    let lib = HeaderId::from([0; 32]);
+    let tip_slot = Slot::from(1u64);
+    let header = Header::new(
+        lib,
+        ContentId::from([0; 32]),
+        tip_slot,
+        Groth16LeaderProof::genesis(),
+    );
+    let tip = header.id();
+    let block = Block::<SignedOps<Unverified, StandardMode>>::reconstruct(
+        header,
+        UncleHeaders::empty(),
+        BlockTransactions::empty(),
+        Ed25519Signature::zero(),
+    );
+    let event = ApiProcessedBlockEventOwned::from(BlockWithChainState {
+        block,
+        tip,
+        tip_slot,
+        lib,
+        lib_slot: Slot::from(0u64),
+    });
+    let mut first_batch = serde_json::to_vec(&event).expect("block event should encode");
+    first_batch.push(b'\n');
+
+    let first_block_received = Arc::new(Notify::new());
+    let fail_next_batch = Arc::clone(&first_block_received);
+    let app = Router::new().route(
+        BLOCKS_RANGE_STREAM,
+        get(async move || {
+            let chunks = stream::iter([Ok(first_batch)]).chain(stream::once(async move {
+                fail_next_batch.notified().await;
+                Err(io::Error::other("failed to read second batch"))
+            }));
+            (
+                [("content-type", "application/x-ndjson")],
+                Body::from_stream(chunks),
+            )
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind HTTP listener");
+    let base_url = format!("http://{}", listener.local_addr().unwrap())
+        .parse()
+        .expect("listener address should form a URL");
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let client = CommonHttpClient::new(None);
+    let wait = Duration::from_secs(5);
+    let request = client.get_blocks_range_stream(
+        base_url,
+        BlocksStreamQuery {
+            slot_from: Some(1),
+            slot_to: Some(2),
+            order: Some(BlockSortOrder::Ascending),
+            blocks_limit: NonZero::new(2),
+            server_batch_size: NonZero::new(1),
+            block_filter: None,
+        },
+    );
+    let mut events = Box::pin(
+        timeout(wait, request)
+            .await
+            .expect("range request should finish")
+            .expect("range should open before the read failure"),
+    );
+
+    let first = timeout(wait, events.next())
+        .await
+        .expect("first batch should arrive")
+        .expect("first batch should include a block")
+        .expect("first block should decode");
+    assert_eq!(first.block.header.id, tip);
+
+    first_block_received.notify_one();
+    let next = timeout(wait, events.next())
+        .await
+        .expect("body error should reach the client");
+    server.abort();
+    assert!(
+        matches!(next, Some(Err(_))),
+        "expected a body error, got {next:?}"
     );
 }
 

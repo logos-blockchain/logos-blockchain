@@ -319,21 +319,6 @@ where
 {
     /// Read and decode a stored block.
     ///
-    /// Returns `None` if the block is missing. Read and decode failures are
-    /// logged and also return `None`. Use [`Self::try_get_block`] to receive
-    /// these failures as errors.
-    pub async fn get_block(&self, id: &HeaderId) -> Option<Block<Tx>> {
-        match self.try_get_block(id).await {
-            Ok(block) => block,
-            Err(error) => {
-                tracing::warn!(block_id = %id, %error, "Failed to read stored block");
-                None
-            }
-        }
-    }
-
-    /// Read and decode a stored block.
-    ///
     /// Returns `Ok(None)` if the block is missing.
     ///
     /// # Errors

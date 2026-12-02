@@ -3,7 +3,7 @@ use std::{collections::HashMap, net::SocketAddr, pin::Pin, time::Duration};
 use common_http_client::{
     ApiBlock, BasicAuthCredentials, CommonHttpClient, Error, Events, ProcessedBlockEvent,
 };
-use futures::Stream;
+use futures::{Stream, stream::BoxStream};
 use lb_blend_service::message::NetworkInfo as BlendNetworkInfo;
 use lb_chain_service::{ChainServiceInfo, Slot};
 use lb_core::{
@@ -214,11 +214,11 @@ impl NodeHttpClient {
     }
 
     /// Opens a processed-block stream from the node HTTP API with a limited
-    /// range.
+    /// range. Errors after the stream opens are returned as items.
     pub async fn blocks_range_stream(
         &self,
         params: BlocksStreamQuery,
-    ) -> Result<Pin<Box<dyn Stream<Item = ProcessedBlockEvent> + Send + '_>>, Error> {
+    ) -> Result<BoxStream<'_, Result<ProcessedBlockEvent, Error>>, Error> {
         let stream = self
             .with_timeout(
                 "Blocks range stream request",

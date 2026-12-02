@@ -46,19 +46,15 @@ use lb_http_api_common::{
     settings::default_max_body_size,
 };
 use lb_key_management_system_keys::keys::{Ed25519Signature, ZkPublicKey};
-use lb_log_targets::http_client;
 pub use lb_sdp_service::SdpSubmission;
 use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
 use lb_version::BuildVersionInfo;
-use log::warn;
 use reqwest::{Client, ClientBuilder, RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio_util::{
     codec::{FramedRead, LinesCodec},
     io::StreamReader,
 };
-
-const LOG_TARGET: &str = http_client::ROOT;
 
 /// Client-side header representation matching the server's
 /// `ApiHeaderSerializer`.
@@ -677,11 +673,15 @@ impl CommonHttpClient {
     ///
     /// `server_batch_size` lets callers request smaller chunks; the server
     /// still enforces its own upper bound.
+    ///
+    /// A failure reading the response body yields an error and ends the
+    /// stream. A JSON decode failure yields an error for that item and the
+    /// stream continues.
     pub async fn get_blocks_range_stream(
         &self,
         base_url: Url,
         params: BlocksStreamQuery,
-    ) -> Result<impl Stream<Item = ProcessedBlockEvent> + use<>, Error> {
+    ) -> Result<impl Stream<Item = Result<ProcessedBlockEvent, Error>> + use<>, Error> {
         let request_url = Self::build_blocks_range_stream_request_url(&base_url, &params)?;
         Self::verify_inputs(
             params.blocks_limit,
@@ -695,12 +695,11 @@ impl CommonHttpClient {
 
     fn parse_processed_blocks_range_event_stream(
         response: reqwest::Response,
-    ) -> impl Stream<Item = ProcessedBlockEvent> {
+    ) -> impl Stream<Item = Result<ProcessedBlockEvent, Error>> {
         // NDJSON event upper bound; margin above max serialized single event
         // line. The client knows no era, so it allows a block as large as the
         // largest network message.
         const MAX_NDJSON_LINE_BYTES: usize = MAX_WIRE_MESSAGE_SIZE * 3 / 2;
-        const LOG_LINE_PREVIEW_CHARS: usize = 256;
 
         let byte_stream = response.bytes_stream().map_err(std::io::Error::other);
         let reader = StreamReader::new(byte_stream);
@@ -708,27 +707,15 @@ impl CommonHttpClient {
         let lines = FramedRead::new(reader, codec);
 
         lines.filter_map(async |line_result| match line_result {
-            Ok(line) => {
-                if line.is_empty() {
-                    return None;
-                }
-
-                match serde_json::from_str::<ProcessedBlockEvent>(&line) {
-                    Ok(event) => Some(event),
-                    Err(err) => {
-                        let preview: String = line.chars().take(LOG_LINE_PREVIEW_CHARS).collect();
-                        warn!(
-                            target: LOG_TARGET,
-                            "blocks stream JSON decode failed: {err}; line_preview={preview:?}"
-                        );
-                        None
-                    }
-                }
-            }
-            Err(err) => {
-                warn!(target: LOG_TARGET, "blocks stream line decode failed: {err}");
-                None
-            }
+            Ok(line) if line.is_empty() => None,
+            Ok(line) => Some(serde_json::from_str(&line).map_err(|error| {
+                Error::Client(format!(
+                    "Failed to decode a block range stream item: {error}"
+                ))
+            })),
+            Err(error) => Some(Err(Error::Client(format!(
+                "Failed to read the block range stream: {error}"
+            )))),
         })
     }
 

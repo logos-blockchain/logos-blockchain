@@ -541,18 +541,20 @@ where
                 });
             }
             Query::GetBlockEvents { id, reply_channel } => {
-                let events = match self.relays.storage().get_block_events(&id).await {
-                    Ok(events) => events,
-                    Err(error) => {
+                let events = self
+                    .relays
+                    .storage()
+                    .get_block_events(&id)
+                    .await
+                    .map_err(|error| {
                         warn!(
                             target: LOG_TARGET,
                             block_id = %id,
                             %error,
                             "Failed to load block events"
                         );
-                        None
-                    }
-                };
+                        Error::Storage(format!("Failed to load events for block {id}: {error}"))
+                    });
                 reply_channel.send(events).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send block events through channel");
                 });
@@ -1651,7 +1653,125 @@ fn log_lib_advanced(
 
 #[cfg(test)]
 mod tests {
+    use std::{num::NonZeroUsize, sync::Arc};
+
+    use bytes::Bytes;
+    use lb_core::{era::ForkDigest, events::Events, mantle::SignedOps};
+    use lb_storage_service::StorageMsg;
+    use lb_time_service::backends::SystemTimeBackend;
+    use overwatch::services::relay::{OutboundRelay, Relay};
+
     use super::*;
+    use crate::{
+        BlockProviderConfig, CryptarchiaConsensus, DEFAULT_CHECKPOINT_INTERVAL_BLOCKS,
+        LibCheckpoint,
+        api::{ApiError, CryptarchiaServiceApi},
+        tests::{TestRuntimeServiceId, genesis_cryptarchia, spawn_storage_service, utxo},
+    };
+
+    #[tokio::test]
+    async fn block_events_query_distinguishes_missing_and_corrupt_records() {
+        type Tx = SignedOps<Preverified, StandardMode>;
+        type Chain = CryptarchiaConsensus<Tx, SystemTimeBackend, TestRuntimeServiceId>;
+
+        let id = HeaderId::from([1; 32]);
+        let (_, leader_utxo) = utxo();
+        let cryptarchia = genesis_cryptarchia(leader_utxo);
+        let fork_digests = Arc::new(
+            cryptarchia
+                .ledger
+                .era_schedule()
+                .map(|_| ForkDigest::new([0; 32])),
+        );
+        let checkpoint = LibCheckpoint::from_cryptarchia_and_unpruned_blocks(
+            &cryptarchia,
+            HashSet::new(),
+            &fork_digests,
+        )
+        .unwrap();
+        let recovery_recorder = RecoveryRecorder::new(
+            &checkpoint,
+            fork_digests,
+            DEFAULT_CHECKPOINT_INTERVAL_BLOCKS,
+        );
+        let chain_online_notifier = ChainOnlineNotifier::new(*cryptarchia.state());
+
+        let (storage_tx, storage_rx) = mpsc::channel(1);
+        let (_storage_task, _db_dir) = spawn_storage_service(storage_rx);
+        let storage_relay = OutboundRelay::new(storage_tx);
+        let storage = StorageApi::new(storage_relay.clone());
+        let sync_blocks_provider = BlockProvider::new(
+            storage.clone(),
+            BlockProviderConfig {
+                batch_size: NonZeroUsize::MIN,
+            },
+        );
+        let (broadcast_tx, _broadcast_rx) = mpsc::channel(1);
+        let (time_tx, _time_rx) = mpsc::channel(1);
+        let relays = CryptarchiaConsensusRelays::new(
+            OutboundRelay::new(broadcast_tx),
+            storage,
+            OutboundRelay::new(time_tx),
+        );
+
+        let relay = Relay::new(1);
+        let api = CryptarchiaServiceApi::<Chain>::new(relay.outbound_relay);
+        let mut service = Service {
+            phase: phases::Following,
+            cryptarchia,
+            inbound_relay: relay.inbound_relay,
+            recovery_recorder,
+            new_block_subscription_sender: broadcast::channel(1).0,
+            lib_subscription_sender: broadcast::channel(1).0,
+            chain_online_notifier,
+            current_slot: Slot::genesis(),
+            storage_blocks_to_remove: HashSet::new(),
+            relays,
+            sync_blocks_provider,
+            slot_timer: Box::pin(stream::pending()),
+            state_recording_timer: tokio::time::interval(Duration::from_secs(1)),
+            prolonged_bootstrap_period: Duration::ZERO,
+            epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
+        };
+        let chain_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let Some(ConsensusMsg::Query(query)) = service.inbound_relay.recv().await else {
+                    panic!("expected a chain query");
+                };
+                service.process_query(query).await;
+            }
+        });
+        let store_events = async |events: Bytes| {
+            let (response_tx, reply) = oneshot::channel();
+            storage_relay
+                .send(StorageMsg::StoreBlockDataAndRecovery {
+                    header_id: id,
+                    parent_id: HeaderId::from([0; 32]),
+                    block: Bytes::new(),
+                    events,
+                    immutable_ids: BTreeMap::new(),
+                    recovery_writes: Vec::new(),
+                    response_tx,
+                })
+                .await
+                .unwrap();
+            reply.await.unwrap().unwrap();
+        };
+
+        assert!(api.get_block_events(id).await.unwrap().is_none());
+
+        store_events(Bytes::try_from(Events::new()).unwrap()).await;
+        assert!(api.get_block_events(id).await.unwrap().unwrap().is_empty());
+
+        let corrupt = Bytes::new();
+        let decode_error = Events::try_from(corrupt.clone()).unwrap_err();
+        store_events(corrupt).await;
+
+        let error = api.get_block_events(id).await.unwrap_err();
+        assert!(matches!(error, ApiError::Storage(reason)
+                if reason == format!("Failed to load events for block {id}: {decode_error}")));
+        chain_task.await.unwrap();
+    }
 
     type SdpQueryFixtureStates =
         HashMap<HeaderId, HashMap<ServiceType, HashMap<DeclarationId, &'static str>>>;
