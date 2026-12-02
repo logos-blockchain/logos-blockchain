@@ -315,12 +315,6 @@ where
 
         self.restore_active_message_tracker(&chain_api).await;
 
-        if let Some(participation) = self.participation(&chain_api).await {
-            info!(target: LOG_TARGET, ?participation, "Found the node's declaration in the ledger");
-        } else {
-            info!(target: LOG_TARGET, "The node's declaration is not in the ledger");
-        }
-
         // Wrapped so that lag on the broadcast channel surfaces as an item
         // rather than being dropped by a `select!` pattern.
         let mut new_blocks = BroadcastStream::new(chain_api.subscribe_new_blocks().await?);

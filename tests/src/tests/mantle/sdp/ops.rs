@@ -37,8 +37,7 @@ use logos_blockchain_tests::{
         chain::wait_for_transactions_inclusion,
         manual_cluster::{
             LocalManualClusterHarnessBase, build_local_manual_cluster, genesis_wallet_utxos,
-            read_manual_node_logs, wait_for_height as wait_for_manual_cluster_height,
-            wait_for_tip_slot,
+            wait_for_height as wait_for_manual_cluster_height, wait_for_tip_slot,
         },
         wallet::funded_signed_tx,
     },
@@ -220,8 +219,8 @@ async fn sdp_ops_e2e() {
 
 /// Test that SDP declaration is correctly restored after validator restart.
 ///
-/// This test verifies that after restart, the validator fetches its declaration
-/// from the ledger and the SDP service correctly loads declaration state.
+/// This test verifies that after restart, the validator finds the same
+/// declaration in the ledger, as its Blend status shows.
 #[tokio::test]
 #[expect(
     clippy::large_futures,
@@ -242,6 +241,10 @@ async fn sdp_declaration_restoration_e2e() {
 
     let initial_declaration = declarations.values().next().unwrap().clone();
     let target_service_note = initial_declaration.service_note_id;
+
+    let declaration_id = wait_for_blend_declaration_id(&node0, Duration::from_mins(1))
+        .await
+        .expect("node should find its declaration before restart");
 
     cluster_harness
         .cluster()
@@ -277,11 +280,40 @@ async fn sdp_declaration_restoration_e2e() {
         "zk_id should be preserved after restart"
     );
 
-    let logs = read_manual_node_logs(cluster_harness.scenario_base_dir(), &node0_name);
-    assert!(
-        logs.contains("Found the node's declaration in the ledger"),
-        "SDP service should log that it found the node's declaration in the ledger"
+    let restarted_node0 = cluster_harness
+        .cluster()
+        .node_client(&node0_name)
+        .expect("restarted node client should be available");
+    let restored_declaration_id =
+        wait_for_blend_declaration_id(&restarted_node0, Duration::from_mins(1))
+            .await
+            .expect("node should find its declaration after restart");
+    assert_eq!(
+        restored_declaration_id, declaration_id,
+        "node should find the same declaration after restart"
     );
+}
+
+/// The ID of the node's declaration in its Blend status, once it is there.
+async fn wait_for_blend_declaration_id(
+    node: &NodeHttpClient,
+    duration: Duration,
+) -> Option<serde_json::Value> {
+    timeout(duration, async {
+        loop {
+            if let Ok(status) = node.get_blend_status().await
+                && let Some(id) = status
+                    .pointer("/sdp/declaration/id")
+                    .filter(|id| !id.is_null())
+            {
+                break id.clone();
+            }
+
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .ok()
 }
 
 async fn get_declaration(
