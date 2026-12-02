@@ -176,7 +176,8 @@ mod tests {
         let pending = IndexMap::from([(1u8, 0)]);
         let retired = BTreeMap::from([(1u8, 0)]);
 
-        // 31 minutes old: past era 1's TTL (30m) but not the genesis era's (1h).
+        // 31 minutes old: past era 1's TTL (30m) but not the genesis era's
+        // (1h).
         let genesis = clock(31 * MINUTE, Era::genesis());
         let era_1 = clock(31 * MINUTE, Era::new(1));
         assert_eq!(policy.expired(&pending, &genesis), Vec::<u8>::new());
