@@ -2,6 +2,7 @@ use bytes::Bytes;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError, length_prefix_len};
 use lb_core::header::HeaderId;
 use lb_utils::bounded::UpperBoundedBTreeSet;
+use strum::FromRepr;
 
 use crate::{
     BlocksUnavailableReason, SerialisedBlock, TipResponse, libp2p::provider::MAX_ADDITIONAL_BLOCKS,
@@ -22,24 +23,28 @@ pub enum RequestMessage {
     Tip,
 }
 
-const REQUEST_BLOCKS_TAG: u8 = 0;
-const REQUEST_TIP_TAG: u8 = 1;
+/// The tag of each [`RequestMessage`] variant on the wire.
+#[derive(Clone, Copy, FromRepr)]
+#[repr(u8)]
+enum RequestMessageKind {
+    Blocks = 0,
+    Tip = 1,
+}
 
 impl BinaryEncode for RequestMessage {
     fn encoded_length(&self) -> usize {
-        match self {
-            Self::Blocks(request) => REQUEST_BLOCKS_TAG.encoded_length() + request.encoded_length(),
-            Self::Tip => REQUEST_TIP_TAG.encoded_length(),
-        }
+        size_of::<u8>()
+            + match self {
+                Self::Blocks(request) => request.encoded_length(),
+                Self::Tip => 0,
+            }
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
+        (self.kind() as u8).encode_into(out);
         match self {
-            Self::Blocks(request) => {
-                REQUEST_BLOCKS_TAG.encode_into(out);
-                request.encode_into(out);
-            }
-            Self::Tip => REQUEST_TIP_TAG.encode_into(out),
+            Self::Blocks(request) => request.encode_into(out),
+            Self::Tip => {}
         }
     }
 }
@@ -52,13 +57,14 @@ impl BinaryDecode for RequestMessage {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        match tag {
-            REQUEST_BLOCKS_TAG => {
+        let kind = RequestMessageKind::from_repr(tag)
+            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        match kind {
+            RequestMessageKind::Blocks => {
                 let (input, request) = BlocksRequest::decode(input, &())?;
                 Ok((input, Self::Blocks(request)))
             }
-            REQUEST_TIP_TAG => Ok((input, Self::Tip)),
-            other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
+            RequestMessageKind::Tip => Ok((input, Self::Tip)),
         }
     }
 }
@@ -68,6 +74,13 @@ impl RequestMessage {
     /// additional blocks.
     pub const MAX_ENCODED_SIZE: usize = size_of::<u8>() // tag
         + BlocksRequest::MAX_ENCODED_SIZE;
+
+    const fn kind(&self) -> RequestMessageKind {
+        match self {
+            Self::Blocks(_) => RequestMessageKind::Blocks,
+            Self::Tip => RequestMessageKind::Tip,
+        }
+    }
 }
 
 /// A request to initiate block downloading from a peer.
@@ -138,32 +151,41 @@ pub enum BlocksResponse {
     Failure(BlocksUnavailableReason),
 }
 
-const BLOCKS_RESPONSE_BLOCK_TAG: u8 = 0;
-const BLOCKS_RESPONSE_NO_MORE_BLOCKS_TAG: u8 = 1;
-const BLOCKS_RESPONSE_FAILURE_TAG: u8 = 2;
+/// The tag of each [`BlocksResponse`] variant on the wire.
+#[derive(Clone, Copy, FromRepr)]
+#[repr(u8)]
+enum BlocksResponseKind {
+    Block = 0,
+    NoMoreBlocks = 1,
+    Failure = 2,
+}
+
+impl BlocksResponse {
+    const fn kind(&self) -> BlocksResponseKind {
+        match self {
+            Self::Block(_) => BlocksResponseKind::Block,
+            Self::NoMoreBlocks => BlocksResponseKind::NoMoreBlocks,
+            Self::Failure(_) => BlocksResponseKind::Failure,
+        }
+    }
+}
 
 impl BinaryEncode for BlocksResponse {
     fn encoded_length(&self) -> usize {
-        match self {
-            Self::Block(block) => BLOCKS_RESPONSE_BLOCK_TAG.encoded_length() + block.len(),
-            Self::NoMoreBlocks => BLOCKS_RESPONSE_NO_MORE_BLOCKS_TAG.encoded_length(),
-            Self::Failure(reason) => {
-                BLOCKS_RESPONSE_FAILURE_TAG.encoded_length() + reason.encoded_length()
+        size_of::<u8>()
+            + match self {
+                Self::Block(block) => block.len(),
+                Self::NoMoreBlocks => 0,
+                Self::Failure(reason) => reason.encoded_length(),
             }
-        }
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
+        (self.kind() as u8).encode_into(out);
         match self {
-            Self::Block(block) => {
-                BLOCKS_RESPONSE_BLOCK_TAG.encode_into(out);
-                out.extend_from_slice(block);
-            }
-            Self::NoMoreBlocks => BLOCKS_RESPONSE_NO_MORE_BLOCKS_TAG.encode_into(out),
-            Self::Failure(reason) => {
-                BLOCKS_RESPONSE_FAILURE_TAG.encode_into(out);
-                reason.encode_into(out);
-            }
+            Self::Block(block) => out.extend_from_slice(block),
+            Self::NoMoreBlocks => {}
+            Self::Failure(reason) => reason.encode_into(out),
         }
     }
 }
@@ -176,17 +198,18 @@ impl BinaryDecode for BlocksResponse {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        match tag {
-            BLOCKS_RESPONSE_BLOCK_TAG => {
+        let kind = BlocksResponseKind::from_repr(tag)
+            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        match kind {
+            BlocksResponseKind::Block => {
                 let (block, rest) = input.split_at(input.len());
                 Ok((rest, Self::Block(Bytes::copy_from_slice(block))))
             }
-            BLOCKS_RESPONSE_NO_MORE_BLOCKS_TAG => Ok((input, Self::NoMoreBlocks)),
-            BLOCKS_RESPONSE_FAILURE_TAG => {
+            BlocksResponseKind::NoMoreBlocks => Ok((input, Self::NoMoreBlocks)),
+            BlocksResponseKind::Failure => {
                 let (input, reason) = BlocksUnavailableReason::decode(input, &())?;
                 Ok((input, Self::Failure(reason)))
             }
-            other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
 }

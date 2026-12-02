@@ -8,6 +8,7 @@ mod fixtures;
 pub type DynError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
+use strum::FromRepr;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -20,29 +21,39 @@ pub enum BlocksUnavailableReason {
     Unknown,
 }
 
-const BLOCK_NOT_FOUND_TAG: u8 = 0;
-const START_BLOCK_NOT_FOUND_TAG: u8 = 1;
-const BLOCKS_UNKNOWN_TAG: u8 = 2;
+/// The tag of each [`BlocksUnavailableReason`] variant on the wire.
+#[derive(Clone, Copy, FromRepr)]
+#[repr(u8)]
+enum BlocksUnavailableReasonKind {
+    BlockNotFound = 0,
+    StartBlockNotFound = 1,
+    Unknown = 2,
+}
+
+impl BlocksUnavailableReason {
+    const fn kind(&self) -> BlocksUnavailableReasonKind {
+        match self {
+            Self::BlockNotFound(_) => BlocksUnavailableReasonKind::BlockNotFound,
+            Self::StartBlockNotFound => BlocksUnavailableReasonKind::StartBlockNotFound,
+            Self::Unknown => BlocksUnavailableReasonKind::Unknown,
+        }
+    }
+}
 
 impl BinaryEncode for BlocksUnavailableReason {
     fn encoded_length(&self) -> usize {
-        match self {
-            Self::BlockNotFound(block) => {
-                BLOCK_NOT_FOUND_TAG.encoded_length() + block.encoded_length()
+        size_of::<u8>()
+            + match self {
+                Self::BlockNotFound(block) => block.encoded_length(),
+                Self::StartBlockNotFound | Self::Unknown => 0,
             }
-            Self::StartBlockNotFound => START_BLOCK_NOT_FOUND_TAG.encoded_length(),
-            Self::Unknown => BLOCKS_UNKNOWN_TAG.encoded_length(),
-        }
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
+        (self.kind() as u8).encode_into(out);
         match self {
-            Self::BlockNotFound(block) => {
-                BLOCK_NOT_FOUND_TAG.encode_into(out);
-                block.encode_into(out);
-            }
-            Self::StartBlockNotFound => START_BLOCK_NOT_FOUND_TAG.encode_into(out),
-            Self::Unknown => BLOCKS_UNKNOWN_TAG.encode_into(out),
+            Self::BlockNotFound(block) => block.encode_into(out),
+            Self::StartBlockNotFound | Self::Unknown => {}
         }
     }
 }
@@ -55,14 +66,17 @@ impl BinaryDecode for BlocksUnavailableReason {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        match tag {
-            BLOCK_NOT_FOUND_TAG => {
+        let kind = BlocksUnavailableReasonKind::from_repr(tag)
+            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        match kind {
+            BlocksUnavailableReasonKind::BlockNotFound => {
                 let (input, block) = HeaderId::decode(input, &())?;
                 Ok((input, Self::BlockNotFound(block)))
             }
-            START_BLOCK_NOT_FOUND_TAG => Ok((input, Self::StartBlockNotFound)),
-            BLOCKS_UNKNOWN_TAG => Ok((input, Self::Unknown)),
-            other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
+            BlocksUnavailableReasonKind::StartBlockNotFound => {
+                Ok((input, Self::StartBlockNotFound))
+            }
+            BlocksUnavailableReasonKind::Unknown => Ok((input, Self::Unknown)),
         }
     }
 }

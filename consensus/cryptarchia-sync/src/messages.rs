@@ -54,38 +54,43 @@ impl TipResponse {
         + HeaderId::CANONICAL_ENCODED_SIZE
         + Slot::CANONICAL_ENCODED_SIZE
         + size_of::<u64>();
+
+    const fn kind(&self) -> TipResponseKind {
+        match self {
+            Self::Tip { .. } => TipResponseKind::Tip,
+            Self::Failure(_) => TipResponseKind::Failure,
+        }
+    }
 }
 
-const TIP_RESPONSE_TIP_TAG: u8 = 0;
-const TIP_RESPONSE_FAILURE_TAG: u8 = 1;
+/// The tag of each [`TipResponse`] variant on the wire.
+#[derive(Clone, Copy, FromRepr)]
+#[repr(u8)]
+enum TipResponseKind {
+    Tip = 0,
+    Failure = 1,
+}
 
 impl BinaryEncode for TipResponse {
     fn encoded_length(&self) -> usize {
-        match self {
-            Self::Tip { tip, slot, height } => {
-                TIP_RESPONSE_TIP_TAG.encoded_length()
-                    + tip.encoded_length()
-                    + slot.encoded_length()
-                    + height.encoded_length()
+        size_of::<u8>()
+            + match self {
+                Self::Tip { tip, slot, height } => {
+                    tip.encoded_length() + slot.encoded_length() + height.encoded_length()
+                }
+                Self::Failure(reason) => reason.encoded_length(),
             }
-            Self::Failure(reason) => {
-                TIP_RESPONSE_FAILURE_TAG.encoded_length() + reason.encoded_length()
-            }
-        }
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
+        (self.kind() as u8).encode_into(out);
         match self {
             Self::Tip { tip, slot, height } => {
-                TIP_RESPONSE_TIP_TAG.encode_into(out);
                 tip.encode_into(out);
                 slot.encode_into(out);
                 height.encode_into(out);
             }
-            Self::Failure(reason) => {
-                TIP_RESPONSE_FAILURE_TAG.encode_into(out);
-                reason.encode_into(out);
-            }
+            Self::Failure(reason) => reason.encode_into(out),
         }
     }
 }
@@ -98,18 +103,19 @@ impl BinaryDecode for TipResponse {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        match tag {
-            TIP_RESPONSE_TIP_TAG => {
+        let kind = TipResponseKind::from_repr(tag)
+            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        match kind {
+            TipResponseKind::Tip => {
                 let (input, tip) = HeaderId::decode(input, &())?;
                 let (input, slot) = Slot::decode(input, &())?;
                 let (input, height) = u64::decode(input, &())?;
                 Ok((input, Self::Tip { tip, slot, height }))
             }
-            TIP_RESPONSE_FAILURE_TAG => {
+            TipResponseKind::Failure => {
                 let (input, reason) = TipResponseFailureReason::decode(input, &())?;
                 Ok((input, Self::Failure(reason)))
             }
-            other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
 }
