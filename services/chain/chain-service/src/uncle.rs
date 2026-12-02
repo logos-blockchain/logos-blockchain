@@ -42,6 +42,14 @@ impl Cryptarchia {
 
     /// Verifies every uncle carried by the block against the chain the block
     /// extends.
+    #[cfg(test)]
+    fn verify_uncles(&self, header: &Header, uncle_headers: &UncleHeaders) -> Result<(), Error> {
+        self.verify_uncles_without_ledger_state(header, uncle_headers)?;
+        self.verify_uncles_pol(uncle_headers)
+    }
+
+    /// Verifies the rules of the uncles carried by the block that need no
+    /// ledger state.
     ///
     /// # Rules
     /// - The block carries at most as many uncles as the era of its slot
@@ -51,8 +59,8 @@ impl Cryptarchia {
     /// - Each uncle must not be on the chain that the block extends.
     /// - Each uncle's parent must be on the chain the block extends, within the
     ///   uncle reference window.
-    /// - Each uncle's header signature and `PoL` must be valid.
-    pub(crate) fn verify_uncles(
+    /// - Each uncle's header signature must be valid.
+    pub(crate) fn verify_uncles_without_ledger_state(
         &self,
         header: &Header,
         uncle_headers: &UncleHeaders,
@@ -101,13 +109,20 @@ impl Cryptarchia {
         let window_start = slot.into_inner().saturating_sub(uncle_reference_window);
         self.verify_uncles_ancestry(uncle_headers, parent, window_start)?;
 
-        // Each uncle's header (including its signature) must be valid,
-        // and its `PoL` must be valid.
+        // Each uncle's header (including its signature) must be valid.
         for uncle in uncle_headers.iter() {
-            uncle
-                .verify()
-                .map_err(UncleError::from)
-                .and_then(|()| self.verify_uncle_pol(uncle))
+            uncle.verify().map_err(|error| Error::InvalidUncle {
+                uncle: uncle.header().id(),
+                reason: UncleError::from(error),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Verifies the `PoL` of every uncle carried by a block.
+    pub(crate) fn verify_uncles_pol(&self, uncle_headers: &UncleHeaders) -> Result<(), Error> {
+        for uncle in uncle_headers.iter() {
+            self.verify_uncle_pol(uncle)
                 .map_err(|reason| Error::InvalidUncle {
                     uncle: uncle.header().id(),
                     reason,

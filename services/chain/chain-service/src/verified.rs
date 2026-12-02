@@ -59,8 +59,8 @@ pub struct StatelessVerifiedBlockHeader {
 }
 
 impl StatelessVerifiedBlockHeader {
-    /// Checks `header` and `signature` against the block tree of `cryptarchia`
-    /// at `current_slot`.
+    /// Checks `header`, `uncle_headers` and `signature` against the block tree
+    /// of `cryptarchia` at `current_slot`.
     ///
     /// Returns [`Error::AlreadyApplied`] without checking it, if the block is
     /// already applied.
@@ -99,6 +99,8 @@ impl StatelessVerifiedBlockHeader {
 
         verify_header_signature(&header, &signature).map_err(|_| Error::InvalidSignature)?;
 
+        cryptarchia.verify_uncles_without_ledger_state(&header, &uncle_headers)?;
+
         Ok(Self {
             header,
             signature,
@@ -114,8 +116,8 @@ impl StatelessVerifiedBlockHeader {
             .chain([self.header.parent()])
     }
 
-    /// Verifies the proof of leadership and the uncles against the ledger of
-    /// `cryptarchia`.
+    /// Verifies the proofs of leadership of the block and of its uncles
+    /// against the ledger of `cryptarchia`.
     pub(crate) fn verify(self, cryptarchia: &Cryptarchia) -> Result<VerifiedBlockHeader, Error> {
         let Self {
             header,
@@ -138,7 +140,7 @@ impl StatelessVerifiedBlockHeader {
             return Err(Error::InvalidLeaderProof);
         }
 
-        cryptarchia.verify_uncles(&header, &uncle_headers)?;
+        cryptarchia.verify_uncles_pol(&uncle_headers)?;
 
         Ok(VerifiedBlockHeader {
             header,
