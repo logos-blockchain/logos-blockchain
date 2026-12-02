@@ -23,7 +23,7 @@ use crate::cucumber::{
         },
         nodes::diagnostics::BlendDiagnosticEventLogger,
     },
-    utils::lgo_to_units,
+    utils::logos_to_lepta,
     world::CucumberWorld,
 };
 
@@ -472,7 +472,7 @@ fn summarize_pending_observations(
 }
 
 #[when(
-    expr = "I prepare transfer transaction {string} of {int} LGO from wallet {string} to wallet {string}"
+    expr = "I prepare transfer transaction {string} of {int} LOGOS from wallet {string} to wallet {string}"
 )]
 async fn step_prepare_transfer_transaction(
     world: &mut CucumberWorld,
@@ -486,7 +486,7 @@ async fn step_prepare_transfer_transaction(
         world,
         &step.value,
         transaction_alias,
-        lgo_to_units(amount),
+        logos_to_lepta(amount),
         sender_wallet_name,
         receiver_wallet_name,
     )
@@ -494,7 +494,7 @@ async fn step_prepare_transfer_transaction(
 }
 
 #[when(
-    expr = "I prepare transfer transaction {string} of {int} LGO from wallet {string} to wallet {string} proven at the genesis block"
+    expr = "I prepare transfer transaction {string} of {int} LOGOS from wallet {string} to wallet {string} proven at the genesis block"
 )]
 async fn step_prepare_genesis_anchored_transfer_transaction(
     world: &mut CucumberWorld,
@@ -508,7 +508,7 @@ async fn step_prepare_genesis_anchored_transfer_transaction(
         world,
         &step.value,
         transaction_alias,
-        lgo_to_units(amount),
+        logos_to_lepta(amount),
         sender_wallet_name,
         receiver_wallet_name,
     )

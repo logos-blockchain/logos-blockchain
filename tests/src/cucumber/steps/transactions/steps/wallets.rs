@@ -2,7 +2,7 @@ use super::{
     CucumberWorld, Step, StepResult, WalletOutputState, log_wallet_balances, then,
     wait_for_wallet_output_state, when,
 };
-use crate::cucumber::utils::lgo_to_units;
+use crate::cucumber::utils::logos_to_lepta;
 
 #[when(expr = "wallet {string} has {int} or more outputs in {int} seconds")]
 #[then(expr = "wallet {string} has {int} or more outputs in {int} seconds")]
@@ -119,8 +119,8 @@ async fn step_wallet_has_at_most_encumbered_coins(
     .await
 }
 
-#[when(expr = "wallet {string} has {int} or more LGO in {int} seconds")]
-#[then(expr = "wallet {string} has {int} or more LGO in {int} seconds")]
+#[when(expr = "wallet {string} has {int} or more LOGOS in {int} seconds")]
+#[then(expr = "wallet {string} has {int} or more LOGOS in {int} seconds")]
 async fn step_wallet_has_at_least_value(
     world: &mut CucumberWorld,
     step: &Step,
@@ -134,7 +134,7 @@ async fn step_wallet_has_at_least_value(
         wallet_name,
         None,
         None,
-        Some(&lgo_to_units(min_token_value)),
+        Some(&logos_to_lepta(min_token_value)),
         None,
         time_out_seconds,
         WalletOutputState::OnChain,
@@ -142,8 +142,8 @@ async fn step_wallet_has_at_least_value(
     .await
 }
 
-#[when(expr = "wallet {string} has {int} or more spendable LGO in {int} seconds")]
-#[then(expr = "wallet {string} has {int} or more spendable LGO in {int} seconds")]
+#[when(expr = "wallet {string} has {int} or more spendable LOGOS in {int} seconds")]
+#[then(expr = "wallet {string} has {int} or more spendable LOGOS in {int} seconds")]
 async fn step_wallet_has_at_least_spendable_value(
     world: &mut CucumberWorld,
     step: &Step,
@@ -157,7 +157,7 @@ async fn step_wallet_has_at_least_spendable_value(
         wallet_name,
         None,
         None,
-        Some(&lgo_to_units(min_token_value)),
+        Some(&logos_to_lepta(min_token_value)),
         None,
         time_out_seconds,
         WalletOutputState::Available,
@@ -165,8 +165,8 @@ async fn step_wallet_has_at_least_spendable_value(
     .await
 }
 
-#[when(expr = "wallet {string} has exactly {int} LGO in {int} seconds")]
-#[then(expr = "wallet {string} has exactly {int} LGO in {int} seconds")]
+#[when(expr = "wallet {string} has exactly {int} LOGOS in {int} seconds")]
+#[then(expr = "wallet {string} has exactly {int} LOGOS in {int} seconds")]
 async fn step_wallet_has_exact_value(
     world: &mut CucumberWorld,
     step: &Step,
@@ -180,16 +180,16 @@ async fn step_wallet_has_exact_value(
         wallet_name,
         None,
         None,
-        Some(&lgo_to_units(token_value)),
-        Some(&lgo_to_units(token_value)),
+        Some(&logos_to_lepta(token_value)),
+        Some(&logos_to_lepta(token_value)),
         time_out_seconds,
         WalletOutputState::OnChain,
     )
     .await
 }
 
-#[when(expr = "wallet {string} has {int} or less LGO in {int} seconds")]
-#[then(expr = "wallet {string} has {int} or less LGO in {int} seconds")]
+#[when(expr = "wallet {string} has {int} or less LOGOS in {int} seconds")]
+#[then(expr = "wallet {string} has {int} or less LOGOS in {int} seconds")]
 async fn step_wallet_has_at_most_value(
     world: &mut CucumberWorld,
     step: &Step,
@@ -204,15 +204,15 @@ async fn step_wallet_has_at_most_value(
         None,
         None,
         None,
-        Some(&lgo_to_units(max_token_value)),
+        Some(&logos_to_lepta(max_token_value)),
         time_out_seconds,
         WalletOutputState::OnChain,
     )
     .await
 }
 
-#[when(expr = "wallet {string} has {int} or more outputs and {int} or more LGO in {int} seconds")]
-#[then(expr = "wallet {string} has {int} or more outputs and {int} or more LGO in {int} seconds")]
+#[when(expr = "wallet {string} has {int} or more outputs and {int} or more LOGOS in {int} seconds")]
+#[then(expr = "wallet {string} has {int} or more outputs and {int} or more LOGOS in {int} seconds")]
 async fn step_wallet_has_at_least_coins_and_value(
     world: &mut CucumberWorld,
     step: &Step,
@@ -227,7 +227,7 @@ async fn step_wallet_has_at_least_coins_and_value(
         wallet_name,
         Some(&min_coin_count),
         None,
-        Some(&lgo_to_units(min_token_value)),
+        Some(&logos_to_lepta(min_token_value)),
         None,
         time_out_seconds,
         WalletOutputState::OnChain,
@@ -235,8 +235,8 @@ async fn step_wallet_has_at_least_coins_and_value(
     .await
 }
 
-#[when(expr = "wallet {string} has {int} or less outputs and {int} or less LGO in {int} seconds")]
-#[then(expr = "wallet {string} has {int} or less outputs and {int} or less LGO in {int} seconds")]
+#[when(expr = "wallet {string} has {int} or less outputs and {int} or less LOGOS in {int} seconds")]
+#[then(expr = "wallet {string} has {int} or less outputs and {int} or less LOGOS in {int} seconds")]
 async fn step_wallet_has_at_most_coins_and_value(
     world: &mut CucumberWorld,
     step: &Step,
@@ -252,15 +252,15 @@ async fn step_wallet_has_at_most_coins_and_value(
         None,
         Some(&max_coin_count),
         None,
-        Some(&lgo_to_units(max_token_value)),
+        Some(&logos_to_lepta(max_token_value)),
         time_out_seconds,
         WalletOutputState::OnChain,
     )
     .await
 }
 
-#[when(expr = "wallet {string} has exactly {int} outputs and {int} LGO in {int} seconds")]
-#[then(expr = "wallet {string} has exactly {int} outputs and {int} LGO in {int} seconds")]
+#[when(expr = "wallet {string} has exactly {int} outputs and {int} LOGOS in {int} seconds")]
+#[then(expr = "wallet {string} has exactly {int} outputs and {int} LOGOS in {int} seconds")]
 async fn step_wallet_has_exact_coins_and_value(
     world: &mut CucumberWorld,
     step: &Step,
@@ -275,8 +275,8 @@ async fn step_wallet_has_exact_coins_and_value(
         wallet_name,
         Some(&coin_count),
         Some(&coin_count),
-        Some(&lgo_to_units(token_value)),
-        Some(&lgo_to_units(token_value)),
+        Some(&logos_to_lepta(token_value)),
+        Some(&logos_to_lepta(token_value)),
         time_out_seconds,
         WalletOutputState::OnChain,
     )

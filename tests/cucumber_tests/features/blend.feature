@@ -50,7 +50,7 @@ Feature: Blend
     When all nodes have at least 2 blocks and converged to within 1 blocks in 180 seconds
     # The node funds the stake from its funding key, one note for the stake
     # and its genesis note for the fee, and spends a note 4 blocks deep
-    And I send 1 transactions of 1000 LGO each from wallet "WALLET_1A" to wallet "NODE_1_WALLET_FUNDING"
+    And I send 1 transactions of 1000 LOGOS each from wallet "WALLET_1A" to wallet "NODE_1_WALLET_FUNDING"
     And wallet "WALLET_1A" has all submitted transactions settled in 240 seconds
     And wallet "NODE_1_WALLET_FUNDING" has 2 or more outputs in 120 seconds
     And I record node "NODE_1" height as "TOPUP_HEIGHT"
@@ -71,7 +71,7 @@ Feature: Blend
       | node_name | account_index | wallet_name | connected_to |
       | NODE_1    | 1             | WALLET_1A   |              |
     When all nodes have at least 2 blocks and converged to within 1 blocks in 180 seconds
-    And I send 1 transactions of 1000 LGO each from wallet "WALLET_1A" to wallet "NODE_1_WALLET_FUNDING"
+    And I send 1 transactions of 1000 LOGOS each from wallet "WALLET_1A" to wallet "NODE_1_WALLET_FUNDING"
     And wallet "WALLET_1A" has all submitted transactions settled in 240 seconds
     And wallet "NODE_1_WALLET_FUNDING" has 2 or more outputs in 120 seconds
     And I record node "NODE_1" height as "TOPUP_HEIGHT"
@@ -101,7 +101,7 @@ Feature: Blend
     When all nodes have at least 2 blocks and converged to within 1 blocks in 360 seconds
 
     # NODE_1 is a core node
-    And I prepare transfer transaction "TX_VIA_CORE" of 100 LGO from wallet "WALLET_CORE" to wallet "WALLET_DEST"
+    And I prepare transfer transaction "TX_VIA_CORE" of 100 LOGOS from wallet "WALLET_CORE" to wallet "WALLET_DEST"
     And I submit prepared transaction "TX_VIA_CORE" through Blend on node "NODE_1"
     Then transaction "TX_VIA_CORE" is not pending in mempool of all nodes in 10 seconds
     And transaction "TX_VIA_CORE" is pending in mempool of nodes in 180 seconds:
@@ -112,7 +112,7 @@ Feature: Blend
       | NODE_4    |
 
     # NODE_4 is not a core node
-    When I prepare transfer transaction "TX_VIA_EDGE" of 100 LGO from wallet "WALLET_EDGE" to wallet "WALLET_DEST"
+    When I prepare transfer transaction "TX_VIA_EDGE" of 100 LOGOS from wallet "WALLET_EDGE" to wallet "WALLET_DEST"
     And I submit prepared transaction "TX_VIA_EDGE" through Blend on node "NODE_4"
     Then transaction "TX_VIA_EDGE" is not pending in mempool of all nodes in 10 seconds
     And transaction "TX_VIA_EDGE" is pending in mempool of nodes in 180 seconds:

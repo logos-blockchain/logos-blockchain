@@ -16,7 +16,7 @@ use lb_api_common::{
     paths,
 };
 use lb_common_http_client::{CommonHttpClient, ProcessedBlockEvent};
-use lb_config::consensus::UNITS_PER_LGO;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
     events::{Event, Events, TxEvent, TxEventPayload},
     header::HeaderId,
@@ -58,11 +58,11 @@ use tokio::time::{sleep, timeout};
 
 /// Generous cap on channel transaction fees at genesis gas prices; actual fees
 /// are a few hundred gas units for these small transactions.
-const MAX_CHANNEL_TX_FEE: u64 = 20_000 * UNITS_PER_LGO;
+const MAX_CHANNEL_TX_FEE: u64 = 20_000 * LEPTA_PER_LOGOS;
 /// Covers all channel transaction fees in these tests with wide margin while
 /// staying small relative to leader notes: genesis total stake is the sum of
 /// all note values, so large fee notes dilute leader election.
-const FEE_NOTE_AMOUNT: u64 = 50_000 * UNITS_PER_LGO;
+const FEE_NOTE_AMOUNT: u64 = 50_000 * LEPTA_PER_LOGOS;
 
 /// End-to-end test for the channel deposit flow:
 ///

@@ -13,7 +13,7 @@ Feature: Mempool lifecycle
       | NODE_1    | 1             | WALLET_A    |              |
       | NODE_1    | 2             | WALLET_B    |              |
     When node "NODE_1" is at height 2 in 240 seconds
-    And I submit funded transfer transaction "TX_INCLUDED" of 100 LGO from wallet "WALLET_A" to wallet "WALLET_B"
+    And I submit funded transfer transaction "TX_INCLUDED" of 100 LOGOS from wallet "WALLET_A" to wallet "WALLET_B"
     Then transaction "TX_INCLUDED" is included on node "NODE_1" in 240 seconds
     And transaction "TX_INCLUDED" is not pending in mempool of all nodes in 30 seconds
     And transaction "TX_INCLUDED" remains not pending in mempool of all nodes for 2 blocks in 180 seconds
@@ -43,7 +43,7 @@ Feature: Mempool lifecycle
       | NODE_1    | 1             | WALLET_A    |              |
       | NODE_1    | 2             | WALLET_B    |              |
     When node "NODE_1" is at height 2 in 360 seconds
-    And I prepare transfer transaction "TX_PENDING_RESTART" of 100 LGO from wallet "WALLET_A" to wallet "WALLET_B"
+    And I prepare transfer transaction "TX_PENDING_RESTART" of 100 LOGOS from wallet "WALLET_A" to wallet "WALLET_B"
     And I submit prepared transaction "TX_PENDING_RESTART" to nodes:
       | node_name |
       | NODE_1    |
@@ -71,7 +71,7 @@ Feature: Mempool lifecycle
       | NODE_1    | 1             | WALLET_A    |              |
       | NODE_1    | 2             | WALLET_B    |              |
     When node "NODE_1" is at height 2 in 240 seconds
-    And I submit funded transfer transaction "TX_RESTART" of 100 LGO from wallet "WALLET_A" to wallet "WALLET_B"
+    And I submit funded transfer transaction "TX_RESTART" of 100 LOGOS from wallet "WALLET_A" to wallet "WALLET_B"
     Then transaction "TX_RESTART" is included on node "NODE_1" in 240 seconds
     When I restart node "NODE_1"
     And node "NODE_1" is at height 3 in 240 seconds
@@ -113,7 +113,7 @@ Feature: Mempool lifecycle
     And node "NODE_B1" is at height 2 in 240 seconds
     # Each block appends its leader's reward note, so the forks share no root
     # but the genesis one: the shared transaction is proven against it.
-    And I prepare transfer transaction "TX_SHARED" of 100 LGO from wallet "WALLET_A" to wallet "WALLET_B" proven at the genesis block
+    And I prepare transfer transaction "TX_SHARED" of 100 LOGOS from wallet "WALLET_A" to wallet "WALLET_B" proven at the genesis block
     And I submit prepared transaction "TX_SHARED" to nodes:
       | node_name |
       | NODE_A1   |

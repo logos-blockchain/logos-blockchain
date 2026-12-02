@@ -521,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn largest_first_uses_reusable_change_before_incoming_one_lgo_dust() {
+    fn largest_first_uses_reusable_change_before_incoming_one_logos_dust() {
         let plan = WalletFundingPlan::largest_first(
             vec![utxo(1, 0), utxo(430_000, 1), utxo(429_000, 2)],
             Vec::new(),

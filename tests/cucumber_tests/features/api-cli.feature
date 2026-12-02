@@ -13,7 +13,7 @@ Feature: CLI
     When all nodes have at least 2 blocks and converged to within 1 blocks in 180 seconds
     # The node funds the stake from its funding key, one note for the stake
     # and its genesis note for the fee, and spends a note 4 blocks deep
-    And I send 1 transactions of 1000 LGO each from wallet "WALLET_1A" to wallet "NODE_1_WALLET_FUNDING"
+    And I send 1 transactions of 1000 LOGOS each from wallet "WALLET_1A" to wallet "NODE_1_WALLET_FUNDING"
     And wallet "WALLET_1A" has all submitted transactions settled in 240 seconds
     And wallet "NODE_1_WALLET_FUNDING" has 2 or more outputs in 120 seconds
     And I record node "NODE_1" height as "TOPUP_HEIGHT"
