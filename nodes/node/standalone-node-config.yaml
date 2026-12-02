@@ -17,7 +17,7 @@ network:
         heartbeat_interval: 1s
         fanout_ttl: 1m
         check_explicit_peers_ticks: 300
-        duplicate_cache_time: 1d
+        duplicate_cache_time: 24h
         validate_messages: false
         allow_self_origin: false
         do_px: false
