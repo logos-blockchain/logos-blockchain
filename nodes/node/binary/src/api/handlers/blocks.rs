@@ -5,8 +5,10 @@ use axum::{
 };
 use lb_api_common::{paths, queries::BlocksStreamQuery};
 use lb_core::{header::HeaderId, mantle::TxHash};
+use lb_log_targets::node;
 use serde::Deserialize;
 use tokio_stream::StreamExt as _;
+use tracing::warn;
 
 use crate::api::{
     calls::{self, DynError, Handle, blocks, blocks_range},
@@ -52,7 +54,7 @@ pub async fn cryptarchia_headers(
 pub async fn cryptarchia_lib_stream(State(handle): State<Handle>) -> Response {
     let stream = blocks::lib_block_stream(&handle).await;
     match stream {
-        Ok(stream) => responses::ndjson::from_stream_result(stream),
+        Ok(stream) => responses::ndjson::from_stream_skipping_errors(stream),
         Err(error) => error.into_response(),
     }
 }
@@ -135,7 +137,7 @@ pub async fn blocks_stream(State(handle): State<Handle>) -> Response {
     responses(
         (status = 200, description = "Stream of processed blocks with chain state in slot order. \
             When immutable_only=true and slot_to is omitted, the stream anchors at LIB slot by \
-            default."),
+            default. The response ends early if a later batch cannot be read."),
         (status = 400, description = "Invalid request parameters", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
@@ -145,11 +147,14 @@ pub async fn blocks_range_stream(
     Query(query): Query<BlocksStreamQuery>,
 ) -> Response {
     match blocks_range::stream(&handle, query).await {
-        Ok(stream) => responses::ndjson::from_stream_result(stream.map(|block| {
-            block
-                .map(ApiProcessedBlockEventOwned::from)
-                .map_err(DynError::from)
-        })),
+        Ok(stream) => {
+            responses::ndjson::from_stream_propagating_errors(stream.map(|block| {
+                block.map(ApiProcessedBlockEventOwned::from).map_err(|error| {
+                warn!(target: node::api::ROOT, %error, "Failed to read blocks stream chunk");
+                DynError::from(error)
+            })
+            }))
+        }
         Err(error) => error.into_response(),
     }
 }
