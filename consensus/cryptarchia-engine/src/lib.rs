@@ -369,24 +369,30 @@ where
         &'a self,
         tip: &'a Branch<Id>,
         era_schedule: &EraSchedule<Config>,
-    ) -> Vec<&'a Branch<Id>> {
+    ) -> impl Iterator<Item = &'a Branch<Id>> {
         let k_of = |config: &Config| -> u64 { config.security_param().get().into() };
         let depth = |block: &Branch<Id>| tip.length.saturating_sub(block.length);
+        let is_within_the_k_of_its_era =
+            |block: &Branch<Id>| depth(block) <= k_of(era_schedule.at_slot(block.slot).parameters);
         let max_k = era_schedule
             .iter()
             .map(|era| k_of(era.parameters))
             .max()
             .expect("The schedule has the genesis era.");
 
+        // Every block deeper than the largest `k` of all eras is too deep.
         let mut blocks: Vec<_> = core::iter::successors(Some(tip), |block| self.parent(block))
             .take_while(|block| depth(block) <= max_k)
             .collect();
-        let deepest = blocks
+        // Moves up from the deepest block while it is deeper than the `k` of
+        // its era.
+        let too_deep = blocks
             .iter()
-            .rposition(|block| depth(block) <= k_of(era_schedule.at_slot(block.slot).parameters))
-            .expect("The tip is within the `k` of its era.");
-        blocks.truncate(deepest.saturating_add(1));
-        blocks
+            .rev()
+            .take_while(|block| !is_within_the_k_of_its_era(block))
+            .count();
+        blocks.truncate(blocks.len().saturating_sub(too_deep));
+        blocks.into_iter()
     }
 
     /// Walks back from `branch`, newest first, while the slot is newer than
@@ -655,27 +661,17 @@ where
             .filter(|fork_tip| fork_tip.id != self.tip())
     }
 
-    /// Returns `block` and its ancestors that are at most `k` blocks below it.
+    /// Returns `block` and its ancestors down to the potential LIB of `block`.
     ///
-    /// If `block` is the tip of the local chain in Online mode, the deepest of
-    /// them is the LIB.
+    /// The potential LIB of `block` is the block that would be the LIB if
+    /// `block` were the tip of the local chain in Online mode.
     pub fn blocks_within_k_of<'a>(
         &'a self,
         block: &'a Branch<Id>,
     ) -> impl Iterator<Item = Id> + 'a {
         self.branches
             .blocks_within_k_of(block, &self.era_schedule)
-            .into_iter()
             .map(Branch::id)
-    }
-
-    /// Returns the blocks that are at most `k` blocks below any tip, including
-    /// the tips.
-    pub fn blocks_within_k_of_tips(&self) -> HashSet<Id> {
-        self.branches
-            .branches()
-            .flat_map(|tip| self.blocks_within_k_of(tip))
-            .collect()
     }
 
     /// Remove all blocks of a fork from `tip` to `lca`, excluding `lca`.
@@ -1437,23 +1433,6 @@ pub mod tests {
         );
         assert!(!cryptarchia.branches.tips.contains(&hash(&0u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&0u64)));
-    }
-
-    #[test]
-    fn blocks_within_k_of_tips_are_the_last_blocks_of_every_branch() {
-        // k=2
-        // b0(LIB) - b1 - b2 - b3 - b4 - b5
-        //                  \
-        //                   b100
-        let mut cryptarchia = create_canonical_chain(6.try_into().unwrap(), Some(config_with(2)));
-        cryptarchia
-            .receive_block(hash(&100u64), hash(&2u64), 3.into(), UncleSlots::default())
-            .expect("test block to be applied successfully.");
-
-        assert_eq!(
-            cryptarchia.blocks_within_k_of_tips(),
-            [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
-        );
     }
 
     #[test]

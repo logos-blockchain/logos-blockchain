@@ -1400,17 +1400,7 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
             UncleHeaders::empty(),
         )
         .unwrap();
-        let slot = block.header().slot();
-        verify_and_process_block(
-            &mut cryptarchia,
-            block,
-            slot,
-            &relays,
-            &new_block_tx,
-            &lib_tx,
-        )
-        .await
-        .unwrap();
+        apply_block(&mut cryptarchia, block, &relays, &new_block_tx, &lib_tx).await;
         chain.push(cryptarchia.clone());
     }
     let [b1, b2, b3, b4, b5] = [1, 2, 3, 4, 5].map(|i| chain[i].tip());
@@ -1441,21 +1431,27 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
     )
     .unwrap();
     let (f4_id, f4_slot) = (f4.header().id(), f4.header().slot());
-    verify_and_process_block(
-        &mut cryptarchia,
-        f4,
-        f4_slot,
-        &relays,
-        &new_block_tx,
-        &lib_tx,
-    )
-    .await
-    .unwrap();
+    apply_block(&mut cryptarchia, f4, &relays, &new_block_tx, &lib_tx).await;
 
     // Only f4 and the 1 block below it are kept on the fork.
     assert!(has_state(&cryptarchia, &f4_id));
     assert!(has_state(&cryptarchia, &b3));
     assert!(!has_state(&cryptarchia, &b2));
+
+    // The states of the fork are removed once another branch is extended.
+    let (b6, _) = try_build_block(
+        &cryptarchia,
+        b5,
+        leader_utxo,
+        &zk_key,
+        f4_slot.strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
+    assert!(has_state(&cryptarchia, &b5));
+    assert!(!has_state(&cryptarchia, &f4_id));
+    assert!(!has_state(&cryptarchia, &b3));
 }
 
 async fn verify_and_process_block(
@@ -1468,6 +1464,20 @@ async fn verify_and_process_block(
 ) -> Result<crate::service::ProcessBlockOutcome<SignedOps<Preverified, StandardMode>>, Error> {
     let block = cryptarchia.verify_block(block, current_slot)?;
     process_block(cryptarchia, block, relays, new_block_tx, lib_tx, None).await
+}
+
+/// Applies `block` at its own slot.
+async fn apply_block(
+    cryptarchia: &mut Cryptarchia,
+    block: Block<SignedOps<Preverified, StandardMode>>,
+    relays: &CryptarchiaConsensusRelays<SignedOps<Preverified, StandardMode>>,
+    new_block_tx: &broadcast::Sender<crate::ProcessedBlockEvent>,
+    lib_tx: &broadcast::Sender<crate::LibUpdate>,
+) {
+    let slot = block.header().slot();
+    verify_and_process_block(cryptarchia, block, slot, relays, new_block_tx, lib_tx)
+        .await
+        .unwrap();
 }
 
 /// Creates a transfer tx with a fake sig.

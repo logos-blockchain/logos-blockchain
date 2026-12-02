@@ -1094,7 +1094,7 @@ where
     .await;
     candidate.prune_ledger_states(applied.pruned_blocks.all());
     if candidate.is_bootstrapping() {
-        candidate.keep_recent_ledger_states();
+        candidate.keep_recent_ledger_states(header.id());
     }
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
@@ -1155,8 +1155,7 @@ where
 /// Rebuilds the ledger state of `block` if it is not in memory.
 ///
 /// It replays stored blocks on top of the closest ancestor whose ledger state
-/// is in memory. The states of the replayed blocks that are at most `k` blocks
-/// below `block` are kept. Does nothing if `block` is not in the block tree.
+/// is in memory.
 pub async fn restore_ledger_state<Tx>(
     cryptarchia: &mut Cryptarchia,
     block: HeaderId,
@@ -1184,7 +1183,7 @@ where
     let Some(branch) = cryptarchia.consensus.branches().get(&block) else {
         return Ok(());
     };
-    let recent_blocks: HashSet<_> = cryptarchia.consensus.blocks_within_k_of(branch).collect();
+    let window_len = cryptarchia.consensus.blocks_within_k_of(branch).count();
 
     let mut blocks_to_replay = Vec::new();
     let mut ancestor = block;
@@ -1201,7 +1200,7 @@ where
     );
 
     let mut previous = None;
-    for id in blocks_to_replay.into_iter().rev() {
+    for (depth, id) in blocks_to_replay.into_iter().enumerate().rev() {
         let stored_block = StoredBlock::load(storage, &id)
             .await
             .map_err(|error| Error::Storage(format!("Failed to load block {id}: {error}")))?
@@ -1209,8 +1208,9 @@ where
         let update = stored_block.prepare_verified_update(cryptarchia)?;
         cryptarchia.ledger.commit_update(update);
 
+        // `previous` is one block deeper than `id`.
         if let Some(previous) = previous.replace(id)
-            && !recent_blocks.contains(&previous)
+            && depth.saturating_add(1) >= window_len
         {
             cryptarchia.ledger.prune_state_at(&previous);
         }
