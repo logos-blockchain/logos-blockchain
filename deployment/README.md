@@ -120,6 +120,10 @@ The stakes of `stakeholders.yaml` and the amounts of `providers.yaml` must sum t
 the 1000000000000000000 of the rewards reserve, this is the maximum supply. The
 ceremony and the node reject a genesis block that does not.
 
+The `storage_gas_price` and `execution_gas_price` of `inscribe.yaml` must be
+800000 and 1 lepta per gas, the prices Storage Markets and Execution Market start
+at. The node rejects a genesis block that starts them elsewhere.
+
 ### Eras
 
 A deployment schedules its eras under `eras`, each keyed by the epoch it

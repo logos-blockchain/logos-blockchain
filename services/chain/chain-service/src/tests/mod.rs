@@ -17,7 +17,8 @@ use lb_core::{
     era::{AcceptedForkDigests, ForkDigest},
     header::{ContentId, Header, block_id, pol_msg},
     mantle::{
-        GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Value,
+        GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE, GenesisParameters, GenesisTime,
+        Note, Op, OpProof, SignedOps, Value,
         channel::Channels,
         gas::{Gas, GasProfile, TxGasCalculator as _},
         ledger::verification_mode::StandardMode,
@@ -1608,8 +1609,8 @@ pub fn genesis_parameters() -> GenesisParameters {
         max_supply: MAX_SUPPLY,
         pow_reward_pool: 0,
         rewards_reserve: 1_000_000_000_000_000_000,
-        storage_gas_price: NonZero::new(1_000_000_000).unwrap(),
-        execution_gas_price: NonZero::new(1_000_000_000).unwrap(),
+        storage_gas_price: GENESIS_STORAGE_GAS_PRICE,
+        execution_gas_price: GENESIS_EXECUTION_GAS_PRICE,
     }
 }
 

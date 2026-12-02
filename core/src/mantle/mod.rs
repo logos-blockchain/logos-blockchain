@@ -14,6 +14,9 @@ pub use gas::GasProfile;
 pub use ledger::Value;
 pub use notes::Note;
 pub use ops::{Op, OpProof, OpProofRef, OpRef};
-pub use transactions::{GenesisParameters, GenesisTime, SignedOps, hash::TxHash};
+pub use transactions::{
+    GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE, GenesisParameters, GenesisTime,
+    SignedOps, hash::TxHash,
+};
 
 pub use crate::mantle::transactions::VerificationError;

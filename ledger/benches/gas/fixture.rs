@@ -12,7 +12,8 @@ use lb_core::{
     block::BlockNumber,
     era::{AcceptedForkDigests, ForkDigest},
     mantle::{
-        GenesisParameters, GenesisTime, Op, OpProof, SignedOps,
+        GENESIS_EXECUTION_GAS_PRICE, GENESIS_STORAGE_GAS_PRICE, GenesisParameters, GenesisTime, Op,
+        OpProof, SignedOps,
         gas::{Gas, GasProfile},
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
@@ -220,8 +221,8 @@ pub fn genesis_parameters() -> GenesisParameters {
         max_supply: 10_000_000_000_000_000_000,
         pow_reward_pool: 1_000_000_000,
         rewards_reserve: 1_000_000_000_000_000_000,
-        storage_gas_price: NonZero::new(1_000_000_000).unwrap(),
-        execution_gas_price: NonZero::new(1_000_000_000).unwrap(),
+        storage_gas_price: GENESIS_STORAGE_GAS_PRICE,
+        execution_gas_price: GENESIS_EXECUTION_GAS_PRICE,
     }
 }
 

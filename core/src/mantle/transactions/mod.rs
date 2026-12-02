@@ -16,8 +16,9 @@ pub use builder::{MantleTxBuilder, TxBuilderError};
 pub use errors::VerificationError;
 pub use gas::GasPrices;
 pub use genesis_tx::{
-    Distribution, GENESIS_REQUIRED_OPS, GenesisAllocation, GenesisDeclarations, GenesisParameters,
-    GenesisTime, GenesisTx, MAX_GENESIS_DECLARATIONS,
+    Distribution, GENESIS_EXECUTION_GAS_PRICE, GENESIS_REQUIRED_OPS, GENESIS_STORAGE_GAS_PRICE,
+    GenesisAllocation, GenesisDeclarations, GenesisParameters, GenesisTime, GenesisTx,
+    MAX_GENESIS_DECLARATIONS,
 };
 pub use hash::TxHash;
 pub use tx_list::{OpProofRefs, OpProofs, OpRefs, Ops, SignedOps, TxBoundedVec, TxList};
