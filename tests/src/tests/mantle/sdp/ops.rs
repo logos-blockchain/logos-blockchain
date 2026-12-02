@@ -279,8 +279,8 @@ async fn sdp_declaration_restoration_e2e() {
 
     let logs = read_manual_node_logs(cluster_harness.scenario_base_dir(), &node0_name);
     assert!(
-        logs.contains("Loaded declaration from ledger"),
-        "SDP service should log that it loaded declaration from ledger"
+        logs.contains("Found the node's declaration in the ledger"),
+        "SDP service should log that it found the node's declaration in the ledger"
     );
 }
 
