@@ -28,13 +28,42 @@ pub struct VerifiedBlockHeader {
 }
 
 impl VerifiedBlockHeader {
-    /// Verifies `header` with `uncle_headers` and `signature` against the
-    /// block tree and the ledger of `cryptarchia` at `current_slot`.
+    #[must_use]
+    pub const fn header(&self) -> &Header {
+        &self.header
+    }
+
+    #[must_use]
+    pub const fn uncle_headers(&self) -> &UncleHeaders {
+        &self.uncle_headers
+    }
+
+    #[must_use]
+    pub const fn signature(&self) -> &Ed25519Signature {
+        &self.signature
+    }
+}
+
+/// A header that passed the checks of Block Header Verification that need no
+/// ledger state.
+///
+/// [`Self::new`] and [`Self::verify`] together check the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
+/// as well as the rules that need the header alone, and the signature.
+/// Rule 8 (Block is a descendant of LIB) is implied by Rule 7, since all
+/// forks deeper than LIB are pruned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatelessVerifiedBlockHeader {
+    header: Header,
+    signature: Ed25519Signature,
+    uncle_headers: UncleHeaders,
+}
+
+impl StatelessVerifiedBlockHeader {
+    /// Checks `header` and `signature` against the block tree of `cryptarchia`
+    /// at `current_slot`.
     ///
-    /// This checks the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
-    /// as well as the rules that need the header alone, and the signature.
-    /// Rule 8 (Block is a descendant of LIB) is implied by Rule 7, since all
-    /// forks deeper than LIB are pruned.
+    /// Returns [`Error::AlreadyApplied`] without checking it, if the block is
+    /// already applied.
     pub(crate) fn new(
         header: Header,
         uncle_headers: UncleHeaders,
@@ -42,6 +71,11 @@ impl VerifiedBlockHeader {
         cryptarchia: &Cryptarchia,
         current_slot: Slot,
     ) -> Result<Self, Error> {
+        let id = header.id();
+        if cryptarchia.has_block(&id) {
+            return Err(Error::AlreadyApplied(id));
+        }
+
         verify_header_alone(&header).map_err(Error::InvalidHeader)?;
 
         if cryptarchia
@@ -65,6 +99,30 @@ impl VerifiedBlockHeader {
 
         verify_header_signature(&header, &signature).map_err(|_| Error::InvalidSignature)?;
 
+        Ok(Self {
+            header,
+            signature,
+            uncle_headers,
+        })
+    }
+
+    /// The blocks whose ledger states [`Self::verify`] reads.
+    pub(crate) fn required_ledger_states(&self) -> impl Iterator<Item = HeaderId> {
+        self.uncle_headers
+            .iter()
+            .map(|uncle| uncle.header().parent())
+            .chain([self.header.parent()])
+    }
+
+    /// Verifies the proof of leadership and the uncles against the ledger of
+    /// `cryptarchia`.
+    pub(crate) fn verify(self, cryptarchia: &Cryptarchia) -> Result<VerifiedBlockHeader, Error> {
+        let Self {
+            header,
+            signature,
+            uncle_headers,
+        } = self;
+
         let public_inputs = cryptarchia
             .ledger
             .leader_public(header.parent(), header.slot())
@@ -82,26 +140,11 @@ impl VerifiedBlockHeader {
 
         cryptarchia.verify_uncles(&header, &uncle_headers)?;
 
-        Ok(Self {
+        Ok(VerifiedBlockHeader {
             header,
             signature,
             uncle_headers,
         })
-    }
-
-    #[must_use]
-    pub const fn header(&self) -> &Header {
-        &self.header
-    }
-
-    #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        &self.uncle_headers
-    }
-
-    #[must_use]
-    pub const fn signature(&self) -> &Ed25519Signature {
-        &self.signature
     }
 }
 

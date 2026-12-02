@@ -72,7 +72,7 @@ pub use crate::{
     states::{LibCheckpoint, TipEra, saved_tip_era},
     sync::config::{BlockProviderConfig, SyncConfig},
     uncle::UncleError,
-    verified::{BlockWithVerifiedHeader, VerifiedBlockHeader},
+    verified::{BlockWithVerifiedHeader, StatelessVerifiedBlockHeader, VerifiedBlockHeader},
 };
 use crate::{
     bootstrap::state::choose_engine_state,
@@ -565,12 +565,8 @@ impl Cryptarchia {
         signature: Ed25519Signature,
         current_slot: Slot,
     ) -> Result<VerifiedBlockHeader, Error> {
-        let id = header.id();
-        if self.has_block(&id) {
-            return Err(Error::AlreadyApplied(id));
-        }
-
-        VerifiedBlockHeader::new(header, uncle_headers, signature, self, current_slot)
+        StatelessVerifiedBlockHeader::new(header, uncle_headers, signature, self, current_slot)?
+            .verify(self)
     }
 
     /// Verifies the header of `block` against the block tree at

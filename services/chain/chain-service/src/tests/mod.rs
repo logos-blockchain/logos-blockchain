@@ -83,7 +83,7 @@ use crate::{
     saved_tip_era,
     service::{get_block_ids, process_block, restore_ledger_state},
     states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
-    verified::StoredBlock,
+    verified::{StatelessVerifiedBlockHeader, StoredBlock},
 };
 
 #[test]
@@ -717,6 +717,31 @@ fn header_of_applied_block_is_reported_already_applied() {
     assert!(matches!(
         result,
         Err(Error::AlreadyApplied(id)) if id == block.header().id()
+    ));
+}
+
+#[test]
+fn stateless_checks_need_no_ledger_state() {
+    let (mut cryptarchia, block) = test_chain_with_next_block();
+    let parent = block.header().parent();
+    cryptarchia.ledger.prune_state_at(&parent);
+
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .expect("the checks should pass without the ledger state of the parent");
+    assert_eq!(
+        header.required_ledger_states().collect::<Vec<_>>(),
+        vec![parent]
+    );
+
+    assert!(matches!(
+        header.verify(&cryptarchia),
+        Err(Error::ParentMissing { .. })
     ));
 }
 
