@@ -25,13 +25,13 @@ Feature: Fees
       | NODE_1    | 2             | WALLET_INSCRIPTION |              |
     When node "NODE_1" is at height 2 in 240 seconds
     Then gas prices on node "NODE_1" at the genesis block equal the genesis gas prices
-    When I fund a transaction paying 10 LGO from node "NODE_1" wallet to wallet "WALLET_PAYMENT" as "FUNDED_PAYMENT"
+    When I fund a transaction paying 10 LOGOS from node "NODE_1" wallet to wallet "WALLET_PAYMENT" as "FUNDED_PAYMENT"
     Then transaction "FUNDED_PAYMENT" is included on node "NODE_1" in 120 seconds
     # The node funds from the change of the payment, which it spends 4 blocks deep
     When I record node "NODE_1" height as "PAYMENT_HEIGHT"
     Then node "NODE_1" reaches 4 blocks beyond recorded height "PAYMENT_HEIGHT" in 120 seconds
     When I record node "NODE_1" height as "INSCRIPTION_TOPUP_HEIGHT"
-    And wallet "WALLET_INSCRIPTION" sends 1 notes of 10000 LGO to node "NODE_1" funding wallet as "INSCRIPTION_FEE_TOPUP"
+    And wallet "WALLET_INSCRIPTION" sends 1 notes of 10000 LOGOS to node "NODE_1" funding wallet as "INSCRIPTION_FEE_TOPUP"
     Then transaction "INSCRIPTION_FEE_TOPUP" is included on node "NODE_1" in 120 seconds
     And node "NODE_1" reaches 4 blocks beyond recorded height "INSCRIPTION_TOPUP_HEIGHT" in 120 seconds
     When I fund an inscription transaction from wallet "WALLET_INSCRIPTION" via node "NODE_1" as "FUNDED_INSCRIPTION"
@@ -111,7 +111,7 @@ Feature: Fees
     And transaction "UNDER" is not pending in mempool of all nodes in 60 seconds
     And wallet "WALLET_1A" is debited exactly the fee of transaction "EXACT" in 120 seconds
     And wallet "WALLET_3A" is debited exactly the fee of transaction "CONTROL" in 120 seconds
-    And wallet "WALLET_2A" has exactly 10000 LGO in 60 seconds
+    And wallet "WALLET_2A" has exactly 10000 LOGOS in 60 seconds
     Then I stop all nodes
 
   # Concurrent transfers funded from the same wallet must both land. If the
@@ -138,6 +138,6 @@ Feature: Fees
       | 500    | FUNDER_A,FUNDER_B | RECIPIENT_B     | NODE_1 | TX_B  |
     Then transaction "TX_A" is included on node "NODE_1" in 120 seconds
     And transaction "TX_B" is included on node "NODE_1" in 120 seconds
-    And wallet "RECIPIENT_A" has exactly 501 LGO in 120 seconds
-    And wallet "RECIPIENT_B" has exactly 502 LGO in 120 seconds
+    And wallet "RECIPIENT_A" has exactly 501 LOGOS in 120 seconds
+    And wallet "RECIPIENT_B" has exactly 502 LOGOS in 120 seconds
     Then I stop all nodes

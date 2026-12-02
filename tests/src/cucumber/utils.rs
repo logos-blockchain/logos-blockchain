@@ -6,7 +6,7 @@ use std::{
 
 use hex::ToHex as _;
 use lb_binary_codec::bincode::SerializeOp as _;
-use lb_config::consensus::UNITS_PER_LGO;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
     mantle::{GenesisTime, TxHash},
     sdp::Locator,
@@ -26,11 +26,12 @@ use crate::cucumber::{
 
 type ScenarioBuilderWith = ScenarioBuilder;
 
-// Feature files state amounts in LGO, the ledger counts units of 10^-9 LGO.
+// Feature files state amounts in LOGOS, the ledger counts LEPTA.
 #[must_use]
-pub const fn lgo_to_units(lgo: u64) -> u64 {
-    lgo.checked_mul(UNITS_PER_LGO)
-        .expect("LGO amount must fit in u64 units")
+pub const fn logos_to_lepta(logos: u64) -> u64 {
+    logos
+        .checked_mul(LEPTA_PER_LOGOS)
+        .expect("LOGOS amount must fit in u64 LEPTA")
 }
 
 #[must_use]

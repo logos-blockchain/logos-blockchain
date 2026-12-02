@@ -2040,7 +2040,7 @@ mod cache_removal_tests {
     }
 
     // The workload amounts below are calibrated for 1 unit per gas, not the
-    // genesis price of 1 LGO per gas.
+    // genesis price of 1 LOGOS per gas.
     fn unit_gas_prices() -> GasPrices {
         GasPrices::new(1, 1)
     }
@@ -2591,14 +2591,14 @@ mod cache_removal_tests {
     }
 
     #[test]
-    fn non_sponsored_one_lgo_workload_uses_base_fee_as_the_dust_threshold() {
+    fn non_sponsored_one_logos_workload_uses_base_fee_as_the_dust_threshold() {
         let mut utxos = vec![workload_utxo(430_000, 0), workload_utxo(410_000, 1)];
         utxos.extend((1..=12).map(|index| workload_utxo(1, index + 1)));
         let pool = WorkloadUtxoPool::new(&utxos);
 
         let primary = pool.primary().expect("primary should exist");
         let intent = WalletTransactionIntent::transfer(&[(ZkPublicKey::zero(), 1)])
-            .expect("one-LGO workload transfer intent")
+            .expect("one-LOGOS workload transfer intent")
             .with_gas_prices(unit_gas_prices());
         let (_, base_tx_fee) = estimate_workload_fee_requirements(&intent, &[primary], 0)
             .expect("base transaction fee should be estimable");
@@ -2622,13 +2622,13 @@ mod cache_removal_tests {
     }
 
     #[test]
-    fn sponsored_one_lgo_batch_preserves_each_output_for_a_transfer() {
+    fn sponsored_one_logos_batch_preserves_each_output_for_a_transfer() {
         let utxos = (0..11)
             .map(|index| workload_utxo(1, index))
             .collect::<Vec<_>>();
         let mut pool = WorkloadUtxoPool::new(&utxos);
         let intent = WalletTransactionIntent::transfer(&[(ZkPublicKey::zero(), 1)])
-            .expect("one-LGO workload transfer intent")
+            .expect("one-LOGOS workload transfer intent")
             .with_gas_prices(unit_gas_prices());
         let largest = pool.primary().expect("a sender output should be available");
         let (_, base_tx_fee) = estimate_workload_fee_requirements(&intent, &[largest], 0)
@@ -2657,7 +2657,7 @@ mod cache_removal_tests {
                 .expect("each transaction has a unique fee sponsor input");
             let work_item =
                 prepare_fee_sponsored_all_provided(&selected_inputs, &[fee_sponsor_utxo], 1)
-                    .expect("one sender LGO plus sponsored fees should fund one transfer");
+                    .expect("one sender LOGOS plus sponsored fees should fund one transfer");
             let (sender_inputs, fee_sponsor_inputs) = work_item
                 .reserved_inputs()
                 .into_sender_and_fee_sponsor_inputs();

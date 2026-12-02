@@ -5,9 +5,11 @@ use super::{
     WalletUtxos, create_and_submit_transaction,
     create_and_submit_transaction_hashes_with_utxo_cache, info, wait_wallet_send_ready, warn, when,
 };
-use crate::cucumber::{utils::lgo_to_units, wallet::submissions::wait_for_transactions_inclusion};
+use crate::cucumber::{
+    utils::logos_to_lepta, wallet::submissions::wait_for_transactions_inclusion,
+};
 
-#[when(expr = "I do a coin split for {string} of {int} UTXOs valued at {int} LGO tokens each")]
+#[when(expr = "I do a coin split for {string} of {int} UTXOs valued at {int} LOGOS tokens each")]
 async fn step_do_coin_split(
     world: &mut CucumberWorld,
     step: &Step,
@@ -15,7 +17,7 @@ async fn step_do_coin_split(
     number_of_outputs: usize,
     output_value: u64,
 ) -> StepResult {
-    let output_value = lgo_to_units(output_value);
+    let output_value = logos_to_lepta(output_value);
     let wallet = world.resolve_wallet(&wallet_name).inspect_err(|e| {
         warn!(target: TARGET, "Step `{}` error: {e}", step.value);
     })?;
@@ -68,7 +70,7 @@ async fn step_do_coin_split(
 }
 
 /// Tops up a node's funding wallet from a user wallet with `note_count`
-/// notes of `note_value` LGO each, in chunked transactions.
+/// notes of `note_value` LOGOS each, in chunked transactions.
 ///
 /// Funding a transaction reserves one wallet note until the transaction is
 /// mined, so a funding wallet supports at most `note count` concurrent
@@ -77,7 +79,7 @@ async fn step_do_coin_split(
 /// prices. This mirrors the workflow of a real node operator provisioning
 /// their sequencer's funding wallet.
 #[when(
-    expr = "wallet {string} sends {int} notes of {int} LGO to node {string} funding wallet as {string}"
+    expr = "wallet {string} sends {int} notes of {int} LOGOS to node {string} funding wallet as {string}"
 )]
 async fn step_topup_node_funding_wallet(
     world: &mut CucumberWorld,
@@ -88,7 +90,7 @@ async fn step_topup_node_funding_wallet(
     node_name: String,
     transaction_alias: String,
 ) -> StepResult {
-    let note_units = lgo_to_units(note_value);
+    let note_units = logos_to_lepta(note_value);
     let funding_wallet = world.funding_wallet(&node_name).inspect_err(|e| {
         warn!(target: TARGET, "Step `{}` error: {e}", step.value);
     })?;
@@ -162,7 +164,7 @@ async fn step_topup_node_funding_wallet(
     info!(
         target: TARGET,
         "Submitted funding wallet top-up `{transaction_alias}`: {note_count} notes of \
-        {note_value} LGO from `{wallet_name}` to `{}`",
+        {note_value} LOGOS from `{wallet_name}` to `{}`",
         funding_wallet.wallet_name,
     );
 

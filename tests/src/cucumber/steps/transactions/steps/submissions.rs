@@ -5,10 +5,10 @@ use super::{
     transaction_is_not_included_in_seconds, transaction_is_rejected_during_preverification,
     wait_wallet_send_ready, warn, when,
 };
-use crate::cucumber::utils::lgo_to_units;
+use crate::cucumber::utils::logos_to_lepta;
 
 #[when(
-    expr = "I send {int} transactions of {int} LGO each from wallet {string} to wallet {string}"
+    expr = "I send {int} transactions of {int} LOGOS each from wallet {string} to wallet {string}"
 )]
 async fn step_send_multiple_transactions_to_single_wallet(
     world: &mut CucumberWorld,
@@ -18,7 +18,7 @@ async fn step_send_multiple_transactions_to_single_wallet(
     sender_wallet_name: String,
     receiver_wallet_name: String,
 ) -> StepResult {
-    let output_value = lgo_to_units(output_value);
+    let output_value = logos_to_lepta(output_value);
     let sender_wallet = world.resolve_wallet(&sender_wallet_name).inspect_err(|e| {
         warn!(target: TARGET, "Step `{}` error: {e}", step.value);
     })?;
@@ -102,7 +102,7 @@ fn step_transaction_is_rejected_during_preverification(
 }
 
 #[when(
-    expr = "I submit funded transfer transaction {string} of {int} LGO from wallet {string} to wallet {string}"
+    expr = "I submit funded transfer transaction {string} of {int} LOGOS from wallet {string} to wallet {string}"
 )]
 async fn step_submit_funded_transfer_transaction(
     world: &mut CucumberWorld,
@@ -116,7 +116,7 @@ async fn step_submit_funded_transfer_transaction(
         world,
         &step.value,
         transaction_alias,
-        lgo_to_units(amount),
+        logos_to_lepta(amount),
         sender_wallet_name,
         receiver_wallet_name,
     )
@@ -140,7 +140,7 @@ async fn step_transaction_is_not_included_in_seconds(
 }
 
 #[when(
-    expr = "I send one transaction with {int} outputs of {int} LGO each from wallet {string} to wallet {string}"
+    expr = "I send one transaction with {int} outputs of {int} LOGOS each from wallet {string} to wallet {string}"
 )]
 async fn step_send_single_transaction_multiple_outputs_to_single_wallet(
     world: &mut CucumberWorld,
@@ -150,7 +150,7 @@ async fn step_send_single_transaction_multiple_outputs_to_single_wallet(
     sender_wallet_name: String,
     receiver_wallet_name: String,
 ) -> StepResult {
-    let output_value = lgo_to_units(output_value);
+    let output_value = logos_to_lepta(output_value);
     let sender_wallet = world.resolve_wallet(&sender_wallet_name).inspect_err(|e| {
         warn!(target: TARGET, "Step `{}` error: {e}", step.value);
     })?;
