@@ -69,7 +69,9 @@ where
     }
 
     async fn run_event_loop(&mut self) {
-        let mut pbp_timer = Box::pin(tokio::time::sleep(self.prolonged_bootstrap_period));
+        let mut pbp_timer = Box::pin(tokio::time::sleep(
+            self.bootstrap_config.prolonged_bootstrap_period,
+        ));
         loop {
             tokio::select! {
                 () = pbp_timer.as_mut() => {
@@ -148,7 +150,10 @@ mod tests {
         service::EpochStateQuerySourceTracker,
         states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
         sync::{block_provider::BlockProvider, config::BlockProviderConfig},
-        tests::{genesis_cryptarchia_on, ledger_config, single_era, try_build_block, utxo},
+        tests::{
+            bootstrap_config, genesis_cryptarchia_on, ledger_config, single_era, try_build_block,
+            utxo,
+        },
     };
 
     #[tokio::test]
@@ -224,7 +229,7 @@ mod tests {
             sync_blocks_provider,
             slot_timer: Box::pin(stream::pending()),
             state_recording_timer: interval(Duration::from_secs(60)),
-            prolonged_bootstrap_period: Duration::ZERO,
+            bootstrap_config: bootstrap_config(false),
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
         };
 

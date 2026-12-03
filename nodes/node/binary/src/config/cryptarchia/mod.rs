@@ -110,6 +110,10 @@ impl ServiceConfig {
                         .offline_grace_period
                         .state_recording_interval,
                 },
+                max_forks_with_states_in_memory: user
+                    .service
+                    .bootstrap
+                    .max_forks_with_states_in_memory,
             },
             era_schedule: Arc::new(eras.map(|era| {
                 (

@@ -249,7 +249,7 @@ libp2p-stream                      = { default-features = false, version = "0.5.
 libp2p-swarm-test                  = { default-features = false, version = "0.7" }
 log                                = { default-features = false, version = "0.4" }
 lru                                = { default-features = false, version = "0.18.2" }
-multiaddr                          = { default-features = false, version = "0.19" }
+multiaddr                          = { default-features = false, version = "=0.19.1" }
 natpmp                             = { default-features = false, version = "0.5" }
 netdev                             = { default-features = false, version = "0.31" }
 num-bigint                         = { default-features = false, version = "0.4" }

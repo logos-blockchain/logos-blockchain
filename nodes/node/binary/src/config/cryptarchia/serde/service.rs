@@ -58,6 +58,10 @@ pub struct BootstrapConfig {
     pub prolonged_bootstrap_period: Duration,
     pub force_bootstrap: bool,
     pub offline_grace_period: OfflineGracePeriodConfig,
+    /// While bootstrapping, the ledger states are kept in memory only for the
+    /// local chain and this many other forks, the highest ones. The states of
+    /// the other forks are rebuilt from stored blocks when needed.
+    pub max_forks_with_states_in_memory: usize,
 }
 
 impl Default for BootstrapConfig {
@@ -66,6 +70,7 @@ impl Default for BootstrapConfig {
             prolonged_bootstrap_period: Duration::from_hours(1),
             force_bootstrap: bool::default(),
             offline_grace_period: OfflineGracePeriodConfig::default(),
+            max_forks_with_states_in_memory: 16,
         }
     }
 }

@@ -12,7 +12,7 @@ mod update;
 #[cfg(test)]
 mod test_utils;
 
-use std::{hash::Hash, sync::Arc};
+use std::{collections::HashSet, hash::Hash, sync::Arc};
 
 pub use config::{Config, ConsensusExcludedKeys};
 use cryptarchia::LedgerState as CryptarchiaLedger;
@@ -55,11 +55,11 @@ use lb_log_targets::{diagnostic::BLEND_REACHABILITY, ledger};
 use mantle::LedgerState as MantleLedger;
 use rpds::HashTrieMapSync;
 use thiserror::Error;
+pub use update::{PreparedUpdate, VerifiedUpdate};
 
 use crate::{
     config::{EraScheduledConfig, ExecutionMarketConfig, config_for_slot},
     mantle::helpers::MantleOperationVerificationHelper,
-    update::{BatchVerifiedUpdate, PreparedUpdate},
 };
 
 const WINDOW_SIZE: usize = 120;
@@ -191,8 +191,8 @@ where
         Ok(PreparedUpdate::new(id, new_state, events, deferred_proofs))
     }
 
-    /// Commits a new [`LedgerState`] created by [`Self::prepare_update`].
-    pub fn commit_update(&mut self, update: BatchVerifiedUpdate<Id>) -> Events {
+    /// Commits the verified update to the ledger.
+    pub fn commit_update(&mut self, update: VerifiedUpdate<Id>) -> Events {
         self.states.insert_mut(update.id, update.state);
         update.events
     }
@@ -229,6 +229,19 @@ where
     /// `true` if the state was successfully removed, `false` otherwise.
     pub fn prune_state_at(&mut self, block: &Id) -> bool {
         self.states.remove_mut(block)
+    }
+
+    /// Removes the state of every block that is not in `blocks`.
+    pub fn retain_states(&mut self, blocks: &HashSet<Id>) {
+        let removed: Vec<Id> = self
+            .states
+            .keys()
+            .filter(|block| !blocks.contains(block))
+            .copied()
+            .collect();
+        for block in removed {
+            self.states.remove_mut(&block);
+        }
     }
 }
 

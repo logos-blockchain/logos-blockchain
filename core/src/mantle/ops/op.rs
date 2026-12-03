@@ -132,7 +132,7 @@ impl BinaryDecode for Op {
         match opcode {
             InscriptionOp::CODE => InscriptionOp::decode(input, max_op_data_size)
                 .map(|(rest, op)| (rest, Self::ChannelInscribe(op))),
-            ChannelConfigOp::CODE => ChannelConfigOp::decode(input, &())
+            ChannelConfigOp::CODE => ChannelConfigOp::decode(input, &context.era)
                 .map(|(rest, op)| (rest, Self::ChannelConfig(op))),
             DepositOp::CODE => DepositOp::decode(input, &context.max_deposit_metadata_size())
                 .map(|(rest, op)| (rest, Self::ChannelDeposit(op))),
@@ -219,9 +219,14 @@ impl_from_operation! {
 
 #[cfg(test)]
 mod tests {
+    use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
+
     use crate::mantle::{
-        Op, OpProof, fixtures::ops::op_values::TRANSFER, ledger::ProvableOperation as _,
-        ops::transfer::TransferOp, transactions::Ops,
+        Op, OpProof,
+        fixtures::ops::op_values::TRANSFER,
+        ledger::ProvableOperation as _,
+        ops::{channel::config::ChannelConfigOp, transfer::TransferOp},
+        transactions::{Ops, TxDecodeContext},
     };
 
     #[test]
@@ -262,6 +267,24 @@ mod tests {
             bincode::deserialize::<Op>(&encoded_op).expect("the binary arm deserializes");
 
         assert!(matches!(decoded_op, Op::Transfer(_)));
+    }
+
+    /// Audit #374: a channel configuration is decoded under the era of its
+    /// transaction, so a legacy-era one may keep a configuration threshold
+    /// above the number of keys, as releases 0.3.1 to 0.3.6 accept.
+    #[test]
+    fn decode_reads_a_channel_configuration_under_the_era_of_its_transaction() {
+        // The sample's two keys cannot reach a configuration threshold of 3,
+        // the first of the two thresholds that close the encoding.
+        let mut encoded = Op::ChannelConfig(ChannelConfigOp::sample()).encode_to_vec();
+        let configuration_threshold = encoded.len() - 4;
+        encoded[configuration_threshold..configuration_threshold + 2]
+            .copy_from_slice(&3u16.to_le_bytes());
+
+        assert!(Op::decode_all(&encoded, &TxDecodeContext::UNBOUNDED).is_err());
+        let op = Op::decode_all(&encoded, &TxDecodeContext::UNBOUNDED_LEGACY)
+            .expect("a legacy-era transaction may carry the configuration");
+        assert_eq!(op.encode_to_vec(), encoded);
     }
 
     #[expect(clippy::match_same_arms, reason = "Clarity")]

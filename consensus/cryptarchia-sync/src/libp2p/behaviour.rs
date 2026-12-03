@@ -193,8 +193,9 @@ struct OngoingRequests {
 
 impl Behaviour {
     /// A chain sync speaking `protocol_name` that carries blocks of up to
-    /// `max_block_size` bytes in their canonical encoding: the largest block
-    /// of any era of the chain, since a node syncs the blocks of every era.
+    /// `max_block_size` bytes in the encoding they are stored in: the largest
+    /// block of any era of the chain, since a node syncs the blocks of every
+    /// era.
     ///
     /// # Panics
     ///

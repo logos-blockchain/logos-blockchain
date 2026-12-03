@@ -102,7 +102,6 @@ pub enum Error {
 impl From<lb_core::block::Error> for Error {
     fn from(e: lb_core::block::Error) -> Self {
         match e {
-            lb_core::block::Error::Signature => Self::InvalidSignature,
             lb_core::block::Error::Serialisation(_)
             | lb_core::block::Error::Header(_)
             | lb_core::block::Error::BodyRootMismatch
@@ -918,9 +917,9 @@ where
         return Err(DoNotProcessBlock::OlderThanLib);
     }
 
-    match cryptarchia.get_ledger_state(block_id).await {
-        Ok(Some(_)) => Err(DoNotProcessBlock::AlreadyApplied),
-        Ok(None) => Ok(()),
+    match cryptarchia.has_block(block_id).await {
+        Ok(true) => Err(DoNotProcessBlock::AlreadyApplied),
+        Ok(false) => Ok(()),
         Err(err) => {
             error!(target: LOG_TARGET, err = ?err, "Failure when checking if block already processed");
             // block processing is idempotent, so we can safely re-process a

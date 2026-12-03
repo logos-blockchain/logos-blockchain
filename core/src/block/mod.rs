@@ -6,7 +6,9 @@ mod uncle;
 use core::fmt::Debug;
 
 use lb_binary_codec::{
-    bincode::{DeserializeOp as _, SerializeOp as _},
+    bincode::{
+        BINCODE_LENGTH_PREFIX_SIZE, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _,
+    },
     canonical::{BinaryDecode, BinaryEncode, DecodeError},
 };
 use lb_cryptarchia_engine::{EraSchedule, Slot};
@@ -48,8 +50,6 @@ pub struct BlockLimits {
 pub enum Error {
     #[error("Failed to serialize: {0}")]
     Serialisation(#[from] lb_binary_codec::bincode::Error),
-    #[error("Invalid block signature")]
-    Signature,
     #[error("Failed to verify header alone: {0}")]
     Header(#[from] HeaderError),
     #[error("Body root mismatch: calculated body does not match header")]
@@ -62,11 +62,15 @@ pub enum Error {
     ContentTooBig { size: usize, max: usize },
 }
 
-/// Why a header fails the checks that need the header alone.
+/// Why a header fails the checks that need no ledger state.
 #[derive(Debug, thiserror::Error)]
 pub enum HeaderError {
     #[error("Expected a non-genesis slot")]
     GenesisSlot,
+    #[error("Expected a slot after the parent's slot")]
+    SlotNotAfterParent,
+    #[error("Invalid block signature")]
+    Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, BinaryEncode)]
@@ -496,6 +500,16 @@ impl<Tx> Block<Tx> {
         }
     }
 
+    /// Maximum size of a block of an era with `limits`, whose transactions are
+    /// in the layout of `era`, in the encoding of [`Self::encode_wire`].
+    #[must_use]
+    pub fn max_wire_size(limits: BlockLimits, era: TxEra) -> usize {
+        match era {
+            TxEra::Master => Self::max_encoded_size(limits),
+            TxEra::Legacy => LegacyBlock::max_encoded_size(limits),
+        }
+    }
+
     /// Decodes a block from the encoding of the era of its slot, which it
     /// opens with, under the limits `eras` gives that era.
     pub fn decode_wire<Era>(bytes: &[u8], eras: &EraSchedule<Era>) -> Result<Self, DecodeError>
@@ -597,6 +611,28 @@ struct LegacyBlock {
     transactions: Vec<Vec<u8>>,
 }
 
+impl LegacyBlock {
+    /// Maximum size of a block of an era with `limits`. The uncles, the
+    /// transactions and the canonical bytes of each transaction all follow a
+    /// length prefix.
+    fn max_encoded_size(
+        BlockLimits {
+            max_uncles,
+            max_transactions,
+            max_transactions_size,
+        }: BlockLimits,
+    ) -> usize {
+        let signed_header = <Header as BoundedSerializeOp>::MAX_ENCODED_SIZE
+            + <Ed25519Signature as BoundedSerializeOp>::MAX_ENCODED_SIZE;
+        signed_header
+            + BINCODE_LENGTH_PREFIX_SIZE
+            + usize::from(max_uncles) * signed_header
+            + BINCODE_LENGTH_PREFIX_SIZE
+            + usize::from(max_transactions) * BINCODE_LENGTH_PREFIX_SIZE
+            + max_transactions_size as usize
+    }
+}
+
 /// A transaction carried by a block, with the slot of that block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxInBlock<Tx> {
@@ -604,28 +640,28 @@ pub struct TxInBlock<Tx> {
     pub slot: Slot,
 }
 
-/// Validates the header using only the content within the header.
+/// Verifies `header` and its `signature` without a ledger state: a slot after
+/// the genesis slot and after `parent_slot`, and a signature by its leader key.
 ///
 /// This does not check `body_root` because it commits to a body this function
 /// does not have. It should be checked separately by the caller.
-///
-/// This does not check `proof_of_leadership` and the parent header
-/// since they require a ledger state.
-pub fn verify_header_alone(header: &Header) -> Result<(), HeaderError> {
+pub fn verify_header_statelessly(
+    header: &Header,
+    signature: &Ed25519Signature,
+    parent_slot: Slot,
+) -> Result<(), HeaderError> {
     if header.slot() == Slot::genesis() {
         return Err(HeaderError::GenesisSlot);
     }
-    Ok(())
-}
-
-/// Verifies the signature of block header.
-pub fn verify_header_signature(header: &Header, signature: &Ed25519Signature) -> Result<(), Error> {
-    let header_bytes = header.to_bytes()?;
+    if header.slot() <= parent_slot {
+        return Err(HeaderError::SlotNotAfterParent);
+    }
+    let header_bytes = header.to_bytes().map_err(|_| HeaderError::Signature)?;
     header
         .leader_proof()
         .leader_key()
         .verify(&header_bytes, signature)
-        .map_err(|_| Error::Signature)
+        .map_err(|_| HeaderError::Signature)
 }
 
 /// The commitment to a block body: its uncle headers and its txs
@@ -778,7 +814,7 @@ mod tests {
         let header = valid_block.header().clone();
         let valid_signature = *valid_block.signature();
 
-        verify_header_signature(&header, &valid_signature)
+        verify_header_statelessly(&header, &valid_signature, Slot::genesis())
             .expect("The signature of the leader should verify");
 
         let wrong_signing_key = Ed25519Key::from_bytes(&[1u8; 32]);
@@ -787,7 +823,10 @@ mod tests {
             .expect("Signing should work");
 
         assert!(
-            verify_header_signature(&header, &invalid_signature).is_err(),
+            matches!(
+                verify_header_statelessly(&header, &invalid_signature, Slot::genesis()),
+                Err(HeaderError::Signature)
+            ),
             "A signature by another key should not verify"
         );
     }
@@ -1018,7 +1057,7 @@ mod tests {
     }
 
     #[test]
-    fn test_header_alone_rejects_genesis_slot() {
+    fn test_header_rejects_genesis_slot() {
         let parent_block = [0u8; 32].into();
         let proof = create_proof();
         let key = Ed25519Key::from_bytes(&[0; 32]);
@@ -1048,11 +1087,37 @@ mod tests {
             .sign(&key)
             .expect("header signing should succeed");
 
-        verify_header_signature(&genesis_header, &genesis_signature)
-            .expect("the signature itself is consistent");
-        let err = verify_header_alone(&genesis_header).expect_err("genesis slot must be rejected");
+        let err = verify_header_statelessly(&genesis_header, &genesis_signature, Slot::genesis())
+            .expect_err("genesis slot must be rejected");
 
         assert!(matches!(err, HeaderError::GenesisSlot));
+    }
+
+    #[test]
+    fn test_header_rejects_slot_not_after_parent() {
+        let key = Ed25519Key::from_bytes(&[0; 32]);
+        let block = Block::create(
+            [0u8; 32].into(),
+            Slot::from(42u64),
+            UncleHeaders::empty(),
+            create_proof(),
+            BlockTransactions::<Ops>::empty(),
+            TEST_MAX_TRANSACTIONS_SIZE,
+            &key,
+        )
+        .expect("Valid block should be created");
+
+        verify_header_statelessly(block.header(), block.signature(), Slot::from(41u64))
+            .expect("a slot after the parent's slot is valid");
+        for parent_slot in [42u64, 43] {
+            let err = verify_header_statelessly(
+                block.header(),
+                block.signature(),
+                Slot::from(parent_slot),
+            )
+            .expect_err("a slot not after the parent's slot must be rejected");
+            assert!(matches!(err, HeaderError::SlotNotAfterParent));
+        }
     }
 
     /// The maximum-size proposal of an era matches the era's size bound.
@@ -1089,6 +1154,44 @@ mod tests {
         assert_eq!(proposal.encode().len(), max_size);
         // Under 4 uncles, the size Blend pads every payload to.
         assert_eq!(max_size, 18_187);
+    }
+
+    /// Audit #375: the largest block of a legacy era, in the encoding it is
+    /// stored and served in, matches the era's size bound.
+    #[test]
+    fn maximum_legacy_block_matches_the_specified_size() {
+        let header = |slot| {
+            Header::new(
+                HeaderId::from([0; 32]),
+                ContentId::from([0; 32]),
+                Slot::from(slot),
+                Groth16LeaderProof::genesis(),
+            )
+        };
+        let signature = Ed25519Signature::from_bytes(&[0; 64]);
+        // Transactions that take all the bytes the era allows them.
+        let transaction_size =
+            TEST_MAX_TRANSACTIONS_SIZE as usize / usize::from(TEST_MAX_TRANSACTIONS);
+        let block = LegacyBlock {
+            header: header(42),
+            signature,
+            uncle_headers: (0..TEST_MAX_UNCLES)
+                .map(|slot| SignedHeader::new(header(u64::from(slot)), signature))
+                .collect(),
+            transactions: vec![vec![0; transaction_size]; usize::from(TEST_MAX_TRANSACTIONS)],
+        };
+
+        let max_size = Block::<Ops>::max_wire_size(
+            BlockLimits {
+                max_uncles: TEST_MAX_UNCLES,
+                max_transactions: TEST_MAX_TRANSACTIONS,
+                max_transactions_size: TEST_MAX_TRANSACTIONS_SIZE,
+            },
+            TxEra::Legacy,
+        );
+        assert_eq!(block.to_bytes().unwrap().len(), max_size);
+        // The block size release 0.3.7 bounds its chain sync responses by.
+        assert_eq!(max_size, 2_107_160);
     }
 
     #[test]

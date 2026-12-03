@@ -6,7 +6,7 @@ use std::{
 
 use futures::{Stream, TryStreamExt as _};
 use lb_core::{
-    block::UncleHeaders,
+    block::{HeaderError, UncleHeaders},
     events::Events,
     header::{Header, HeaderId},
     sdp::{Declaration, DeclarationId},
@@ -234,7 +234,30 @@ where
         })))
     }
 
-    /// Get the ledger state at a specific block
+    /// Whether a block is in the block tree.
+    pub async fn has_block(&self, block_id: HeaderId) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+
+        self.relay
+            .send(
+                Query::HasBlock {
+                    block_id,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending HasBlock")))?;
+
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving HasBlock"))
+        })
+    }
+
+    /// Get the ledger state of a block, if it is in memory.
+    ///
+    /// While bootstrapping, only the states of the LIB and of the blocks that
+    /// are at most `k` blocks below any tip are in memory.
     pub async fn get_ledger_state(
         &self,
         block_id: HeaderId,
@@ -648,10 +671,10 @@ impl From<crate::Error> for ApiError {
                 current_slot,
             },
             crate::Error::AlreadyApplied(block_id) => Self::AlreadyApplied(block_id),
+            crate::Error::InvalidHeader(HeaderError::Signature) => Self::InvalidSignature,
             crate::Error::InvalidHeader(err) => Self::InvalidHeader(err.to_string()),
             crate::Error::InvalidSlot { parent, block } => Self::InvalidSlot { parent, block },
             crate::Error::InvalidLeaderProof => Self::InvalidLeaderProof,
-            crate::Error::InvalidSignature => Self::InvalidSignature,
             crate::Error::BatchDeferredProofVerification(err) => {
                 Self::DeferredProofVerification(err)
             }

@@ -131,6 +131,7 @@ mod tests {
                 grace_period: Duration::from_mins(20),
                 state_recording_interval: Duration::from_mins(1),
             },
+            max_forks_with_states_in_memory: 16,
         }
     }
 }
