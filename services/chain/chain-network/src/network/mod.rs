@@ -52,11 +52,17 @@ pub trait NetworkAdapter<RuntimeServiceId> {
         additional_blocks: AdditionalBlocks,
     ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
 
+    /// Requests the blocks towards `target_block` from several peers at once.
+    ///
+    /// Yields the responses whose first item is a block, each with that block
+    /// put back in front, in the order their first blocks arrive. A response
+    /// whose first item is an error or that holds no block is dropped. Returns
+    /// `Err` only when no peer can be selected.
     async fn request_blocks_from_peers(
         &self,
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
+    ) -> Result<BoxedStream<BoxedStream<Result<(HeaderId, Self::Block), DynError>>>, DynError>;
 }
