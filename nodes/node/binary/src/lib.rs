@@ -146,6 +146,8 @@ pub fn run_node_from_config(
     let eras = config.deployment.era_schedule();
 
     report_unused_state(&config.user);
+    // Read before the user settings are consumed piecewise below.
+    let provider_identity = config.user.blend_provider_identity()?;
     let storage_config = StorageConfig {
         user: config.user.storage,
     }
@@ -204,7 +206,7 @@ pub fn run_node_from_config(
     let sdp_config = SdpConfig {
         user: config.user.sdp,
     }
-    .into_sdp_service_settings(recovery_data.clone());
+    .into_sdp_service_settings(provider_identity, recovery_data.clone());
 
     let pow_config = PoWConfig {
         user: config.user.pow,
@@ -269,6 +271,12 @@ fn report_unused_state(config: &UserConfig) {
                 earlier_db.display()
             );
         }
+    }
+    if config.sdp.declaration.is_some() {
+        eprintln!(
+            "`sdp.declaration` is not used: the node finds its declaration in the ledger by its \
+             keys. It can be removed."
+        );
     }
 }
 

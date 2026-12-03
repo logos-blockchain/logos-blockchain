@@ -5,7 +5,7 @@ use common_http_client::{
 };
 use futures::Stream;
 use lb_blend_service::message::NetworkInfo as BlendNetworkInfo;
-use lb_chain_service::ChainServiceInfo;
+use lb_chain_service::{ChainServiceInfo, Slot};
 use lb_core::{
     era::ForkDigest,
     header::HeaderId,
@@ -20,7 +20,7 @@ use lb_http_api_common::{
     TimeInfo,
     bodies::{
         blend::JoinBlendRequestBody,
-        mantle::GasPricesResponseBody,
+        mantle::{GasPricesResponseBody, LimitsResponseBody},
         wallet::{
             aged_notes::LeaderAgedNotesResponseBody,
             balance::WalletBalanceResponseBody,
@@ -29,8 +29,8 @@ use lb_http_api_common::{
         },
     },
     paths::{
-        BLEND_NETWORK_INFO, DIAL_PEER, MANTLE_METRICS, MANTLE_SDP_DECLARATIONS, MEMPOOL_VIEW,
-        NETWORK_INFO, POW_CLAIM, POW_CLAIMABLE_REWARDS, POW_START_MINING, POW_STATUS,
+        BLEND_NETWORK_INFO, BLEND_STATUS, DIAL_PEER, MANTLE_METRICS, MANTLE_SDP_DECLARATIONS,
+        MEMPOOL_VIEW, NETWORK_INFO, POW_CLAIM, POW_CLAIMABLE_REWARDS, POW_START_MINING, POW_STATUS,
         POW_STOP_MINING,
     },
     queries::BlocksStreamQuery,
@@ -131,6 +131,14 @@ impl NodeHttpClient {
         self.with_timeout(
             "Gas prices request",
             self.http_client.gas_prices(self.base_url.clone(), tip),
+        )
+        .await
+    }
+
+    pub async fn limits(&self, slot: Option<Slot>) -> Result<LimitsResponseBody, Error> {
+        self.with_timeout(
+            "Limits request",
+            self.http_client.limits(self.base_url.clone(), slot),
         )
         .await
     }
@@ -279,6 +287,17 @@ impl NodeHttpClient {
         self.with_timeout(
             "Fund transaction request",
             self.http_client.fund_tx(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    pub async fn get_blend_status(&self) -> Result<serde_json::Value, Error> {
+        let request_url = Self::join_path(&self.base_url, BLEND_STATUS)?;
+
+        self.with_timeout(
+            "Blend status request",
+            self.http_client
+                .get::<(), serde_json::Value>(request_url, None),
         )
         .await
     }

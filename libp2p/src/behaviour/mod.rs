@@ -5,20 +5,14 @@
 
 use std::{collections::HashMap, error::Error};
 
-use lb_cryptarchia_sync::ChainSyncError;
-use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
 use libp2p::{
     PeerId, StreamProtocol, autonat,
     connection_limits::{self, ConnectionLimits},
     identify, identity, kad,
 };
 use rand_010::SeedableRng;
-use thiserror::Error;
 
-use crate::{
-    ConnectionLimitsSettings, IdentifySettings, KademliaSettings, NatSettings,
-    behaviour::gossipsub::compute_message_id,
-};
+use crate::{ConnectionLimitsSettings, IdentifySettings, KademliaSettings, NatSettings};
 
 pub mod chainsync;
 pub mod gossipsub;
@@ -41,14 +35,6 @@ pub(crate) struct BehaviourConfig {
     pub chain_sync_config: lb_cryptarchia_sync::Config,
     pub chain_sync_max_block_size: usize,
     pub max_data_size_by_topic: HashMap<libp2p::gossipsub::TopicHash, usize>,
-}
-
-#[derive(Debug, Error)]
-pub enum BehaviourError {
-    #[error("Operation not supported")]
-    OperationNotSupported,
-    #[error("Chainsync error: {0}")]
-    ChainSyncError(#[from] ChainSyncError),
 }
 
 // A module of its own so the expectation covers only the derived code.
@@ -115,22 +101,8 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Behaviour<Rng> {
         );
 
         let peer_id = PeerId::from(public_key.clone());
-        let gossipsub_config = gossipsub::configure_topic_size_limits(
-            gossipsub_config,
-            peer_id,
-            max_data_size_by_topic,
-        )?;
-
-        let gossipsub = libp2p::gossipsub::Behaviour::new(
-            libp2p::gossipsub::MessageAuthenticity::Author(peer_id),
-            libp2p::gossipsub::ConfigBuilder::from(gossipsub_config)
-                .validation_mode(libp2p::gossipsub::ValidationMode::None)
-                .message_id_fn(compute_message_id)
-                // This is only the fallback for topics without an explicit
-                // application-data limit; known topics retain their overrides.
-                .max_transmit_size(MAX_WIRE_MESSAGE_SIZE)
-                .build()?,
-        )?;
+        let gossipsub =
+            gossipsub::new_behaviour(gossipsub_config, peer_id, max_data_size_by_topic)?;
 
         let identify = identify::Behaviour::new(
             identify_config.to_libp2p_config(public_key, &identify_protocol_name),

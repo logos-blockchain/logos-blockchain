@@ -22,7 +22,6 @@ use lb_blend_proofs::{
 use lb_cryptarchia_engine::Epoch;
 #[cfg(any(test, feature = "test-utils"))]
 use lb_groth16::Fr;
-use lb_groth16::fr_to_bytes;
 #[cfg(any(test, feature = "test-utils"))]
 use lb_key_management_system_keys::keys::Ed25519Key;
 use lb_key_management_system_keys::keys::{Ed25519PublicKey, Ed25519Signature, ZkPublicKey};
@@ -488,19 +487,15 @@ impl BoundedSerializeOp for DeclarationId {
     type Bytes = [u8; 32];
 }
 
-fn declaration_id_preimage(service_type: ServiceType, zk_id: ZkPublicKey) -> [u8; 33] {
-    let mut preimage = [0; 33];
-    preimage[0] = u8::from(service_type);
-    preimage[1..].copy_from_slice(&fr_to_bytes(zk_id.as_fr()));
-    preimage
-}
-
 impl DeclarationId {
+    /// `blake2b256(b"DECLARATION_ID_V1" || service_type || zk_id)`, over the
+    /// canonical encodings of the service type and of the ZK public key.
     #[must_use]
     pub fn derive(service_type: ServiceType, zk_id: ZkPublicKey) -> Self {
         let mut hasher = Blake2b::new();
-        hasher.update(declaration_id_preimage(service_type, zk_id));
-
+        hasher.update(b"DECLARATION_ID_V1");
+        hasher.update(service_type.encode());
+        hasher.update(zk_id.encode());
         Self(hasher.finalize().into())
     }
 }
@@ -700,6 +695,30 @@ impl ActivityMetadata {
     }
 }
 
+/// Why the rewards of a service refuse the activity an active message reports.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ActivityError {
+    #[error("Target epoch is not set")]
+    TargetEpochNotSet,
+    #[error("Invalid epoch: expected {expected}, got {got}")]
+    InvalidEpoch { expected: Epoch, got: Epoch },
+    #[error("Invalid opinion length: expected {expected}, got {got}")]
+    InvalidOpinionLength { expected: usize, got: usize },
+    #[error("Duplicate active message for epoch {epoch}, provider {provider_id:?}")]
+    DuplicateActiveMessage {
+        epoch: Epoch,
+        provider_id: Box<ProviderId>,
+    },
+    #[error("Invalid proof type")]
+    InvalidProofType,
+    #[error("Invalid proof")]
+    InvalidProof,
+    #[error("Hamming distance too large")]
+    HammingDistanceTooLarge,
+    #[error("Unknown provider: {0:?}")]
+    UnknownProvider(Box<ProviderId>),
+}
+
 const ACTIVE_METADATA_BLEND_TYPE: u8 = 1;
 
 impl BinaryEncode for ActivityMetadata {
@@ -750,7 +769,6 @@ mod tests {
     use lb_key_management_system_keys::keys::{Ed25519Key, ZkPublicKey};
     use multiaddr::Multiaddr;
 
-    use super::declaration_id_preimage;
     use crate::sdp::{
         Declaration, DeclarationId, DeclarationMessage, Locator, Locators, Nonce, ProviderId,
         ServiceType,
@@ -878,16 +896,10 @@ mod tests {
             ..declaration_message(vec!["/ip4/203.0.113.10/tcp/4001".parse().unwrap()])
         };
 
-        let preimage = declaration_id_preimage(message.service_type, message.zk_id);
-        let mut expected_preimage = [0; 33];
-        expected_preimage[1] = 0x19;
-        assert_eq!(preimage.len(), 33);
-        assert_eq!(preimage, expected_preimage);
-
         let expected_id = DeclarationId([
-            0x67, 0xfa, 0x7d, 0x1f, 0xe7, 0xf1, 0x39, 0x11, 0x95, 0xfd, 0xd4, 0x79, 0xbb, 0xa3,
-            0x0d, 0xd9, 0x7c, 0x9e, 0x6d, 0x2e, 0x15, 0x25, 0x43, 0x6a, 0xc2, 0x42, 0x7f, 0x2b,
-            0xf8, 0x56, 0x7a, 0x0d,
+            0x96, 0x4b, 0x84, 0xf6, 0x89, 0x3d, 0xed, 0x39, 0x41, 0x93, 0x7e, 0x62, 0xda, 0xe0,
+            0xc9, 0x01, 0xa7, 0x51, 0xac, 0x86, 0xaa, 0x92, 0x4c, 0xd6, 0x2c, 0x94, 0xac, 0x6b,
+            0xf5, 0xb5, 0x94, 0xce,
         ]);
         assert_eq!(
             DeclarationId::derive(message.service_type, message.zk_id),

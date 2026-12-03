@@ -58,8 +58,6 @@ pub struct Config {
     pub opportunistic_graft_peers: usize,
     pub gossip_retransimission: u32,
     pub max_publish_messages: usize,
-    pub max_control_messages_sent: usize,
-    pub max_control_message_size: usize,
     pub max_ihave_messages_heartbeat: usize,
     #[serde_as(as = "MinimalBoundedDuration<0, SECOND>")]
     pub iwant_followup_time: Duration,
@@ -96,8 +94,6 @@ impl Default for Config {
             opportunistic_graft_peers: inner_default.opportunistic_graft_peers(),
             gossip_retransimission: inner_default.gossip_retransimission(),
             max_publish_messages: inner_default.max_publish_messages(),
-            max_control_messages_sent: inner_default.max_control_messages_sent(),
-            max_control_message_size: inner_default.max_control_message_size(),
             max_ihave_messages_heartbeat: inner_default.max_ihave_messages_heartbeat(),
             iwant_followup_time: inner_default.iwant_followup_time(),
         }
@@ -128,8 +124,6 @@ impl From<Config> for gossipsub::Config {
             history_length,
             iwant_followup_time,
             max_publish_messages,
-            max_control_messages_sent,
-            max_control_message_size,
             max_ihave_messages_heartbeat,
             mesh_n,
             mesh_n_high,
@@ -172,8 +166,6 @@ impl From<Config> for gossipsub::Config {
             .opportunistic_graft_peers(opportunistic_graft_peers)
             .gossip_retransimission(gossip_retransimission)
             .max_publish_messages(max_publish_messages)
-            .max_control_messages_sent(max_control_messages_sent)
-            .max_control_message_size(max_control_message_size)
             .max_ihave_messages_heartbeat(max_ihave_messages_heartbeat)
             .iwant_followup_time(iwant_followup_time);
 

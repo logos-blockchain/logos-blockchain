@@ -7,12 +7,13 @@ use crate::config::deployment::InvalidDeployment;
 
 pub mod blend;
 pub mod cryptarchia;
+pub mod mempool;
 pub mod time;
 
 use self::{
     blend::Settings as BlendDeploymentSettings,
     cryptarchia::Settings as CryptarchiaDeploymentSettings,
-    time::Settings as TimeDeploymentSettings,
+    mempool::Settings as MempoolDeploymentSettings, time::Settings as TimeDeploymentSettings,
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -20,6 +21,7 @@ pub struct Parameters {
     pub blend: BlendDeploymentSettings,
     pub cryptarchia: CryptarchiaDeploymentSettings,
     pub time: TimeDeploymentSettings,
+    pub mempool: MempoolDeploymentSettings,
 }
 
 impl Parameters {
@@ -134,10 +136,10 @@ mod tests {
         })
         .unwrap();
         // 1,803 bytes with 4 uncles besides the transactions, in a response
-        // framed by 12 more: 16 MiB.
+        // framed by 1 more: 16 MiB.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_401;
+            parameters.cryptarchia.max_transactions_size = 16_775_412;
         })
         .unwrap();
         // A block may hold a PoW reward claim and nothing more.
@@ -259,13 +261,13 @@ mod tests {
     #[test]
     fn a_largest_block_beyond_a_chain_sync_message_is_refused() {
         // 1,803 bytes with 4 uncles besides the transactions, in a response
-        // framed by 12 more: 16 MiB and a byte.
+        // framed by 1 more: 16 MiB and a byte.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_402;
+            parameters.cryptarchia.max_transactions_size = 16_775_413;
         });
         assert!(
-            reason.contains("16777205 bytes with 4 uncles and 16775402 bytes of transactions"),
+            reason.contains("16777216 bytes with 4 uncles and 16775413 bytes of transactions"),
             "{reason}"
         );
     }

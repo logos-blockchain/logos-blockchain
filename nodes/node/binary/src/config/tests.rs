@@ -5,7 +5,9 @@ use std::{
 };
 
 use bytes::Bytes;
-use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_core::sdp::{ProviderId, ServiceType};
+use lb_key_management_system_service::keys::{Ed25519Key, ZkPublicKey};
+use lb_sdp_service::ProviderIdentity;
 use lb_services_utils::overwatch::RecoveryData;
 use lb_tracing::logging::local::TextKind;
 use lb_utils::yaml::{OnUnknownKeys, deserialize_from_value, deserialize_value_at_path};
@@ -168,6 +170,10 @@ fn minimal_user_config() -> UserConfig {
 /// c-bindings reuse via `build_run_config_from_env`).
 #[test]
 #[serial_test::serial]
+#[expect(
+    unsafe_code,
+    reason = "Setting environment variables is unsafe since Rust 2024."
+)]
 fn build_run_config_from_env_applies_environment_overrides() {
     let http_host = "127.0.0.1:8080";
     let state_path = "/tmp/env-override-test-state";
@@ -279,7 +285,14 @@ fn service_settings_receive_recovery_data() {
     let sdp_service_settings = SdpServiceConfig {
         user: user_config.sdp.clone(),
     }
-    .into_sdp_service_settings(recovery_data);
+    .into_sdp_service_settings(
+        ProviderIdentity {
+            service_type: ServiceType::BlendNetwork,
+            provider_id: ProviderId(Ed25519Key::from_bytes(&[0; 32]).public_key()),
+            zk_id: ZkPublicKey::zero(),
+        },
+        recovery_data,
+    );
     assert_eq!(
         sdp_service_settings
             .recovery_data

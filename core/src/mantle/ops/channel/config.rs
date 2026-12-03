@@ -115,9 +115,12 @@ impl ChannelConfigOp {
         self.transfer_threshold
     }
 
+    /// `blake2b256(b"CHANNEL_CONFIG_ID_V1" || operation)`, over the canonical
+    /// encoding of the operation.
     #[must_use]
     pub fn id(&self) -> MsgId {
         let mut hasher = Hasher::new();
+        hasher.update(b"CHANNEL_CONFIG_ID_V1");
         hasher.update(self.encode());
         MsgId(hasher.finalize().into())
     }
