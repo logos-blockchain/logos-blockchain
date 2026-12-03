@@ -296,6 +296,11 @@ where
             }
             Err(e) => {
                 log_process_block_error(&e);
+                // Drop the ledger states that VerifyHeader rebuilt for this
+                // block.
+                if self.cryptarchia.is_bootstrapping() {
+                    self.cryptarchia.keep_recent_ledger_states();
+                }
                 reply_channel.send(Err(e)).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send process block error through channel");
                 });
