@@ -5744,12 +5744,14 @@ dependencies = [
  "logos-blockchain-log-targets",
  "logos-blockchain-mmr",
  "logos-blockchain-pol",
+ "logos-blockchain-time",
  "logos-blockchain-utils",
  "logos-blockchain-utxotree",
  "num-bigint",
  "rpds",
  "serde",
  "thiserror 2.0.21",
+ "time",
  "tracing",
 ]
 
