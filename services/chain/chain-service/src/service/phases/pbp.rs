@@ -69,7 +69,9 @@ where
     }
 
     async fn run_event_loop(&mut self) {
-        let mut pbp_timer = Box::pin(tokio::time::sleep(self.prolonged_bootstrap_period));
+        let mut pbp_timer = Box::pin(tokio::time::sleep(
+            self.bootstrap_config.prolonged_bootstrap_period,
+        ));
         loop {
             tokio::select! {
                 () = pbp_timer.as_mut() => {
@@ -142,7 +144,8 @@ mod tests {
 
     use super::{Preverified, ProlongedBootstrapPeriod, Service, StandardMode};
     use crate::{
-        DEFAULT_CHECKPOINT_INTERVAL_BLOCKS, LibCheckpoint,
+        BootstrapConfig, DEFAULT_CHECKPOINT_INTERVAL_BLOCKS, LibCheckpoint,
+        OfflineGracePeriodConfig,
         notifier::ChainOnlineNotifier,
         relays::CryptarchiaConsensusRelays,
         service::EpochStateQuerySourceTracker,
@@ -224,7 +227,11 @@ mod tests {
             sync_blocks_provider,
             slot_timer: Box::pin(stream::pending()),
             state_recording_timer: interval(Duration::from_secs(60)),
-            prolonged_bootstrap_period: Duration::ZERO,
+            bootstrap_config: BootstrapConfig {
+                prolonged_bootstrap_period: Duration::ZERO,
+                force_bootstrap: false,
+                offline_grace_period: OfflineGracePeriodConfig::default(),
+            },
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
         };
 

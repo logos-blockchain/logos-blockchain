@@ -6,7 +6,6 @@ use core::fmt::Debug;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     pin::Pin,
-    time::Duration,
 };
 
 use futures::{Stream, StreamExt as _, future::join_all, stream};
@@ -37,8 +36,8 @@ use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
-    ChainServiceInfo, ConsensusMsg, Cryptarchia, EpochStateQueryResult, Error, LOG_TARGET,
-    LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query, metrics,
+    BootstrapConfig, ChainServiceInfo, ConsensusMsg, Cryptarchia, EpochStateQueryResult, Error,
+    LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query, metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     states::RecoveryRecorder,
@@ -231,7 +230,7 @@ where
     sync_blocks_provider: BlockProvider<Tx>,
     slot_timer: lb_time_service::EpochSlotTickStream,
     state_recording_timer: tokio::time::Interval,
-    prolonged_bootstrap_period: Duration,
+    bootstrap_config: BootstrapConfig,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
 }
 
@@ -269,7 +268,7 @@ where
             sync_blocks_provider: self.sync_blocks_provider,
             slot_timer: self.slot_timer,
             state_recording_timer: self.state_recording_timer,
-            prolonged_bootstrap_period: self.prolonged_bootstrap_period,
+            bootstrap_config: self.bootstrap_config,
             epoch_state_query_sources: self.epoch_state_query_sources,
         }
     }

@@ -912,7 +912,7 @@ where
             sync_blocks_provider,
             slot_timer,
             state_recording_timer,
-            bootstrap_config.prolonged_bootstrap_period,
+            bootstrap_config,
         );
 
         if fell_back_to_lib {
