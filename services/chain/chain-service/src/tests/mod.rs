@@ -408,6 +408,7 @@ async fn recover_latest_lib_and_tip_from_an_older_checkpoint() {
             recorder
                 .as_mut()
                 .map(|recorder| (recorder, &no_stale_blocks)),
+            TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
         )
         .await
         .unwrap();
@@ -481,11 +482,7 @@ async fn recover_latest_lib_and_tip_from_an_older_checkpoint() {
     let (storage_tx, storage_rx) = mpsc::channel(10);
     let _storage_task = spawn_storage_service_at(storage_rx, db_path);
     let relays = make_relays(storage_tx);
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
-        force_bootstrap: false,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(false);
 
     let recover = async |progress: &RecoveryProgress| {
         CryptarchiaConsensus::<Tx, SystemTimeBackend, TestRuntimeServiceId>::initialize_cryptarchia(
@@ -612,11 +609,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         storage_blocks_to_remove: HashSet::new(),
         last_engine_state: None,
     };
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
-        force_bootstrap: true,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(true);
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
@@ -876,11 +869,7 @@ async fn get_block_ids_past_recovered_lib() {
         storage_blocks_to_remove: HashSet::new(),
         last_engine_state: None,
     };
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
-        force_bootstrap: true,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(true);
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
@@ -1213,6 +1202,7 @@ async fn fork_switch_persists_tip_lib_and_pruning_progress() {
             &new_block_tx,
             &lib_tx,
             Some((&mut recorder, pending)),
+            TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
         )
         .await
         .unwrap();
@@ -1313,6 +1303,7 @@ async fn block_import_rolls_over_checkpoint_and_recovers_the_next_lib() {
             &new_block_tx,
             &lib_tx,
             Some((&mut recorder, &pending)),
+            TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
         )
         .await
         .unwrap();
@@ -1449,11 +1440,7 @@ fn recovery_test_settings(
     CryptarchiaSettings {
         era_schedule: Arc::new(era_schedule.map(|era| (era.parameters.clone(), FORK_DIGEST))),
         starting_state: genesis_block.into(),
-        bootstrap: BootstrapConfig {
-            prolonged_bootstrap_period: Duration::ZERO,
-            force_bootstrap: false,
-            offline_grace_period: OfflineGracePeriodConfig::default(),
-        },
+        bootstrap: bootstrap_config(false),
         sync: SyncConfig {
             block_provider: BlockProviderConfig {
                 batch_size: NonZeroUsize::MIN,
@@ -1595,10 +1582,29 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
         UncleHeaders::empty(),
     )
     .unwrap();
+    let b6_id = b6.header().id();
     apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
     assert!(has_state(&cryptarchia, &b5));
     assert!(has_state(&cryptarchia, &f4_id));
     assert!(has_state(&cryptarchia, &b3));
+
+    // With no other fork in memory, only the states of the local chain are
+    // kept.
+    let with_fork = cryptarchia.clone();
+    cryptarchia.keep_recent_ledger_states(0);
+    assert!(has_state(&cryptarchia, &b6_id));
+    assert!(has_state(&cryptarchia, &b5));
+    assert!(!has_state(&cryptarchia, &f4_id));
+    assert!(!has_state(&cryptarchia, &b3));
+
+    // The states of the dropped fork are rebuilt from storage when needed.
+    restore_ledger_state(&mut cryptarchia, f4_id, relays.storage())
+        .await
+        .unwrap();
+    assert_eq!(
+        cryptarchia.ledger.state(&f4_id),
+        with_fork.ledger.state(&f4_id)
+    );
 }
 
 async fn verify_and_process_block(
@@ -1610,7 +1616,16 @@ async fn verify_and_process_block(
     lib_tx: &broadcast::Sender<crate::LibUpdate>,
 ) -> Result<crate::service::ProcessBlockOutcome<SignedOps<Preverified, StandardMode>>, Error> {
     let block = cryptarchia.verify_block(block, current_slot)?;
-    process_block(cryptarchia, block, relays, new_block_tx, lib_tx, None).await
+    process_block(
+        cryptarchia,
+        block,
+        relays,
+        new_block_tx,
+        lib_tx,
+        None,
+        TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
+    )
+    .await
 }
 
 /// Applies `block` at its own slot.
@@ -2033,6 +2048,17 @@ pub fn chain_with_fork_on(
 }
 
 pub const GENESIS_ID: [u8; 32] = [0; 32];
+
+pub const TEST_MAX_FORKS_WITH_STATES_IN_MEMORY: usize = 16;
+
+pub fn bootstrap_config(force_bootstrap: bool) -> BootstrapConfig {
+    BootstrapConfig {
+        prolonged_bootstrap_period: Duration::ZERO,
+        force_bootstrap,
+        offline_grace_period: OfflineGracePeriodConfig::default(),
+        max_forks_with_states_in_memory: TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
+    }
+}
 
 /// A chain with only the genesis block, holding `utxo`.
 pub fn genesis_cryptarchia(utxo: Utxo) -> Cryptarchia {

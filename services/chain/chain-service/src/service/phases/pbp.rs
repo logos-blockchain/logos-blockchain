@@ -144,14 +144,16 @@ mod tests {
 
     use super::{Preverified, ProlongedBootstrapPeriod, Service, StandardMode};
     use crate::{
-        BootstrapConfig, DEFAULT_CHECKPOINT_INTERVAL_BLOCKS, LibCheckpoint,
-        OfflineGracePeriodConfig,
+        DEFAULT_CHECKPOINT_INTERVAL_BLOCKS, LibCheckpoint,
         notifier::ChainOnlineNotifier,
         relays::CryptarchiaConsensusRelays,
         service::EpochStateQuerySourceTracker,
         states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
         sync::{block_provider::BlockProvider, config::BlockProviderConfig},
-        tests::{genesis_cryptarchia_on, ledger_config, single_era, try_build_block, utxo},
+        tests::{
+            bootstrap_config, genesis_cryptarchia_on, ledger_config, single_era, try_build_block,
+            utxo,
+        },
     };
 
     #[tokio::test]
@@ -227,11 +229,7 @@ mod tests {
             sync_blocks_provider,
             slot_timer: Box::pin(stream::pending()),
             state_recording_timer: interval(Duration::from_secs(60)),
-            bootstrap_config: BootstrapConfig {
-                prolonged_bootstrap_period: Duration::ZERO,
-                force_bootstrap: false,
-                offline_grace_period: OfflineGracePeriodConfig::default(),
-            },
+            bootstrap_config: bootstrap_config(false),
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
         };
 

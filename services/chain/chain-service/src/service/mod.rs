@@ -297,7 +297,9 @@ where
                 log_process_block_error(&e);
                 // Drop ledger states that the preceding VerifyHeader rebuilt.
                 if self.cryptarchia.is_bootstrapping() {
-                    self.cryptarchia.keep_recent_ledger_states();
+                    self.cryptarchia.keep_recent_ledger_states(
+                        self.bootstrap_config.max_forks_with_states_in_memory,
+                    );
                 }
                 reply_channel.send(Err(e)).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send process block error through channel");
@@ -321,6 +323,7 @@ where
             &self.new_block_subscription_sender,
             &self.lib_subscription_sender,
             Some((&mut self.recovery_recorder, &self.storage_blocks_to_remove)),
+            self.bootstrap_config.max_forks_with_states_in_memory,
         )
         .await?;
 
@@ -1014,6 +1017,9 @@ fn log_canonical_blend_snapshots<Tx>(cryptarchia: &Cryptarchia, block: &Block<Tx
 ///
 /// A [`Block`] is only added if it's valid.
 /// Otherwise, the [`Cryptarchia`] is unchanged and an error is returned.
+///
+/// While bootstrapping, the ledger states are kept in memory only for the
+/// local chain and `max_forks_with_states_in_memory` other forks.
 #[expect(clippy::allow_attributes_without_reason)]
 #[instrument(
     target = LOG_TARGET,
@@ -1028,6 +1034,7 @@ pub async fn process_block<Tx, Block>(
     new_block_subscription_sender: &broadcast::Sender<ProcessedBlockEvent>,
     lib_broadcaster: &broadcast::Sender<LibUpdate>,
     recovery: Option<(&mut RecoveryRecorder, &HashSet<HeaderId>)>,
+    max_forks_with_states_in_memory: usize,
 ) -> Result<ProcessBlockOutcome<Tx>, Error>
 where
     Tx: PreverifiedMantleTransaction
@@ -1101,7 +1108,7 @@ where
     .await;
     candidate.prune_ledger_states(applied.pruned_blocks.all());
     if candidate.is_bootstrapping() {
-        candidate.keep_recent_ledger_states();
+        candidate.keep_recent_ledger_states(max_forks_with_states_in_memory);
     }
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
