@@ -540,7 +540,7 @@ mod tests {
             b1.header().slot(),
             u1.header().leader_proof().clone(),
         );
-        let signature = header.sign(&u1_key).unwrap();
+        let signature = header.sign(&u1_key);
         let block = craft_block_with_uncles(
             cryptarchia.tip(),
             b1.header().slot().strict_add(1.into()),
