@@ -18,6 +18,8 @@ pub enum ApiError {
     NotFoundEmpty,
     #[error("Internal server error")]
     InternalServerError,
+    #[error("Service unavailable")]
+    ServiceUnavailable,
     #[error(transparent)]
     Internal(#[from] DynError),
 }
@@ -71,6 +73,9 @@ impl IntoResponse for ApiError {
             error @ Self::NotFoundEmpty => error_response(StatusCode::NOT_FOUND, error.to_string()),
             error @ Self::InternalServerError => {
                 error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            }
+            error @ Self::ServiceUnavailable => {
+                error_response(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
             }
             Self::Internal(error) => {
                 error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
