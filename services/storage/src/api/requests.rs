@@ -3,11 +3,10 @@ use std::{
     fmt::{Debug, Formatter},
     num::NonZeroUsize,
     ops::RangeInclusive,
-    pin::Pin,
 };
 
 use bytes::Bytes;
-use futures::Stream;
+use futures::stream::BoxStream;
 use lb_core::{header::HeaderId, mantle::TxHash};
 use lb_cryptarchia_engine::Slot;
 use tokio::sync::oneshot::Sender;
@@ -24,14 +23,14 @@ pub struct KeyValuePair {
 pub enum StorageMsg {
     Load {
         key: Bytes,
-        reply_channel: Sender<Option<Bytes>>,
+        reply_channel: Sender<Result<Option<Bytes>, String>>,
     },
     LoadPrefix {
         prefix: Bytes,
         start_key: Option<Bytes>,
         end_key: Option<Bytes>,
         limit: Option<NonZeroUsize>,
-        reply_channel: Sender<Vec<Bytes>>,
+        reply_channel: Sender<Result<Vec<Bytes>, String>>,
     },
     Store {
         key: Bytes,
@@ -49,7 +48,7 @@ pub enum StorageMsg {
 
     GetBlock {
         header_id: HeaderId,
-        response_tx: Sender<Option<Bytes>>,
+        response_tx: Sender<Result<Option<Bytes>, String>>,
     },
     StoreBlockDataAndRecovery {
         header_id: HeaderId,
@@ -66,11 +65,11 @@ pub enum StorageMsg {
     },
     GetBlockParent {
         header_id: HeaderId,
-        response_tx: Sender<Option<HeaderId>>,
+        response_tx: Sender<Result<Option<HeaderId>, String>>,
     },
     GetBlockEvents {
         header_id: HeaderId,
-        response_tx: Sender<Option<Bytes>>,
+        response_tx: Sender<Result<Option<Bytes>, String>>,
     },
     StoreImmutableBlockIdsAndRecovery {
         ids: BTreeMap<Slot, HeaderId>,
@@ -79,17 +78,17 @@ pub enum StorageMsg {
     },
     GetImmutableBlockId {
         slot: Slot,
-        response_tx: Sender<Option<HeaderId>>,
+        response_tx: Sender<Result<Option<HeaderId>, String>>,
     },
     ScanImmutableBlockIds {
         slot_range: RangeInclusive<Slot>,
         limit: NonZeroUsize,
-        response_tx: Sender<Vec<HeaderId>>,
+        response_tx: Sender<Result<Vec<HeaderId>, String>>,
     },
     ScanImmutableBlockIdsReverse {
         slot_range: RangeInclusive<Slot>,
         limit: NonZeroUsize,
-        response_tx: Sender<Vec<HeaderId>>,
+        response_tx: Sender<Result<Vec<HeaderId>, String>>,
     },
     StoreTransactions {
         transactions: HashMap<TxHash, Bytes>,
@@ -97,7 +96,7 @@ pub enum StorageMsg {
     },
     GetTransactions {
         tx_hashes: Vec<TxHash>,
-        response_tx: Sender<Pin<Box<dyn Stream<Item = Bytes> + Send>>>,
+        response_tx: Sender<BoxStream<'static, Result<Bytes, String>>>,
     },
     RemoveTransactions {
         tx_hashes: Vec<TxHash>,

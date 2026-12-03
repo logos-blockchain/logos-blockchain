@@ -51,7 +51,10 @@ use lb_services_utils::{
     overwatch::{RecoveryData, recovery::StorageRecoverySettings},
     wait_until_services_are_ready,
 };
-use lb_storage_service::{StorageService, api::StorageApi};
+use lb_storage_service::{
+    StorageService,
+    api::{StorageApi, StorageApiError},
+};
 use lb_time_service::TimeService;
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
@@ -123,6 +126,12 @@ pub enum Error {
     InvalidBlock(String),
     #[error("Storage error: {0}")]
     Storage(String),
+    #[error("{context}: {source}")]
+    StorageRead {
+        context: String,
+        #[source]
+        source: StorageApiError,
+    },
     #[error("Mempool error: {0}")]
     Mempool(String),
     #[error("Block header id not found: {0}")]
@@ -1035,7 +1044,7 @@ where
         // because Cryptarchia is already initialized from it.
         for id in ids.into_iter().rev().skip(1) {
             let block = BlockWithVerifiedHeader::load_stored(&storage, &id)
-                .await
+                .await?
                 .ok_or(Error::HeaderIdNotFound(id))?;
             blocks.push(block);
         }
@@ -1043,44 +1052,57 @@ where
         Ok(blocks)
     }
 
+    /// Loads the saved branch above the recovered LIB for replay.
+    ///
+    /// If the branch is missing or unreadable, resume from the LIB. A closed
+    /// storage relay or a dropped reply fails startup.
     async fn load_recovery_blocks_or_fall_back_to_lib(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> RecoveryBlocks<Tx> {
+    ) -> Result<RecoveryBlocks<Tx>, Error> {
         if tip == lib {
             // Cryptarchia already starts from LIB, so there is no branch to
             // replay.
-            return RecoveryBlocks {
+            return Ok(RecoveryBlocks {
                 blocks: Vec::new(),
                 fell_back_to_lib: false,
-            };
+            });
         }
 
+        // TODO: Revisit this fallback. Blocks fetched during sync can
+        // refer to uncles whose parents are older than the recovered LIB.
         match Self::load_recovery_blocks_from_storage(tip, lib, storage).await {
-            Ok(blocks) => RecoveryBlocks {
-                blocks,
-                fell_back_to_lib: false,
-            },
-            // TODO: Check if it's safe to remove this. We shouldn't fall back to LIB
-            // since uncle validations would fail without enough ancestor blocks.
+            Ok(blocks) => {
+                return Ok(RecoveryBlocks {
+                    blocks,
+                    fell_back_to_lib: false,
+                });
+            }
             Err(error @ (Error::ParentIdNotFound(_) | Error::HeaderIdNotFound(_))) => {
                 warn!(
-                    target: LOG_TARGET, ?tip, ?lib, ?error,
+                    target: LOG_TARGET, ?tip, ?lib, %error,
                     "could not reconstruct recovered tip branch from storage; falling back to recovered LIB",
                 );
-
-                RecoveryBlocks {
-                    blocks: Vec::new(),
-                    fell_back_to_lib: true,
-                }
             }
-            Err(error) => {
-                panic!(
-                    "failed to load recovery blocks from storage during initialization: {error:?}"
+            Err(
+                error @ Error::StorageRead {
+                    source: StorageApiError::Backend(_) | StorageApiError::Decode(_),
+                    ..
+                },
+            ) => {
+                error!(
+                    target: LOG_TARGET, ?tip, ?lib, %error,
+                    "could not read recovered tip branch from storage; falling back to recovered LIB",
                 );
             }
+            Err(error) => return Err(error),
         }
+
+        Ok(RecoveryBlocks {
+            blocks: Vec::new(),
+            fell_back_to_lib: true,
+        })
     }
 
     /// Initialize cryptarchia
@@ -1166,7 +1188,7 @@ where
             lib_id,
             relays.storage().clone(),
         )
-        .await;
+        .await?;
         info!(
             target: LOG_TARGET,
             "found {} stored blocks to replay during chain recovery",
@@ -1321,6 +1343,9 @@ where
         let lib_parent = storage
             .get_block_parent(&lib_id)
             .await
+            .map_err(|error| {
+                Error::Storage(format!("Failed to load parent of LIB {lib_id}: {error}"))
+            })?
             .ok_or(Error::ParentIdNotFound(lib_id))?;
         Ok(Cryptarchia::from_lib(
             lib_id,

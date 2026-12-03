@@ -139,7 +139,7 @@ where
                         Ok(None) => {}
                         Err(error) => lookup
                             .failed
-                            .push((block_id, MempoolError::DynamicPoolError(error))),
+                            .push((block_id, MempoolError::DynamicPoolError(error.into()))),
                     }
                     lookup
                 },

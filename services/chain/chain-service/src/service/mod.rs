@@ -541,7 +541,18 @@ where
                 });
             }
             Query::GetBlockEvents { id, reply_channel } => {
-                let events = self.relays.storage().get_block_events(&id).await;
+                let events = match self.relays.storage().get_block_events(&id).await {
+                    Ok(events) => events,
+                    Err(error) => {
+                        warn!(
+                            target: LOG_TARGET,
+                            block_id = %id,
+                            %error,
+                            "Failed to load block events"
+                        );
+                        None
+                    }
+                };
                 reply_channel.send(events).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send block events through channel");
                 });
@@ -649,9 +660,16 @@ where
             // Every block accepted into the block tree is persisted, so a
             // candidate must be loadable. Even if not, a proposal is still
             // valid with fewer uncles.
-            let Some(block) = self.relays.storage().get_block(&candidate.id()).await else {
-                error!(target: LOG_TARGET, candidate = ?candidate.id(), "uncle candidate not found in storage");
-                continue;
+            let block = match self.relays.storage().try_get_block(&candidate.id()).await {
+                Ok(Some(block)) => block,
+                Ok(None) => {
+                    error!(target: LOG_TARGET, candidate = ?candidate.id(), "uncle candidate not found in storage");
+                    continue;
+                }
+                Err(error) => {
+                    error!(target: LOG_TARGET, candidate = ?candidate.id(), %error, "failed to load uncle candidate");
+                    continue;
+                }
             };
             uncles.push(SignedHeader::new(
                 block.header().clone(),
@@ -1114,7 +1132,7 @@ where
     })
 }
 
-/// Blocks of `block_ids`, loaded from storage.
+/// Read stored blocks for the transaction update, skipping unavailable bodies.
 async fn load_blocks<'a, Tx>(
     block_ids: impl Iterator<Item = &'a HeaderId>,
     storage: &StorageApi<Tx>,
@@ -1133,11 +1151,17 @@ where
         + 'static,
 {
     join_all(block_ids.map(async move |block_id| {
-        let block = storage.get_block(block_id).await;
-        if block.is_none() {
-            warn!(target: LOG_TARGET, %block_id, "Could not load a block from storage");
+        match storage.try_get_block(block_id).await {
+            Ok(Some(block)) => Some(block),
+            Ok(None) => {
+                warn!(target: LOG_TARGET, %block_id, "Block not found in storage for transaction update");
+                None
+            }
+            Err(error) => {
+                error!(target: LOG_TARGET, %block_id, %error, "Failed to read block for transaction update");
+                None
+            }
         }
-        block
     }))
     .await
     .into_iter()
@@ -1263,7 +1287,20 @@ async fn log_newly_canonical_blocks<Tx>(
         let canonical_block = if *block_id == applied_block.header().id() {
             Some(applied_block.clone())
         } else {
-            storage.get_block(block_id).await
+            match storage.try_get_block(block_id).await {
+                Ok(block) => block,
+                Err(error) => {
+                    warn!(
+                        target: LOG_TARGET,
+                        diagnostic = BLEND_REACHABILITY,
+                        event = "canonical_diagnostic_block_unavailable",
+                        %block_id,
+                        %error,
+                        "Could not read a newly canonical block for diagnostics"
+                    );
+                    continue;
+                }
+            }
         };
         let Some(canonical_block) = canonical_block else {
             warn!(
@@ -1381,6 +1418,10 @@ where
                 let parent = storage
                     .get_block_parent(&current)
                     .await
+                    .map_err(|source| Error::StorageRead {
+                        context: format!("Failed to load parent of block {current}"),
+                        source,
+                    })?
                     .ok_or(Error::ParentIdNotFound(current))?;
 
                 if parent == current {
