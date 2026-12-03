@@ -12,6 +12,7 @@ pub mod network;
 pub mod node;
 pub mod pow;
 pub mod sdp;
+pub mod storage;
 pub mod time;
 pub mod wallet;
 pub mod zk_channel;

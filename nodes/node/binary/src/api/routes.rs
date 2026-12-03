@@ -29,6 +29,7 @@ macro_rules! api_routes {
             get lb_api_common::paths::CHAIN_FORK => crate::api::handlers::cryptarchia::chain_fork;
             get lb_api_common::paths::CRYPTARCHIA_INFO => crate::api::handlers::cryptarchia::cryptarchia_info;
             get lb_api_common::paths::TIME_INFO => crate::api::handlers::time::time_info;
+            get lb_api_common::paths::STORAGE_HEALTH => crate::api::handlers::storage::storage_health;
             get lb_api_common::paths::CRYPTARCHIA_HEADERS => crate::api::handlers::blocks::cryptarchia_headers;
             get lb_api_common::paths::CRYPTARCHIA_LIB_STREAM => crate::api::handlers::blocks::cryptarchia_lib_stream;
             get lb_api_common::paths::NETWORK_INFO => crate::api::handlers::network::libp2p_info;

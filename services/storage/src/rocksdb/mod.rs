@@ -23,7 +23,10 @@ use lb_utils::tokio::task::spawn_blocking;
 use rocksdb::{DB, Direction, Error, IteratorMode, Options, WriteBatch};
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{StorageBackend, StorageTransaction};
+use crate::{
+    backend::{StorageBackend, StorageTransaction},
+    health::{StorageHealth, WriteHealth, WriteKind},
+};
 
 const IMMUTABLE_BLOCK_PREFIX: &str = "immutable_block/slot/";
 const BLOCK_PARENT_PREFIX: &str = "block_parent/";
@@ -73,6 +76,7 @@ impl StorageTransaction for Transaction {
 #[derive(Clone)]
 pub struct RocksBackend {
     rocks: Arc<DB>,
+    write_health: Arc<WriteHealth>,
 }
 
 impl RocksBackend {
@@ -125,17 +129,14 @@ impl RocksBackend {
         let parent_value = Bytes::copy_from_slice(&<[u8; 32]>::from(parent_id));
         let events_key = key_bytes(BLOCK_EVENTS_PREFIX, header_bytes);
 
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            batch.put(block_key, block);
-            batch.put(parent_key, parent_value);
-            batch.put(events_key, events);
-            insert_immutable_block_ids(&mut batch, immutable_ids);
-            db.write(batch)?;
-            Ok(None)
-        });
-        drop(self.execute(db_transaction)?);
-        Ok(())
+        let mut batch = WriteBatch::default();
+        batch.put(block_key, block);
+        batch.put(parent_key, parent_value);
+        batch.put(events_key, events);
+        insert_immutable_block_ids(&mut batch, immutable_ids);
+
+        self.write_batch(WriteKind::Block, batch)
+            .map_err(Into::into)
     }
 
     /// Removes the blocks and all that's stored for them, in one write.
@@ -147,7 +148,9 @@ impl RocksBackend {
             batch.delete(key_bytes(BLOCK_PARENT_PREFIX, encoded_header_id));
             batch.delete(key_bytes(BLOCK_EVENTS_PREFIX, encoded_header_id));
         }
-        self.rocks.write(batch).map_err(Into::into)
+
+        self.write_batch(WriteKind::BlockRemoval, batch)
+            .map_err(Into::into)
     }
 
     pub fn get_block_parent(&self, header_id: HeaderId) -> Result<Option<HeaderId>, ChainError> {
@@ -168,15 +171,44 @@ impl RocksBackend {
         &self,
         ids: BTreeMap<Slot, HeaderId>,
     ) -> Result<(), ChainError> {
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            insert_immutable_block_ids(&mut batch, ids);
-            db.write(batch)?;
-            Ok(None)
-        });
-        drop(self.execute(db_transaction)?);
+        let mut batch = WriteBatch::default();
+        insert_immutable_block_ids(&mut batch, ids);
 
-        Ok(())
+        self.write_batch(WriteKind::ImmutableIndex, batch)
+            .map_err(Into::into)
+    }
+
+    fn write_batch(&self, kind: WriteKind, batch: WriteBatch) -> Result<(), Error> {
+        let has_writes = !batch.is_empty();
+        let result = self.rocks.write(batch);
+
+        // An empty batch does not show whether writes can succeed.
+        if has_writes {
+            self.write_health.record(kind, result)
+        } else {
+            result
+        }
+    }
+
+    fn store_items(
+        &self,
+        kind: WriteKind,
+        items: impl IntoIterator<Item = (Bytes, Bytes)>,
+    ) -> Result<(), Error> {
+        let mut batch = WriteBatch::default();
+        for (key, value) in items {
+            batch.put(key, value);
+        }
+
+        if batch.is_empty() {
+            return Ok(());
+        }
+
+        self.write_batch(kind, batch)
+    }
+
+    pub(crate) fn write_health(&self) -> StorageHealth {
+        self.write_health.snapshot()
     }
 
     pub fn get_immutable_block_id(&self, slot: Slot) -> Result<Option<HeaderId>, ChainError> {
@@ -228,12 +260,13 @@ impl RocksBackend {
         &self,
         transactions: HashMap<TxHash, Bytes>,
     ) -> Result<(), ChainError> {
-        let batch_items: HashMap<Bytes, Bytes> = transactions
-            .into_iter()
-            .map(|(tx_hash, tx_bytes)| (tx_hash.into(), tx_bytes))
-            .collect();
-
-        self.bulk_store(batch_items).map_err(Into::into)
+        self.store_items(
+            WriteKind::TransactionStore,
+            transactions
+                .into_iter()
+                .map(|(hash, body)| (hash.into(), body)),
+        )
+        .map_err(Into::into)
     }
 
     /// The stream reads when first polled, on the blocking pool rather than on
@@ -290,7 +323,8 @@ impl RocksBackend {
             batch.delete(key);
         }
 
-        self.rocks.write(batch).map_err(Into::into)
+        self.write_batch(WriteKind::TransactionRemoval, batch)
+            .map_err(Into::into)
     }
 }
 
@@ -339,30 +373,20 @@ impl StorageBackend for RocksBackend {
 
         Ok(Self {
             rocks: Arc::new(db),
+            write_health: Arc::default(),
         })
     }
 
     fn store(&self, key: Bytes, value: Bytes) -> Result<(), <Self as StorageBackend>::Error> {
-        self.rocks.put(key, value)
+        self.write_health
+            .record(WriteKind::KeyValueStore, self.rocks.put(key, value))
     }
 
     fn bulk_store<I>(&self, items: I) -> Result<(), <Self as StorageBackend>::Error>
     where
         I: IntoIterator<Item = (Bytes, Bytes)>,
     {
-        let mut batch = WriteBatch::default();
-        let mut has_items = false;
-
-        for (key, value) in items {
-            batch.put(key, value);
-            has_items = true;
-        }
-
-        if !has_items {
-            return Ok(());
-        }
-
-        self.rocks.write(batch)
+        self.store_items(WriteKind::KeyValueStore, items)
     }
 
     fn load(&self, key: &[u8]) -> Result<Option<Bytes>, <Self as StorageBackend>::Error> {
@@ -484,10 +508,11 @@ impl StorageBackend for RocksBackend {
     fn remove(&self, key: &[u8]) -> Result<Option<Bytes>, <Self as StorageBackend>::Error> {
         let val = self.load(key)?;
         if val.is_some() {
-            self.rocks.delete(key).map(|()| val)
-        } else {
-            Ok(None)
+            self.write_health
+                .record(WriteKind::KeyRemoval, self.rocks.delete(key))?;
         }
+
+        Ok(val)
     }
 
     fn execute(
