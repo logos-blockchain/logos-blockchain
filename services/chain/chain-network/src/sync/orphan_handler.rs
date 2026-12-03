@@ -23,6 +23,10 @@ type PendingNetworkRequest<Block> =
     Pin<Box<dyn Future<Output = Result<ActiveDownload<Block>, DynError>> + Send>>;
 
 /// State of the orphan blocks downloader
+#[expect(
+    clippy::large_enum_variant,
+    reason = "A downloader holds a single state, so boxing the active download would spare nothing."
+)]
 pub enum DownloaderState<Block> {
     /// No active download, no pending request
     Idle,
@@ -85,13 +89,25 @@ impl OrphanInfo {
     }
 }
 
+type BlockStream<Block> = BoxedStream<Result<(HeaderId, Block), DynError>>;
+
 pub struct ActiveDownload<Block> {
     /// Original orphan information
     orphan_info: OrphanInfo,
-    /// Last block ID received (used to continue fetching)
+    /// The latest block the consumer accepted, which is the known block of
+    /// the next request.
     last_block_id: Option<HeaderId>,
-    /// Active stream of blocks from the network
-    block_stream: Option<BoxedStream<Result<(HeaderId, Block), DynError>>>,
+    /// The block yielded last and not yet accepted. The consumer takes a block
+    /// only once the previous one is applied, so a block it has not rejected
+    /// by the next poll is accepted.
+    pending_block_id: Option<HeaderId>,
+    /// Whether the current request delivered an accepted block.
+    accepted_in_request: bool,
+    /// The remaining responses of the current request, in the order their
+    /// first blocks arrived.
+    responses: BoxedStream<BlockStream<Block>>,
+    /// The response being read.
+    block_stream: Option<BlockStream<Block>>,
     /// Total number of blocks received for this orphan
     total_blocks_received: usize,
     /// Time when the current orphan download attempt started.
@@ -101,13 +117,17 @@ pub struct ActiveDownload<Block> {
 impl<Block> ActiveDownload<Block> {
     fn new(
         orphan_info: OrphanInfo,
-        block_stream: BoxedStream<Result<(HeaderId, Block), DynError>>,
+        last_block_id: Option<HeaderId>,
+        responses: BoxedStream<BlockStream<Block>>,
         download_started_at: Instant,
     ) -> Self {
         Self {
             orphan_info,
-            last_block_id: None,
-            block_stream: Some(block_stream),
+            last_block_id,
+            pending_block_id: None,
+            accepted_in_request: false,
+            responses,
+            block_stream: None,
             total_blocks_received: 0,
             download_started_at,
         }
@@ -266,6 +286,7 @@ where
         network: NetAdapter,
         orphan_info: OrphanInfo,
         known_blocks: AdditionalBlocks,
+        last_block_id: Option<HeaderId>,
         download_started_at: Instant,
     ) -> Result<ActiveDownload<NetAdapter::Block>, DynError> {
         // `request_blocks_from_peers` fans out to multiple peers in parallel.
@@ -280,9 +301,10 @@ where
             )
             .await
         {
-            Ok(stream) => Ok(ActiveDownload::new(
+            Ok(responses) => Ok(ActiveDownload::new(
                 orphan_info,
-                stream,
+                last_block_id,
+                responses,
                 download_started_at,
             )),
             Err(err) => {
@@ -306,16 +328,64 @@ where
         maybe_orphan_info
     }
 
-    pub fn cancel_active_download(&mut self) {
+    /// Rejects the block yielded last, which its consumer failed to apply.
+    ///
+    /// Drops the response the block came from and keeps the orphan, the other
+    /// responses of the request and the latest accepted block, so the next
+    /// poll reads the next response.
+    pub fn reject_pending_block(&mut self) {
         if let DownloaderState::Downloading(download) = &mut self.state {
-            let orphan_id = download.orphan_block_id();
-            self.remove_orphan(&orphan_id);
-            self.state = DownloaderState::Idle;
-            metrics::orphan_blocks_pending(self.pending_orphans_queue.len());
+            download.block_stream = None;
+            download.pending_block_id = None;
         }
 
         if let Some(waker) = &self.waker {
             waker.wake_by_ref();
+        }
+    }
+
+    /// Ends the current request of the active download: sends the next request
+    /// from the latest accepted block if the request delivered one, and fails
+    /// the download otherwise.
+    fn end_request(&mut self) {
+        let DownloaderState::Downloading(download) = &self.state else {
+            return;
+        };
+
+        match download.last_block_id {
+            Some(last_block_id) if download.accepted_in_request => {
+                let orphan_info = download.orphan_info.clone();
+                let known_blocks = AdditionalBlocks::from(last_block_id);
+                let download_started_at = download.download_started_at;
+
+                debug!(
+                    target: LOG_TARGET, ?orphan_info, ?known_blocks,
+                    "Request ended, requesting next stream for remaining blocks"
+                );
+
+                let request_blocks_stream_fut = Self::request_blocks_stream(
+                    self.network_adapter.clone(),
+                    orphan_info,
+                    known_blocks,
+                    Some(last_block_id),
+                    download_started_at,
+                );
+
+                self.state = DownloaderState::Requesting(Box::pin(request_blocks_stream_fut));
+            }
+            _ => {
+                debug!(
+                    target: LOG_TARGET,
+                    orphan_info = ?download.orphan_info,
+                    "No valid block received for this orphan, ending sync"
+                );
+                let orphan_id = download.orphan_block_id();
+                self.remove_orphan(&orphan_id);
+
+                self.state = DownloaderState::Idle;
+                metrics::orphan_blocks_fetch_failed_total();
+                metrics::orphan_blocks_pending(self.pending_orphans_queue.len());
+            }
         }
     }
 
@@ -349,10 +419,6 @@ where
     type Item = NetAdapter::Block;
 
     #[expect(
-        clippy::too_many_lines,
-        reason = "state machine logic kept in one place for readability; refactor can follow separately"
-    )]
-    #[expect(
         clippy::cognitive_complexity,
         reason = "TODO: address this in a dedicated refactor"
     )]
@@ -370,6 +436,7 @@ where
                     self.network_adapter.clone(),
                     orphan_info,
                     known_blocks,
+                    None,
                     Instant::now(),
                 );
 
@@ -395,14 +462,46 @@ where
                 Poll::Pending => Poll::Pending,
             },
             DownloaderState::Downloading(download) => {
-                let Some(block_stream) = download.block_stream.as_mut() else {
-                    self.state = DownloaderState::Idle;
-                    return Poll::Pending;
+                // The block yielded last was not rejected, so it was accepted.
+                if let Some(block_id) = download.pending_block_id.take() {
+                    download.last_block_id = Some(block_id);
+                    download.accepted_in_request = true;
+
+                    if download.orphan_block_id() == block_id {
+                        debug!(
+                            target: LOG_TARGET,
+                            ?block_id,
+                            total_blocks_received = download.total_blocks_received,
+                            "Sync for orphan block completed"
+                        );
+                        metrics::orphan_observe_parent_fetch_ok(
+                            download.download_started_at.elapsed(),
+                        );
+                        self.state = DownloaderState::Idle;
+
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                }
+
+                // With no response being read, read the next one.
+                let block_stream = match &mut download.block_stream {
+                    Some(block_stream) => block_stream,
+                    None => match download.responses.poll_next_unpin(cx) {
+                        Poll::Ready(Some(response)) => download.block_stream.insert(response),
+                        Poll::Ready(None) => {
+                            self.end_request();
+
+                            cx.waker().wake_by_ref();
+                            return Poll::Pending;
+                        }
+                        Poll::Pending => return Poll::Pending,
+                    },
                 };
 
                 match block_stream.poll_next_unpin(cx) {
                     Poll::Ready(Some(Ok((block_id, block)))) => {
-                        download.last_block_id = Some(block_id);
+                        download.pending_block_id = Some(block_id);
                         download.total_blocks_received = download
                             .total_blocks_received
                             .checked_add(1)
@@ -410,71 +509,27 @@ where
 
                         metrics::orphan_blocks_received_total();
 
-                        if download.orphan_info.orphan_id == block_id {
-                            debug!(
-                                target: LOG_TARGET,
-                                ?block_id,
-                                total_blocks_received = download.total_blocks_received,
-                                "Sync for orphan block completed"
-                            );
-                            metrics::orphan_observe_parent_fetch_ok(
-                                download.download_started_at.elapsed(),
-                            );
-                            self.state = DownloaderState::Idle;
-                        }
-
                         self.remove_orphan(&block_id);
 
                         cx.waker().wake_by_ref();
                         Poll::Ready(Some(block))
                     }
                     Poll::Ready(Some(Err(e))) => {
-                        error!(target: LOG_TARGET, "Error while fetching blocks: {e}");
-
-                        self.state = DownloaderState::Idle;
-                        metrics::orphan_blocks_fetch_failed_total();
+                        warn!(
+                            target: LOG_TARGET,
+                            "Error while fetching blocks, falling back to the next response: {e}"
+                        );
+                        download.block_stream = None;
 
                         cx.waker().wake_by_ref();
                         Poll::Pending
                     }
                     Poll::Ready(None) => {
-                        download.block_stream = None;
+                        // The response ended before the orphan: the other
+                        // responses are dropped with the request.
+                        self.end_request();
 
-                        if let Some(last_block_id) = download.last_block_id {
-                            let orphan_info = download.orphan_info.clone();
-                            let known_blocks = AdditionalBlocks::from(last_block_id);
-                            let download_started_at = download.download_started_at;
-
-                            debug!(
-                                target: LOG_TARGET, ?orphan_info, ?known_blocks,
-                                "Previous stream ended, requesting next stream for remaining blocks"
-                            );
-
-                            let request_blocks_stream_fut = Self::request_blocks_stream(
-                                self.network_adapter.clone(),
-                                orphan_info,
-                                known_blocks,
-                                download_started_at,
-                            );
-
-                            self.state =
-                                DownloaderState::Requesting(Box::pin(request_blocks_stream_fut));
-
-                            cx.waker().wake_by_ref();
-                        } else {
-                            debug!(
-                                target: LOG_TARGET,
-                                orphan_info = ?download.orphan_info,
-                                "No blocks received for this orphan, ending sync"
-                            );
-                            let orphan_id = download.orphan_block_id();
-                            self.remove_orphan(&orphan_id);
-
-                            self.state = DownloaderState::Idle;
-                            metrics::orphan_blocks_fetch_failed_total();
-                            metrics::orphan_blocks_pending(self.pending_orphans_queue.len());
-                        }
-
+                        cx.waker().wake_by_ref();
                         Poll::Pending
                     }
                     Poll::Pending => Poll::Pending,
@@ -629,7 +684,8 @@ mod tests {
     #[derive(Clone)]
     struct MockNetworkAdapter {
         requests: Arc<Mutex<Vec<Request>>>,
-        responses: Arc<Mutex<HashMap<ResponseKey, OrphanResults>>>,
+        /// The responses each request is answered with, in arrival order.
+        responses: Arc<Mutex<HashMap<ResponseKey, Vec<OrphanResults>>>>,
     }
 
     impl Unpin for MockNetworkAdapter {}
@@ -647,6 +703,15 @@ mod tests {
             orphan_id: HeaderId,
             known_block: Option<HeaderId>,
             responses: Vec<Result<TestBlock, String>>,
+        ) -> Self {
+            self.with_responses(orphan_id, known_block, vec![responses])
+        }
+
+        fn with_responses(
+            self,
+            orphan_id: HeaderId,
+            known_block: Option<HeaderId>,
+            responses: Vec<OrphanResults>,
         ) -> Self {
             let key = ResponseKey {
                 orphan_id,
@@ -710,7 +775,7 @@ mod tests {
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
             additional_blocks: AdditionalBlocks,
-        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+        ) -> Result<BoxedStream<BlockStream<Self::Block>>, DynError> {
             let request = Request {
                 target: target_block,
                 local_tip,
@@ -727,11 +792,14 @@ mod tests {
 
             self.responses.lock().unwrap().remove(&key).map_or_else(
                 || Err("No response for this request".into()),
-                |blocks| {
-                    let stream = stream::iter(blocks)
-                        .map(|result| result.map(|block| (block, block)).map_err(Into::into))
-                        .boxed();
-                    Ok(Box::new(stream) as BoxedStream<Result<(HeaderId, Self::Block), DynError>>)
+                |responses| {
+                    let responses = responses.into_iter().map(|blocks| {
+                        let stream = stream::iter(blocks)
+                            .map(|result| result.map(|block| (block, block)).map_err(Into::into))
+                            .boxed();
+                        Box::new(stream) as BlockStream<Self::Block>
+                    });
+                    Ok(Box::new(stream::iter(responses)) as BoxedStream<_>)
                 },
             )
         }
@@ -1155,7 +1223,7 @@ mod tests {
         }
 
         let downloader_mut = downloader.as_mut().get_mut();
-        downloader_mut.cancel_active_download();
+        downloader_mut.reject_pending_block();
 
         let additional_blocks = collect_next_blocks(&mut downloader, 3).await;
         received_blocks.extend(additional_blocks);
@@ -1242,7 +1310,7 @@ mod tests {
         if let Poll::Ready(Some(block)) = downloader.as_mut().poll_next(&mut cx) {
             received_blocks.push(block);
 
-            downloader.as_mut().get_mut().cancel_active_download();
+            downloader.as_mut().get_mut().reject_pending_block();
         }
 
         let additional_blocks = collect_next_blocks(&mut downloader, 4).await;
@@ -1306,9 +1374,81 @@ mod tests {
 
         assert_eq!(&received_blocks, &chain[0..=2]);
 
+        assert_completes_once_the_orphan_is_accepted(&mut downloader);
+    }
+
+    /// Polls once more, which accepts the orphan block yielded last, and
+    /// checks that this completes the download.
+    fn assert_completes_once_the_orphan_is_accepted(
+        downloader: &mut Pin<&mut OrphanBlocksDownloader<MockNetworkAdapter, usize>>,
+    ) {
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+        assert!(downloader.as_mut().poll_next(&mut cx).is_pending());
         assert!(matches!(
             downloader.as_mut().get_mut().state,
             DownloaderState::Idle
         ));
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_the_next_response_when_a_block_is_rejected() {
+        let chain = create_chain(3);
+        let invalid: TestBlock = [99u8; 32].into();
+        let network = MockNetworkAdapter::new().with_responses(
+            chain[2],
+            None,
+            vec![
+                vec![Ok(invalid), Ok(chain[2])],
+                vec![Ok(chain[0]), Ok(chain[1]), Ok(chain[2])],
+            ],
+        );
+        let mut downloader = OrphanBlocksDownloader::<_, usize>::new(
+            network,
+            ORPHAN_CACHE_SIZE,
+            REJECTED_CACHE_SIZE,
+        );
+        downloader
+            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
+            .unwrap();
+        let mut downloader = pin::pin!(downloader);
+
+        // The first response to arrive starts with a block the consumer
+        // rejects, so it does not win the download.
+        assert_eq!(downloader.next().await, Some(invalid));
+        downloader.as_mut().get_mut().reject_pending_block();
+
+        let received_blocks = collect_next_blocks(&mut downloader, 3).await;
+        assert_eq!(&received_blocks, &chain);
+        assert_completes_once_the_orphan_is_accepted(&mut downloader);
+        assert_eq!(downloader.network_adapter.requests.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_response_keeps_the_orphan() {
+        let chain = create_chain(2);
+        let network = MockNetworkAdapter::new().with_responses(
+            chain[1],
+            None,
+            vec![
+                vec![Ok(chain[0]), Err("bad stream".to_owned())],
+                vec![Ok(chain[0]), Ok(chain[1])],
+            ],
+        );
+        let mut downloader = OrphanBlocksDownloader::<_, usize>::new(
+            network,
+            ORPHAN_CACHE_SIZE,
+            REJECTED_CACHE_SIZE,
+        );
+        downloader
+            .enqueue_orphan(chain[1], None, TEST_TIP.into(), TEST_LIB.into())
+            .unwrap();
+        let mut downloader = pin::pin!(downloader);
+
+        // The first response fails after a valid block: the download of the
+        // orphan goes on with the next response, which repeats that block.
+        let received_blocks = collect_next_blocks(&mut downloader, 3).await;
+        assert_eq!(received_blocks, [chain[0], chain[0], chain[1]]);
+        assert_completes_once_the_orphan_is_accepted(&mut downloader);
+        assert_eq!(downloader.network_adapter.requests.lock().unwrap().len(), 1);
     }
 }
