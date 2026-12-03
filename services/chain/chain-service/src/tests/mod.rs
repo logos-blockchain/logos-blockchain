@@ -505,11 +505,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         immutable_blocks_to_index: BTreeMap::new(),
         last_engine_state: None,
     };
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: std::time::Duration::ZERO,
-        force_bootstrap: true,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(true);
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
@@ -769,11 +765,7 @@ async fn get_block_ids_past_recovered_lib() {
         immutable_blocks_to_index: BTreeMap::new(),
         last_engine_state: None,
     };
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: std::time::Duration::ZERO,
-        force_bootstrap: true,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(true);
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
@@ -1421,6 +1413,10 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
 /// While bootstrapping, a ledger state deeper than `k` is removed from memory,
 /// and it is rebuilt from stored blocks when a fork needs it.
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario whose steps build on each other"
+)]
 async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
     // k=1
     // G(LIB) - b1 - b2 - b3 - b4 - b5
@@ -1515,10 +1511,34 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
         UncleHeaders::empty(),
     )
     .unwrap();
+    let b6_id = b6.header().id();
     apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
     assert!(has_state(&cryptarchia, &b5));
     assert!(has_state(&cryptarchia, &f4_id));
     assert!(has_state(&cryptarchia, &b3));
+
+    // With no other fork in memory, only the states of the local chain are
+    // kept.
+    let with_fork = cryptarchia.clone();
+    cryptarchia.keep_recent_ledger_states(0);
+    assert!(has_state(&cryptarchia, &b6_id));
+    assert!(has_state(&cryptarchia, &b5));
+    assert!(!has_state(&cryptarchia, &f4_id));
+    assert!(!has_state(&cryptarchia, &b3));
+
+    // The states of the dropped fork are rebuilt from storage when needed.
+    let storage = relays.storage().clone();
+    let cryptarchia = tokio::task::spawn_blocking(move || {
+        let mut cryptarchia = cryptarchia;
+        restore_ledger_state(&mut cryptarchia, f4_id, &storage, &Handle::current()).unwrap();
+        cryptarchia
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        cryptarchia.ledger.state(&f4_id),
+        with_fork.ledger.state(&f4_id)
+    );
 }
 
 async fn verify_and_process_block(
@@ -1530,7 +1550,15 @@ async fn verify_and_process_block(
     lib_tx: &broadcast::Sender<crate::LibUpdate>,
 ) -> Result<crate::service::ProcessBlockOutcome<SignedOps<Preverified, StandardMode>>, Error> {
     let block = cryptarchia.verify_block(block, current_slot)?;
-    process_block(cryptarchia, block, relays, new_block_tx, lib_tx).await
+    process_block(
+        cryptarchia,
+        block,
+        relays,
+        new_block_tx,
+        lib_tx,
+        TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
+    )
+    .await
 }
 
 /// Applies `block` at its own slot.
@@ -2209,6 +2237,17 @@ fn write_lib_state_at(stored: &Cryptarchia, lib: &Block<SignedOps<Preverified, S
         },
     )
     .unwrap();
+}
+
+pub const TEST_MAX_FORKS_WITH_STATES_IN_MEMORY: usize = 16;
+
+pub fn bootstrap_config(force_bootstrap: bool) -> BootstrapConfig {
+    BootstrapConfig {
+        prolonged_bootstrap_period: std::time::Duration::ZERO,
+        force_bootstrap,
+        offline_grace_period: OfflineGracePeriodConfig::default(),
+        max_forks_with_states_in_memory: TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
+    }
 }
 
 pub fn genesis_cryptarchia(note: Note) -> Cryptarchia {

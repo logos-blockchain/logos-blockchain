@@ -11,6 +11,10 @@ pub struct BootstrapConfig {
     pub force_bootstrap: bool,
     #[serde(default)]
     pub offline_grace_period: OfflineGracePeriodConfig,
+    /// While bootstrapping, the ledger states are kept in memory only for the
+    /// local chain and this many other forks, the highest ones. The states of
+    /// the other forks are rebuilt from stored blocks when needed.
+    pub max_forks_with_states_in_memory: usize,
 }
 
 #[serde_with::serde_as]

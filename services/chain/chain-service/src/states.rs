@@ -170,7 +170,6 @@ mod tests {
     use std::{
         num::{NonZero, NonZeroU32, NonZeroU64, NonZeroUsize},
         sync::Arc,
-        time::Duration,
     };
 
     use lb_binary_codec::bincode::SerializeOp as _;
@@ -187,8 +186,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        BlockProviderConfig, BootstrapConfig, OfflineGracePeriodConfig, SyncConfig,
-        tests::{GAS_PROFILE, genesis_block_with, ledger_config, note, single_era},
+        BlockProviderConfig, SyncConfig,
+        tests::{
+            GAS_PROFILE, bootstrap_config, genesis_block_with, ledger_config, note, single_era,
+        },
     };
 
     const FORK_DIGEST: [u8; 32] = [0x22; 32];
@@ -662,11 +663,7 @@ mod tests {
                     .map(|era| (era.parameters.clone(), ForkDigest::from(FORK_DIGEST))),
             ),
             starting_state: genesis.clone().into(),
-            bootstrap: BootstrapConfig {
-                prolonged_bootstrap_period: Duration::ZERO,
-                force_bootstrap: false,
-                offline_grace_period: OfflineGracePeriodConfig::default(),
-            },
+            bootstrap: bootstrap_config(false),
             sync: SyncConfig {
                 block_provider: BlockProviderConfig {
                     batch_size: NonZeroUsize::MIN,
