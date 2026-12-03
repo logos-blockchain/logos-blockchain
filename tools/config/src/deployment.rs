@@ -67,6 +67,10 @@ const EPOCH_PERIOD_NONCE_STABILIZATION: u8 = 4;
 const SDP_INACTIVITY_PERIOD: NumberOfEpochs = NumberOfEpochs::new(2);
 const MIN_STAKE_THRESHOLD: u64 = 1;
 const LEARNING_RATE: f64 = 0.1;
+/// `MIN_TOTAL_STAKE_ESTIMATE / S_cap`: the lowest total stake estimate, as a
+/// share of the supply cap, that of the specification.
+const MIN_TOTAL_STAKE_ESTIMATE: ProperFraction =
+    ProperFraction::new(1, NonZeroU32::new(50).unwrap()).unwrap();
 const BLEND_POW_BASE_DIFFICULTY_EXPONENT: u32 = 19;
 const BLEND_POW_TARGET_TXS_PER_BLOCK: u64 = 512;
 const BLEND_POW_MAX_STEP: u64 = 2;
@@ -234,6 +238,7 @@ pub fn e2e_deployment_settings_with_genesis_block(
                     },
                 },
                 learning_rate: LEARNING_RATE.try_into().expect("1 > 0"),
+                min_total_stake_estimate: MIN_TOTAL_STAKE_ESTIMATE,
                 pow_config: v1::cryptarchia::PoWConfig {
                     blend: v1::cryptarchia::BlendPoWConfig {
                         base_difficulty: ModulusShift::new::<BLEND_POW_BASE_DIFFICULTY_EXPONENT>(),

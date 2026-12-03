@@ -611,6 +611,7 @@ mod tests {
                 max_transactions_size: 2 * 1024 * 1024,
                 max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
                 root_window: 1024,
+                min_total_stake_estimate: NonZeroU64::MIN,
                 channel_withdraw_delay: 86_400.into(),
                 execution_market: lb_ledger::config::ExecutionMarketConfig {
                     max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
