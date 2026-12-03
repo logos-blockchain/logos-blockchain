@@ -32,6 +32,7 @@ const MINIMAL_CHANNEL_CONFIG_HEX: &str = "00000000000000000000000000000000000000
 
 codec_fixtures!(
     ChannelConfigOp,
+    context = crate::mantle::transactions::TxEra::Master,
     Self::new(
         ChannelId::from([0u8; 32]),
         MsgId::from([0u8; 32]),
