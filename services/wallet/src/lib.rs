@@ -1,5 +1,7 @@
 pub mod api;
 mod states;
+#[cfg(test)]
+mod tests;
 
 use std::{collections::HashMap, num::NonZero};
 
@@ -14,7 +16,6 @@ use lb_chain_service::{
 use lb_core::{
     block::Block,
     era::ForkDigest,
-    events::Events,
     header::HeaderId,
     mantle::{
         NoteId, Op, OpProof, SignedOps, TxHash, Utxo, Value, VerificationError,
@@ -34,7 +35,10 @@ use lb_core::{
             tx_list::ops::OpsContext,
         },
     },
-    proofs::leader_claim_proof::{Groth16LeaderClaimProof, LeaderClaimPrivate, LeaderClaimPublic},
+    proofs::{
+        leader_claim_proof::{Groth16LeaderClaimProof, LeaderClaimPrivate, LeaderClaimPublic},
+        leader_proof::LeaderProof as _,
+    },
     sdp::DeclarationId,
 };
 use lb_key_management_system_service::{
@@ -93,6 +97,16 @@ pub enum WalletServiceError {
 
     #[error("Failed to read block {block_id} from storage: {source}")]
     BlockReadFailed {
+        block_id: HeaderId,
+        #[source]
+        source: DynError,
+    },
+
+    #[error("Events for block {0} not found in storage")]
+    BlockEventsNotFoundInStorage(HeaderId),
+
+    #[error("Failed to read events for block {block_id} from storage: {source}")]
+    BlockEventsReadFailed {
         block_id: HeaderId,
         #[source]
         source: DynError,
@@ -1675,20 +1689,17 @@ where
             .map_err(WalletServiceError::CryptarchiaApi)?
             .try_collect::<Vec<_>>()
             .await?;
-        let mut blocks_since = Vec::with_capacity(headers.len());
+        let mut vouchers_since = Vec::with_capacity(headers.len());
         for header_id in headers.into_iter().rev().filter(|id| *id != saved_at) {
             let block = Self::load_block(header_id, storage).await?;
-            // Only the vouchers of these blocks are used, but a wallet block
-            // cannot be built without the events of its transactions: a
-            // leader claim with no event is a panic.
-            let events = Self::load_block_events(header_id, storage).await;
-            blocks_since.push(WalletBlock::from_block(
-                &block,
-                era_schedule.epoch_for_slot(block.header().slot()),
-                &events,
+            let header = block.header();
+            vouchers_since.push((
+                era_schedule.epoch_for_slot(header.slot()),
+                *header.leader_proof().voucher_cm(),
             ));
         }
-        Ok(saved.with_vouchers_at(lib, &blocks_since)?)
+
+        Ok(saved.with_vouchers_at(lib, vouchers_since)?)
     }
 
     async fn backfill_if_not_in_sync(
@@ -1740,23 +1751,20 @@ where
         era_schedule: &ServiceEraSchedule,
         voucher_source: &VoucherSource<'_, Kms, RuntimeServiceId>,
     ) {
-        let Ok(block) = Self::load_block(header_id, storage).await.inspect_err(|e| {
-            error!(
-                target: LOG_TARGET,
-                block_id = ?header_id,
-                err = %e,
-                "Failed to fetch new block and ledger for wallet"
-            );
-        }) else {
+        let Ok(wallet_block) = Self::load_wallet_block(header_id, storage, era_schedule)
+            .await
+            .inspect_err(|error| {
+                error!(
+                    target: LOG_TARGET,
+                    block_id = ?header_id,
+                    %error,
+                    "Failed to load new block for wallet"
+                );
+            })
+        else {
             return;
         };
 
-        let events = Self::load_block_events(header_id, storage).await;
-        let wallet_block = WalletBlock::from_block(
-            &block,
-            era_schedule.epoch_for_slot(block.header().slot()),
-            &events,
-        );
         match state.apply_block(&wallet_block) {
             Ok(()) => {
                 trace!(target: LOG_TARGET, block_id = ?wallet_block.id, "Applied block to wallet");
@@ -1810,27 +1818,26 @@ where
             .ok_or(WalletServiceError::BlockNotFoundInStorage(header_id))
     }
 
-    async fn load_block_events(header_id: HeaderId, storage: &StorageApi<Tx>) -> Events {
-        match storage.get_block_events(&header_id).await {
-            Ok(Some(events)) => return events,
-            Ok(None) => {
-                warn!(
-                    target: LOG_TARGET,
-                    block_id = ?header_id,
-                    "Block events not found in storage for wallet"
-                );
-            }
-            Err(error) => {
-                warn!(
-                    target: LOG_TARGET,
-                    block_id = ?header_id,
-                    %error,
-                    "Failed to load block events for wallet"
-                );
-            }
-        }
+    async fn load_wallet_block(
+        header_id: HeaderId,
+        storage: &StorageApi<Tx>,
+        era_schedule: &ServiceEraSchedule,
+    ) -> Result<WalletBlock, WalletServiceError> {
+        let block = Self::load_block(header_id, storage).await?;
+        let events = storage
+            .get_block_events(&header_id)
+            .await
+            .map_err(|source| WalletServiceError::BlockEventsReadFailed {
+                block_id: header_id,
+                source,
+            })?
+            .ok_or(WalletServiceError::BlockEventsNotFoundInStorage(header_id))?;
 
-        Events::new()
+        Ok(WalletBlock::from_block(
+            &block,
+            era_schedule.epoch_for_slot(block.header().slot()),
+            &events,
+        ))
     }
 
     async fn handle_lib_update(
@@ -1979,13 +1986,7 @@ where
                 continue;
             }
 
-            let block = Self::load_block(header_id, storage).await?;
-            let events = Self::load_block_events(header_id, storage).await;
-            let wallet_block = WalletBlock::from_block(
-                &block,
-                era_schedule.epoch_for_slot(block.header().slot()),
-                &events,
-            );
+            let wallet_block = Self::load_wallet_block(header_id, storage, era_schedule).await?;
 
             if let Err(e) = state.apply_block(&wallet_block) {
                 error!(
