@@ -100,45 +100,25 @@ For testnet, you can check the [Logos testnet dashboard][testnet-dashboard].
 
 ---
 
-## 💰 Getting Funds
+## ⛏️ Proof of Work
 
-**1. 🔑 Find your wallet key**
+Logos Blockchain reaches consensus through Proof of Stake. Proof of Work is not the consensus mechanism: it is the Sybil-resistance mechanism that lets a new node earn its first stake by solving puzzles instead of being handed funds. The rewards are paid to a key in your node's keystore, and the stake they build is what lets your node propose blocks.
 
-```bash
-grep -A3 known_keys user_config.yaml
-```
-
-Copy any of the listed key IDs. For example:
-
-```yaml
-known_keys:
-    af391a0d7v29e5f7ca28281eca974146689f8f1c9b712380c07089dabcb60a8c: ...
-    de3233cec107e6589f83d4f3094caa65c633b5b33601211353779dc01972ca14: ...
-```
-
-Either key can be used.
-
-**2. 🚰 Request funds from the faucet**
-
-Visit the [devnet faucet][devnet-faucet] or [testnet faucet][testnet-faucet], paste your wallet key into the **Destination Public Key (Hex)** field, and click **Request Funds**. (Questions? Reach the Logos Blockchain team on [Discord][testnet-discord-public].)
-
-A word of caution - do not _powerclick_ your way through as only one request can be made per block! So if you want to receive funds more than once, wait until your balance increases before requesting new funds.
-
-**3. 💸 Confirm your balance**
-
-Wait 1-2 minutes for the transaction to land in a block, then:
+Mining is off by default and runs only while your node is `Online`, so wait until bootstrapping is complete, then start it:
 
 ```bash
-curl -w "\n" http://localhost:8080/wallet/<my_key>/balance
+logosctl call blockchain_module pow_start_mining
 ```
 
-Replace `<my_key>` with the key ID you funded.
+Check that it runs and watch the rewards arrive:
 
----
+```bash
+logosctl call blockchain_module pow_status --json | jq -r .result.value | jq .
+```
 
-## 🧱 Proposing Blocks
+`is_mining` should be `true`. The rewards are claimed for you: the generated configuration lists a key of your node under `pow.auto_claim.targets`, the claim transaction pays its own fee out of the reward, and `balance` under `auto_claim.targets` shows what that key holds. Mining stops by itself once the key reaches its `threshold`.
 
-Approximately 3.5h (two epochs) after you receive funds from the faucet, your node will automatically start producing blocks. 🎉
+Mining is a runtime toggle the node does not persist: start it again after a restart.
 
 ---
 
@@ -161,8 +141,6 @@ Having issues? Reach out to the Logos Blockchain team on [Discord][testnet-disco
 - [ ] Delete this checklist and publish
 
 [release-notion]: https://www.notion.so/nomos-tech/Internal-Devnet-Launch-February-2026-2fe261aa09df8025ad94e380933b4cf9#2ff261aa09df8058935ecb85aa587564
-[testnet-faucet]: https://testnet.blockchain.logos.co/web/faucet/
-[devnet-faucet]: https://devnet.blockchain.logos.co/web/faucet/
 [testnet-dashboard]: https://testnet.blockchain.logos.co/web/
 [devnet-dashboard]: https://devnet.blockchain.logos.co/web/
 [testnet-discord-public]: https://discord.com/channels/973324189794697286/1468535289604735038
