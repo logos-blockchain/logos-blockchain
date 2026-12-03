@@ -11,7 +11,7 @@ use lb_core::{header::HeaderId, mantle::TxHash};
 use lb_cryptarchia_engine::Slot;
 use tokio::sync::oneshot::Sender;
 
-use crate::{backend::StorageTransaction, rocksdb::Transaction};
+use crate::{backend::StorageTransaction, health::StorageHealth, rocksdb::Transaction};
 
 /// A key and its value, ready to write to storage.
 pub struct KeyValuePair {
@@ -21,6 +21,9 @@ pub struct KeyValuePair {
 
 /// Messages accepted by the storage service.
 pub enum StorageMsg {
+    GetWriteHealth {
+        reply_channel: Sender<StorageHealth>,
+    },
     Load {
         key: Bytes,
         reply_channel: Sender<Result<Option<Bytes>, String>>,
@@ -108,7 +111,8 @@ impl StorageMsg {
     /// Whether the request leaves the database as it found it.
     pub(crate) const fn is_read(&self) -> bool {
         match self {
-            Self::Load { .. }
+            Self::GetWriteHealth { .. }
+            | Self::Load { .. }
             | Self::LoadPrefix { .. }
             | Self::GetBlock { .. }
             | Self::GetBlockParent { .. }
@@ -132,6 +136,7 @@ impl StorageMsg {
 impl Debug for StorageMsg {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::GetWriteHealth { .. } => write!(f, "GetWriteHealth"),
             Self::Load { key, .. } => {
                 write!(f, "Load {{ {key:?} }}")
             }

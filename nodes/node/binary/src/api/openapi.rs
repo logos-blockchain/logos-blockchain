@@ -230,6 +230,24 @@ mod schema_conformance_tests {
         );
     }
 
+    #[test]
+    fn storage_health_matches_its_schema() {
+        for failing_writes in [
+            serde_json::json!([]),
+            serde_json::json!([{
+                "write": "key_value_store",
+                "error": "database write failed",
+                "first_failed_at": "2026-01-01T00:00:00Z",
+                "last_failed_at": "2026-01-01T00:01:00Z",
+            }]),
+        ] {
+            assert_round_trip_matches_component::<lb_storage_service::health::StorageHealth>(
+                "StorageHealth",
+                serde_json::json!({ "failing_writes": failing_writes }),
+            );
+        }
+    }
+
     /// Covers the optional `commit` and `tag`, absent on non-checkout builds.
     #[test]
     fn build_version_info_matches_its_schema() {

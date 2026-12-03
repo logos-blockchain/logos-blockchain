@@ -1,6 +1,7 @@
 use std::{
     fmt::{Debug, Display},
     num::NonZeroUsize,
+    time::Duration,
 };
 
 use ::libp2p::PeerId;
@@ -61,7 +62,7 @@ use lb_pow_service::api::PoWServiceData;
 use lb_sdp_service::{
     mempool::SdpMempoolAdapter, state::SdpStateStorage, wallet::SdpWalletAdapter,
 };
-use lb_storage_service::{StorageService, api::StorageApi};
+use lb_storage_service::{StorageService, api::StorageApi, health::StorageHealth};
 use lb_time_service::{TimeServiceMessage, backends::NtpTimeBackend};
 use lb_tx_service::{
     MempoolMsg, TxMempoolService, backend::Mempool,
@@ -94,6 +95,7 @@ use crate::{
 };
 
 const TARGET: &str = node::api::ROOT;
+const STORAGE_HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn validate_max_tx_fee(
     tx_fee: lb_core::mantle::gas::GasCost,
@@ -605,6 +607,35 @@ where
         }
         Err(error) => ApiError::internal(error).into_response(),
     }
+}
+
+#[utoipa::path(
+    get,
+    path = paths::STORAGE_HEALTH,
+    responses(
+        (status = 200, description = "Report of currently failing storage writes", body = StorageHealth),
+        (status = 503, description = "Storage service did not return a health report", body = ErrorBody),
+    )
+)]
+pub async fn storage_health<RuntimeServiceId>(
+    State(handle): State<OverwatchHandle<RuntimeServiceId>>,
+) -> Result<Json<StorageHealth>, ApiError>
+where
+    RuntimeServiceId:
+        Debug + Send + Sync + Display + 'static + AsServiceId<StorageService<RuntimeServiceId>>,
+{
+    tokio::time::timeout(STORAGE_HEALTH_TIMEOUT, async {
+        let storage = StorageApi::<()>::from_overwatch_handle(&handle).await?;
+        storage.write_health().await
+    })
+    .await
+    .map_err(DynError::from)
+    .flatten()
+    .map(Json)
+    .map_err(|error| {
+        debug!(target: TARGET, %error, "Could not query storage health");
+        ApiError::ServiceUnavailable
+    })
 }
 
 #[utoipa::path(
@@ -2449,6 +2480,112 @@ pub mod wallet {
                 transfer_proof,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod storage_health_tests {
+    use std::time::Duration;
+
+    use axum::{
+        Router,
+        body::{self, Body},
+        http::{Request, StatusCode},
+        routing::get,
+    };
+    use lb_chain_service::Slot;
+    use lb_core::header::HeaderId;
+    use lb_http_api_common::paths::STORAGE_HEALTH;
+    use lb_storage_service::{
+        StorageService,
+        api::StorageApi,
+        backend::StorageBackend as _,
+        health::{StorageHealth, WriteKind},
+        rocksdb::{RocksBackend, RocksBackendSettings},
+    };
+    use overwatch::{
+        derive_services,
+        overwatch::{OverwatchRunner, Shutdown},
+    };
+    use tokio::{runtime::Handle, time::timeout};
+    use tower::Service as _;
+
+    use super::storage_health;
+
+    #[derive_services(panic_policy = Shutdown)]
+    struct StorageHealthServices {
+        storage: StorageService<RuntimeServiceId>,
+    }
+
+    #[tokio::test]
+    async fn storage_health_reports_failed_writes_and_returns_503_after_shutdown() {
+        let directory = tempfile::tempdir().unwrap();
+        let settings = RocksBackendSettings {
+            db_path: directory.path().join("db"),
+            read_only: false,
+            column_family: None,
+        };
+        drop(RocksBackend::new(settings.clone()).unwrap());
+
+        timeout(Duration::from_secs(15), async {
+            let services = OverwatchRunner::<StorageHealthServices>::run(
+                StorageHealthServicesServiceSettings {
+                    storage: RocksBackendSettings {
+                        read_only: true,
+                        ..settings
+                    },
+                },
+                Some(Handle::current()),
+            )
+            .unwrap();
+            let handle = services.handle().clone();
+            handle
+                .start_service::<StorageService<RuntimeServiceId>>()
+                .await
+                .unwrap();
+
+            let storage = StorageApi::<()>::from_overwatch_handle(&handle)
+                .await
+                .unwrap();
+            storage
+                .store_immutable_block_ids_and_recovery(
+                    [(Slot::new(1), HeaderId::from([1; 32]))].into(),
+                    Vec::new(),
+                )
+                .await
+                .expect_err("the database should reject writes in read-only mode");
+
+            let mut router = Router::new()
+                .route(STORAGE_HEALTH, get(storage_health::<RuntimeServiceId>))
+                .with_state(handle.clone());
+            let request = || Request::get(STORAGE_HEALTH).body(Body::empty()).unwrap();
+            let response = router.call(request()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let health: StorageHealth = serde_json::from_slice(&bytes).unwrap();
+            let [failure] = health.failing_writes.as_slice() else {
+                panic!("expected one failing write, got {health:?}");
+            };
+            assert_eq!(failure.write, WriteKind::ImmutableIndexAndRecovery);
+            assert_ne!(failure.error, "");
+
+            handle.shutdown().await.unwrap();
+            services.wait_finished().await.unwrap();
+
+            let response = router.call(request()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let bytes = body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                serde_json::json!({ "code": 503, "message": "Service unavailable" })
+            );
+        })
+        .await
+        .expect("storage health test should finish");
     }
 }
 

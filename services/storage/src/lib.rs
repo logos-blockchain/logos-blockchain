@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod backend;
+pub mod health;
 mod metrics;
 pub mod recovery;
 pub mod rocksdb;

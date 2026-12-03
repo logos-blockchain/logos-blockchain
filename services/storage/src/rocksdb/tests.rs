@@ -2,6 +2,7 @@ use std::iter;
 
 use rocksdb::MergeOperands;
 use tempfile::TempDir;
+use time::OffsetDateTime;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -494,6 +495,148 @@ fn chain_data_reports_read_only_write_failures() {
 }
 
 #[test]
+fn write_health_retains_the_block_error_when_its_reply_is_dropped() {
+    let directory = TempDir::new().unwrap();
+    let settings = RocksBackendSettings {
+        db_path: directory.path().into(),
+        read_only: false,
+        column_family: None,
+    };
+    let writable = RocksBackend::new(settings.clone()).unwrap();
+    let read_only = read_only_with_shared_write_health(&writable, settings);
+
+    let store_block = |backend, response_tx| {
+        handle_request(
+            StorageMsg::StoreBlockDataAndRecovery {
+                header_id: [1; 32].into(),
+                parent_id: [0; 32].into(),
+                block: Bytes::from_static(b"block"),
+                events: Bytes::new(),
+                immutable_ids: BTreeMap::new(),
+                recovery_writes: Vec::new(),
+                response_tx,
+            },
+            backend,
+        )
+    };
+
+    assert_eq!(writable.write_health(), StorageHealth::default());
+    let before_failure = OffsetDateTime::now_utc();
+    let (response_tx, response_rx) = oneshot::channel();
+    drop(response_rx);
+    assert!(matches!(
+        store_block(&read_only, response_tx),
+        Err(StorageServiceError::BackendError(_))
+    ));
+
+    let (reply_channel, mut reply) = oneshot::channel();
+    handle_request(StorageMsg::GetWriteHealth { reply_channel }, &writable).unwrap();
+    let blocked = reply.try_recv().unwrap();
+    let [failure] = blocked.failing_writes.as_slice() else {
+        panic!("expected one block write failure, got {blocked:?}");
+    };
+    assert_eq!(failure.write, WriteKind::Block);
+    assert!((before_failure..=OffsetDateTime::now_utc()).contains(&failure.first_failed_at));
+    assert_eq!(failure.last_failed_at, failure.first_failed_at);
+
+    let before_retry = OffsetDateTime::now_utc();
+    let (response_tx, mut response_rx) = oneshot::channel();
+    assert!(store_block(&read_only, response_tx).is_err());
+    let backend_error = response_rx.try_recv().unwrap().unwrap_err();
+
+    let still_blocked = writable.write_health();
+    let [latest_failure] = still_blocked.failing_writes.as_slice() else {
+        panic!("expected one block write failure, got {still_blocked:?}");
+    };
+    assert_ne!(latest_failure.error, "");
+    assert_eq!(
+        backend_error.strip_prefix("RocksDB error: "),
+        Some(latest_failure.error.as_str())
+    );
+    assert_eq!(latest_failure.first_failed_at, failure.first_failed_at);
+    assert!((before_retry..=OffsetDateTime::now_utc()).contains(&latest_failure.last_failed_at));
+
+    let (reply_channel, reply) = oneshot::channel();
+    drop(reply);
+    handle_request(StorageMsg::GetWriteHealth { reply_channel }, &writable).unwrap();
+
+    writable.store("unrelated".into(), "value".into()).unwrap();
+    assert_eq!(writable.write_health(), still_blocked);
+
+    let (response_tx, mut response_rx) = oneshot::channel();
+    store_block(&writable, response_tx).unwrap();
+    assert_eq!(response_rx.try_recv(), Ok(Ok(())));
+    assert_eq!(writable.write_health(), StorageHealth::default());
+}
+
+#[test]
+fn write_health_retains_failures_after_noop_writes() {
+    let directory = TempDir::new().unwrap();
+    let settings = RocksBackendSettings {
+        db_path: directory.path().into(),
+        read_only: false,
+        column_family: None,
+    };
+    let writable = RocksBackend::new(settings.clone()).unwrap();
+    writable.store("present".into(), "value".into()).unwrap();
+    let read_only = read_only_with_shared_write_health(&writable, settings);
+
+    let tx_hash = TxHash::default();
+    let block_id = [1; 32].into();
+    let transactions = || [(tx_hash, Bytes::from_static(b"transaction"))].into();
+    assert!(read_only.store_transactions(transactions()).is_err());
+    assert!(read_only.remove_transactions(&[tx_hash]).is_err());
+    assert!(read_only.remove(b"present").is_err());
+    assert!(read_only.store("present".into(), "updated".into()).is_err());
+    assert!(read_only.remove_block(block_id).is_err());
+
+    let blocked = writable.write_health();
+    assert_eq!(blocked.failing_writes.len(), 5);
+    for write in [
+        WriteKind::BlockRemoval,
+        WriteKind::TransactionStore,
+        WriteKind::TransactionRemoval,
+        WriteKind::KeyValueStore,
+        WriteKind::KeyRemoval,
+    ] {
+        assert!(
+            blocked
+                .failing_writes
+                .iter()
+                .any(|failure| failure.write == write)
+        );
+    }
+
+    writable.store_transactions(HashMap::new()).unwrap();
+    writable.remove_transactions(&[]).unwrap();
+    writable.bulk_store(iter::empty()).unwrap();
+    assert_eq!(writable.remove(b"missing").unwrap(), None);
+    assert_eq!(writable.write_health(), blocked);
+
+    writable.store_transactions(transactions()).unwrap();
+    writable.remove_transactions(&[tx_hash]).unwrap();
+    writable.store("present".into(), "updated".into()).unwrap();
+    assert!(writable.remove(b"present").unwrap().is_some());
+    writable.remove_block(block_id).unwrap();
+    assert_eq!(writable.write_health(), StorageHealth::default());
+}
+
+fn read_only_with_shared_write_health(
+    writable: &RocksBackend,
+    settings: RocksBackendSettings,
+) -> RocksBackend {
+    let mut read_only = RocksBackend::new(RocksBackendSettings {
+        read_only: true,
+        ..settings
+    })
+    .unwrap();
+    // Two real handles exercise failure and recovery while retaining one
+    // status.
+    read_only.write_health = Arc::clone(&writable.write_health);
+    read_only
+}
+
+#[test]
 fn immutable_block_ids() {
     let temp_dir = TempDir::new().unwrap();
     let backend = RocksBackend::new(RocksBackendSettings {
@@ -618,6 +761,7 @@ async fn transaction_reads_keep_backend_errors_in_order_and_skip_missing_keys() 
     );
     let backend = RocksBackend {
         rocks: Arc::new(DB::open(&options, directory.path()).unwrap()),
+        write_health: Arc::default(),
     };
 
     let first = TxHash::from([1; 32]);

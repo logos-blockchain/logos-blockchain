@@ -6,7 +6,7 @@ use lb_core::{header::HeaderId, mantle::TxHash};
 use lb_cryptarchia_engine::Slot;
 use tokio::sync::oneshot::Sender;
 
-use super::{ChainError, RocksBackend};
+use super::RocksBackend;
 use crate::{
     StorageMsg, StorageServiceError,
     backend::{StorageBackend, StorageTransaction},
@@ -14,6 +14,10 @@ use crate::{
 
 pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), StorageServiceError> {
     match msg {
+        StorageMsg::GetWriteHealth { reply_channel } => {
+            drop(reply_channel.send(backend.write_health()));
+            Ok(())
+        }
         StorageMsg::Load { key, reply_channel } => handle_load(backend, &key, reply_channel),
         StorageMsg::LoadPrefix {
             prefix,
@@ -53,7 +57,7 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             immutable_ids,
             recovery_writes,
             response_tx,
-        } => send_chain_write_result(
+        } => report_write_result(
             backend.store_block_data_and_recovery(
                 header_id,
                 parent_id,
@@ -84,7 +88,7 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             ids,
             recovery_writes,
             response_tx,
-        } => send_chain_write_result(
+        } => report_write_result(
             backend.store_immutable_block_ids_and_recovery(ids, recovery_writes),
             response_tx,
         ),
@@ -222,21 +226,6 @@ fn handle_get_block(
     send_read_result(backend.get_block(header_id), response_tx, || {
         format!("Failed to send reply for get block request by header_id: {header_id}")
     })
-}
-
-fn send_chain_write_result(
-    result: Result<(), ChainError>,
-    response_tx: Sender<Result<(), String>>,
-) -> Result<(), StorageServiceError> {
-    let response = result.as_ref().map_err(ToString::to_string).copied();
-
-    response_tx
-        .send(response)
-        .map_err(|_| StorageServiceError::ReplyError {
-            message: "Failed to send reply for chain data write".to_owned(),
-        })?;
-
-    result.map_err(|error| StorageServiceError::BackendError(error.into()))
 }
 
 fn handle_get_block_parent(

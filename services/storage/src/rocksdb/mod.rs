@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     KeyValuePair,
     backend::{StorageBackend, StorageTransaction},
+    health::{StorageHealth, WriteHealth, WriteKind},
 };
 
 const IMMUTABLE_BLOCK_PREFIX: &str = "immutable_block/slot/";
@@ -76,6 +77,7 @@ impl StorageTransaction for Transaction {
 #[derive(Clone)]
 pub struct RocksBackend {
     rocks: Arc<DB>,
+    write_health: Arc<WriteHealth>,
 }
 
 impl RocksBackend {
@@ -134,7 +136,7 @@ impl RocksBackend {
         batch.put(parent_key, parent_value);
         batch.put(events_key, events);
 
-        self.write_chain_batch(batch, immutable_ids, recovery_writes)
+        self.write_chain_batch(WriteKind::Block, batch, immutable_ids, recovery_writes)
     }
 
     pub fn remove_block(&self, header_id: HeaderId) -> Result<Option<Bytes>, ChainError> {
@@ -151,7 +153,7 @@ impl RocksBackend {
         batch.delete(parent_key);
         batch.delete(events_key);
 
-        self.rocks.write(batch)?;
+        self.write_batch(WriteKind::BlockRemoval, batch)?;
         Ok(val)
     }
 
@@ -174,11 +176,17 @@ impl RocksBackend {
         ids: BTreeMap<Slot, HeaderId>,
         recovery_writes: Vec<KeyValuePair>,
     ) -> Result<(), ChainError> {
-        self.write_chain_batch(WriteBatch::default(), ids, recovery_writes)
+        self.write_chain_batch(
+            WriteKind::ImmutableIndexAndRecovery,
+            WriteBatch::default(),
+            ids,
+            recovery_writes,
+        )
     }
 
     fn write_chain_batch(
         &self,
+        kind: WriteKind,
         mut batch: WriteBatch,
         immutable_ids: BTreeMap<Slot, HeaderId>,
         recovery_writes: Vec<KeyValuePair>,
@@ -189,7 +197,40 @@ impl RocksBackend {
             batch.put(key, value);
         }
 
-        self.rocks.write(batch).map_err(Into::into)
+        self.write_batch(kind, batch).map_err(Into::into)
+    }
+
+    fn write_batch(&self, kind: WriteKind, batch: WriteBatch) -> Result<(), Error> {
+        let has_writes = !batch.is_empty();
+        let result = self.rocks.write(batch);
+
+        // An empty batch does not show whether writes can succeed.
+        if has_writes {
+            self.write_health.record(kind, result)
+        } else {
+            result
+        }
+    }
+
+    fn store_items(
+        &self,
+        kind: WriteKind,
+        items: impl IntoIterator<Item = (Bytes, Bytes)>,
+    ) -> Result<(), Error> {
+        let mut batch = WriteBatch::default();
+        for (key, value) in items {
+            batch.put(key, value);
+        }
+
+        if batch.is_empty() {
+            return Ok(());
+        }
+
+        self.write_batch(kind, batch)
+    }
+
+    pub(crate) fn write_health(&self) -> StorageHealth {
+        self.write_health.snapshot()
     }
 
     pub fn get_immutable_block_id(&self, slot: Slot) -> Result<Option<HeaderId>, ChainError> {
@@ -241,12 +282,13 @@ impl RocksBackend {
         &self,
         transactions: HashMap<TxHash, Bytes>,
     ) -> Result<(), ChainError> {
-        let batch_items: HashMap<Bytes, Bytes> = transactions
-            .into_iter()
-            .map(|(tx_hash, tx_bytes)| (tx_hash.into(), tx_bytes))
-            .collect();
-
-        self.bulk_store(batch_items).map_err(Into::into)
+        self.store_items(
+            WriteKind::TransactionStore,
+            transactions
+                .into_iter()
+                .map(|(hash, body)| (hash.into(), body)),
+        )
+        .map_err(Into::into)
     }
 
     /// The stream reads when first polled, on the blocking pool rather than on
@@ -303,7 +345,8 @@ impl RocksBackend {
             batch.delete(key);
         }
 
-        self.rocks.write(batch).map_err(Into::into)
+        self.write_batch(WriteKind::TransactionRemoval, batch)
+            .map_err(Into::into)
     }
 }
 
@@ -352,30 +395,20 @@ impl StorageBackend for RocksBackend {
 
         Ok(Self {
             rocks: Arc::new(db),
+            write_health: Arc::default(),
         })
     }
 
     fn store(&self, key: Bytes, value: Bytes) -> Result<(), <Self as StorageBackend>::Error> {
-        self.rocks.put(key, value)
+        self.write_health
+            .record(WriteKind::KeyValueStore, self.rocks.put(key, value))
     }
 
     fn bulk_store<I>(&self, items: I) -> Result<(), <Self as StorageBackend>::Error>
     where
         I: IntoIterator<Item = (Bytes, Bytes)>,
     {
-        let mut batch = WriteBatch::default();
-        let mut has_items = false;
-
-        for (key, value) in items {
-            batch.put(key, value);
-            has_items = true;
-        }
-
-        if !has_items {
-            return Ok(());
-        }
-
-        self.rocks.write(batch)
+        self.store_items(WriteKind::KeyValueStore, items)
     }
 
     fn load(&self, key: &[u8]) -> Result<Option<Bytes>, <Self as StorageBackend>::Error> {
@@ -497,10 +530,11 @@ impl StorageBackend for RocksBackend {
     fn remove(&self, key: &[u8]) -> Result<Option<Bytes>, <Self as StorageBackend>::Error> {
         let val = self.load(key)?;
         if val.is_some() {
-            self.rocks.delete(key).map(|()| val)
-        } else {
-            Ok(None)
+            self.write_health
+                .record(WriteKind::KeyRemoval, self.rocks.delete(key))?;
         }
+
+        Ok(val)
     }
 
     fn execute(
