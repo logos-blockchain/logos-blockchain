@@ -296,8 +296,7 @@ where
             }
             Err(e) => {
                 log_process_block_error(&e);
-                // Drop the ledger states that VerifyHeader rebuilt for this
-                // block.
+                // Drop ledger states that the preceding VerifyHeader rebuilt.
                 if self.cryptarchia.is_bootstrapping() {
                     self.cryptarchia.keep_recent_ledger_states();
                 }
