@@ -14,7 +14,7 @@ use lb_binary_codec::{
 };
 use lb_core::{
     block::{
-        Block, BlockTransactions, SignedHeader, TxInBlock, UncleHeaders,
+        Block, BlockTransactions, HeaderError, SignedHeader, TxInBlock, UncleHeaders,
         genesis::GenesisBlockBuilder,
     },
     era::{AcceptedForkDigests, ForkDigest},
@@ -80,8 +80,9 @@ use crate::{
     LibCheckpoint, OfflineGracePeriodConfig, StartingState, SyncConfig, TipEra,
     relays::CryptarchiaConsensusRelays,
     saved_tip_era,
-    service::{get_block_ids, process_block},
+    service::{get_block_ids, process_block, restore_ledger_state},
     states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
+    verified::{StatelessVerifiedBlockHeader, StoredBlock},
 };
 
 #[test]
@@ -308,7 +309,7 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
-    assert_eq!(recovery_blocks.blocks, []);
+    assert_eq!(recovery_blocks.block_ids, []);
 }
 
 /// An old checkpoint sets where replay begins. The compact progress still sets
@@ -406,6 +407,7 @@ async fn recover_latest_lib_and_tip_from_an_older_checkpoint() {
             recorder
                 .as_mut()
                 .map(|recorder| (recorder, &no_stale_blocks)),
+            TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
         )
         .await
         .unwrap();
@@ -479,11 +481,7 @@ async fn recover_latest_lib_and_tip_from_an_older_checkpoint() {
     let (storage_tx, storage_rx) = mpsc::channel(10);
     let _storage_task = spawn_storage_service_at(storage_rx, db_path);
     let relays = make_relays(storage_tx);
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
-        force_bootstrap: false,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(false);
 
     let recover = async |progress: &RecoveryProgress| {
         CryptarchiaConsensus::<Tx, SystemTimeBackend, TestRuntimeServiceId>::initialize_cryptarchia(
@@ -610,11 +608,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         storage_blocks_to_remove: HashSet::new(),
         last_engine_state: None,
     };
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
-        force_bootstrap: true,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(true);
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
@@ -652,11 +646,38 @@ fn future_block_is_rejected_only_from_network() {
 
     let mut cryptarchia = cryptarchia;
     cryptarchia
-        .try_apply_block_with_state_retention(&BlockWithVerifiedHeader::new_unchecked(
-            block.clone(),
-        ))
+        .try_apply_block_with_state_retention(&StoredBlock::new_unchecked(block.clone()))
         .expect("a stored block should be replayed regardless of the current slot");
     assert_eq!(cryptarchia.tip(), block.header().id());
+}
+
+/// A header at the slot of its parent is rejected before any ledger state is
+/// read.
+#[test]
+fn header_not_newer_than_its_parent_is_rejected() {
+    let (cryptarchia, b1, u1, u1_key, ..) = chain_with_fork();
+    let block = Block::<SignedOps<Preverified, StandardMode>>::create(
+        b1.header().id(),
+        b1.header().slot(),
+        UncleHeaders::empty(),
+        u1.header().leader_proof().clone(),
+        BlockTransactions::empty(),
+        u32::MAX,
+        &u1_key,
+    )
+    .unwrap();
+
+    let result = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::SlotNotAfterParent))
+    ));
 }
 
 /// A copy of a block whose signature does not verify over its header is
@@ -667,13 +688,17 @@ fn tampered_signature_is_rejected() {
     let mut signature = block.signature().to_bytes();
     signature[0] ^= 1;
 
-    let result = cryptarchia.verify_header(
+    let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
         block.uncle_headers().clone(),
         Ed25519Signature::from_bytes(&signature),
+        &cryptarchia,
         block.header().slot(),
     );
-    assert!(matches!(result, Err(Error::InvalidSignature)));
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::Signature))
+    ));
 }
 
 /// A block whose parent this node does not have is reported as missing its
@@ -708,15 +733,41 @@ fn header_of_applied_block_is_reported_already_applied() {
         .try_apply_block(block.clone(), slot)
         .expect("the block should be applied");
 
-    let result = cryptarchia.verify_header(
+    let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
         block.uncle_headers().clone(),
         *block.signature(),
+        &cryptarchia,
         slot,
     );
     assert!(matches!(
         result,
         Err(Error::AlreadyApplied(id)) if id == block.header().id()
+    ));
+}
+
+#[test]
+fn stateless_checks_need_no_ledger_state() {
+    let (mut cryptarchia, block) = test_chain_with_next_block();
+    let parent = block.header().parent();
+    cryptarchia.ledger.prune_state_at(&parent);
+
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .expect("the checks should pass without the ledger state of the parent");
+    assert_eq!(
+        header.required_ledger_states().collect::<Vec<_>>(),
+        vec![parent]
+    );
+
+    assert!(matches!(
+        header.verify(&cryptarchia),
+        Err(Error::ParentMissing { .. })
     ));
 }
 
@@ -726,14 +777,15 @@ fn header_of_applied_block_is_reported_already_applied() {
 fn transactions_not_committed_to_are_rejected() {
     let (cryptarchia, block) = test_chain_with_next_block();
     let (zk_key, utxo) = utxo();
-    let header = cryptarchia
-        .verify_header(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            *block.signature(),
-            block.header().slot(),
-        )
-        .expect("the header is valid");
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .and_then(|header| header.verify(&cryptarchia))
+    .expect("the header is valid");
 
     let result = BlockWithVerifiedHeader::new(
         header,
@@ -816,11 +868,7 @@ async fn get_block_ids_past_recovered_lib() {
         storage_blocks_to_remove: HashSet::new(),
         last_engine_state: None,
     };
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
-        force_bootstrap: true,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
+    let bootstrap_config = bootstrap_config(true);
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
@@ -1067,6 +1115,7 @@ async fn fork_switch_persists_tip_lib_and_pruning_progress() {
             &new_block_tx,
             &lib_tx,
             Some((&mut recorder, pending)),
+            TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
         )
         .await
         .unwrap();
@@ -1167,6 +1216,7 @@ async fn block_import_rolls_over_checkpoint_and_recovers_the_next_lib() {
             &new_block_tx,
             &lib_tx,
             Some((&mut recorder, &pending)),
+            TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
         )
         .await
         .unwrap();
@@ -1303,11 +1353,7 @@ fn recovery_test_settings(
     CryptarchiaSettings {
         era_schedule: Arc::new(era_schedule.map(|era| (era.parameters.clone(), FORK_DIGEST))),
         starting_state: genesis_block.into(),
-        bootstrap: BootstrapConfig {
-            prolonged_bootstrap_period: Duration::ZERO,
-            force_bootstrap: false,
-            offline_grace_period: OfflineGracePeriodConfig::default(),
-        },
+        bootstrap: bootstrap_config(false),
         sync: SyncConfig {
             block_provider: BlockProviderConfig {
                 batch_size: NonZeroUsize::MIN,
@@ -1359,6 +1405,121 @@ fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
 
 /// Verifies `block` at `current_slot`, as a block from the network is, and
 /// processes it.
+/// While bootstrapping, a ledger state deeper than `k` is removed from memory,
+/// and it is rebuilt from stored blocks when a fork needs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
+    // k=1
+    // G(LIB) - b1 - b2 - b3 - b4 - b5
+    //                      \
+    //                       f4
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<_>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    let config = ledger_config(1.try_into().unwrap());
+    let genesis_id: HeaderId = [0; 32].into();
+    let (zk_key, leader_utxo) = utxo();
+    let mut cryptarchia = Cryptarchia::from_genesis(
+        genesis_id,
+        LedgerState::from_utxos([leader_utxo], &config, 0, &ConsensusExcludedKeys::empty()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    );
+
+    let mut chain = vec![cryptarchia.clone()];
+    for _ in 0..5 {
+        let tip = cryptarchia.tip_branch();
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            tip.id(),
+            leader_utxo,
+            &zk_key,
+            tip.slot().strict_add(1.into()),
+            UncleHeaders::empty(),
+        )
+        .unwrap();
+        apply_block(&mut cryptarchia, block, &relays, &new_block_tx, &lib_tx).await;
+        chain.push(cryptarchia.clone());
+    }
+    let [b1, b2, b3, b4, b5] = [1, 2, 3, 4, 5].map(|i| chain[i].tip());
+    let has_state = |cryptarchia: &Cryptarchia, block| cryptarchia.ledger.state(block).is_some();
+
+    assert!(has_state(&cryptarchia, &genesis_id));
+    assert!(!has_state(&cryptarchia, &b1));
+    assert!(!has_state(&cryptarchia, &b2));
+    assert!(!has_state(&cryptarchia, &b3));
+    assert!(has_state(&cryptarchia, &b4));
+    assert!(has_state(&cryptarchia, &b5));
+
+    // Replaying b1, b2 and b3 keeps the states of b3 and the 1 block below it.
+    restore_ledger_state(&mut cryptarchia, b3, relays.storage())
+        .await
+        .unwrap();
+    assert_eq!(cryptarchia.ledger.state(&b3), chain[3].ledger.state(&b3));
+    assert_eq!(cryptarchia.ledger.state(&b2), chain[2].ledger.state(&b2));
+    assert!(!has_state(&cryptarchia, &b1));
+
+    let (f4, _) = try_build_block(
+        &chain[3],
+        b3,
+        leader_utxo,
+        &zk_key,
+        cryptarchia.tip_branch().slot().strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    let (f4_id, f4_slot) = (f4.header().id(), f4.header().slot());
+    apply_block(&mut cryptarchia, f4, &relays, &new_block_tx, &lib_tx).await;
+
+    // Only f4 and the 1 block below it are kept on the fork.
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
+    assert!(!has_state(&cryptarchia, &b2));
+
+    // The states of the fork are kept when another branch is extended.
+    let (b6, _) = try_build_block(
+        &cryptarchia,
+        b5,
+        leader_utxo,
+        &zk_key,
+        f4_slot.strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    let b6_id = b6.header().id();
+    apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
+    assert!(has_state(&cryptarchia, &b5));
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
+
+    // With no other fork in memory, only the states of the local chain are
+    // kept.
+    let with_fork = cryptarchia.clone();
+    cryptarchia.keep_recent_ledger_states(0);
+    assert!(has_state(&cryptarchia, &b6_id));
+    assert!(has_state(&cryptarchia, &b5));
+    assert!(!has_state(&cryptarchia, &f4_id));
+    assert!(!has_state(&cryptarchia, &b3));
+
+    // The states of the dropped fork are rebuilt from storage when needed.
+    restore_ledger_state(&mut cryptarchia, f4_id, relays.storage())
+        .await
+        .unwrap();
+    assert_eq!(
+        cryptarchia.ledger.state(&f4_id),
+        with_fork.ledger.state(&f4_id)
+    );
+}
+
 async fn verify_and_process_block(
     cryptarchia: &mut Cryptarchia,
     block: Block<SignedOps<Preverified, StandardMode>>,
@@ -1368,7 +1529,30 @@ async fn verify_and_process_block(
     lib_tx: &broadcast::Sender<crate::LibUpdate>,
 ) -> Result<crate::service::ProcessBlockOutcome<SignedOps<Preverified, StandardMode>>, Error> {
     let block = cryptarchia.verify_block(block, current_slot)?;
-    process_block(cryptarchia, block, relays, new_block_tx, lib_tx, None).await
+    process_block(
+        cryptarchia,
+        block,
+        relays,
+        new_block_tx,
+        lib_tx,
+        None,
+        TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
+    )
+    .await
+}
+
+/// Applies `block` at its own slot.
+async fn apply_block(
+    cryptarchia: &mut Cryptarchia,
+    block: Block<SignedOps<Preverified, StandardMode>>,
+    relays: &CryptarchiaConsensusRelays<SignedOps<Preverified, StandardMode>>,
+    new_block_tx: &broadcast::Sender<crate::ProcessedBlockEvent>,
+    lib_tx: &broadcast::Sender<crate::LibUpdate>,
+) {
+    let slot = block.header().slot();
+    verify_and_process_block(cryptarchia, block, slot, relays, new_block_tx, lib_tx)
+        .await
+        .unwrap();
 }
 
 /// Creates a transfer tx with a fake sig.
@@ -1780,6 +1964,17 @@ pub fn chain_with_fork_on(
 }
 
 pub const GENESIS_ID: [u8; 32] = [0; 32];
+
+pub const TEST_MAX_FORKS_WITH_STATES_IN_MEMORY: usize = 16;
+
+pub fn bootstrap_config(force_bootstrap: bool) -> BootstrapConfig {
+    BootstrapConfig {
+        prolonged_bootstrap_period: Duration::ZERO,
+        force_bootstrap,
+        offline_grace_period: OfflineGracePeriodConfig::default(),
+        max_forks_with_states_in_memory: TEST_MAX_FORKS_WITH_STATES_IN_MEMORY,
+    }
+}
 
 /// A chain with only the genesis block, holding `utxo`.
 pub fn genesis_cryptarchia(utxo: Utxo) -> Cryptarchia {

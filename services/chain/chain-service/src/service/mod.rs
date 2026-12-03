@@ -6,7 +6,6 @@ use core::fmt::Debug;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     pin::Pin,
-    time::Duration,
 };
 
 use futures::{Stream, StreamExt as _, future::join_all, stream};
@@ -14,7 +13,7 @@ use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::{BlockBroadcastMsg, BlockInfo};
 use lb_core::{
     block::{Block, SignedHeader, TxInBlock, UncleHeaders},
-    header::HeaderId,
+    header::{Header, HeaderId},
     mantle::{
         OpRef, TxHash,
         ledger::verification_mode::StandardMode,
@@ -25,6 +24,7 @@ use lb_core::{
 };
 use lb_cryptarchia_engine::{Epoch, PrunedBlocks, Slot};
 use lb_cryptarchia_sync::{BlocksUnavailableReason, ProviderResponse, TipResponseFailureReason};
+use lb_key_management_system_keys::keys::Ed25519Signature;
 use lb_ledger::config::{config_for_slot, stake_distribution_snapshot};
 use lb_log_targets::diagnostic::BLEND_REACHABILITY;
 use lb_network_service::message::ChainSyncEvent;
@@ -36,12 +36,13 @@ use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
-    ChainServiceInfo, ConsensusMsg, Cryptarchia, EpochStateQueryResult, Error, LOG_TARGET,
-    LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query, metrics,
+    BootstrapConfig, ChainServiceInfo, ConsensusMsg, Cryptarchia, EpochStateQueryResult, Error,
+    LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query, metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     states::RecoveryRecorder,
     sync::block_provider::BlockProvider,
+    verified::{BlockToApply, StatelessVerifiedBlockHeader, StoredBlock, VerifiedBlockHeader},
 };
 
 pub struct ProcessBlockOutcome<Tx> {
@@ -229,7 +230,7 @@ where
     sync_blocks_provider: BlockProvider<Tx>,
     slot_timer: lb_time_service::EpochSlotTickStream,
     state_recording_timer: tokio::time::Interval,
-    prolonged_bootstrap_period: Duration,
+    bootstrap_config: BootstrapConfig,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
 }
 
@@ -267,7 +268,7 @@ where
             sync_blocks_provider: self.sync_blocks_provider,
             slot_timer: self.slot_timer,
             state_recording_timer: self.state_recording_timer,
-            prolonged_bootstrap_period: self.prolonged_bootstrap_period,
+            bootstrap_config: self.bootstrap_config,
             epoch_state_query_sources: self.epoch_state_query_sources,
         }
     }
@@ -294,6 +295,12 @@ where
             }
             Err(e) => {
                 log_process_block_error(&e);
+                // Drop ledger states that the preceding VerifyHeader rebuilt.
+                if self.cryptarchia.is_bootstrapping() {
+                    self.cryptarchia.keep_recent_ledger_states(
+                        self.bootstrap_config.max_forks_with_states_in_memory,
+                    );
+                }
                 reply_channel.send(Err(e)).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send process block error through channel");
                 });
@@ -316,6 +323,7 @@ where
             &self.new_block_subscription_sender,
             &self.lib_subscription_sender,
             Some((&mut self.recovery_recorder, &self.storage_blocks_to_remove)),
+            self.bootstrap_config.max_forks_with_states_in_memory,
         )
         .await?;
 
@@ -444,6 +452,15 @@ where
                     error!(target: LOG_TARGET, "Could not send ledger state through channel");
                 });
             }
+            Query::HasBlock {
+                block_id,
+                reply_channel,
+            } => {
+                let has_block = self.cryptarchia.has_block(&block_id);
+                reply_channel.send(has_block).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send block presence through channel");
+                });
+            }
             Query::GetLedgerConfigAtSlot {
                 slot,
                 reply_channel,
@@ -552,12 +569,9 @@ where
                 signature,
                 reply_channel,
             } => {
-                let result = self.cryptarchia.verify_header(
-                    *header,
-                    *uncle_headers,
-                    *signature,
-                    self.current_slot,
-                );
+                let result = self
+                    .verify_header(*header, *uncle_headers, *signature)
+                    .await;
                 reply_channel.send(result).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send header verification result through channel");
                 });
@@ -580,6 +594,35 @@ where
                     });
             }
         }
+    }
+
+    /// Verifies a block header.
+    ///
+    /// The ledger states that the verification needs are rebuilt if they are
+    /// not in memory, after the checks that need no ledger state. The rebuilt
+    /// states are kept only if the header is valid.
+    async fn verify_header(
+        &mut self,
+        header: Header,
+        uncle_headers: UncleHeaders,
+        signature: Ed25519Signature,
+    ) -> Result<VerifiedBlockHeader, Error> {
+        let header = StatelessVerifiedBlockHeader::new(
+            header,
+            uncle_headers,
+            signature,
+            &self.cryptarchia,
+            self.current_slot,
+        )?;
+
+        let mut candidate = self.cryptarchia.clone();
+        for block in header.required_ledger_states() {
+            restore_ledger_state(&mut candidate, block, self.relays.storage()).await?;
+        }
+
+        let verified_header = header.verify(&candidate)?;
+        self.cryptarchia = candidate;
+        Ok(verified_header)
     }
 
     fn track_epoch_state_query_source(&mut self, query_result: &EpochStateQueryResult) {
@@ -974,20 +1017,24 @@ fn log_canonical_blend_snapshots<Tx>(cryptarchia: &Cryptarchia, block: &Block<Tx
 ///
 /// A [`Block`] is only added if it's valid.
 /// Otherwise, the [`Cryptarchia`] is unchanged and an error is returned.
+///
+/// While bootstrapping, the ledger states are kept in memory only for the
+/// local chain and `max_forks_with_states_in_memory` other forks.
 #[expect(clippy::allow_attributes_without_reason)]
 #[instrument(
     target = LOG_TARGET,
     level = "debug",
     skip(cryptarchia, block, relays, new_block_subscription_sender, lib_broadcaster, recovery),
-    fields(block_id = %block.header().id(), tx_count = block.transactions_iter().count())
+    fields(block_id = %block.as_block().header().id(), tx_count = block.as_block().transactions_iter().count())
 )]
-pub async fn process_block<Tx>(
+pub async fn process_block<Tx, Block>(
     cryptarchia: &mut Cryptarchia,
-    block: BlockWithVerifiedHeader<Tx>,
+    block: Block,
     relays: &CryptarchiaConsensusRelays<Tx>,
     new_block_subscription_sender: &broadcast::Sender<ProcessedBlockEvent>,
     lib_broadcaster: &broadcast::Sender<LibUpdate>,
     recovery: Option<(&mut RecoveryRecorder, &HashSet<HeaderId>)>,
+    max_forks_with_states_in_memory: usize,
 ) -> Result<ProcessBlockOutcome<Tx>, Error>
 where
     Tx: PreverifiedMantleTransaction
@@ -1004,14 +1051,16 @@ where
         + Sync
         + Unpin
         + 'static,
+    Block: BlockToApply<Tx>,
 {
-    debug!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.header().id());
-    let header = block.header().clone();
+    debug!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.as_block().header().id());
+    let header = block.as_block().header().clone();
     let prev_lib = cryptarchia.lib();
 
     let mut candidate = cryptarchia.clone();
+    restore_ledger_state(&mut candidate, header.parent(), relays.storage()).await?;
     let applied = candidate.try_apply_block_with_state_retention(&block)?;
-    let block = Block::from(block);
+    let block: lb_core::block::Block<Tx> = block.into();
     let new_lib = candidate.lib();
 
     let tx_count = block.transactions_iter().count();
@@ -1058,6 +1107,9 @@ where
     )
     .await;
     candidate.prune_ledger_states(applied.pruned_blocks.all());
+    if candidate.is_bootstrapping() {
+        candidate.keep_recent_ledger_states(max_forks_with_states_in_memory);
+    }
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
 
@@ -1112,6 +1164,76 @@ where
         reorged_txs: reorged_txs.collect(),
         newly_canonical_txs,
     })
+}
+
+/// Rebuilds the ledger state of `block` if it is not in memory.
+///
+/// It replays stored blocks on top of the closest ancestor whose ledger state
+/// is in memory.
+pub async fn restore_ledger_state<Tx>(
+    cryptarchia: &mut Cryptarchia,
+    block: HeaderId,
+    storage: &StorageApi<Tx>,
+) -> Result<(), Error>
+where
+    Tx: PreverifiedMantleTransaction
+        + SignedMantleTx<Preverified, StandardMode>
+        + StorageSize
+        + Debug
+        + Clone
+        + Eq
+        + Serialize
+        + DeserializeOwned
+        + BinaryEncode
+        + BinaryDecode<Context = lb_core::mantle::transactions::TxDecodeContext>
+        + Send
+        + Sync
+        + Unpin
+        + 'static,
+{
+    if cryptarchia.ledger.state(&block).is_some() {
+        return Ok(());
+    }
+    let Some(branch) = cryptarchia.consensus.branches().get(&block) else {
+        return Ok(());
+    };
+    let window_len = cryptarchia
+        .consensus
+        .blocks_down_to_lib_candidate(branch)
+        .count();
+
+    let mut blocks_to_replay = Vec::new();
+    let mut ancestor = block;
+    while cryptarchia.ledger.state(&ancestor).is_none() {
+        blocks_to_replay.push(ancestor);
+        ancestor = storage
+            .get_block_parent(&ancestor)
+            .await
+            .ok_or(Error::ParentIdNotFound(ancestor))?;
+    }
+    debug!(
+        target: LOG_TARGET, ?block, from = ?ancestor,
+        "Rebuilding a ledger state by replaying {} stored blocks", blocks_to_replay.len()
+    );
+
+    let mut previous = None;
+    for (depth, id) in blocks_to_replay.into_iter().enumerate().rev() {
+        let stored_block = StoredBlock::load(storage, &id)
+            .await
+            .map_err(|error| Error::Storage(format!("Failed to load block {id}: {error}")))?
+            .ok_or(Error::HeaderIdNotFound(id))?;
+        let update = stored_block.prepare_verified_update(cryptarchia)?;
+        cryptarchia.ledger.commit_update(update);
+
+        // `previous` is one block deeper than `id`.
+        if let Some(previous) = previous.replace(id)
+            && depth.saturating_add(1) >= window_len
+        {
+            cryptarchia.ledger.prune_state_at(&previous);
+        }
+    }
+
+    Ok(())
 }
 
 /// Blocks of `block_ids`, loaded from storage.
