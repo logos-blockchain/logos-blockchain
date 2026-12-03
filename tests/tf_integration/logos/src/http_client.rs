@@ -10,7 +10,7 @@ use lb_core::{
     era::ForkDigest,
     header::HeaderId,
     mantle::{
-        NoteId, SignedOps,
+        SignedOps, Value,
         ledger::verification_mode::StandardMode,
         transactions::{genesis_tx::ChainId, hash::TxHash, states::VerificationState},
     },
@@ -20,25 +20,29 @@ use lb_http_api_common::{
     TimeInfo,
     bodies::{
         blend::JoinBlendRequestBody,
+        channel::{
+            ChannelStepRequestBody, ChannelStepResponseBody, ChannelWithdrawRequestBody,
+            ChannelWithdrawResponseBody,
+        },
         mantle::{GasPricesResponseBody, LimitsResponseBody},
         wallet::{
             aged_notes::LeaderAgedNotesResponseBody,
             balance::WalletBalanceResponseBody,
             fund::{WalletFundRequestBody, WalletFundResponseBody},
-            transfer_funds::{WalletTransferFundsRequestBody, WalletTransferFundsResponseBody},
+            transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
     },
     paths::{
         BLEND_NETWORK_INFO, BLEND_STATUS, DIAL_PEER, MANTLE_METRICS, MANTLE_SDP_DECLARATIONS,
         MEMPOOL_VIEW, NETWORK_INFO, POW_CLAIM, POW_CLAIMABLE_REWARDS, POW_START_MINING, POW_STATUS,
-        POW_STOP_MINING,
+        POW_STOP_MINING, SDP_POST_WITHDRAWAL,
     },
     queries::BlocksStreamQuery,
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_libp2p::{Multiaddr, PeerId};
 use lb_network_service::backends::libp2p::Libp2pInfo;
-use lb_sdp_service::SdpSubmission;
+use lb_sdp_service::{DeclarationRequest, SdpSubmission};
 use lb_tx_service::MempoolMetrics;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -269,15 +273,23 @@ impl NodeHttpClient {
         .await
     }
 
+    /// Prepare and submit a transfer for integration tests.
+    ///
+    /// This helper keeps the complete prepared reply in memory between the
+    /// two HTTP requests, then returns it after submission succeeds.
     pub async fn transfer_funds(
         &self,
         body: WalletTransferFundsRequestBody,
-    ) -> Result<WalletTransferFundsResponseBody, Error> {
-        self.with_timeout(
-            "Transfer funds request",
-            self.http_client.transfer_funds(self.base_url.clone(), body),
-        )
-        .await
+    ) -> Result<WalletPrepareTransferResponseBody, Error> {
+        let response = self
+            .with_timeout(
+                "Prepare transfer funds request",
+                self.http_client
+                    .prepare_transfer_funds(self.base_url.clone(), body),
+            )
+            .await?;
+        self.submit_transaction(&response.transaction).await?;
+        Ok(response)
     }
 
     pub async fn fund_tx(
@@ -287,6 +299,29 @@ impl NodeHttpClient {
         self.with_timeout(
             "Fund transaction request",
             self.http_client.fund_tx(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    pub async fn channel_step(
+        &self,
+        body: ChannelStepRequestBody,
+    ) -> Result<ChannelStepResponseBody, Error> {
+        self.with_timeout(
+            "Channel step request",
+            self.http_client.channel_step(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    pub async fn channel_withdraw(
+        &self,
+        body: ChannelWithdrawRequestBody,
+    ) -> Result<ChannelWithdrawResponseBody, Error> {
+        self.with_timeout(
+            "Channel withdraw request",
+            self.http_client
+                .channel_withdraw(self.base_url.clone(), body),
         )
         .await
     }
@@ -304,6 +339,33 @@ impl NodeHttpClient {
 
     pub async fn get_sdp_declarations(&self) -> Result<HashMap<DeclarationId, Declaration>, Error> {
         self.get_sdp_declarations_at(self.base_url.clone()).await
+    }
+
+    /// Posts a declaration the node's wallet funds and proves.
+    pub async fn post_declaration(
+        &self,
+        declaration: &DeclarationRequest,
+    ) -> Result<SdpSubmission, Error> {
+        self.with_timeout(
+            "SDP declaration request",
+            self.http_client
+                .post_declaration(self.base_url.clone(), declaration),
+        )
+        .await
+    }
+
+    /// Withdraws a declaration; the node's wallet spends its service note.
+    pub async fn post_withdrawal(
+        &self,
+        declaration_id: DeclarationId,
+    ) -> Result<SdpSubmission, Error> {
+        let request_url = Self::join_path(&self.base_url, SDP_POST_WITHDRAWAL)?;
+
+        self.with_timeout(
+            "SDP withdrawal request",
+            self.http_client.post(request_url, &declaration_id),
+        )
+        .await
     }
 
     pub async fn get_finalized_sdp_declaration(
@@ -479,16 +541,10 @@ impl NodeHttpClient {
     pub async fn join_blend_network(
         &self,
         locator: Locator,
-        service_note_id: Option<NoteId>,
+        amount: Option<Value>,
     ) -> Result<SdpSubmission, Error> {
         self.http_client
-            .join_blend_network(
-                &self.base_url,
-                JoinBlendRequestBody {
-                    locator,
-                    service_note_id,
-                },
-            )
+            .join_blend_network(&self.base_url, JoinBlendRequestBody { locator, amount })
             .await
     }
 }

@@ -35,10 +35,8 @@ impl ApiError {
 impl From<JoinError> for ApiError {
     fn from(error: JoinError) -> Self {
         match error {
-            JoinError::Internal(error) => Self::Internal(error),
-            error @ (JoinError::KeyNotInWallet(_) | JoinError::NoServiceNote { .. }) => {
-                Self::NotFound(error.to_string())
-            }
+            JoinError::Relay(error) => Self::Internal(error),
+            JoinError::Sdp(error) => Self::internal(error),
         }
     }
 }

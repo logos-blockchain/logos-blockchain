@@ -167,12 +167,16 @@ mod tests {
 
     use lb_core::{
         era::{AcceptedForkDigests, ForkDigest},
-        mantle::{Note, Utxo},
+        mantle::{
+            GenesisParameters, GenesisTime, Note,
+            gas::{Gas, GasProfile},
+        },
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
+    use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_ledger::{
-        ConsensusExcludedKeys, Intent,
+        Intent,
         config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
@@ -181,18 +185,25 @@ mod tests {
     use super::*;
 
     /// The costs of the deployments' current gas profile.
-    const GAS_PROFILE: lb_core::mantle::gas::GasProfile = lb_core::mantle::gas::GasProfile {
-        transfer: lb_core::mantle::gas::Gas::new(590),
-        channel_config: lb_core::mantle::gas::Gas::new(56),
-        channel_inscribe: lb_core::mantle::gas::Gas::new(56),
-        channel_deposit: lb_core::mantle::gas::Gas::new(590),
-        channel_withdraw: lb_core::mantle::gas::Gas::new(56),
-        channel_transfer: lb_core::mantle::gas::Gas::new(56),
-        sdp_declare: lb_core::mantle::gas::Gas::new(646),
-        sdp_withdraw: lb_core::mantle::gas::Gas::new(590),
-        sdp_active: lb_core::mantle::gas::Gas::new(590),
-        leader_claim: lb_core::mantle::gas::Gas::new(580),
-        claim_pow_reward: lb_core::mantle::gas::Gas::new(1),
+    const GAS_PROFILE: GasProfile = GasProfile {
+        transfer: Gas::new(10),
+        channel_config: Gas::new(24),
+        channel_inscribe: Gas::new(26),
+        channel_deposit: Gas::new(26),
+        channel_withdraw: Gas::new(33),
+        sdp_declare: Gas::new(1693),
+        sdp_withdraw: Gas::new(0),
+        sdp_active: Gas::new(15117),
+        claim_pow_reward: Gas::new(1506),
+        kilobyte: Gas::new(30),
+        note_set: Gas::new(8961),
+        proof: Gas::new(4177),
+        root: Gas::new(2332),
+        buffered: Gas::new(60),
+        nullifier: Gas::new(1758),
+        commitment: Gas::new(58),
+        signature: Gas::new(557),
+        user_step: Gas::new(28),
     };
 
     #[tokio::test]
@@ -416,6 +427,21 @@ mod tests {
         ));
     }
 
+    /// The genesis parameters of a test chain: the supply cap and the genesis
+    /// gas prices of the deployments.
+    fn genesis_parameters() -> GenesisParameters {
+        GenesisParameters {
+            chain_id: "test".to_owned().try_into().unwrap(),
+            start_time: GenesisTime::new(0),
+            epoch_nonce: Fr::ZERO,
+            max_supply: 10_000_000_000_000_000_000,
+            pow_reward_pool: 0,
+            rewards_reserve: 1_000_000_000_000_000_000,
+            storage_gas_price: 1_000_000_000.try_into().unwrap(),
+            execution_gas_price: 1_000_000_000.try_into().unwrap(),
+        }
+    }
+
     fn config(interval: u64) -> Config {
         Config {
             status_check_interval_in_tip_changes: interval.try_into().unwrap(),
@@ -510,14 +536,34 @@ mod tests {
     }
 
     fn lib_ledger_state() -> LedgerState {
-        ledger_state([Utxo::new([0; 32], 0, Note::new(1, ZkPublicKey::zero()))])
+        ledger_state([Note::new(1, Fr::ZERO, ZkPublicKey::zero())])
     }
 
     fn tip_ledger_state() -> LedgerState {
         ledger_state([])
     }
 
-    fn ledger_state(utxos: impl IntoIterator<Item = Utxo>) -> LedgerState {
+    /// The block rewards of the specification, on the supply cap of the
+    /// deployments and a block every 30 seconds.
+    const BLOCK_REWARDS: lb_ledger::config::BlockRewardsConfig =
+        lb_ledger::config::BlockRewardsConfig::new(
+            lb_ledger::config::BlockRewardsParameters {
+                max_emission_rate: ProperFraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+                min_emission_rate: NonNegativeRatio::new(0, NonZero::new(1).unwrap()),
+                stake_target: ProperFraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                stake_deviation_weight: NonNegativeRatio::new(1, NonZero::new(4).unwrap()),
+                pooled_fees_weight: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                pooled_fees_window: NonZero::new(120).unwrap(),
+                blend_share: ProperFraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+            },
+            10_000_000_000_000_000_000,
+            NonZero::new(1).unwrap(),
+            ProperFraction::new(1, NonZero::new(30).unwrap()).unwrap(),
+        )
+        .unwrap();
+
+    fn ledger_state(notes: impl IntoIterator<Item = Note>) -> LedgerState {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(2).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
@@ -532,8 +578,8 @@ mod tests {
         };
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
-        LedgerState::from_utxos(
-            utxos,
+        LedgerState::from_notes(
+            notes,
             &lb_ledger::Config {
                 epoch_config,
                 consensus_config,
@@ -564,8 +610,10 @@ mod tests {
                 max_transactions: 1024,
                 max_transactions_size: 2 * 1024 * 1024,
                 max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+                root_window: 1024,
+                channel_withdraw_delay: 86_400.into(),
                 execution_market: lb_ledger::config::ExecutionMarketConfig {
-                    max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_193_460).unwrap(),
+                    max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
                     fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                     ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
                 },
@@ -573,14 +621,7 @@ mod tests {
                     max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                     ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
                 },
-                block_rewards: lb_ledger::config::BlockRewardsConfig::new(
-                    3_000_000_000,
-                    120_000_000.try_into().unwrap(),
-                    10_512,
-                    NonNegativeRatio::new(62_500, 657.try_into().unwrap()),
-                    ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
-                )
-                .unwrap(),
+                block_rewards: BLOCK_REWARDS,
                 gas_profile: GAS_PROFILE,
                 pow_config: PoWConfig {
                     reward: disabled_reward_config(),
@@ -594,8 +635,7 @@ mod tests {
                 },
                 accepted_fork_digests: AcceptedForkDigests::new(vec![ForkDigest::new([0x11; 32])]),
             },
-            0,
-            &ConsensusExcludedKeys::empty(),
+            &genesis_parameters(),
         )
     }
 }

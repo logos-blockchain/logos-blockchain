@@ -4,7 +4,7 @@ Feature: Mempool lifecycle
   Scenario: Included transaction is removed from mempool view
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
-      | 1             | 2           | 1000         |
+      | 1             | 2           | 10000        |
       | 2             | 0           | 0            |
     And I have a cluster with capacity of 1 nodes
     And no nodes are declared as blend providers
@@ -30,7 +30,7 @@ Feature: Mempool lifecycle
   Scenario: Pending transaction is visible and survives restart before inclusion
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
-      | 1             | 2           | 1000         |
+      | 1             | 2           | 10000        |
       | 2             | 0           | 0            |
     # Keep block production slow enough that the tx stays pending across restart.
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "60"
@@ -62,7 +62,7 @@ Feature: Mempool lifecycle
   Scenario: Included transaction stays absent from mempool after restart
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
-      | 1             | 2           | 1000         |
+      | 1             | 2           | 10000        |
       | 2             | 0           | 0            |
     And I have a cluster with capacity of 1 nodes
     And no nodes are declared as blend providers
@@ -94,7 +94,7 @@ Feature: Mempool lifecycle
   Scenario: Same transaction from competing forks is not included again after convergence
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
-      | 1             | 2           | 1000         |
+      | 1             | 2           | 10000        |
       | 2             | 0           | 0            |
     And I have a cluster with capacity of 3 nodes
     And no nodes are declared as blend providers
@@ -111,7 +111,9 @@ Feature: Mempool lifecycle
     And I start node "NODE_B1"
     When node "NODE_A1" is at height 2 in 240 seconds
     And node "NODE_B1" is at height 2 in 240 seconds
-    And I prepare transfer transaction "TX_SHARED" of 100 LGO from wallet "WALLET_A" to wallet "WALLET_B"
+    # Each block appends its leader's reward note, so the forks share no root
+    # but the genesis one: the shared transaction is proven against it.
+    And I prepare transfer transaction "TX_SHARED" of 100 LGO from wallet "WALLET_A" to wallet "WALLET_B" proven at the genesis block
     And I submit prepared transaction "TX_SHARED" to nodes:
       | node_name |
       | NODE_A1   |

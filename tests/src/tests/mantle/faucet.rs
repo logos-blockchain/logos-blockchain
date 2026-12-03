@@ -1,5 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
+use lb_config::consensus::UNITS_PER_LGO;
 use lb_faucet::{
     faucet::{Faucet, run_worker},
     server::{FaucetServerState, faucet_app},
@@ -16,15 +17,18 @@ use reqwest::StatusCode;
 use serial_test::serial;
 use tokio::{net::TcpListener, sync::mpsc, time::sleep};
 
-const FAUCET_FUNDS: u64 = 10_000;
-const DRIP_AMOUNT: u64 = 50;
-/// Upper bound on the combined gas fees of the two drip transfers. Each drip
-/// costs 244 at genesis gas prices; the generous margin keeps the test stable
-/// if gas constants or prices change.
-const MAX_TOTAL_FEES: u64 = 2000;
+const FAUCET_FUNDS: u64 = 100_000 * UNITS_PER_LGO;
+const DRIP_AMOUNT: u64 = 50 * UNITS_PER_LGO;
+/// Each transfer spends one note and creates the recipient and change notes.
+/// At genesis prices the proof and spend cost about 6,100 LGO per transfer,
+/// plus the signed transaction's storage charge. This combined bound leaves
+/// headroom for gas-price movement while remaining well below the faucet funds.
+const MAX_TOTAL_FEES: u64 = 20_000 * UNITS_PER_LGO;
 const DRIP_QUEUE_CAPACITY: usize = 16;
 const COOLDOWN: Duration = Duration::from_hours(1);
-const BALANCE_TIMEOUT: Duration = Duration::from_mins(3);
+/// Leaves room for the faucet to resubmit a dropped drip after its two minute
+/// confirmation timeout, which restarts when a drip lands on a fork that loses.
+const BALANCE_TIMEOUT: Duration = Duration::from_mins(6);
 const BALANCE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// End-to-end test for the faucet drip queue:
@@ -34,7 +38,7 @@ const BALANCE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// 3. Submit two concurrent drip requests for different recipients.
 /// 4. Verify both are accepted and an immediate repeat request is rejected with
 ///    the cooldown status.
-/// 5. Verify both recipients are credited on chain, one drip per block, and the
+/// 5. Verify both recipients are credited on chain, one drip at a time, and the
 ///    faucet balance decreases by two drips plus bounded gas fees.
 #[tokio::test]
 #[serial]

@@ -6,7 +6,7 @@ use futures::{FutureExt as _, TryStreamExt as _, future::select_ok, stream};
 use lb_binary_codec::canonical::{BinaryDecode, DecodeError};
 use lb_core::{
     block::{Block, BlockLimits, Proposal},
-    header::HeaderId,
+    header::{Header, HeaderId},
     mantle::{
         TxHash,
         ledger::verification_mode::StandardMode,
@@ -14,14 +14,13 @@ use lb_core::{
         transactions::states::Preverified,
     },
 };
-use lb_cryptarchia_engine::{Era, EraSchedule, Slot};
+use lb_cryptarchia_engine::{Era, EraSchedule};
 use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
 use lb_log_targets::chain;
 use lb_network_service::{
     backends::libp2p::{
         ChainSyncCommand, Command, DiscoveryCommand, Libp2p, NetworkCommand, PeerId,
         PubSubCommand::{Subscribe, Unsubscribe},
-        TopicHash,
     },
     message::{BackendNetworkMsg, ChainSyncEvent, NetworkMsg},
 };
@@ -87,18 +86,18 @@ pub struct LibP2pAdapterEraSettings {
     pub max_op_data_size: u32,
 }
 
-/// Decodes a proposal under the limits of the era of its slot, which its
-/// encoding opens with.
+/// Decodes a proposal under the limits of the era of the slot of its header,
+/// which its encoding opens with.
 fn decode_proposal(
     bytes: &[u8],
     era_schedule: &EraSchedule<LibP2pAdapterEraSettings>,
 ) -> Result<Proposal, DecodeError> {
-    let slot = Slot::peek_decode(bytes, &())?;
+    let slot = Header::peek_slot(bytes)?;
     Proposal::decode_all(bytes, &era_schedule.at_slot(slot).parameters.block_limits)
 }
 
-/// Decodes a synced block under the limits of the era of its slot, which its
-/// encoding opens with.
+/// Decodes a synced block under the limits of the era of the slot of its
+/// header, which its encoding opens with.
 fn decode_block<Tx>(
     bytes: &[u8],
     era_schedule: &EraSchedule<LibP2pAdapterEraSettings>,
@@ -106,7 +105,7 @@ fn decode_block<Tx>(
 where
     Tx: BinaryDecode<Context = u32> + Hashable<Hash = TxHash> + StorageSize,
 {
-    let slot = Slot::peek_decode(bytes, &())?;
+    let slot = Header::peek_slot(bytes)?;
     let LibP2pAdapterEraSettings {
         block_limits,
         max_op_data_size,
@@ -368,38 +367,35 @@ where
     }
 
     async fn proposals_stream(&self) -> Result<BoxedStream<Self::Proposal>, DynError> {
-        let (sender, receiver) = oneshot::channel();
-        if let Err(error) = self
-            .network_relay
-            .send(NetworkMsg::SubscribeToPubSub { sender })
-            .await
-        {
-            return Err(Box::new(error));
-        }
         // Gossipsub only hands over the messages of the topics the node is
         // subscribed to: the topic of the adapter's current era, and the topic
         // of the era before during its transition period. So the stream keeps
         // the messages of every era's topic, and follows the adapter from era
         // to era.
-        let topic_hashes: HashSet<TopicHash> = self
+        let topics = self
             .settings
             .era_schedule
             .iter()
-            .map(|era| TopicHash::from_raw(era.parameters.topic.clone()))
+            .map(|era| era.parameters.topic.clone())
             .collect();
+        let (sender, receiver) = oneshot::channel();
+        if let Err(error) = self
+            .network_relay
+            .send(NetworkMsg::SubscribeToPubSub { topics, sender })
+            .await
+        {
+            return Err(Box::new(error));
+        }
         let era_schedule = self.settings.era_schedule.clone();
         let stream = receiver.await.map_err(Box::new)?;
         Ok(Box::new(stream.filter_map(move |message| match message {
-            Ok(message) if topic_hashes.contains(&message.topic) => {
-                match decode_proposal(&message.data, &era_schedule) {
-                    Ok(proposal) => Some(proposal),
-                    Err(e) => {
-                        tracing::debug!(target: LOG_TARGET, "unrecognized gossipsub message: {e}");
-                        None
-                    }
+            Ok(message) => match decode_proposal(&message.data, &era_schedule) {
+                Ok(proposal) => Some(proposal),
+                Err(e) => {
+                    tracing::debug!(target: LOG_TARGET, "unrecognized gossipsub message: {e}");
+                    None
                 }
-            }
-            Ok(_) => None,
+            },
             Err(BroadcastStreamRecvError::Lagged(n)) => {
                 tracing::error!(target: LOG_TARGET, "lagged messages: {n}");
                 None
@@ -418,12 +414,7 @@ where
             return Err(Box::new(error));
         }
 
-        let stream = receiver.await.map_err(Box::new)?;
-        Ok(Box::new(stream.filter_map(|event| {
-            event
-                .map_err(|e| tracing::error!(target: LOG_TARGET, "lagged messages: {e}"))
-                .ok()
-        })))
+        Ok(Box::new(receiver.await.map_err(Box::new)?))
     }
 
     async fn request_tip(&self, peer: Self::PeerId) -> Result<TipResponse, DynError> {

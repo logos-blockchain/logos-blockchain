@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 async-trait                   = { workspace = true }
+futures                       = { workspace = true }
 lb-chain-service              = { workspace = true }
 lb-core                       = { workspace = true }
 lb-key-management-system-keys = { workspace = true }
@@ -35,5 +36,6 @@ openapi = ["dep:utoipa", "lb-core/openapi"]
 [dev-dependencies]
 lb-blend-proofs       = { workspace = true }
 lb-cryptarchia-engine = { workspace = true }
+lb-groth16            = { workspace = true }
 lb-utils              = { workspace = true }
 tokio                 = { features = ["macros", "rt"], workspace = true }

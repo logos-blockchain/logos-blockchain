@@ -1,11 +1,8 @@
-use serde_yaml::{Mapping, Value};
+use serde_yaml::Value;
 use testing_framework_core::scenario::DynError;
 
-const SDP_DECLARE_OPCODE: u64 = 0x20;
-
 /// The supported Logos and Nimbos deployment YAML layouts are very similar.
-/// Only one field name needs translating here, and one field adding; all other
-/// data is preserved.
+/// Only one field needs adding here; all other data is preserved.
 pub fn from_logos_yaml(source: &str) -> Result<String, DynError> {
     let mut output: Value = serde_yaml::from_str(source)?;
     let cryptarchia = output
@@ -27,53 +24,9 @@ pub fn from_logos_yaml(source: &str) -> Result<String, DynError> {
         min_stake.insert("epoch".into(), 0.into());
     }
 
-    let transactions = cryptarchia
-        .get_mut("genesis_block")
-        .and_then(|genesis| genesis.get_mut("transactions"))
-        .and_then(Value::as_sequence_mut)
-        .ok_or("Nimbos preparation requires genesis transactions")?;
-
-    for transaction in transactions {
-        let mantle_tx = transaction
-            .get_mut("mantle_tx")
-            .ok_or("Nimbos preparation requires a genesis mantle transaction")?;
-        let ops = mantle_tx
-            .get_mut("ops")
-            .and_then(Value::as_sequence_mut)
-            .ok_or("Nimbos preparation requires genesis transaction operations")?;
-
-        for op in ops {
-            if op["opcode"].as_u64() != Some(SDP_DECLARE_OPCODE) {
-                continue;
-            }
-
-            let payload = op
-                .get_mut("payload")
-                .and_then(Value::as_mapping_mut)
-                .ok_or("Nimbos preparation requires an SDP declaration payload")?;
-
-            rename_required_field(payload, "service_note_id", "locked_note_id")?;
-        }
-    }
-
     // Nimbos validates its native schema; preserve everything we do not
     // translate.
     Ok(serde_yaml::to_string(&output)?)
-}
-
-fn rename_required_field(fields: &mut Mapping, from: &str, to: &str) -> Result<(), DynError> {
-    if fields.contains_key(from) && fields.contains_key(to) {
-        return Err(format!("Nimbos preparation received both {from} and {to}").into());
-    }
-
-    if let Some(value) = fields.remove(from) {
-        fields.insert(to.into(), value);
-    }
-    if !fields.contains_key(to) {
-        return Err(format!("Nimbos preparation requires '{from}' or '{to}'").into());
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -111,7 +64,6 @@ cryptarchia:
       BN: { inactivity_period: 10, epoch: 0 }
     min_stake: { threshold: 100 }
   gossipsub_protocol: /cryptarchia/test
-  consensus_excluded_keys: [excluded-key]
   genesis_block:
     header:
       version: 1
@@ -143,9 +95,8 @@ cryptarchia:
     fn preserves_network_and_genesis_data_with_native_field_names() {
         let converted: Value =
             serde_yaml::from_str(&from_logos_yaml(LOGOS_INPUT).unwrap()).unwrap();
-        let expected_yaml = LOGOS_INPUT
-            .replace("{ threshold: 100 }", "{ threshold: 100, epoch: 0 }")
-            .replace("service_note_id:", "locked_note_id:");
+        let expected_yaml =
+            LOGOS_INPUT.replace("{ threshold: 100 }", "{ threshold: 100, epoch: 0 }");
         let expected: Value = serde_yaml::from_str(&expected_yaml).unwrap();
 
         assert_eq!(converted, expected);

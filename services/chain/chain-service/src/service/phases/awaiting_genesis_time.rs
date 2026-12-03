@@ -1,9 +1,15 @@
 use core::fmt::{self, Debug};
-use std::{collections::HashSet, pin::Pin, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, stream::FuturesUnordered};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_core::{
+    era::ForkDigest,
     header::HeaderId,
     mantle::{
         ledger::verification_mode::StandardMode,
@@ -11,8 +17,8 @@ use lb_core::{
         transactions::states::Preverified,
     },
 };
-use lb_cryptarchia_engine::Slot;
-use overwatch::services::relay::InboundRelay;
+use lb_cryptarchia_engine::{EraSchedule, Slot};
+use overwatch::services::{relay::InboundRelay, state::StateUpdater};
 use serde::{Serialize, de::DeserializeOwned};
 use time::OffsetDateTime;
 use tokio::{
@@ -23,12 +29,11 @@ use tracing::{debug, error, info};
 
 use super::{InitialBlockDownload, Phase, PhaseTag};
 use crate::{
-    AppliedBlock, ConsensusMsg, Cryptarchia, Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent,
-    StartingState,
+    AppliedBlock, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, Error, LOG_TARGET,
+    LibUpdate, ProcessedBlockEvent, StartingState,
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
     service::{Service, reject_chain_sync_event},
-    states::RecoveryRecorder,
     sync::block_provider::BlockProvider,
 };
 
@@ -73,36 +78,46 @@ where
         starting_state: StartingState,
         cryptarchia: Cryptarchia,
         inbound_relay: InboundRelay<ConsensusMsg<Tx>>,
-        recovery_recorder: RecoveryRecorder,
+        state_updater: StateUpdater<Option<CryptarchiaConsensusState>>,
+        fork_digests: Arc<EraSchedule<ForkDigest>>,
         new_block_subscription_sender: broadcast::Sender<ProcessedBlockEvent>,
         lib_subscription_sender: broadcast::Sender<LibUpdate>,
         chain_online_notifier: ChainOnlineNotifier,
         current_slot: Slot,
         storage_blocks_to_remove: HashSet<HeaderId>,
+        immutable_blocks_to_index: BTreeMap<Slot, HeaderId>,
         relays: CryptarchiaConsensusRelays<Tx>,
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
         state_recording_timer: tokio::time::Interval,
         prolonged_bootstrap_period: Duration,
     ) -> Self {
+        let StartingState::Genesis { genesis_block } = &starting_state;
+        let genesis_block = genesis_block.clone();
         Self {
             phase: AwaitingGenesisTime {
                 genesis_timer: create_genesis_timer(starting_state),
             },
             cryptarchia,
             inbound_relay,
-            recovery_recorder,
+            state_updater,
+            fork_digests,
             new_block_subscription_sender,
             lib_subscription_sender,
             chain_online_notifier,
             current_slot,
             storage_blocks_to_remove,
+            immutable_blocks_to_index,
             relays,
             sync_blocks_provider,
             slot_timer,
             state_recording_timer,
             prolonged_bootstrap_period,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
+            genesis_block,
+            block_underway: None,
+            queued_blocks: VecDeque::new(),
+            pending_queries: FuturesUnordered::new(),
         }
     }
 
@@ -131,9 +146,9 @@ where
                     info!(target: LOG_TARGET, "genesis time reached: finishing {:?} phase", self.phase);
                     return ibd_skipped;
                 }
-                Some(msg) = self.inbound_relay.next() => match msg {
+                Some(msg) = self.inbound_relay.next(), if self.takes_messages() => match msg {
                     ConsensusMsg::Query(query) => {
-                        self.process_query(query).await;
+                        self.process_query(query);
                     }
                     ConsensusMsg::ApplyBlock { reply_channel, .. } => {
                         self.reject_apply_block_msg(reply_channel);
@@ -144,8 +159,9 @@ where
                         ibd_skipped = true;
                     }
                 },
+                Some(()) = self.pending_queries.next() => {}
                 Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
-                _ = self.state_recording_timer.tick() => self.record_recovery_state().await,
+                _ = self.state_recording_timer.tick() => self.record_recovery_state(),
             }
         }
     }

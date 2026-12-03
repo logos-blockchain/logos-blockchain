@@ -46,7 +46,7 @@ impl PoQWitnessInputs {
             chain: chain.into(),
             common: common.into(),
             blend: blend.into(),
-            wallet: Self::unused_wallet_inputs(),
+            wallet: Self::unused_wallet_inputs(&chain),
             pow: Self::unused_pow_inputs(),
         }
     }
@@ -61,7 +61,7 @@ impl PoQWitnessInputs {
             chain: chain.into(),
             common: common.into(),
             blend: Self::unused_blend_inputs(),
-            wallet: Self::unused_wallet_inputs(),
+            wallet: Self::unused_wallet_inputs(&chain),
             pow: pow.into(),
         }
     }
@@ -73,14 +73,18 @@ impl PoQWitnessInputs {
         })
     }
 
-    fn unused_wallet_inputs() -> PoQWalletInputs {
+    fn unused_wallet_inputs(chain: &PoQChainInputsData) -> PoQWalletInputs {
         PoQWalletInputs::from(PoQWalletInputsData {
-            slot: 0,
+            slot: chain.pol_window_first_slot,
             note_value: 0,
-            transaction_hash: Fr::ZERO,
-            output_number: 0,
-            aged_path_and_selectors: [(Fr::ZERO, false); _],
-            pol_secret_key: Fr::ZERO,
+            note_nonce: Fr::ZERO,
+            commitment_aged_path_and_selectors: [(Fr::ZERO, false); _],
+            low_leaf_aged_nullifier: Fr::ZERO,
+            low_leaf_aged_next_nullifier: Fr::ZERO,
+            low_leaf_aged_path_and_selectors: [(Fr::ZERO, false); _],
+            set_aged_path_and_selectors: [(Fr::ZERO, false); _],
+            pol_nullifier_key: Fr::ZERO,
+            pol_staking_secret_key: Fr::ZERO,
         })
     }
 
@@ -129,7 +133,7 @@ impl From<PoQWitnessInputs> for PoQInputsJson {
 }
 
 #[derive(Deserialize, Serialize)]
-pub struct PoQVerifierInputJson([Groth16InputDeser; 12]);
+pub struct PoQVerifierInputJson([Groth16InputDeser; 14]);
 
 #[derive(Clone)]
 pub struct PoQVerifierInput {
@@ -144,7 +148,9 @@ pub struct PoQVerifierInput {
     pub pol_epoch_nonce: Groth16Input,
     pub pol_t0: Groth16Input,
     pub pol_t1: Groth16Input,
-    pub pol_ledger_aged: Groth16Input,
+    pub pol_window_first_slot: Groth16Input,
+    pub pol_window_last_slot: Groth16Input,
+    pub pol_eligible_aged: Groth16Input,
 }
 
 pub struct PoQVerifierInputData {
@@ -159,7 +165,9 @@ pub struct PoQVerifierInputData {
     pub pol_epoch_nonce: Fr,
     pub lottery_0: Fr,
     pub lottery_1: Fr,
-    pub pol_ledger_aged: Fr,
+    pub pol_window_first_slot: u64,
+    pub pol_window_last_slot: u64,
+    pub pol_eligible_aged: Fr,
 }
 
 impl TryFrom<PoQVerifierInputJson> for PoQVerifierInput {
@@ -172,13 +180,15 @@ impl TryFrom<PoQVerifierInputJson> for PoQVerifierInput {
             leader_quota,
             core_root,
             pow_quota,
-            pol_ledger_aged,
+            pol_eligible_aged,
             k_part_one,
             k_part_two,
             pow_blend_difficulty,
             pol_epoch_nonce,
             pol_t0,
             pol_t1,
+            pol_window_first_slot,
+            pol_window_last_slot,
         ] = value.0;
         Ok(Self {
             key_nullifier: key_nullifier.try_into()?,
@@ -192,27 +202,31 @@ impl TryFrom<PoQVerifierInputJson> for PoQVerifierInput {
             pol_epoch_nonce: pol_epoch_nonce.try_into()?,
             pol_t0: pol_t0.try_into()?,
             pol_t1: pol_t1.try_into()?,
-            pol_ledger_aged: pol_ledger_aged.try_into()?,
+            pol_window_first_slot: pol_window_first_slot.try_into()?,
+            pol_window_last_slot: pol_window_last_slot.try_into()?,
+            pol_eligible_aged: pol_eligible_aged.try_into()?,
         })
     }
 }
 
 impl PoQVerifierInput {
     #[must_use]
-    pub const fn to_inputs(self) -> [Fr; 12] {
+    pub const fn to_inputs(self) -> [Fr; 14] {
         [
             self.key_nullifier.into_inner(),
             self.core_quota.into_inner(),
             self.leader_quota.into_inner(),
             self.core_root.into_inner(),
             self.pow_quota.into_inner(),
-            self.pol_ledger_aged.into_inner(),
+            self.pol_eligible_aged.into_inner(),
             self.k_part_one.into_inner(),
             self.k_part_two.into_inner(),
             self.pow_blend_difficulty.into_inner(),
             self.pol_epoch_nonce.into_inner(),
             self.pol_t0.into_inner(),
             self.pol_t1.into_inner(),
+            self.pol_window_first_slot.into_inner(),
+            self.pol_window_last_slot.into_inner(),
         ]
     }
 }
@@ -229,9 +243,11 @@ impl From<PoQVerifierInputData> for PoQVerifierInput {
             pow_quota: value.pow_quota.into(),
             pow_blend_difficulty: value.pow_blend_difficulty.into(),
             pol_epoch_nonce: value.pol_epoch_nonce.into(),
-            pol_ledger_aged: value.pol_ledger_aged.into(),
+            pol_eligible_aged: value.pol_eligible_aged.into(),
             pol_t0: Groth16Input::new(value.lottery_0),
             pol_t1: Groth16Input::new(value.lottery_1),
+            pol_window_first_slot: Groth16Input::new(value.pol_window_first_slot.into()),
+            pol_window_last_slot: Groth16Input::new(value.pol_window_last_slot.into()),
         }
     }
 }

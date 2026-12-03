@@ -22,7 +22,7 @@ use lb_blend::{
 use lb_chain_service::{Epoch, Slot};
 use lb_core::{crypto::ZkHash, header::HeaderId, sdp::ActivityMetadata};
 use lb_cryptarchia_engine::Era;
-use lb_groth16::{AdditiveGroup as _, Fr};
+use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
 use lb_key_management_system_service::keys::Ed25519Key;
 use lb_poq::{CORE_MERKLE_TREE_HEIGHT, Quota};
 use lb_utils::math::PositiveRatio;
@@ -85,17 +85,19 @@ type RuntimeServiceId = ();
 #[test]
 fn pol_state_match_detects_fingerprint_mismatch() {
     let public = LeaderInputs {
-        pol_ledger_aged: ZkHash::ZERO,
+        pol_eligible_aged: ZkHash::ZERO,
         pol_epoch_nonce: ZkHash::ZERO,
         message_quota: Quota::ZERO,
         lottery_0: Fr::ZERO,
         lottery_1: Fr::ZERO,
+        pol_window_first_slot: 0,
+        pol_window_last_slot: 0,
     };
     let mut private = PolEpochInfo {
         epoch: Epoch::new(7),
         state: PolEpochState {
             nonce: public.pol_epoch_nonce,
-            aged_utxo_root: public.pol_ledger_aged,
+            eligible_aged: public.pol_eligible_aged,
             lottery_0: public.lottery_0,
             lottery_1: public.lottery_1,
             source: PolEpochStateSource {
@@ -122,6 +124,47 @@ fn pol_state_match_detects_fingerprint_mismatch() {
     ));
 }
 
+#[test]
+fn pol_info_matches_the_blend_leader_inputs_on_the_eligible_root() {
+    let state = PolEpochState {
+        nonce: ZkHash::ONE,
+        eligible_aged: ZkHash::from(7u64),
+        lottery_0: ZkHash::ZERO,
+        lottery_1: ZkHash::ZERO,
+        source: PolEpochStateSource {
+            tip_id: HeaderId::from([0; 32]),
+            tip_slot: Slot::from(0),
+            lib_id: HeaderId::from([0; 32]),
+            lib_slot: Slot::from(0),
+        },
+    };
+    let leader = LeaderInputs {
+        pol_epoch_nonce: ZkHash::ONE,
+        pol_eligible_aged: ZkHash::from(7u64),
+        message_quota: Quota::try_new(1).unwrap(),
+        lottery_0: ZkHash::ZERO,
+        lottery_1: ZkHash::ZERO,
+        pol_window_first_slot: 0,
+        pol_window_last_slot: 0,
+    };
+    let mut info = PolEpochInfo {
+        epoch: Epoch::new(7),
+        state,
+        winning_pol_info_stream: Box::pin(empty()),
+    };
+    assert!(super::diagnostics::pol_state_matches(
+        &info,
+        Epoch::new(7),
+        &leader
+    ));
+    info.state.eligible_aged = ZkHash::from(8u64);
+    assert!(!super::diagnostics::pol_state_matches(
+        &info,
+        Epoch::new(7),
+        &leader
+    ));
+}
+
 fn test_blend_epoch_state(
     epoch: u32,
     membership_info: MembershipInfo<NodeId>,
@@ -130,6 +173,8 @@ fn test_blend_epoch_state(
         BlendEpochState {
             pow_difficulty: ZkHash::ZERO,
             epoch: epoch.into(),
+            first_slot: Slot::from(0),
+            last_slot: Slot::from(0),
             nonce: ZkHash::ZERO,
             aged: ZkHash::ZERO,
             lottery_0: ZkHash::ZERO,
@@ -1034,7 +1079,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
         epoch: secret_epoch,
         state: PolEpochState {
             nonce: ZkHash::ZERO,
-            aged_utxo_root: ZkHash::ZERO,
+            eligible_aged: ZkHash::ZERO,
             lottery_0: ZkHash::ZERO,
             lottery_1: ZkHash::ZERO,
             source: PolEpochStateSource {

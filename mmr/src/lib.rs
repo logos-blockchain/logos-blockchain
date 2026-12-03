@@ -3,16 +3,18 @@ use std::sync::OnceLock;
 use ark_ff::AdditiveGroup as _;
 use lb_groth16::serde::serde_fr;
 use lb_poseidon2::{Digest, Fr};
-use rpds::{HashTrieMapSync, StackSync};
+use rpds::StackSync;
 
 mod path;
 
-pub use path::{MerklePath, MerklePathError, is_left_child};
-use path::{completes_sibling, sibling_height, update_paths_above_merge, update_paths_at_merge};
+pub use path::{MerklePath, MerklePathError, PathAndSelector, is_left_child};
+use path::{sibling_height, update_paths_above_merge, update_paths_at_merge};
 
 const EMPTY_VALUE: Fr = Fr::ZERO;
 /// Largest supported MMR height, including leaves at height one.
-pub(crate) const ACCEPTABLE_MAX_HEIGHT: u8 = 33;
+pub(crate) const ACCEPTABLE_MAX_HEIGHT: u8 = 41;
+/// Default MMR height, including leaves at height one.
+pub(crate) const DEFAULT_MAX_HEIGHT: u8 = 33;
 /// Largest globally valid number of sibling hashes in an MMR path.
 pub(crate) const MAX_MERKLE_PATH_SIBLINGS: usize = ACCEPTABLE_MAX_HEIGHT as usize - 1;
 
@@ -30,7 +32,7 @@ pub(crate) const MAX_MERKLE_PATH_SIBLINGS: usize = ACCEPTABLE_MAX_HEIGHT as usiz
 /// find multiple copes of the same nodes in the deserialized output. If you
 /// need to preserve structural sharing, you should use a custom serialization.
 #[derive(Debug, Clone, serde::Serialize)]
-pub struct MerkleMountainRange<T, Hash, const MAX_HEIGHT: u8 = ACCEPTABLE_MAX_HEIGHT> {
+pub struct MerkleMountainRange<T, Hash, const MAX_HEIGHT: u8 = DEFAULT_MAX_HEIGHT> {
     roots: StackSync<Root>,
     #[serde(skip)]
     _hash: std::marker::PhantomData<(T, Hash)>,
@@ -166,34 +168,20 @@ where
         self.push_with_paths_impl(elem, paths, true)
     }
 
-    /// Like [`Self::push_with_paths`], but only rewrites the paths whose
-    /// sibling subtree the new leaf completes. The rest stay shared with the
-    /// previous `paths`, with a stale sibling over the newest leaves; call
+    /// Like [`Self::push_with_paths`], for the paths the push settles only
+    /// (see [`MerklePath::is_settled_by`]). The other tracked paths are left
+    /// as they are, with a stale sibling over the newest leaves; call
     /// [`Self::refresh_path`] before using a path.
-    pub fn push_with_lazy_paths<K>(
+    pub fn push_with_settled_paths(
         &self,
         elem: T,
-        paths: &mut HashTrieMapSync<K, MerklePath>,
-    ) -> Result<(Self, MerklePath), PushWithPathsError>
-    where
-        K: Clone + Eq + std::hash::Hash,
-    {
-        let new_leaf = self.len();
-        let (keys, mut completed): (Vec<K>, Vec<MerklePath>) = paths
-            .iter()
-            .filter(|(_, path)| completes_sibling(path.leaf_index(), new_leaf))
-            .map(|(key, path)| (key.clone(), path.clone()))
-            .unzip();
-
-        let pushed = self.push_with_paths_impl(elem, &mut completed, false)?;
-        for (key, path) in keys.into_iter().zip(completed) {
-            paths.insert_mut(key, path);
-        }
-        Ok(pushed)
+        paths: &mut [MerklePath],
+    ) -> Result<(Self, MerklePath), PushWithPathsError> {
+        self.push_with_paths_impl(elem, paths, false)
     }
 
-    /// Bring a path kept by [`Self::push_with_lazy_paths`] up to date, so that
-    /// it is valid against [`Self::frontier_root`].
+    /// Bring a path kept by [`Self::push_with_settled_paths`] up to date, so
+    /// that it is valid against [`Self::frontier_root`].
     pub fn refresh_path(&self, path: &mut MerklePath) -> Result<(), MerklePathError> {
         path.validate_for_height(MAX_HEIGHT)?;
         path.validate_leaf_index(self.len())?;
@@ -217,14 +205,7 @@ where
         paths: &mut [MerklePath],
         update_above_merge: bool,
     ) -> Result<(Self, MerklePath), PushWithPathsError> {
-        if self.roots.peek().is_some_and(|r| r.height == MAX_HEIGHT) {
-            return Err(PushWithPathsError::MmrFull(MmrFull));
-        }
-
-        for path in paths.iter() {
-            path.validate_for_height(MAX_HEIGHT)?;
-            path.validate_leaf_index(self.len())?;
-        }
+        self.check_push(paths)?;
 
         // The iterator creates exactly MAX_HEIGHT - 1 siblings. Supported MMR
         // heights therefore create between 0 and 32 siblings, so this cannot
@@ -237,6 +218,54 @@ where
         )
         .expect("supported MMR height must produce a globally bounded internal path");
 
+        Ok((
+            self.push_updating(elem, paths, update_above_merge, Some(&mut new_path)),
+            new_path,
+        ))
+    }
+
+    /// Push an element, updating any tracked [`MerklePath`]s as
+    /// [`push_with_paths`](Self::push_with_paths) does, but with no path for
+    /// the pushed element.
+    ///
+    /// Only the hashes the tracked paths need are computed: a push that no
+    /// tracked path is a sibling of hashes no more than [`push`](Self::push)
+    /// does, where building the pushed element's path takes a hash for every
+    /// level up to `MAX_HEIGHT`.
+    pub fn push_updating_paths(
+        &self,
+        elem: T,
+        paths: &mut [MerklePath],
+    ) -> Result<Self, PushWithPathsError> {
+        self.check_push(paths)?;
+        Ok(self.push_updating(elem, paths, true, None))
+    }
+
+    /// Whether there's room for a push that updates `paths`, and they are
+    /// paths of this MMR.
+    fn check_push(&self, paths: &[MerklePath]) -> Result<(), PushWithPathsError> {
+        if self.roots.peek().is_some_and(|r| r.height == MAX_HEIGHT) {
+            return Err(PushWithPathsError::MmrFull(MmrFull));
+        }
+
+        for path in paths {
+            path.validate_for_height(MAX_HEIGHT)?;
+            path.validate_leaf_index(self.len())?;
+        }
+        Ok(())
+    }
+
+    /// Push `elem`, which [`check_push`](Self::check_push) cleared with
+    /// `paths`, updating `paths`, above the merge only if
+    /// `update_above_merge`, and, if given, the pushed element's `new_path`.
+    fn push_updating(
+        &self,
+        elem: T,
+        paths: &mut [MerklePath],
+        update_above_merge: bool,
+        mut new_path: Option<&mut MerklePath>,
+    ) -> Self {
+        let new_leaf = self.len();
         let mut last_root = Root {
             root: *elem.as_ref(),
             height: 1,
@@ -248,7 +277,7 @@ where
         while let Some(root) = roots.peek().copied() {
             if last_root.height == root.height {
                 roots.pop_mut();
-                update_paths_at_merge(last_root, root, paths, &mut new_path);
+                update_paths_at_merge(last_root, root, paths, new_leaf, new_path.as_deref_mut());
                 last_root = Root {
                     root: Hash::compress(&[root.root, last_root.root]),
                     height: last_root.height + 1,
@@ -267,18 +296,16 @@ where
             last_root,
             roots.iter().copied(),
             if update_above_merge { paths } else { &mut [] },
-            &mut new_path,
+            new_leaf,
+            new_path,
         );
 
         roots = roots.push(last_root);
 
-        Ok((
-            Self {
-                roots,
-                _hash: std::marker::PhantomData,
-            },
-            new_path,
-        ))
+        Self {
+            roots,
+            _hash: std::marker::PhantomData,
+        }
     }
 
     #[must_use]
@@ -460,7 +487,45 @@ mod test {
     }
 
     #[test]
-    #[should_panic(expected = "unsupported MMR height 0; expected a height in 1..=33")]
+    fn test_depth_40_empty_root_matches_naive() {
+        let mmr = <MerkleMountainRange<TestFr, ZkHasher, 41>>::new();
+        let mut root = Fr::ZERO;
+        for _ in 0..40 {
+            root = <ZkHasher as Digest>::compress(&[root, root]);
+        }
+        assert_eq!(mmr.frontier_root(), root);
+    }
+
+    #[test]
+    fn path_and_selectors_set_the_selector_on_a_right_child() {
+        // leaf 5 = 0b101: right child at levels 0 and 2, left child at level 1
+        let siblings: Vec<Fr> = (1..=4u64).map(Fr::from).collect();
+        let path = MerklePath::try_new(5, siblings).unwrap();
+        let levels: Vec<(Fr, bool)> = (0..4)
+            .map(|level| path.path_and_selectors(level).into())
+            .collect();
+        assert_eq!(
+            levels,
+            vec![
+                (Fr::from(1u64), true),
+                (Fr::from(2u64), false),
+                (Fr::from(3u64), true),
+                (Fr::from(4u64), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_depth_40_path_has_40_siblings() {
+        let (mmr, path) = <MerkleMountainRange<TestFr, ZkHasher, 41>>::new()
+            .push_with_paths(TestFr::from(b"a".as_ref()), &mut [])
+            .unwrap();
+        assert_eq!(path.siblings().len(), 40);
+        assert!(path.verify::<ZkHasher>(leaf(b"a"), mmr.frontier_root()));
+    }
+
+    #[test]
+    #[should_panic(expected = "unsupported MMR height 0; expected a height in 1..=41")]
     fn test_zero_height_is_rejected() {
         drop(<MerkleMountainRange<TestFr, ZkHasher, 0>>::new());
     }
@@ -780,13 +845,55 @@ mod test {
         }
     }
 
+    /// Pushing without a path of the pushed element's own keeps the tracked
+    /// paths as building it does, and the MMR as it is.
     #[test]
-    fn test_lazy_paths_refresh_to_push_with_paths() {
+    fn test_push_updating_paths_matches_push_with_paths() {
+        const HEIGHT: u8 = 8;
+        let mut mmr = <MerkleMountainRange<TestFr, ZkHasher, HEIGHT>>::new();
+        let mut with_paths = <MerkleMountainRange<TestFr, ZkHasher, HEIGHT>>::new();
+        let (mut paths, mut expected_paths, mut leaves) = (Vec::new(), Vec::new(), Vec::new());
+
+        for i in 0u64..100 {
+            let bytes = i.to_le_bytes();
+            let (next, new_path) = with_paths
+                .push_with_paths(TestFr::from(bytes.as_ref()), &mut expected_paths)
+                .unwrap();
+            with_paths = next;
+            // Every third element is tracked, the rest are pushed without a
+            // path of their own.
+            if i % 3 == 0 {
+                let (next, path) = mmr
+                    .push_with_paths(TestFr::from(bytes.as_ref()), &mut paths)
+                    .unwrap();
+                mmr = next;
+                paths.push(path);
+                expected_paths.push(new_path);
+                leaves.push(leaf(bytes.as_ref()));
+            } else {
+                mmr = mmr
+                    .push_updating_paths(TestFr::from(bytes.as_ref()), &mut paths)
+                    .unwrap();
+            }
+
+            assert_eq!(mmr.frontier_root(), with_paths.frontier_root());
+            assert_eq!(
+                paths, expected_paths,
+                "paths differ after pushing element {i}"
+            );
+            for (path, leaf_hash) in paths.iter().zip(&leaves) {
+                assert!(path.verify::<ZkHasher>(*leaf_hash, mmr.frontier_root()));
+            }
+        }
+    }
+
+    #[test]
+    fn test_settled_paths_refresh_to_push_with_paths() {
         const HEIGHT: u8 = 8;
         let mut full = <MerkleMountainRange<TestFr, ZkHasher, HEIGHT>>::new();
         let mut lazy = <MerkleMountainRange<TestFr, ZkHasher, HEIGHT>>::new();
         let mut full_paths: Vec<MerklePath> = Vec::new();
-        let mut lazy_paths = HashTrieMapSync::new_sync();
+        let mut lazy_paths: Vec<MerklePath> = Vec::new();
 
         for i in 0u64..100 {
             let elem = || TestFr::from(i.to_le_bytes().as_ref());
@@ -795,13 +902,19 @@ mod test {
             full = new_full;
             full_paths.push(new_path);
 
-            let (new_lazy, new_path) = lazy.push_with_lazy_paths(elem(), &mut lazy_paths).unwrap();
+            let (mut settled, mut kept): (Vec<_>, Vec<_>) = lazy_paths
+                .into_iter()
+                .partition(|path| path.is_settled_by(lazy.len()));
+            let (new_lazy, new_path) = lazy.push_with_settled_paths(elem(), &mut settled).unwrap();
             lazy = new_lazy;
-            lazy_paths.insert_mut(new_path.leaf_index(), new_path);
+            kept.extend(settled);
+            kept.push(new_path);
+            kept.sort_by_key(MerklePath::leaf_index);
+            lazy_paths = kept;
 
             assert_eq!(full.frontier_root(), lazy.frontier_root());
-            for full_path in &full_paths {
-                let mut path = lazy_paths[&full_path.leaf_index()].clone();
+            for (lazy_path, full_path) in lazy_paths.iter().zip(&full_paths) {
+                let mut path = lazy_path.clone();
                 lazy.refresh_path(&mut path).unwrap();
                 assert_eq!(&path, full_path, "leaf {}", full_path.leaf_index());
             }
