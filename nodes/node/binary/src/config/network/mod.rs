@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use lb_core::{block::Block, mantle::transactions::TxEra};
 use lb_cryptarchia_engine::time::EraSchedule;
 use lb_libp2p::{
     ChainSyncSettings, IdentifySettings, KademliaSettings, SwarmConfig, config::CachingSettings,
@@ -11,7 +12,10 @@ use lb_network_service::{
 };
 use libp2p::gossipsub::{IdentTopic, TopicHash};
 
-use crate::config::{deployment::EraDefinition, network::serde::Config};
+use crate::{
+    ValidatedTx,
+    config::{deployment::EraDefinition, network::serde::Config},
+};
 
 pub mod serde;
 
@@ -95,10 +99,20 @@ impl ServiceConfig {
                 era_schedule: eras.map(|era| {
                     let parameters = era.parameters.ruleset.parameters();
                     let fork = ProtocolScope::Fork(era.parameters.fork_digest);
+                    // Chain sync serves a block in the encoding it is stored
+                    // in, that of releases 0.3.1 to 0.3.6 in a legacy era.
+                    let tx_era = if era.parameters.ruleset.is_legacy() {
+                        TxEra::Legacy
+                    } else {
+                        TxEra::Master
+                    };
                     Libp2pEraConfig {
                         fork_digest: era.parameters.fork_digest,
                         chain_sync_protocol_name: fork.to_stream_protocol_with_name("chainsync"),
-                        chain_sync_max_block_size: parameters.cryptarchia.max_block_size(),
+                        chain_sync_max_block_size: Block::<ValidatedTx>::max_wire_size(
+                            parameters.cryptarchia.block_limits(),
+                            tx_era,
+                        ),
                         max_data_size_by_topic: max_data_size_by_topic(
                             &fork.to_string_with_name("mempool"),
                             &fork.to_string_with_name("cryptarchia"),
