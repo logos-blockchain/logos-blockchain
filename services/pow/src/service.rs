@@ -2215,7 +2215,7 @@ mod tests {
     use lb_groth16::Fr;
     use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
     use lb_wallet::{
-        KnownNote, KnownNotes, Wallet, WalletBlock, WalletError, WalletState,
+        KnownNote, KnownNotes, Wallet, WalletBlock, WalletError, WalletState, group_known_notes,
         transaction::{OpWitness, WitnessContext, op_witnesses},
     };
     use lb_wallet_service::{
@@ -2353,11 +2353,12 @@ mod tests {
         reward_value: Value,
         genesis: &[Note],
     ) -> Result<Vec<OpWitness>, WalletError> {
-        let known: KnownNotes = openings
-            .values()
-            .flat_map(|opening| opening.inputs.iter())
-            .map(|note| (note.commitment(), known_note(*note)))
-            .collect();
+        let known = group_known_notes(
+            openings
+                .values()
+                .flat_map(|opening| opening.inputs.iter())
+                .map(|note| known_note(*note)),
+        );
         let state = WalletState::from_genesis(&known, genesis, &[], Epoch::new(0))?;
         let context = WitnessContext {
             channel_note_sets: HashMap::new(),
@@ -2889,11 +2890,12 @@ mod tests {
         wallet.apply_block(&block(41, 39, 99)).unwrap();
         let openings = tx_builder.openings();
         let ops = tx_builder.build(FORK_DIGEST).unwrap();
-        let known: KnownNotes = openings
-            .values()
-            .flat_map(|opening| opening.inputs.iter())
-            .map(|note| (note.commitment(), known_note(*note)))
-            .collect();
+        let known = group_known_notes(
+            openings
+                .values()
+                .flat_map(|opening| opening.inputs.iter())
+                .map(|note| known_note(*note)),
+        );
         let witnesses = op_witnesses(
             &wallet.spend_state(tip).unwrap(),
             &known,

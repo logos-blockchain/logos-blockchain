@@ -4,8 +4,7 @@ use lb_core::{
         Note, Op, SignedOps,
         gas::GasCost,
         ledger::verification_mode::StandardMode,
-        note_set::NoteSetIndex,
-        notes::NoteNullifier,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         transactions::{MantleTxBuilder, builder::ZkTransferOpening, states::Preverified},
     },
     sdp::{ActiveMessage, DeclarationMessage, WithdrawMessage},
@@ -47,7 +46,7 @@ where
         &self,
         funded: &MantleTxBuilder,
         config: &SdpWalletConfig,
-        reserved: Vec<NoteNullifier>,
+        reserved: Vec<NoteSetNullifier>,
     ) -> Result<GasCost, SdpWalletError> {
         let checked = match funded.tx_fee() {
             Ok(tx_fee) if tx_fee > config.max_tx_fee => Err(SdpWalletError::TxFeeExceedsMaxFee {
@@ -174,7 +173,7 @@ where
     ) -> Result<SignedOps<Preverified, StandardMode>, SdpWalletError> {
         let service_note = self
             .api
-            .owned_note(None, declaration.service_note)
+            .owned_note(None, NoteSetIndex::Sdp, declaration.service_note)
             .await
             .map_err(|e| SdpWalletError::WalletApi(e.into()))?
             .response
@@ -293,7 +292,9 @@ pub fn split_root(tx_builder: &MantleTxBuilder) -> Result<Fr, DynError> {
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::{
-        notes::NoteCommitment, ops::transfer::TransferOp, transactions::builder::FundingNote,
+        notes::{NoteCommitment, NoteNullifier},
+        ops::transfer::TransferOp,
+        transactions::builder::FundingNote,
     };
     use lb_key_management_system_service::keys::ZkPublicKey;
     use lb_wallet_service::WalletMsg;
@@ -342,7 +343,7 @@ mod tests {
         ));
         assert!(matches!(
             msg_receiver.try_recv(),
-            Ok(WalletMsg::ReleasePendingNotes { nullifiers }) if nullifiers == [nullifier]
+            Ok(WalletMsg::ReleasePendingNotes { nullifiers }) if nullifiers == [NoteSetNullifier::Ledger(nullifier)]
         ));
     }
 }
