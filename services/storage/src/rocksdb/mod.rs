@@ -295,19 +295,13 @@ impl RocksBackend {
     }
 
     pub fn remove_transactions(&self, tx_hashes: &[TxHash]) -> Result<(), ChainError> {
-        let keys: Vec<Bytes> = tx_hashes.iter().map(|&tx_hash| tx_hash.into()).collect();
+        let mut batch = WriteBatch::default();
+        for &tx_hash in tx_hashes {
+            let key: Bytes = tx_hash.into();
+            batch.delete(key);
+        }
 
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            for key in keys {
-                batch.delete(key);
-            }
-            db.write(batch)?;
-            Ok(None)
-        });
-
-        drop(self.execute(db_transaction)?);
-        Ok(())
+        self.rocks.write(batch).map_err(Into::into)
     }
 }
 

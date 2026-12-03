@@ -1,4 +1,4 @@
-use std::{collections::HashMap, num::NonZeroUsize, ops::RangeInclusive, pin::Pin};
+use std::{num::NonZeroUsize, ops::RangeInclusive, pin::Pin};
 
 use bytes::Bytes;
 use futures::Stream;
@@ -24,16 +24,14 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             limit,
             reply_channel,
         } => {
-            return handle_load_prefix(
-                backend,
-                &prefix,
-                start_key.as_deref(),
-                end_key.as_deref(),
-                limit,
-                reply_channel,
-            );
+            let (start, end) = (start_key.as_deref(), end_key.as_deref());
+            return handle_load_prefix(backend, &prefix, start, end, limit, reply_channel);
         }
-        StorageMsg::Store { key, value } => return handle_store(backend, key, value),
+        StorageMsg::Store {
+            key,
+            value,
+            response_tx,
+        } => return report_write_result(backend.store(key, value), response_tx),
         StorageMsg::Remove { key, reply_channel } => {
             return handle_remove(backend, &key, reply_channel);
         }
@@ -107,8 +105,11 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             response_tx,
         } => handle_scan_immutable_block_ids_reverse(backend, slot_range, limit, response_tx),
 
-        StorageMsg::StoreTransactions { transactions } => {
-            handle_store_transactions(backend, transactions)
+        StorageMsg::StoreTransactions {
+            transactions,
+            response_tx,
+        } => {
+            return report_write_result(backend.store_transactions(transactions), response_tx);
         }
 
         StorageMsg::GetTransactions {
@@ -116,8 +117,11 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             response_tx,
         } => handle_get_transactions(backend, tx_hashes, response_tx),
 
-        StorageMsg::RemoveTransactions { tx_hashes } => {
-            handle_remove_transactions(backend, &tx_hashes)
+        StorageMsg::RemoveTransactions {
+            tx_hashes,
+            response_tx,
+        } => {
+            return report_write_result(backend.remove_transactions(&tx_hashes), response_tx);
         }
     }
     .map_err(|error| StorageServiceError::BackendError(error.into()))
@@ -174,15 +178,16 @@ fn handle_remove(
         })
 }
 
-/// Handle store message
-fn handle_store(
-    backend: &RocksBackend,
-    key: Bytes,
-    value: Bytes,
+/// Send the write result to the caller. Return it so `handle_storage_message`
+/// can log failures and record metrics.
+fn report_write_result(
+    write_result: Result<(), impl std::error::Error + Send + Sync + 'static>,
+    response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
-    backend
-        .store(key, value)
-        .map_err(|e| StorageServiceError::BackendError(e.into()))
+    let caller_result = write_result.as_ref().copied().map_err(ToString::to_string);
+    drop(response_tx.send(caller_result));
+
+    write_result.map_err(|error| StorageServiceError::BackendError(error.into()))
 }
 
 /// Handle execute message
@@ -352,16 +357,6 @@ fn handle_scan_immutable_block_ids_reverse(
     Ok(())
 }
 
-fn handle_store_transactions(
-    backend: &RocksBackend,
-    transactions: HashMap<TxHash, Bytes>,
-) -> Result<(), StorageServiceError> {
-    backend
-        .store_transactions(transactions)
-        .map_err(|e| StorageServiceError::BackendError(e.into()))?;
-    Ok(())
-}
-
 fn handle_get_transactions(
     backend: &RocksBackend,
     tx_hashes: Vec<TxHash>,
@@ -375,15 +370,5 @@ fn handle_get_transactions(
         });
     }
 
-    Ok(())
-}
-
-fn handle_remove_transactions(
-    backend: &RocksBackend,
-    tx_hashes: &[TxHash],
-) -> Result<(), StorageServiceError> {
-    backend
-        .remove_transactions(tx_hashes)
-        .map_err(|e| StorageServiceError::BackendError(e.into()))?;
     Ok(())
 }
