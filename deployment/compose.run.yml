@@ -85,7 +85,7 @@ services:
 
   logos-blockchain-node-3:
     container_name: logos_blockchain_node_3
-    image: ghcr.io/logos-blockchain/logos-blockchain-node:${NODE_IMAGE_LABEL}
+    image: ghcr.io/logos-blockchain/logos-blockchain-node:0.4.2-rc.1
     volumes:
       - node-data:/node-data
       - ./deployment:/etc/logos-blockchain
