@@ -1,6 +1,6 @@
 use std::{num::NonZero, sync::Arc};
 
-use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
+use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use lb_cryptarchia_engine::Slot;
 #[cfg(any(test, feature = "test-utils"))]
 use lb_key_management_system_keys::keys::Ed25519Key;
@@ -21,6 +21,7 @@ use crate::{
             channel::{UnverifiedChannelKeys, VerifiedChannelKeys},
         },
         transactions::{
+            TxEra,
             hash::TxHashView,
             states::{Preverified, Unverified, Verified},
         },
@@ -30,13 +31,14 @@ use crate::{
 
 /// A channel configuration.
 ///
-/// Only a well-formed configuration can be built: both thresholds are non-zero
-/// and the configuration threshold does not exceed the number of accredited
-/// keys, which also keeps the key set non-empty. [`Self::new`] checks this, and
-/// so do the canonical decoding and the serde deserialization.
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode, BinaryDecode)]
+/// Both thresholds are non-zero and the key set is non-empty. The
+/// configuration threshold also does not exceed the number of accredited
+/// keys, which [`Self::new`], the serde deserialization and the canonical
+/// decoding of a master-era transaction check. Only the canonical decoding of
+/// a legacy-era transaction skips that check, because releases 0.3.1 to 0.3.6
+/// accept such a configuration, so their chain may hold one.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode)]
 #[serde(try_from = "ChannelConfigFields")]
-#[decode(try_from = "ChannelConfigFields")]
 pub struct ChannelConfigOp {
     channel: ChannelId,
     parent: MsgId,
@@ -141,12 +143,12 @@ impl ChannelConfigOp {
     }
 }
 
-/// The fields of a [`ChannelConfigOp`] as they are read. Deserializing and
-/// decoding both build the configuration from them with
+/// The fields of a [`ChannelConfigOp`] as they are read. Deserializing, and
+/// decoding a master-era transaction, build the configuration from them with
 /// [`ChannelConfigOp::new`], so both reject what it rejects.
 ///
-/// Public only because the codec of [`ChannelConfigOp`] names it: its fields
-/// keep it from being built outside this crate.
+/// Public only because the deserialization of [`ChannelConfigOp`] names it:
+/// its fields keep it from being built outside this crate.
 #[derive(Debug, Eq, PartialEq, Deserialize, BinaryDecode)]
 #[serde(rename = "ChannelConfigOp")]
 pub struct ChannelConfigFields {
@@ -185,6 +187,45 @@ impl TryFrom<ChannelConfigFields> for ChannelConfigOp {
     }
 }
 
+impl BinaryDecode for ChannelConfigOp {
+    /// The era of the transaction the configuration is decoded from.
+    type Context = TxEra;
+
+    fn decode<'input>(
+        input: &'input [u8],
+        era: &Self::Context,
+    ) -> Result<(&'input [u8], Self), DecodeError> {
+        let (input, fields) = ChannelConfigFields::decode(input, &())?;
+        let operation = match era {
+            TxEra::Master => Self::try_from(fields)
+                .map_err(|error| DecodeError::invalid_value::<Self>(error.to_string()))?,
+            // Releases 0.3.1 to 0.3.6 accept a configuration threshold above
+            // the number of keys, so a legacy-era block may hold one.
+            TxEra::Legacy => {
+                let ChannelConfigFields {
+                    channel,
+                    parent,
+                    keys,
+                    posting_timeframe,
+                    posting_timeout,
+                    configuration_threshold,
+                    transfer_threshold,
+                } = fields;
+                Self {
+                    channel,
+                    parent,
+                    keys,
+                    posting_timeframe,
+                    posting_timeout,
+                    configuration_threshold,
+                    transfer_threshold,
+                }
+            }
+        };
+        Ok((input, operation))
+    }
+}
+
 pub struct ChannelConfigValidationContext<'a> {
     pub channels: &'a Channels,
     pub tx_hash_view: &'a TxHashView,
@@ -207,8 +248,8 @@ impl PreverifiableOperation<StandardMode>
     type Error = Error;
 
     fn preverify(&self, _context: &Self::Context<'_>) -> Result<(), Self::Error> {
-        // Nothing to check: an ill-formed configuration cannot be built or
-        // decoded.
+        // Nothing to check: a configuration that the era of its transaction
+        // refuses cannot be built or decoded.
         Ok(())
     }
 }
@@ -341,10 +382,7 @@ impl<Mode: VerificationMode> ExecutableOperation
 
 #[cfg(test)]
 mod tests {
-    use lb_binary_codec::{
-        bincode::{DeserializeOp as _, SerializeOp as _},
-        canonical::DecodeError,
-    };
+    use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 
     use super::*;
     use crate::mantle::{
@@ -500,33 +538,55 @@ mod tests {
     }
 
     #[test]
-    fn decode_round_trips_a_valid_configuration() {
+    fn decode_round_trips_a_valid_configuration_in_either_era() {
         let operation = ChannelConfigOp::sample();
         let encoded = operation.encode();
 
         assert_eq!(encoded.as_ref(), encoding_with_thresholds(2, 13).as_slice());
-        assert_eq!(ChannelConfigOp::decode_all(&encoded, &()), Ok(operation));
+        for era in [TxEra::Legacy, TxEra::Master] {
+            assert_eq!(
+                ChannelConfigOp::decode_all(&encoded, &era),
+                Ok(operation.clone())
+            );
+        }
     }
 
+    /// Releases 0.3.1 to 0.3.6 refuse a zero threshold as well.
     #[test]
-    fn decode_rejects_a_zero_threshold() {
-        for encoded in [
-            encoding_with_thresholds(0, 13),
-            encoding_with_thresholds(2, 0),
-        ] {
-            assert!(matches!(
-                ChannelConfigOp::decode_all(&encoded, &()),
-                Err(DecodeError::InvalidValue { .. })
-            ));
+    fn decode_rejects_a_zero_threshold_in_either_era() {
+        for era in [TxEra::Legacy, TxEra::Master] {
+            for encoded in [
+                encoding_with_thresholds(0, 13),
+                encoding_with_thresholds(2, 0),
+            ] {
+                assert!(matches!(
+                    ChannelConfigOp::decode_all(&encoded, &era),
+                    Err(DecodeError::InvalidValue { .. })
+                ));
+            }
         }
     }
 
     #[test]
-    fn decode_rejects_a_configuration_threshold_above_the_key_count() {
+    fn decode_rejects_a_configuration_threshold_above_the_key_count_in_the_master_era() {
         assert!(matches!(
-            ChannelConfigOp::decode_all(&encoding_with_thresholds(3, 13), &()),
+            ChannelConfigOp::decode_all(&encoding_with_thresholds(3, 13), &TxEra::Master),
             Err(DecodeError::InvalidValue { .. })
         ));
+    }
+
+    /// Audit #374: releases 0.3.1 to 0.3.6 accept a configuration threshold
+    /// above the number of keys, so refusing one would stop a node at the
+    /// legacy-era block that holds it.
+    #[test]
+    fn decode_accepts_a_configuration_threshold_above_the_key_count_in_the_legacy_era() {
+        assert_eq!(
+            ChannelConfigOp::decode_all(&encoding_with_thresholds(3, 13), &TxEra::Legacy),
+            Ok(ChannelConfigOp {
+                configuration_threshold: NonZero::new(3).unwrap(),
+                ..ChannelConfigOp::sample()
+            })
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@ mod uncle;
 use core::fmt::Debug;
 
 use lb_binary_codec::{
-    bincode::{DeserializeOp as _, SerializeOp as _},
+    bincode::{BINCODE_LENGTH_PREFIX_SIZE, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _},
     canonical::{BinaryDecode, BinaryEncode, DecodeError},
 };
 use lb_cryptarchia_engine::{EraSchedule, Slot};
@@ -496,6 +496,16 @@ impl<Tx> Block<Tx> {
         }
     }
 
+    /// Maximum size of a block of an era with `limits`, whose transactions are
+    /// in the layout of `era`, in the encoding of [`Self::encode_wire`].
+    #[must_use]
+    pub fn max_wire_size(limits: BlockLimits, era: TxEra) -> usize {
+        match era {
+            TxEra::Master => Self::max_encoded_size(limits),
+            TxEra::Legacy => LegacyBlock::max_encoded_size(limits),
+        }
+    }
+
     /// Decodes a block from the encoding of the era of its slot, which it
     /// opens with, under the limits `eras` gives that era.
     pub fn decode_wire<Era>(bytes: &[u8], eras: &EraSchedule<Era>) -> Result<Self, DecodeError>
@@ -595,6 +605,28 @@ struct LegacyBlock {
     signature: Ed25519Signature,
     uncle_headers: Vec<SignedHeader>,
     transactions: Vec<Vec<u8>>,
+}
+
+impl LegacyBlock {
+    /// Maximum size of a block of an era with `limits`. The uncles, the
+    /// transactions and the canonical bytes of each transaction all follow a
+    /// length prefix.
+    fn max_encoded_size(
+        BlockLimits {
+            max_uncles,
+            max_transactions,
+            max_transactions_size,
+        }: BlockLimits,
+    ) -> usize {
+        let signed_header = <Header as BoundedSerializeOp>::MAX_ENCODED_SIZE
+            + <Ed25519Signature as BoundedSerializeOp>::MAX_ENCODED_SIZE;
+        signed_header
+            + BINCODE_LENGTH_PREFIX_SIZE
+            + usize::from(max_uncles) * signed_header
+            + BINCODE_LENGTH_PREFIX_SIZE
+            + usize::from(max_transactions) * BINCODE_LENGTH_PREFIX_SIZE
+            + max_transactions_size as usize
+    }
 }
 
 /// A transaction carried by a block, with the slot of that block.
@@ -1089,6 +1121,44 @@ mod tests {
         assert_eq!(proposal.encode().len(), max_size);
         // Under 4 uncles, the size Blend pads every payload to.
         assert_eq!(max_size, 18_187);
+    }
+
+    /// Audit #375: the largest block of a legacy era, in the encoding it is
+    /// stored and served in, matches the era's size bound.
+    #[test]
+    fn maximum_legacy_block_matches_the_specified_size() {
+        let header = |slot| {
+            Header::new(
+                HeaderId::from([0; 32]),
+                ContentId::from([0; 32]),
+                Slot::from(slot),
+                Groth16LeaderProof::genesis(),
+            )
+        };
+        let signature = Ed25519Signature::from_bytes(&[0; 64]);
+        // Transactions that take all the bytes the era allows them.
+        let transaction_size =
+            TEST_MAX_TRANSACTIONS_SIZE as usize / usize::from(TEST_MAX_TRANSACTIONS);
+        let block = LegacyBlock {
+            header: header(42),
+            signature,
+            uncle_headers: (0..TEST_MAX_UNCLES)
+                .map(|slot| SignedHeader::new(header(u64::from(slot)), signature))
+                .collect(),
+            transactions: vec![vec![0; transaction_size]; usize::from(TEST_MAX_TRANSACTIONS)],
+        };
+
+        let max_size = Block::<Ops>::max_wire_size(
+            BlockLimits {
+                max_uncles: TEST_MAX_UNCLES,
+                max_transactions: TEST_MAX_TRANSACTIONS,
+                max_transactions_size: TEST_MAX_TRANSACTIONS_SIZE,
+            },
+            TxEra::Legacy,
+        );
+        assert_eq!(block.to_bytes().unwrap().len(), max_size);
+        // The block size release 0.3.7 bounds its chain sync responses by.
+        assert_eq!(max_size, 2_107_160);
     }
 
     #[test]

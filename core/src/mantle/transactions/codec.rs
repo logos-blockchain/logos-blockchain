@@ -106,7 +106,7 @@ mod tests {
                 transfer::TransferOp,
             },
             traits::{Hashable as _, MantleTx as _},
-            transactions::{GasPrices, OpProofs, SignedOps, TxList, tx_list::Ops},
+            transactions::{GasPrices, OpProofs, SignedOps, TxEra, TxList, tx_list::Ops},
         },
         proofs::{
             channel_multi_sig_proof::{ChannelMultiSigProof, IndexedSignatures},
@@ -1008,7 +1008,7 @@ mod tests {
         encoded_config_op.extend_from_slice(&[0x33; 32]);
         encoded_config_op.extend_from_slice(&0u16.encode());
 
-        let err = ChannelConfigOp::decode(&encoded_config_op, &()).unwrap_err();
+        let err = ChannelConfigOp::decode(&encoded_config_op, &TxEra::Master).unwrap_err();
         assert!(matches!(err, DecodeError::LengthOutOfBounds { len: 0, .. }));
     }
 
@@ -1045,7 +1045,7 @@ mod tests {
         valid_input.extend_from_slice(&1u16.encode());
         valid_input.extend_from_slice(&1u16.encode());
 
-        let result = ChannelConfigOp::decode(&valid_input, &());
+        let result = ChannelConfigOp::decode(&valid_input, &TxEra::Master);
         assert!(result.is_ok(), "Should accept max key count: {result:?}");
 
         let (_, set_keys_op) = result.unwrap();
