@@ -100,7 +100,7 @@ impl<Detector: GatewayDetector> GatewayMonitor<Detector> {
     }
 
     pub fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<GatewayMonitorEvent>> {
-        if self.check_timer.as_mut().poll_unpin(cx).is_ready() {
+        while self.check_timer.as_mut().poll_unpin(cx).is_ready() {
             self.check_timer = Box::pin(tokio::time::sleep(self.settings.check_interval));
 
             if let Some(event) = self.check_gateway() {
@@ -154,7 +154,11 @@ impl<Detector: GatewayDetector> GatewayMonitor<Detector> {
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        task::{Wake, Waker},
         time::Duration,
     };
 
@@ -211,6 +215,63 @@ mod tests {
         assert_eq!(
             monitor.current_gateway,
             Some("192.168.1.254".parse().unwrap())
+        );
+    }
+
+    /// Finds the initial gateway once more before it changes.
+    struct UnchangedOnceDetector;
+
+    thread_local! {
+        static UNCHANGED_ONCE_COUNTER: AtomicUsize = const { AtomicUsize::new(0) };
+    }
+
+    impl GatewayDetector for UnchangedOnceDetector {
+        fn detect() -> Result<IpAddr, String> {
+            let count = UNCHANGED_ONCE_COUNTER.with(|c| c.fetch_add(1, Ordering::SeqCst));
+            if count < 2 {
+                Ok("192.168.1.1".parse().unwrap())
+            } else {
+                Ok("192.168.1.254".parse().unwrap())
+            }
+        }
+
+        fn default_interface_addresses() -> Result<Vec<Ipv4Addr>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[derive(Default)]
+    struct WakeFlag(AtomicBool);
+
+    impl Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn check_without_change_wakes_the_task_for_the_next_one() {
+        let settings = GatewaySettings::default();
+        let mut monitor = GatewayMonitor::<UnchangedOnceDetector>::new(settings);
+        let woken = Arc::new(WakeFlag::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+
+        assert_eq!(monitor.poll(&mut cx), Poll::Pending);
+        tokio::time::advance(settings.check_interval).await;
+        assert!(woken.0.swap(false, Ordering::SeqCst));
+
+        // The first check finds the initial gateway.
+        assert_eq!(monitor.poll(&mut cx), Poll::Pending);
+        tokio::time::advance(settings.check_interval).await;
+        assert!(woken.0.swap(false, Ordering::SeqCst));
+
+        assert_eq!(
+            monitor.poll(&mut cx),
+            Poll::Ready(Some(GatewayMonitorEvent::GatewayChanged {
+                old_gateway: Some("192.168.1.1".parse().unwrap()),
+                new_gateway: "192.168.1.254".parse().unwrap(),
+            }))
         );
     }
 }

@@ -252,15 +252,6 @@ mod tests {
         let client_addr_clone = client_addr.clone();
 
         let client_task = timeout(TIMEOUT, async move {
-            let confirmed = client
-                .wait(|e| match e {
-                    SwarmEvent::ExternalAddrConfirmed { address } => Some(address),
-                    _ => None,
-                })
-                .await;
-
-            assert_eq!(confirmed, client_addr);
-
             let autonat::v2::client::Event {
                 tested_addr,
                 result,
@@ -272,8 +263,18 @@ mod tests {
                 })
                 .await;
 
-            assert_eq!(tested_addr, confirmed);
+            assert_eq!(tested_addr, client_addr);
             assert!(result.is_ok());
+
+            // The state machine confirms the address on the test result.
+            let confirmed = client
+                .wait(|e| match e {
+                    SwarmEvent::ExternalAddrConfirmed { address } => Some(address),
+                    _ => None,
+                })
+                .await;
+
+            assert_eq!(confirmed, tested_addr);
         });
 
         let server_task = timeout(TIMEOUT, async move {

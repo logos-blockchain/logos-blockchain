@@ -16,7 +16,8 @@ use libp2p::{
     multiaddr::Protocol,
     swarm::{
         ConnectionDenied, ConnectionId, ExpiredListenAddr, FromSwarm, NetworkBehaviour,
-        NewListenAddr, THandler, THandlerInEvent, THandlerOutEvent, ToSwarm,
+        NewExternalAddrCandidate, NewListenAddr, THandler, THandlerInEvent, THandlerOutEvent,
+        ToSwarm,
     },
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -134,6 +135,52 @@ where
     }
 }
 
+impl<Rng, Mapper, Detector> InnerNatBehaviour<Rng, Mapper, Detector>
+where
+    Rng: rand_010::Rng + 'static,
+    Mapper: NatMapper + 'static,
+    Detector: GatewayDetector + 'static,
+{
+    /// Carries out a `command` of the state machine and returns the part of it
+    /// that is up to the swarm, if any.
+    fn on_command(
+        &mut self,
+        command: Command,
+    ) -> Option<ToSwarm<<Self as NetworkBehaviour>::ToSwarm, THandlerInEvent<Self>>> {
+        match command {
+            Command::ScheduleAutonatClientTest(addr) => {
+                self.next_autonat_client_tick = OptionFuture::from(Some(
+                    tokio::time::sleep(self.autonat_client_tick_interval)
+                        .map(|()| addr)
+                        .boxed(),
+                ))
+                .fuse();
+                None
+            }
+            Command::MapAddress(addr) => {
+                if let Err(e) = self.address_mapper_behaviour.try_map_address(addr) {
+                    tracing::error!(target: LOG_TARGET, "Failed to start address mapping: {e}");
+                }
+                None
+            }
+            // The node's own mapped address skips the filter for the candidates
+            // that peers report.
+            Command::NewExternalAddrCandidate(addr) => {
+                self.autonat_client_behaviour
+                    .on_swarm_event(FromSwarm::NewExternalAddrCandidate(
+                        NewExternalAddrCandidate { addr: &addr },
+                    ));
+                None
+            }
+            Command::ExternalAddrConfirmed(addr) => {
+                tracing::debug!(target: LOG_TARGET, "Confirming external address {addr}");
+                Some(ToSwarm::ExternalAddrConfirmed(addr))
+            }
+            Command::ExternalAddrExpired(addr) => Some(ToSwarm::ExternalAddrExpired(addr)),
+        }
+    }
+}
+
 /// The first of `listen_addresses` whose IP is one of `interface_addresses`.
 fn first_address_on<'listen>(
     listen_addresses: &'listen [Multiaddr],
@@ -142,6 +189,43 @@ fn first_address_on<'listen>(
     listen_addresses.iter().find(|address| {
         matches!(address.iter().next(), Some(Protocol::Ip4(ip)) if interface_addresses.contains(&ip))
     })
+}
+
+/// Whether `candidate`, an address at which a peer reports seeing this node,
+/// can be one: one of `listen_addresses` with only its IP replaced, by a global
+/// IP or by one of the node's own.
+fn is_plausible_candidate(candidate: &Multiaddr, listen_addresses: &[Multiaddr]) -> bool {
+    let Some(Protocol::Ip4(ip)) = candidate.iter().next() else {
+        return false;
+    };
+    let is_own_ip = listen_addresses
+        .iter()
+        .any(|address| address.iter().next() == Some(Protocol::Ip4(ip)));
+
+    (is_global(ip) || is_own_ip)
+        && listen_addresses.iter().any(|address| {
+            let mut protocols = address.iter();
+            matches!(protocols.next(), Some(Protocol::Ip4(_)))
+                && protocols.eq(candidate.iter().skip(1))
+        })
+}
+
+/// `Ipv4Addr::is_global`, which is unstable, with multicast excluded too.
+const fn is_global(ip: Ipv4Addr) -> bool {
+    let [a, b, c, d] = ip.octets();
+    !(a == 0
+        || ip.is_private()
+        // Shared address space, 100.64.0.0/10.
+        || (a == 100 && b & 0b1100_0000 == 0b0100_0000)
+        || ip.is_loopback()
+        || ip.is_link_local()
+        // IETF protocol assignments, 192.0.0.0/24, but for the two global ones.
+        || (a == 192 && b == 0 && c == 0 && d != 9 && d != 10)
+        || ip.is_documentation()
+        // Benchmarking, 198.18.0.0/15.
+        || (a == 198 && b & 0xfe == 18)
+        // Multicast, reserved and broadcast, 224.0.0.0/3.
+        || a >= 224)
 }
 
 impl<Rng, Mapper, Detector> NetworkBehaviour for InnerNatBehaviour<Rng, Mapper, Detector>
@@ -226,7 +310,18 @@ where
                 self.listen_addresses
                     .retain(|listen_address| listen_address != addr);
             }
-            _ => self.state_machine.on_event(event),
+            // Peers report these, so the client tests only those that can be
+            // the node's.
+            FromSwarm::NewExternalAddrCandidate(NewExternalAddrCandidate { addr })
+                if !is_plausible_candidate(addr, &self.listen_addresses) =>
+            {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    "Not testing implausible external address candidate {addr}"
+                );
+                return;
+            }
+            _ => {}
         }
 
         self.autonat_client_behaviour.on_swarm_event(event);
@@ -246,78 +341,71 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
-        if let Poll::Ready(to_swarm) = self.autonat_client_behaviour.poll(cx) {
-            // Forward all autonat results to the state machine unconditionally.
-            // The state machine decides which tested addresses matter in its
-            // current state.
-            if let ToSwarm::GenerateEvent(event) = &to_swarm {
-                self.state_machine.on_event(event);
-            }
-
-            return Poll::Ready(to_swarm.map_out(Either::Left));
-        }
-
-        if let Poll::Ready(to_swarm) = self.address_mapper_behaviour.poll(cx) {
-            if let ToSwarm::GenerateEvent(event) = &to_swarm {
-                self.state_machine.on_event(event);
-            }
-
-            return Poll::Ready(to_swarm.map_out(Either::Right).map_in(Either::Right));
-        }
-
-        if let Poll::Ready(Some(_addr)) = self.next_autonat_client_tick.poll_unpin(cx) {
-            // TODO: This is a placeholder for the missing API of the
-            // autonat client
-            // self.autonat_client_behaviour.retest_address(addr);
-        }
-
-        if let Poll::Ready(Some(event)) = self.gateway_monitor.poll(cx) {
-            match event {
-                GatewayMonitorEvent::GatewayChanged {
-                    old_gateway,
-                    new_gateway,
-                } => {
-                    tracing::info!(
-                        target: LOG_TARGET,
-                        "Gateway changed from {old_gateway:?} to {new_gateway:?}, triggering address re-mapping",
-                    );
-
-                    let local_address = self.gateway_facing_listen_address().cloned();
-                    self.state_machine
-                        .on_event(&address_mapper::Event::DefaultGatewayChanged {
-                            old_gateway,
-                            new_gateway,
-                            local_address,
-                        });
+        loop {
+            if let Poll::Ready(to_swarm) = self.autonat_client_behaviour.poll(cx) {
+                match to_swarm {
+                    // The client confirms every address it reaches. The state
+                    // machine confirms only the one it adopts, on the test
+                    // result that follows.
+                    ToSwarm::ExternalAddrConfirmed(_) => continue,
+                    ToSwarm::GenerateEvent(event) => {
+                        // Forward all autonat results to the state machine
+                        // unconditionally. The state machine decides which
+                        // tested addresses matter in its current state.
+                        self.state_machine.on_event(&event);
+                        return Poll::Ready(ToSwarm::GenerateEvent(Either::Left(event)));
+                    }
+                    to_swarm => return Poll::Ready(to_swarm.map_out(Either::Left)),
                 }
             }
-        }
 
-        if let Poll::Ready(Some(command)) = self.command_rx.poll_recv(cx) {
-            match command {
-                Command::ScheduleAutonatClientTest(addr) => {
-                    self.next_autonat_client_tick = OptionFuture::from(Some(
-                        tokio::time::sleep(self.autonat_client_tick_interval)
-                            .map(|()| addr)
-                            .boxed(),
-                    ))
-                    .fuse();
+            if let Poll::Ready(to_swarm) = self.address_mapper_behaviour.poll(cx) {
+                if let ToSwarm::GenerateEvent(event) = &to_swarm {
+                    self.state_machine.on_event(event);
                 }
-                Command::MapAddress(addr) => {
-                    if let Err(e) = self.address_mapper_behaviour.try_map_address(addr) {
-                        tracing::error!(target: LOG_TARGET, "Failed to start address mapping: {e}");
+
+                return Poll::Ready(to_swarm.map_out(Either::Right).map_in(Either::Right));
+            }
+
+            if let Poll::Ready(Some(_addr)) = self.next_autonat_client_tick.poll_unpin(cx) {
+                // TODO: This is a placeholder for the missing API of the
+                // autonat client
+                // self.autonat_client_behaviour.retest_address(addr);
+            }
+
+            if let Poll::Ready(Some(event)) = self.gateway_monitor.poll(cx) {
+                match event {
+                    GatewayMonitorEvent::GatewayChanged {
+                        old_gateway,
+                        new_gateway,
+                    } => {
+                        tracing::info!(
+                            target: LOG_TARGET,
+                            "Gateway changed from {old_gateway:?} to {new_gateway:?}, triggering address re-mapping",
+                        );
+
+                        let local_address = self.gateway_facing_listen_address().cloned();
+                        self.state_machine.on_event(
+                            &address_mapper::Event::DefaultGatewayChanged {
+                                old_gateway,
+                                new_gateway,
+                                local_address,
+                            },
+                        );
                     }
                 }
-                Command::NewExternalAddrCandidate(addr) => {
-                    return Poll::Ready(ToSwarm::NewExternalAddrCandidate(addr));
-                }
-                Command::ExternalAddrExpired(addr) => {
-                    return Poll::Ready(ToSwarm::ExternalAddrExpired(addr));
-                }
+                continue;
             }
-        }
 
-        Poll::Pending
+            if let Poll::Ready(Some(command)) = self.command_rx.poll_recv(cx) {
+                if let Some(to_swarm) = self.on_command(command) {
+                    return Poll::Ready(to_swarm);
+                }
+                continue;
+            }
+
+            return Poll::Pending;
+        }
     }
 }
 
@@ -342,5 +430,51 @@ mod tests {
             Some(&listen_addresses[2])
         );
         assert_eq!(first_address_on(&listen_addresses, &[]), None);
+    }
+
+    #[test]
+    fn only_listen_addresses_at_global_or_own_ips_are_plausible_candidates() {
+        let listen_addresses: Vec<Multiaddr> = [
+            "/ip4/127.0.0.1/udp/3000/quic-v1",
+            "/ip4/192.168.1.10/udp/3000/quic-v1",
+        ]
+        .map(|address| address.parse().unwrap())
+        .into();
+
+        for candidate in [
+            "/ip4/1.2.3.4/udp/3000/quic-v1",
+            "/ip4/192.168.1.10/udp/3000/quic-v1",
+            "/ip4/127.0.0.1/udp/3000/quic-v1",
+        ] {
+            assert!(
+                is_plausible_candidate(&candidate.parse().unwrap(), &listen_addresses),
+                "{candidate}"
+            );
+        }
+
+        for candidate in [
+            // Not shaped like a listen address.
+            "/ip4/1.2.3.4/udp/3001/quic-v1",
+            "/ip4/1.2.3.4/tcp/3000",
+            "/ip4/1.2.3.4/udp/3000/quic-v1/p2p-circuit",
+            "/ip6/2001:4860::1/udp/3000/quic-v1",
+            "/dns4/example.com/udp/3000/quic-v1",
+            // Another host's private IP.
+            "/ip4/192.168.1.11/udp/3000/quic-v1",
+            // Not globally reachable.
+            "/ip4/0.1.2.3/udp/3000/quic-v1",
+            "/ip4/100.64.0.1/udp/3000/quic-v1",
+            "/ip4/169.254.0.1/udp/3000/quic-v1",
+            "/ip4/192.0.0.1/udp/3000/quic-v1",
+            "/ip4/198.18.0.1/udp/3000/quic-v1",
+            "/ip4/203.0.113.1/udp/3000/quic-v1",
+            "/ip4/224.0.0.1/udp/3000/quic-v1",
+            "/ip4/255.255.255.255/udp/3000/quic-v1",
+        ] {
+            assert!(
+                !is_plausible_candidate(&candidate.parse().unwrap(), &listen_addresses),
+                "{candidate}"
+            );
+        }
     }
 }

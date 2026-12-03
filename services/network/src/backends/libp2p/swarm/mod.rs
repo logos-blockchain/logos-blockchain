@@ -314,17 +314,8 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
                     }
                 }
             }
-            SwarmEvent::ExternalAddrConfirmed { address } => {
-                self.handle_external_addr_confirmed(&address);
-            }
             _ => {}
         }
-    }
-
-    fn handle_external_addr_confirmed(&mut self, address: &Multiaddr) {
-        let local_peer_id = *self.swarm.swarm().local_peer_id();
-        self.swarm.kademlia_add_address(local_peer_id, address);
-        tracing::debug!(target: LOG_TARGET, %address, "added confirmed external address to Kademlia");
     }
 
     fn remove_kademlia_address_for_dial(&mut self, peer_id: Option<PeerId>, dial_addr: &Multiaddr) {

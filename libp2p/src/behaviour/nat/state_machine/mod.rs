@@ -18,6 +18,7 @@ pub enum Command {
     ScheduleAutonatClientTest(Multiaddr),
     MapAddress(Multiaddr),
     NewExternalAddrCandidate(Multiaddr),
+    ExternalAddrConfirmed(Multiaddr),
     ExternalAddrExpired(Multiaddr),
 }
 
@@ -72,6 +73,12 @@ impl From<UnboundedSender<Command>> for CommandTx {
 impl CommandTx {
     fn force_send(&self, command: Command) {
         self.tx.send(command).expect("Channel not to be closed");
+    }
+
+    /// Has the swarm advertise `address` and schedules its retest.
+    fn confirm_external_address(&self, address: &Multiaddr) {
+        self.force_send(Command::ExternalAddrConfirmed(address.clone()));
+        self.force_send(Command::ScheduleAutonatClientTest(address.clone()));
     }
 }
 
