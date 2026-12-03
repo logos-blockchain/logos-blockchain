@@ -116,8 +116,8 @@ type BoundedMultiaddrBytes = BoundedVec<u8, 0, MAX_LOCATOR_BYTE_SIZE>;
 ///
 /// The shared `lb_utils::bounded` wrapper enforces the byte-length invariant
 /// using `Multiaddr::len()`. `Locator::try_from` performs the additional
-/// locator-specific validation below: it rejects unspecified addresses, port 0
-/// and peer IDs.
+/// locator-specific validation below: it rejects unspecified addresses, peer
+/// IDs and the protocols outside its allow-list.
 type BoundedMultiaddr = lb_utils::bounded::multiaddr::BoundedMultiaddr<0, MAX_LOCATOR_BYTE_SIZE>;
 
 #[derive(
@@ -214,7 +214,54 @@ impl TryFrom<Multiaddr> for Locator {
                         "Locator multiaddr must not contain a peer ID: {value}"
                     ));
                 }
-                _ => {}
+                // The protocols of multiaddr 0.18.2, with which releases 0.3.1
+                // to 0.3.6 read a declaration's locators: they cannot read a
+                // block holding any other, and a later version of the crate
+                // must not change which locators are valid.
+                Protocol::Dccp(_)
+                | Protocol::Dns(_)
+                | Protocol::Dns4(_)
+                | Protocol::Dns6(_)
+                | Protocol::Dnsaddr(_)
+                | Protocol::Http
+                | Protocol::Https
+                | Protocol::Ip4(_)
+                | Protocol::Ip6(_)
+                | Protocol::P2pWebRtcDirect
+                | Protocol::P2pWebRtcStar
+                | Protocol::WebRTCDirect
+                | Protocol::Certhash(_)
+                | Protocol::P2pWebSocketStar
+                | Protocol::Memory(_)
+                | Protocol::Onion(..)
+                | Protocol::Onion3(_)
+                | Protocol::P2pCircuit
+                | Protocol::Quic
+                | Protocol::QuicV1
+                | Protocol::Sctp(_)
+                | Protocol::Tcp(_)
+                | Protocol::Tls
+                | Protocol::Noise
+                | Protocol::Udp(_)
+                | Protocol::Udt
+                | Protocol::Unix(_)
+                | Protocol::Utp
+                | Protocol::WebTransport
+                | Protocol::Ws(_)
+                | Protocol::Wss(_)
+                | Protocol::Ip6zone(_)
+                | Protocol::Ipcidr(_)
+                | Protocol::Garlic64(_)
+                | Protocol::Garlic32(_)
+                | Protocol::Sni(_)
+                | Protocol::P2pStardust
+                | Protocol::WebRTC => {}
+                other => {
+                    return Err(format!(
+                        "Locator multiaddr must not contain the protocol {}: {value}",
+                        other.tag()
+                    ));
+                }
             }
         }
 
@@ -1053,6 +1100,80 @@ mod tests {
         let result = Locator::try_from(addr.clone()).unwrap();
 
         assert_eq!(result.into_inner(), addr);
+    }
+
+    /// Audit #376: releases 0.3.1 to 0.3.6 read a locator with multiaddr
+    /// 0.18.2, and stop at a block holding one that it cannot read. A locator
+    /// of each protocol multiaddr 0.19.1 knows, in the bytes a declaration
+    /// carries it in.
+    #[test]
+    fn locator_accepts_exactly_the_protocols_releases_0_3_1_to_0_3_6_read() {
+        // The protocols of multiaddr 0.18.2, but the peer ID.
+        for (text, bytes) in [
+            ("/ip4/203.0.113.7", "04cb007107"),
+            ("/tcp/3000", "060bb8"),
+            ("/dccp/3000", "210bb8"),
+            ("/ip6/2001:db8::7", "2920010db8000000000000000000000007"),
+            ("/ip6zone/eth0", "2a0465746830"),
+            ("/ipcidr/24", "2b18"),
+            ("/dns/example.com", "350b6578616d706c652e636f6d"),
+            ("/dns4/example.com", "360b6578616d706c652e636f6d"),
+            ("/dns6/example.com", "370b6578616d706c652e636f6d"),
+            ("/dnsaddr/example.com", "380b6578616d706c652e636f6d"),
+            ("/sctp/3000", "84010bb8"),
+            ("/udp/3000", "91020bb8"),
+            ("/p2p-webrtc-star", "9302"),
+            ("/p2p-webrtc-direct", "9402"),
+            ("/p2p-stardust", "9502"),
+            ("/webrtc-direct", "9802"),
+            ("/webrtc", "9902"),
+            ("/p2p-circuit", "a202"),
+            ("/udt", "ad02"),
+            ("/utp", "ae02"),
+            ("/unix/node.sock", "9003096e6f64652e736f636b"),
+            ("/https", "bb03"),
+            ("/onion/aaimaq4ygg2iegci:80", "bc030010c0439831b48218480050"),
+            (
+                "/onion3/vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd:1234",
+                "bd03adadec040be047f9658668b11a504f3155001f231a37f54c4476c07fb4cc139ed7e30304d2",
+            ),
+            ("/garlic64/BwcHBwcHBwc", "be03080707070707070707"),
+            ("/garlic32/a4dqobyha4dqo", "bf03080707070707070707"),
+            ("/tls", "c003"),
+            ("/sni/example.com", "c1030b6578616d706c652e636f6d"),
+            ("/noise", "c603"),
+            ("/quic", "cc03"),
+            ("/quic-v1", "cd03"),
+            ("/webtransport", "d103"),
+            (
+                "/certhash/uEiDDq4_xNyDorZBH3TlGazyJdOWSwvo4PUo5YHFMrvDE8g",
+                "d203221220c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2",
+            ),
+            ("/ws", "dd03"),
+            ("/wss", "de03"),
+            ("/p2p-websocket-star", "df03"),
+            ("/http", "e003"),
+            ("/memory/1234", "890600000000000004d2"),
+            ("/x-parity-ws/%2Fnode", "a225052f6e6f6465"),
+            ("/x-parity-wss/%2Fnode", "ac25052f6e6f6465"),
+        ] {
+            let bytes = hex::decode(bytes).unwrap();
+            let locator = Locator::try_from(bytes.clone()).unwrap();
+            assert_eq!(locator.to_string(), text);
+            assert_eq!(locator.into_inner().to_vec(), bytes);
+        }
+        for (text, bytes) in [
+            (
+                "/p2p/12D3KooWL7a8LBbLRYnabptHPFBCmAs49Y7cVMqvzuSdd43tAJk8",
+                "a5032600240801122098fd43b126e47b844733edf5c00527968c44e6d957ea4d024b27b8bc939d1cc1",
+            ),
+            // Not in multiaddr 0.18.2.
+            ("/http-path/x", "e1030178"),
+        ] {
+            let multiaddr = Multiaddr::try_from(hex::decode(bytes).unwrap()).unwrap();
+            assert_eq!(multiaddr.to_string(), text);
+            assert!(Locator::try_from(multiaddr).is_err());
+        }
     }
 
     #[test]
