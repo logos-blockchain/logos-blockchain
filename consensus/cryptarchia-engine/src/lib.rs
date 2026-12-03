@@ -1255,13 +1255,15 @@ pub mod tests {
             // a new denser chain will be selected as the main tip
             let mut parent = orig_engine.tip();
             let tip_height = engine.tip_branch().length;
-            for slot in initial_height..=tip_height {
-                let new_block = hash(&format!("dense-{slot}"));
+            for height in initial_height..=tip_height {
+                let new_block = hash(&format!("dense-{height}"));
+                // The fork starts right after the original tip's slot.
+                let slot = height + 1;
                 let (_, reorged_blocks) = engine
                     .receive_block(new_block, parent, slot.into(), UncleSlots::default())
                     .unwrap();
 
-                if slot < tip_height {
+                if height < tip_height {
                     assert!(reorged_blocks.is_empty());
                 } else {
                     // on the last block we trigger the reorg
