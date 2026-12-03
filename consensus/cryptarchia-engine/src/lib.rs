@@ -264,7 +264,7 @@ where
             .get(&parent)
             .ok_or(Error::ParentMissing(parent))?;
 
-        if parent_branch.slot > slot {
+        if parent_branch.slot >= slot {
             return Err(Error::InvalidSlot(parent));
         }
 
@@ -415,7 +415,7 @@ pub enum Error<Id> {
     ParentMissing(Id),
     #[error("Orphan proof has was not found in the ledger: {0:?}, can't import it")]
     OrphanMissing(Id),
-    #[error("Invalid slot for block {0:?}, parent slot is greater than child slot")]
+    #[error("Invalid slot for block {0:?}, child slot must be after parent slot")]
     InvalidSlot(Id),
 }
 
@@ -1096,6 +1096,10 @@ pub mod tests {
             .unwrap();
         assert!(matches!(
             branches.apply_header(child, parent, 1.into(), UncleSlots::default()),
+            Err(Error::InvalidSlot(_))
+        ));
+        assert!(matches!(
+            branches.apply_header(child, parent, 2.into(), UncleSlots::default()),
             Err(Error::InvalidSlot(_))
         ));
     }
