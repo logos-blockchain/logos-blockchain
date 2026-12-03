@@ -160,3 +160,6 @@
       user_step: 28
   time:
     slot_duration_in_seconds: 1
+  mempool:
+    transaction_ttl_in_seconds: 3600
+    retirement_grace_in_seconds: 600

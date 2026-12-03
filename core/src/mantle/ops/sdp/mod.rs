@@ -11,7 +11,9 @@ pub use withdraw::{SDPWithdrawExecutionContext, SDPWithdrawValidationContext};
 
 use crate::{
     mantle::{Value, note_set::NoteSetError},
-    sdp::{Declaration, DeclarationId, Nonce, ProviderId, ServiceType, StakeThreshold},
+    sdp::{
+        ActivityError, Declaration, DeclarationId, Nonce, ProviderId, ServiceType, StakeThreshold,
+    },
 };
 
 pub type SDPDeclareOp = crate::sdp::DeclarationMessage;
@@ -80,6 +82,8 @@ pub enum SdpError {
     },
     #[error("The ZkTransfer of the declaration does not verify")]
     InvalidZkTransfer,
+    #[error("The service rejects the reported activity: {0}")]
+    RejectedActivity(ActivityError),
 }
 
 impl SdpError {
@@ -99,7 +103,8 @@ impl SdpError {
             | Self::GenesisDeclarationWithInputs
             | Self::ZkTransferInputs(_)
             | Self::AmountBelowMinStake { .. }
-            | Self::InvalidZkTransfer => false,
+            | Self::InvalidZkTransfer
+            | Self::RejectedActivity(_) => false,
         }
     }
 }

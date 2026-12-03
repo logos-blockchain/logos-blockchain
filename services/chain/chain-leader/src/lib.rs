@@ -948,6 +948,10 @@ where
     /// Apply our own proposed block to the chain and publish it to the blend
     /// network, once the wallet keeps its `reward` note: the reward then
     /// can't be lost once the block is out.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "The reward note, the application and the publication each fail on their own"
+    )]
     async fn apply_and_publish_block_proposal(
         block: Block<Mempool::Item>,
         reward: Note,
@@ -969,13 +973,11 @@ where
             return;
         }
 
-        #[cfg(not(feature = "testing-disable-proposal-publish"))]
-        blend_adapter.publish_proposal(block.to_proposal()).await;
-        #[cfg(feature = "testing-disable-proposal-publish")]
-        let _ = {
+        if cfg!(feature = "testing-disable-proposal-publish") {
             tracing::warn!(target: LOG_TARGET, "proposal publishing is disabled by the `testing-disable-proposal-publish` feature");
-            blend_adapter
-        };
+        } else {
+            blend_adapter.publish_proposal(block.to_proposal()).await;
+        }
 
         metrics::consensus_proposals_created_local();
     }

@@ -1741,7 +1741,7 @@ mod tests {
             channel_multi_sig_proof::{ChannelMultiSigProof, IndexedSignatures},
             leader_proof::{LeaderProof as _, LeaderWitnessError, pol_wallet_inputs},
         },
-        sdp::{ActivityMetadata, DeclarationId, Nonce},
+        sdp::{ActivityError, ActivityMetadata, DeclarationId, Nonce},
     };
     use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Field as _};
     use lb_key_management_system_keys::keys::{
@@ -6094,6 +6094,46 @@ mod tests {
                 .unwrap()
                 .config_tip_hash,
             config_op.id()
+        );
+    }
+
+    /// The Blend rewards refuse every activity until they have a target epoch,
+    /// so an active message reporting one fails verification, before anything
+    /// is executed.
+    #[test]
+    fn active_message_the_service_rewards_refuse_fails_verification() {
+        let (tx, _, declaration) = genesis_with_a_declaration();
+        let config = config();
+        let (state, _) = LedgerState::from_genesis_tx::<HeaderId>(tx, &config).unwrap();
+        let created = state
+            .mantle_ledger
+            .sdp_ledger()
+            .get_declaration(&declaration.id())
+            .expect("the genesis declaration was applied")
+            .created;
+        let active_op = SDPActiveOp {
+            declaration_id: declaration.id(),
+            nonce: Nonce::new(created, 1),
+            ..SDPActiveOp::sample()
+        };
+        // The signature is not checked: the rewards refuse the activity first.
+        let tx = SignedOps::from_parts(
+            Ops::new(FORK_DIGEST, [Op::SDPActive(active_op)]),
+            OpProofs::new_unchecked(vec![OpProof::Ed25519Sig(Ed25519Signature::zero())]),
+        )
+        .unwrap()
+        .preverify()
+        .unwrap();
+
+        assert_eq!(
+            state
+                .try_apply_tx_operations::<_, HeaderId>(&single_era(config), tx)
+                .err(),
+            Some(LedgerError::VerificationError(
+                VerificationError::SDPVerificationError(SdpError::RejectedActivity(
+                    ActivityError::TargetEpochNotSet
+                ))
+            ))
         );
     }
 

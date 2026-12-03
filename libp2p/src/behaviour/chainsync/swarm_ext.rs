@@ -1,15 +1,15 @@
-use std::collections::HashSet;
-
-use lb_cryptarchia_sync::{BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse};
+use lb_cryptarchia_sync::{
+    AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse,
+};
 use libp2p::PeerId;
-use rand::RngCore;
+use rand_010::SeedableRng;
 use tokio::sync::oneshot;
 
-use crate::{Swarm, behaviour::BehaviourError, protocol_name::StreamProtocol};
+use crate::{Swarm, protocol_name::StreamProtocol};
 
 type SerialisedBlockStream = BoxedStream<Result<SerialisedBlock, ChainSyncError>>;
 
-impl<R: Clone + Send + RngCore + 'static> Swarm<R> {
+impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     /// Starts a new era of chain sync, over the connections already open: every
     /// request goes over `protocol_name` from now on, and the protocol of the
     /// era before is refused, while the requests already under way on it run
@@ -34,12 +34,11 @@ impl<R: Clone + Send + RngCore + 'static> Swarm<R> {
         &self,
         peer_id: PeerId,
         reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
-    ) -> Result<(), BehaviourError> {
-        let chain_sync = &self.swarm.behaviour().chain_sync;
-
-        chain_sync
-            .request_tip(peer_id, reply_sender)
-            .map_err(Into::into)
+    ) {
+        self.swarm
+            .behaviour()
+            .chain_sync
+            .request_tip(peer_id, reply_sender);
     }
 
     pub fn request_blocks(
@@ -48,20 +47,16 @@ impl<R: Clone + Send + RngCore + 'static> Swarm<R> {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
         reply_sender: oneshot::Sender<SerialisedBlockStream>,
-    ) -> Result<(), BehaviourError> {
-        let chain_sync = &self.swarm.behaviour().chain_sync;
-
-        chain_sync
-            .request_blocks(
-                peer_id,
-                target_block,
-                local_tip,
-                latest_immutable_block,
-                additional_blocks,
-                reply_sender,
-            )
-            .map_err(Into::into)
+    ) {
+        self.swarm.behaviour().chain_sync.request_blocks(
+            peer_id,
+            target_block,
+            local_tip,
+            latest_immutable_block,
+            additional_blocks,
+            reply_sender,
+        );
     }
 }

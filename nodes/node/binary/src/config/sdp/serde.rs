@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Config {
+    /// Ignored: the node finds its declaration in the ledger by its keys.
     #[serde(default)]
     pub declaration: Option<DeclarationConfig>,
     pub wallet: WalletConfig,
@@ -27,17 +28,6 @@ pub struct DeclarationConfig {
 
 const fn default_service_type() -> ServiceType {
     ServiceType::BlendNetwork
-}
-
-impl From<DeclarationConfig> for lb_sdp_service::DeclarationConfig {
-    fn from(config: DeclarationConfig) -> Self {
-        Self {
-            provider_id: config.provider_id,
-            zk_id: config.zk_id,
-            locators: config.locators,
-            service_type: config.service_type,
-        }
-    }
 }
 
 impl From<lb_sdp_service::DeclarationConfig> for DeclarationConfig {

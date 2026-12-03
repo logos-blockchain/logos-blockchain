@@ -124,13 +124,22 @@ pub mod transfer_funds {
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use serde::{Deserialize, Serialize};
 
+    /// Unknown fields are rejected, so a misspelled field fails the request
+    /// instead of being silently ignored.
     #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
     pub struct WalletTransferFundsRequestBody {
+        /// Block whose ledger state funds the transfer. Defaults to the
+        /// current chain tip.
         pub tip: Option<HeaderId>,
-        /// A wallet-owned key included in `funding_public_keys`.
+        /// Key that receives the change output, if any. A wallet-owned key
+        /// included in `funding_public_keys`.
         pub change_public_key: ZkPublicKey,
+        /// Keys whose notes may be spent to fund the transfer.
         pub funding_public_keys: Vec<ZkPublicKey>,
+        /// Key that receives `amount`.
         pub recipient_public_key: ZkPublicKey,
+        /// Value sent to `recipient_public_key`.
         pub amount: Value,
     }
 
@@ -146,6 +155,42 @@ pub mod transfer_funds {
         /// The note paid to the recipient. A recipient whose wallet is not this
         /// node's imports it to spend it.
         pub recipient_note: Note,
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use serde_json::{Value as JsonValue, json};
+
+        use super::*;
+
+        fn valid_request_json() -> JsonValue {
+            serde_json::to_value(WalletTransferFundsRequestBody {
+                tip: None,
+                change_public_key: ZkPublicKey::zero(),
+                funding_public_keys: vec![ZkPublicKey::zero()],
+                recipient_public_key: ZkPublicKey::zero(),
+                amount: 1000,
+            })
+            .unwrap()
+        }
+
+        #[test]
+        fn request_body_accepts_its_own_fields() {
+            serde_json::from_value::<WalletTransferFundsRequestBody>(valid_request_json()).unwrap();
+        }
+
+        #[test]
+        fn request_body_rejects_unknown_fields() {
+            let mut request = valid_request_json();
+            request["value"] = json!(1000);
+
+            let error = serde_json::from_value::<WalletTransferFundsRequestBody>(request).err();
+
+            assert!(
+                error.is_some_and(|error| error.to_string().contains("unknown field `value`")),
+                "an unknown field must be rejected, not silently ignored"
+            );
+        }
     }
 }
 

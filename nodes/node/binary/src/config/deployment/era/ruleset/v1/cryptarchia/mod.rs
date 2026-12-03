@@ -16,7 +16,7 @@ use lb_cryptarchia_engine::{
 };
 use lb_groth16::ModulusShift;
 use lb_ledger::cryptarchia::STAKE_INFERENCE_PRECISION;
-use lb_libp2p::cryptarchia_sync::max_blocks_response_bincode_size;
+use lb_libp2p::cryptarchia_sync::max_blocks_response_size;
 use lb_pow_service::single_claim_tx_size;
 use lb_utils::{
     math::{NonNegativeF64, NonNegativeRatio, ProperFraction},
@@ -212,7 +212,7 @@ impl Settings {
         // A node syncs the era's blocks one per chain sync message.
         let max_block_size = self.max_block_size();
         ensure!(
-            max_blocks_response_bincode_size(max_block_size) <= MAX_WIRE_MESSAGE_SIZE,
+            max_blocks_response_size(max_block_size) <= MAX_WIRE_MESSAGE_SIZE,
             "The largest block of the era, {max_block_size} bytes with {} uncles and {} bytes of \
              transactions, does not fit a chain sync message of at most {MAX_WIRE_MESSAGE_SIZE} \
              bytes.",

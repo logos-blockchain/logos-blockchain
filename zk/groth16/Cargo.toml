@@ -22,6 +22,7 @@ lb-utils      = { workspace = true }
 num-bigint    = { workspace = true }
 rand          = { features = ["std"], workspace = true }
 rand_chacha   = { optional = true, workspace = true }
+rayon         = { workspace = true }
 serde         = { features = ["derive"], workspace = true }
 serde_json    = { features = ["alloc"], workspace = true }
 thiserror     = { workspace = true }

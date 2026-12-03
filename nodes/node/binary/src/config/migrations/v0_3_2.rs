@@ -6,6 +6,10 @@
 //! Kademlia's `caching` became `cache_size`, `enable_open_metrics` and the
 //! leader wallet's `max_tx_fee` are gone and the built-in log filter 0.3.2
 //! wrote into every config is no longer written.
+//! libp2p renamed three gossipsub limits and dropped
+//! `published_message_ids_cache_time`. The IHAVE limits are no longer
+//! configurable: `max_ihave_length`, one of the three, is dropped, as are
+//! 0.4.0's `max_control_messages_sent` and `max_control_message_size`.
 //!
 //! The public key of a note was `zkhash(KDF, sk)` up to 0.3.6 and is derived
 //! from the nullifier key of `sk` now. Every public key a config names of a
@@ -38,6 +42,17 @@ use crate::config::{TracingConfig, keystore::Keystore, tracing::serde::filter::L
 
 const KADEMLIA: &[&str] = &["network", "backend", "swarm", "kademlia"];
 const CHAIN_SYNC: &[&str] = &["network", "backend", "swarm", "chain_sync"];
+const GOSSIPSUB: &[&str] = &["network", "backend", "swarm", "gossipsub"];
+
+/// Keys libp2p renamed: their section, and their key then and now.
+const RENAMED_KEYS: &[(&[&str], &str, &str)] = &[
+    (
+        GOSSIPSUB,
+        "max_ihave_messages",
+        "max_ihave_messages_heartbeat",
+    ),
+    (GOSSIPSUB, "max_messages_per_rpc", "max_publish_messages"),
+];
 
 /// Durations 0.3.2 wrote as bare integers: their section, their key then and
 /// now, and their unit in milliseconds.
@@ -77,14 +92,11 @@ const INTEGER_DURATIONS: &[(&[&str], &str, &str, u64)] = &[
     ),
 ];
 
-/// 0.3.2 defaults that are not the current ones, as 0.3.2 wrote them: the
-/// mempool `tx_ttl` went from 9h to 1h, and a `null` kademlia `caching` was
-/// libp2p's default, which `cache_size` now defaults to. The upgrade test fails
-/// on any other 0.3.2 default left in the upgraded config.
-const STALE_DEFAULTS: &[(&[&str], &str, &str)] = &[
-    (&["mempool"], "tx_ttl", "'32400.000000000'"),
-    (KADEMLIA, "caching", "null"),
-];
+/// 0.3.2 defaults that are not the current ones, as 0.3.2 wrote them: a `null`
+/// kademlia `caching` was libp2p's default, which `cache_size` now defaults
+/// to. The upgrade test fails on any other 0.3.2 default left in the upgraded
+/// config.
+const STALE_DEFAULTS: &[(&[&str], &str, &str)] = &[(KADEMLIA, "caching", "null")];
 
 /// 0.3.2 `caching: {type: Disabled} | {type: Enabled, config: {max_peers}}`,
 /// now `cache_size: null | <max_peers>`.
@@ -111,6 +123,10 @@ pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
         {
             section.remove(*key);
         }
+    }
+    if let Some(mempool) = mapping_at(config, &["mempool"]) {
+        // Dropped rather than kept: the transaction TTL is an era parameter.
+        mempool.remove("tx_ttl");
     }
     if let Some(metrics) = mapping_at(config, &["tracing", "metrics"]) {
         // Dropped rather than translated: 0.3.2 wrote its `false` default into
@@ -149,6 +165,29 @@ pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
             Caching::Enabled { max_peers } => max_peers.into(),
         };
         kademlia.insert("cache_size".into(), cache_size);
+    }
+    if let Some(gossipsub) = mapping_at(config, GOSSIPSUB) {
+        for dropped in [
+            "published_message_ids_cache_time",
+            "max_ihave_length",
+            "max_control_messages_sent",
+            "max_control_message_size",
+        ] {
+            gossipsub.remove(dropped);
+        }
+        // `null` was no limit, which libp2p no longer allows: the default
+        // limit applies.
+        if gossipsub.get("max_messages_per_rpc") == Some(&Value::Null) {
+            gossipsub.remove("max_messages_per_rpc");
+        }
+    }
+    for (section, old, new) in RENAMED_KEYS {
+        if let Some(section) = mapping_at(config, section)
+            && let Some(value) = section.remove(*old)
+            && !section.contains_key(*new)
+        {
+            section.insert((*new).into(), value);
+        }
     }
     // Only alongside other changes: a current config may have them on purpose.
     if *config != original {
@@ -299,7 +338,7 @@ api: {backend: {timeout: 45, max_body_size: 10}}
 network:
   backend:
     swarm:
-      gossipsub: {heartbeat_interval: {secs: 1, nanos: 0}}
+      gossipsub: {heartbeat_interval: {secs: 1, nanos: 0}, max_ihave_length: 4000, max_ihave_messages: 20, max_messages_per_rpc: null, published_message_ids_cache_time: {secs: 10, nanos: 0}}
       kademlia: {query_timeout_secs: 90, periodic_bootstrap_interval_secs: null, caching: {type: Enabled, config: {max_peers: 7}}}
       identify: {interval_secs: 300}
       chain_sync: {peer_response_timeout: 1500}
@@ -323,7 +362,7 @@ api: {backend: {timeout: 45s, max_body_size: 10}}
 network:
   backend:
     swarm:
-      gossipsub: {heartbeat_interval: 1s}
+      gossipsub: {heartbeat_interval: 1s, max_ihave_messages_heartbeat: 20}
       kademlia: {query_timeout: 1m 30s, periodic_bootstrap_interval: null, cache_size: 7}
       identify: {interval: 5m}
       chain_sync: {peer_response_timeout: 1s 500ms}
@@ -344,7 +383,7 @@ tracing:
         // Disabled caching, a custom prefix and a customised filter are kept.
         let mut config = yaml(
             "
-network: {backend: {swarm: {kademlia: {caching: {type: Disabled}}}}}
+network: {backend: {swarm: {kademlia: {caching: {type: Disabled}}, gossipsub: {max_messages_per_rpc: 100}}}}
 tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}}
 ",
         );
@@ -353,10 +392,17 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
             config,
             yaml(
                 "
-network: {backend: {swarm: {kademlia: {cache_size: null}}}}
+network: {backend: {swarm: {kademlia: {cache_size: null}, gossipsub: {max_publish_messages: 100}}}}
 tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}}
 "
             )
         );
+
+        // 0.4.0's IHAVE limits are dropped too.
+        let mut config = yaml(
+            "network: {backend: {swarm: {gossipsub: {max_control_messages_sent: 5000, max_control_message_size: 16384}}}}",
+        );
+        migrate(&mut config, None).unwrap();
+        assert_eq!(config, yaml("network: {backend: {swarm: {gossipsub: {}}}}"));
     }
 }

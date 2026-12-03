@@ -153,9 +153,12 @@ impl BinaryDecode for InscriptionOp {
 }
 
 impl InscriptionOp {
+    /// `blake2b256(b"INSCRIPTION_ID_V1" || operation)`, over the canonical
+    /// encoding of the operation.
     #[must_use]
     pub fn id(&self) -> MsgId {
         let mut hasher = Hasher::new();
+        hasher.update(b"INSCRIPTION_ID_V1");
         hasher.update(self.encode().as_ref());
         MsgId(hasher.finalize().into())
     }

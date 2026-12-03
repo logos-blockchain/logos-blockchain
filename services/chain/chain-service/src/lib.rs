@@ -40,11 +40,12 @@ use lb_core::{
 };
 use lb_cryptarchia_engine::{Branch, EraSchedule, PrunedBlocks, ReorgedBlocks, UncleSlots};
 pub use lb_cryptarchia_engine::{Epoch, Slot, State};
+use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_kv_store::{DynKvStore, ErasedKv, KvStoreSettings, OpenKvStore};
 pub use lb_ledger::EpochState;
 use lb_ledger::{
     LedgerError, LedgerState, Restored, config::EraScheduledConfig,
-    nullifier_storage::NullifierStorage,
+    mantle::sdp::rewards::blend::RewardEstimate, nullifier_storage::NullifierStorage,
 };
 use lb_log_targets::chain;
 use lb_network_service::message::ChainSyncEvent;
@@ -257,6 +258,17 @@ pub enum Query {
     GetSdpSnapshot {
         reply_channel: oneshot::Sender<HashMap<DeclarationId, Declaration>>,
     },
+    /// Returns the Blend rewards at the tip of the declaration `declaration_id`
+    GetBlendRewards {
+        declaration_id: DeclarationId,
+        reply_channel: oneshot::Sender<Option<BlendRewards>>,
+    },
+    /// Returns the Blend status at the tip, with the declaration
+    /// `declaration_id` if there is one
+    GetBlendStatus {
+        declaration_id: Option<DeclarationId>,
+        reply_channel: oneshot::Sender<Option<BlendStatus>>,
+    },
     GetEpochState {
         slot: Slot,
         reply_channel: oneshot::Sender<Result<EpochState, Error>>,
@@ -313,6 +325,34 @@ pub struct CryptarchiaInfo {
     pub slot: Slot,
     pub height: u64,
     pub state: State,
+}
+
+/// The Blend rewards of a declaration.
+#[derive(Debug, Clone, Serialize)]
+pub struct BlendRewards {
+    /// The public key of the declaration's service note. Rewards are created
+    /// under it.
+    pub note_pk: ZkPublicKey,
+    /// `None` while no epoch is being paid out.
+    pub estimate: Option<RewardEstimate>,
+}
+
+/// The Blend status at the tip.
+#[derive(Debug, Clone)]
+pub struct BlendStatus {
+    pub epoch: Epoch,
+    /// `None` if the declaration is not in the ledger.
+    pub declaration_status: Option<BlendDeclarationStatus>,
+}
+
+/// A declaration's Blend status at the tip.
+#[derive(Debug, Clone)]
+pub struct BlendDeclarationStatus {
+    pub declaration: Declaration,
+    /// Whether the declaration is in the current epoch's Blend snapshot.
+    pub is_in_snapshot: bool,
+    /// `None` while no epoch is being paid out.
+    pub estimate: Option<RewardEstimate>,
 }
 
 /// The epoch state returned by a chain query together with the exact

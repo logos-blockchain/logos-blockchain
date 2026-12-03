@@ -1,8 +1,10 @@
+pub mod activity_submission;
 pub mod api;
 mod intent;
 pub mod mempool;
 mod metrics;
 pub mod state;
+pub mod status;
 pub mod wallet;
 
 use std::fmt::{Debug, Display};
@@ -17,13 +19,15 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         SignedOps, Value,
+        gas::GasCost,
         ledger::verification_mode::StandardMode,
         notes::NoteCommitment,
         traits::Hashable as _,
         transactions::{MantleTxBuilder, TxHash, states::Preverified},
     },
     sdp::{
-        ActiveMessage, ActivityMetadata, DeclarationId, Locators, Nonce, ProviderId, ServiceType,
+        ActiveMessage, ActivityMetadata, Declaration, DeclarationId, Locators, Nonce, ProviderId,
+        ServiceType,
     },
 };
 use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -43,13 +47,15 @@ use tokio_stream::{
 };
 use tracing::{debug, error, info, trace, warn};
 
-pub use crate::{api::SdpServiceApi, intent::Config as ActiveMessageTrackerConfig};
 use crate::{
+    activity_submission::{ActivityProofReport, ActivityProofSubmissionError, ActivitySubmission},
     intent::IntentTracker,
     mempool::SdpMempoolAdapter,
     state::{SdpState, SdpStateStorage},
-    wallet::{SdpWalletAdapter, SdpWalletConfig},
+    status::SdpBlendStatus,
+    wallet::{SdpWalletAdapter, SdpWalletConfig, SdpWalletError},
 };
+pub use crate::{api::SdpServiceApi, intent::Config as ActiveMessageTrackerConfig};
 
 const LOG_TARGET: &str = sdp::ROOT;
 
@@ -113,20 +119,22 @@ impl From<&DeclarationRequest> for DeclarationConfig {
     }
 }
 
+/// A provider's ID and `zk_id` in a service.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderIdentity {
+    pub service_type: ServiceType,
+    pub provider_id: ProviderId,
+    pub zk_id: ZkPublicKey,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SdpSettings {
-    pub declaration: Option<DeclarationConfig>,
+    /// The node's provider identity, from its keys.
+    pub provider_identity: ProviderIdentity,
     pub wallet_config: SdpWalletConfig,
     pub active_message_tracker: intent::Config,
     #[serde(skip)]
     pub recovery_data: RecoveryData,
-}
-
-impl SdpSettings {
-    #[must_use]
-    pub fn declaration_id(&self) -> Option<DeclarationId> {
-        self.declaration.as_ref().map(DeclarationConfig::id)
-    }
 }
 
 impl StorageRecoverySettings for SdpSettings {
@@ -148,9 +156,9 @@ pub struct RuntimeDeclaration {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ActivitySubmission {
-    tip: HeaderId,
-    tx_id: TxHash,
+pub struct SdpStatus {
+    pub participation: Option<Participation>,
+    pub last_activity_proof_report: Option<ActivityProofReport>,
 }
 
 /// What a transaction submission came to. Submissions prove, so they run beside
@@ -163,10 +171,13 @@ enum Submission {
     },
     Activity {
         activity: Activity,
-        submission: Option<ActivitySubmission>,
+        submission: Result<ActivitySubmission, ActivityProofSubmissionError>,
         reply_channel: Option<oneshot::Sender<Result<SdpSubmission, DynError>>>,
     },
-    ActivityResubmission,
+    ActivityResubmission {
+        epoch: Epoch,
+        submission: Result<ActivitySubmission, ActivityProofSubmissionError>,
+    },
     Withdrawal {
         declaration_id: DeclarationId,
         result: Result<TxHash, DynError>,
@@ -219,10 +230,43 @@ pub enum SdpMessage {
         declaration_id: DeclarationId,
         reply_channel: oneshot::Sender<Result<SdpSubmission, DynError>>,
     },
-    SetCurrentDeclarationId {
-        declaration_id: Option<DeclarationId>,
-        reply_channel: oneshot::Sender<Result<(), SdpError>>,
+    GetStatus {
+        reply_channel: oneshot::Sender<SdpStatus>,
     },
+    GetBlendStatus {
+        reply_channel: oneshot::Sender<Result<SdpBlendStatus, DynError>>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum Participation {
+    Live(DeclarationId),
+    Withdrawn(DeclarationId),
+}
+
+impl Participation {
+    const fn of(id: DeclarationId, declaration: &Declaration) -> Self {
+        if declaration.withdraw_at.is_some() {
+            Self::Withdrawn(id)
+        } else {
+            Self::Live(id)
+        }
+    }
+
+    #[must_use]
+    pub const fn declaration_id(&self) -> DeclarationId {
+        match self {
+            Self::Live(id) | Self::Withdrawn(id) => *id,
+        }
+    }
+
+    #[must_use]
+    pub const fn live(&self) -> Option<DeclarationId> {
+        match self {
+            Self::Live(id) => Some(*id),
+            Self::Withdrawn(_) => None,
+        }
+    }
 }
 
 pub struct SdpService<MempoolAdapter, WalletAdapter, ChainService, StateStorage, RuntimeServiceId>
@@ -231,12 +275,15 @@ where
     StateStorage: SdpStateStorage<RuntimeServiceId>,
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
-    declaration_id: Option<DeclarationId>,
+    provider_identity: ProviderIdentity,
     wallet_config: SdpWalletConfig,
     active_message_tracker_config: intent::Config,
     active_message_tracker: Option<IntentTracker<Activity, CryptarchiaServiceApi<ChainService>>>,
     /// Activity message restored from the previous run, to be tracked again.
     restored_activity: Option<Activity>,
+    last_activity_proof_report: Option<ActivityProofReport>,
+    /// The fee of the last activity proof submitted.
+    last_activity_fee: Option<GasCost>,
     _phantom: std::marker::PhantomData<(ChainService, StateStorage)>,
 }
 
@@ -283,18 +330,15 @@ where
             .notifier()
             .get_updated_settings();
 
-        let declaration_id = initial_state
-            .updated
-            .and(initial_state.declaration_id)
-            .or_else(|| settings.declaration_id());
-
         Ok(Self {
-            declaration_id,
+            provider_identity: settings.provider_identity,
             service_resources_handle,
             wallet_config: settings.wallet_config,
             active_message_tracker_config: settings.active_message_tracker,
             active_message_tracker: None,
             restored_activity: initial_state.pending_activity,
+            last_activity_proof_report: initial_state.last_activity_proof_report,
+            last_activity_fee: initial_state.last_activity_fee,
             _phantom: std::marker::PhantomData,
         })
     }
@@ -319,7 +363,6 @@ where
         )
         .await;
 
-        self.validate_initial_declaration_status(&chain_api).await?;
         self.restore_active_message_tracker(&chain_api).await;
 
         // Wrapped so that lag on the broadcast channel surfaces as an item
@@ -397,7 +440,7 @@ where
         + 'static,
 {
     async fn handle_message<'adapters>(
-        &mut self,
+        &self,
         msg: SdpMessage,
         wallet_adapter: &'adapters WalletAdapter,
         mempool_adapter: &'adapters MempoolAdapter,
@@ -417,6 +460,7 @@ where
                     chain_api,
                     reply_channel,
                 )
+                .await
             }
             SdpMessage::PostDeclaration {
                 declaration,
@@ -464,15 +508,85 @@ where
                     }
                 }))
             }
-            SdpMessage::SetCurrentDeclarationId {
-                declaration_id,
-                reply_channel,
-            } => {
-                self.handle_set_current_declaration_id(declaration_id, reply_channel, chain_api)
-                    .await;
+            SdpMessage::GetStatus { reply_channel } => {
+                let status = SdpStatus {
+                    participation: self.participation(chain_api).await,
+                    last_activity_proof_report: self.last_activity_proof_report,
+                };
+                if reply_channel.send(status).is_err() {
+                    error!(target: LOG_TARGET, "Failed to send status response.");
+                }
+                None
+            }
+            SdpMessage::GetBlendStatus { reply_channel } => {
+                let status = self.blend_status(chain_api).await;
+                if reply_channel.send(status).is_err() {
+                    error!(target: LOG_TARGET, "Failed to send Blend status response.");
+                }
                 None
             }
         }
+    }
+
+    async fn blend_status(
+        &self,
+        chain_api: &CryptarchiaServiceApi<ChainService>,
+    ) -> Result<SdpBlendStatus, DynError> {
+        let participation = self.participation(chain_api).await;
+        let declaration_id = participation.map(|participation| participation.declaration_id());
+        let Some(chain_status) = chain_api.get_blend_status(declaration_id).await? else {
+            return Err("Ledger state not found for the tip".into());
+        };
+        Ok(SdpBlendStatus::new(
+            participation,
+            self.last_activity_proof_report,
+            self.last_activity_fee,
+            chain_status,
+        ))
+    }
+
+    /// The node's declaration in the ledger at the tip, if any.
+    async fn participation(
+        &self,
+        chain_api: &CryptarchiaServiceApi<ChainService>,
+    ) -> Option<Participation> {
+        self.find_declaration(chain_api)
+            .await
+            .inspect_err(
+                |err| warn!(target: LOG_TARGET, %err, "Could not look up the node's declaration"),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// Looks the declaration up by provider ID, which keys at most one per
+    /// service.
+    async fn find_declaration(
+        &self,
+        chain_api: &CryptarchiaServiceApi<ChainService>,
+    ) -> Result<Option<Participation>, DynError> {
+        let tip = chain_api.info().await?.cryptarchia_info.tip;
+        let Some(ledger_state) = chain_api.get_ledger_state(tip).await? else {
+            return Err(format!("Ledger state not found for tip {tip:?}").into());
+        };
+        let sdp_ledger = ledger_state.mantle_ledger().sdp_ledger();
+        let ProviderIdentity {
+            service_type,
+            provider_id,
+            zk_id,
+        } = self.provider_identity;
+        let Some((id, declaration)) = sdp_ledger
+            .get_provider_index_by_service(service_type)
+            .and_then(|index| index.get(&provider_id))
+            .and_then(|id| Some((*id, sdp_ledger.get_declaration(id)?)))
+        else {
+            return Ok(None);
+        };
+        if declaration.zk_id != zk_id {
+            error!(target: LOG_TARGET, ?provider_id, declaration_id = ?id, "The declaration of the node's provider ID has another zk_id than the node");
+            return Ok(None);
+        }
+        Ok(Some(Participation::of(id, declaration)))
     }
 
     /// Records what a submission came to and only then replies to it, so that
@@ -488,10 +602,6 @@ where
                 result,
                 reply_channel,
             } => {
-                if result.is_ok() {
-                    self.declaration_id = Some(declaration_id);
-                    self.update_state();
-                }
                 let response = result.map(|tx_id| SdpSubmission::submitted(declaration_id, tx_id));
                 Self::reply(Some(reply_channel), response, "post declaration");
             }
@@ -501,7 +611,8 @@ where
                 reply_channel,
             } => {
                 let declaration_id = activity.declaration_id;
-                let tip = submission.map(|ActivitySubmission { tip, .. }| tip);
+                self.record_activity_submission(activity.metadata.origin_epoch(), submission);
+                let tip = submission.ok().map(|ActivitySubmission { tip, .. }| tip);
 
                 if self
                     .active_message_tracker
@@ -519,23 +630,23 @@ where
 
                 Self::reply(
                     reply_channel,
-                    submission.map_or_else(
-                        || Err(DynError::from("Failed to submit activity transaction")),
-                        |ActivitySubmission { tx_id, .. }| {
-                            Ok(SdpSubmission::submitted(declaration_id, tx_id))
-                        },
-                    ),
+                    submission
+                        .map(|ActivitySubmission { tx_id, .. }| {
+                            SdpSubmission::submitted(declaration_id, tx_id)
+                        })
+                        .map_err(|_| DynError::from("Failed to submit activity transaction")),
                     "post activity",
                 );
             }
-            Submission::ActivityResubmission => {}
+            Submission::ActivityResubmission { epoch, submission } => {
+                self.record_activity_submission(epoch, submission);
+            }
             Submission::Withdrawal {
                 declaration_id,
                 result,
                 reply_channel,
             } => {
                 if result.is_ok() {
-                    self.declaration_id = None;
                     self.active_message_tracker = None;
                     self.update_state();
                 }
@@ -543,6 +654,20 @@ where
                 Self::reply(Some(reply_channel), response, "post withdrawal");
             }
         }
+    }
+
+    /// Records the outcome of an activity proof submission for
+    /// [`SdpMessage::GetStatus`].
+    fn record_activity_submission(
+        &mut self,
+        epoch: Epoch,
+        submission: Result<ActivitySubmission, ActivityProofSubmissionError>,
+    ) {
+        self.last_activity_proof_report = Some(ActivityProofReport { epoch, submission });
+        if let Ok(ActivitySubmission { fee, .. }) = submission {
+            self.last_activity_fee = Some(fee);
+        }
+        self.update_state();
     }
 
     /// Lets the tracker check the active message against the new tip, and
@@ -611,7 +736,8 @@ where
         (
             activity,
             Box::pin(async move {
-                Self::submit_activity(
+                let epoch = resubmitting.metadata.origin_epoch();
+                let submission = Self::submit_activity(
                     resubmitting,
                     wallet_adapter,
                     mempool_adapter,
@@ -619,7 +745,7 @@ where
                     &wallet_config,
                 )
                 .await;
-                Submission::ActivityResubmission
+                Submission::ActivityResubmission { epoch, submission }
             }),
         )
     }
@@ -710,37 +836,6 @@ where
         }))
     }
 
-    async fn validate_initial_declaration_status(
-        &self,
-        chain_api: &CryptarchiaServiceApi<ChainService>,
-    ) -> Result<(), DynError> {
-        let Some(id) = self.declaration_id else {
-            return Ok(());
-        };
-
-        match Self::try_fetch_runtime_declaration(id, chain_api).await {
-            Ok(_) => Ok(()),
-            Err(e) => match e {
-                SdpError::ChainApi(err) => {
-                    error!(target: LOG_TARGET, "Chain API error during declaration resolution: {err}");
-                    Err(err)
-                }
-                SdpError::DeclarationNotFound(id) => {
-                    warn!(
-                        target: LOG_TARGET,
-                        declaration_id = ?id,
-                        "Declaration not found in ledger"
-                    );
-                    Ok(())
-                }
-                SdpError::LedgerStateNotFound(tip) => {
-                    error!(target: LOG_TARGET, "Could not find ledger state for tip {tip:?}");
-                    Err(format!("Missing ledger state at {tip:?}").into())
-                }
-            },
-        }
-    }
-
     fn reply(
         reply_channel: Option<oneshot::Sender<Result<SdpSubmission, DynError>>>,
         response: Result<SdpSubmission, DynError>,
@@ -824,7 +919,7 @@ where
         Ok(tx_id)
     }
 
-    fn handle_post_activity<'adapters>(
+    async fn handle_post_activity<'adapters>(
         &self,
         metadata: ActivityMetadata,
         wallet_adapter: &'adapters WalletAdapter,
@@ -832,7 +927,7 @@ where
         chain_api: &'adapters CryptarchiaServiceApi<ChainService>,
         reply_channel: Option<oneshot::Sender<Result<SdpSubmission, DynError>>>,
     ) -> Option<PendingSubmission<'adapters>> {
-        let Some(declaration_id) = self.declaration_id else {
+        let Some(Participation::Live(declaration_id)) = self.participation(chain_api).await else {
             tracing::error!(target: LOG_TARGET, "No declaration_id set. Cannot post activity without declaration.");
             Self::reply(
                 reply_channel,
@@ -878,7 +973,7 @@ where
         mempool_adapter: &MempoolAdapter,
         chain_api: &CryptarchiaServiceApi<ChainService>,
         wallet_config: &SdpWalletConfig,
-    ) -> Option<ActivitySubmission> {
+    ) -> Result<ActivitySubmission, ActivityProofSubmissionError> {
         trace!(
             target: LOG_TARGET,
             epoch = ?activity.metadata.submission_epoch(),
@@ -893,12 +988,12 @@ where
         }) = Self::try_fetch_runtime_declaration(activity.declaration_id, chain_api).await
         else {
             error!(target: LOG_TARGET, "Can't find declaration. Cannot post activity without declaration.");
-            return None;
+            return Err(ActivityProofSubmissionError::DeclarationNotFound);
         };
 
         let Some(nonce) = next_message_nonce(declaration.nonce) else {
             error!(target: LOG_TARGET, "SDP nonce sequence exhausted; cannot post activity");
-            return None;
+            return Err(ActivityProofSubmissionError::TransactionBuildFailed);
         };
 
         let proof_epoch = u32::from(activity.metadata.origin_epoch());
@@ -924,7 +1019,7 @@ where
 
         let tx_builder = MantleTxBuilder::new();
 
-        let signed_tx = match wallet_adapter
+        let (signed_tx, fee) = match wallet_adapter
             .active_tx(tx_builder, active_message, wallet_config)
             .await
         {
@@ -945,7 +1040,10 @@ where
                     "Failed to create SDP activity transaction"
                 );
                 metrics::activity_tx_failures_total();
-                return None;
+                if matches!(e, SdpWalletError::Funding(_)) {
+                    return Err(ActivityProofSubmissionError::FundingFailed);
+                }
+                return Err(ActivityProofSubmissionError::TransactionBuildFailed);
             }
         };
 
@@ -981,7 +1079,7 @@ where
                 "Failed to submit SDP activity transaction"
             );
             metrics::activity_mempool_failures_total();
-            return None;
+            return Err(ActivityProofSubmissionError::MempoolRejected);
         }
 
         info!(
@@ -998,9 +1096,10 @@ where
             "Submitted SDP activity transaction"
         );
         metrics::activity_success_total();
-        Some(ActivitySubmission {
+        Ok(ActivitySubmission {
             tip: declaration.tip,
             tx_id,
+            fee,
         })
     }
 
@@ -1049,39 +1148,6 @@ where
         Ok(tx_id)
     }
 
-    async fn handle_set_current_declaration_id(
-        &mut self,
-        declaration_id: Option<DeclarationId>,
-        reply_channel: oneshot::Sender<Result<(), SdpError>>,
-        chain_api: &CryptarchiaServiceApi<ChainService>,
-    ) {
-        let result = self
-            .validate_declaration_id(declaration_id, chain_api)
-            .await;
-
-        if let Err(e) = reply_channel.send(result) {
-            error!(target: LOG_TARGET, "Failed to send response for set declaration: {e:?}");
-        }
-    }
-
-    async fn validate_declaration_id(
-        &mut self,
-        declaration_id: Option<DeclarationId>,
-        chain_api: &CryptarchiaServiceApi<ChainService>,
-    ) -> Result<(), SdpError> {
-        let validated_id = match declaration_id {
-            Some(id) => Self::try_fetch_runtime_declaration(id, chain_api)
-                .await
-                .map(|_| Some(id))?,
-            None => None,
-        };
-
-        self.declaration_id = validated_id;
-        self.update_state();
-
-        Ok(())
-    }
-
     /// Tracks the active message restored from the previous run again,
     /// unless it belongs to another declaration or its submission epoch has
     /// already passed.
@@ -1119,7 +1185,11 @@ where
         chain_api: &CryptarchiaServiceApi<ChainService>,
     ) -> Result<(), DynError> {
         let tip_epoch = self.fetch_tip_epoch(chain_api).await?;
-        Ok(activity.validate(self.declaration_id, tip_epoch)?)
+        let live_declaration_id = self
+            .participation(chain_api)
+            .await
+            .and_then(|participation| participation.live());
+        Ok(activity.validate(live_declaration_id, tip_epoch)?)
     }
 
     async fn fetch_tip_epoch(
@@ -1142,7 +1212,11 @@ where
             .map(|tracker| tracker.intent().clone());
         self.service_resources_handle
             .state_updater
-            .update(Some(SdpState::new(self.declaration_id, pending_activity)));
+            .update(Some(SdpState::new(
+                pending_activity,
+                self.last_activity_proof_report,
+                self.last_activity_fee,
+            )));
     }
 }
 
