@@ -147,6 +147,70 @@ fn cryptarchia_switch_to_online() {
     assert!(cryptarchia.ledger.state(&block_ids[1]).is_none());
 }
 
+/// The block event reports every tip with its oldest ancestor whose ledger
+/// state is kept. In the Online mode, it is the LIB.
+#[test]
+fn block_event_reports_the_kept_branches() {
+    // k=2
+    // G(LIB) - b1 - b2 - b3
+    //            \
+    //             f2
+    let (zk_key, utxo) = utxo();
+    let mut cryptarchia =
+        genesis_cryptarchia_on(utxo, single_era(ledger_config(2.try_into().unwrap())));
+    let genesis_id = cryptarchia.tip();
+
+    let mut chain = vec![cryptarchia.clone()];
+    for _ in 0..3 {
+        let tip = cryptarchia.tip_branch();
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            tip.id(),
+            utxo,
+            &zk_key,
+            tip.slot().strict_add(1.into()),
+            UncleHeaders::empty(),
+        )
+        .unwrap();
+        let slot = block.header().slot();
+        cryptarchia.try_apply_block(block, slot).unwrap();
+        chain.push(cryptarchia.clone());
+    }
+    let [b1, b3] = [1, 3].map(|i| chain[i].tip());
+
+    let (f2, _) = try_build_block(
+        &chain[1],
+        b1,
+        utxo,
+        &zk_key,
+        cryptarchia.tip_branch().slot().strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    let (f2_id, f2_slot) = (f2.header().id(), f2.header().slot());
+    cryptarchia.try_apply_block(f2, f2_slot).unwrap();
+
+    let kept_branches = |cryptarchia: &Cryptarchia| -> HashSet<_> {
+        cryptarchia
+            .processed_block_event(f2_id, f2_slot)
+            .kept_branches
+            .into_iter()
+            .map(|branch| (branch.tip, branch.oldest_kept_ancestor))
+            .collect()
+    };
+    assert_eq!(
+        kept_branches(&cryptarchia),
+        HashSet::from([(b3, b1), (f2_id, genesis_id)])
+    );
+
+    let (cryptarchia, _) = cryptarchia.online();
+    let lib = cryptarchia.lib();
+    assert_eq!(
+        kept_branches(&cryptarchia),
+        HashSet::from([(b3, lib), (f2_id, lib)])
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,

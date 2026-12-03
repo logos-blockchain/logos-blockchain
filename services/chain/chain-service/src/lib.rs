@@ -397,6 +397,18 @@ pub struct ProcessedBlockEvent {
     /// The current Last Irreversible Block after processing this block.
     pub lib: HeaderId,
     pub lib_slot: Slot,
+    /// Every tip of the block tree, with its oldest ancestor whose ledger state
+    /// is kept in memory.
+    pub kept_branches: Vec<KeptBranch>,
+}
+
+/// A tip of the block tree, with its oldest ancestor whose ledger state is
+/// kept in memory.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct KeptBranch {
+    pub tip: HeaderId,
+    pub oldest_kept_ancestor: HeaderId,
 }
 
 impl PrunedBlocksInfo {
@@ -701,6 +713,47 @@ impl Cryptarchia {
         let mut blocks = self.consensus.blocks_down_to_lib_candidates();
         blocks.insert(self.lib());
         self.ledger.retain_states(&blocks);
+    }
+
+    /// The oldest ancestor of `tip` whose ledger state is kept in memory.
+    ///
+    /// In the Online mode, it is the LIB.
+    fn oldest_kept_ancestor(&self, tip: &Branch<HeaderId>) -> HeaderId {
+        if !self.is_bootstrapping() {
+            return self.lib();
+        }
+        self.consensus
+            .blocks_within_k_of(tip)
+            .last()
+            .expect("The tip is within the `k` of its era.")
+    }
+
+    /// The event of `block_id` having been processed, with the state of the
+    /// chain after it.
+    pub(crate) fn processed_block_event(
+        &self,
+        block_id: HeaderId,
+        block_slot: Slot,
+    ) -> ProcessedBlockEvent {
+        let tip = self.tip_branch();
+        let lib = self.lib_branch();
+        ProcessedBlockEvent {
+            block_id,
+            block_slot,
+            tip: tip.id(),
+            tip_slot: tip.slot(),
+            lib: lib.id(),
+            lib_slot: lib.slot(),
+            kept_branches: self
+                .consensus
+                .branches()
+                .branches()
+                .map(|tip| KeptBranch {
+                    tip: tip.id(),
+                    oldest_kept_ancestor: self.oldest_kept_ancestor(tip),
+                })
+                .collect(),
+        }
     }
 
     fn online(self) -> (Self, PrunedBlocks<HeaderId>) {
@@ -1139,17 +1192,7 @@ where
 
         // Stream the already applied state.
         let init_tip = cryptarchia.tip_branch();
-        let init_event = {
-            let lib = cryptarchia.lib_branch();
-            ProcessedBlockEvent {
-                block_id: init_tip.id(),
-                block_slot: init_tip.slot(),
-                tip: init_tip.id(),
-                tip_slot: init_tip.slot(),
-                lib: lib.id(),
-                lib_slot: lib.slot(),
-            }
-        };
+        let init_event = cryptarchia.processed_block_event(init_tip.id(), init_tip.slot());
         if let Err(e) = new_block_subscription_sender.send(init_event) {
             debug!(target: LOG_TARGET, "No new-block subscribers to notify: {e}");
         }
