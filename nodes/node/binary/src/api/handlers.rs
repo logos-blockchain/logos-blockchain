@@ -76,7 +76,7 @@ use overwatch::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio_stream::StreamExt as _;
-use tracing::debug;
+use tracing::{debug, warn};
 use utoipa::ToSchema;
 
 use crate::{
@@ -237,7 +237,10 @@ where
         immutable_only,
         chain_info,
     )
-    .await?;
+    .await
+    .inspect_err(|error| {
+        warn!(target: TARGET, ?slot_from, ?slot_to, %error, "Failed to read blocks stream chunk");
+    })?;
 
     Ok(chunk
         .into_iter()
@@ -643,7 +646,7 @@ where
 {
     let stream = mantle::lib_block_stream(&handle).await;
     match stream {
-        Ok(stream) => responses::ndjson::from_stream_result(stream),
+        Ok(stream) => responses::ndjson::from_stream_skipping_errors(stream),
         Err(error) => ApiError::Internal(error).into_response(),
     }
 }
@@ -1949,7 +1952,7 @@ where
         request.immutable_only,
     );
 
-    Ok(responses::ndjson::from_stream_result(stream))
+    Ok(responses::ndjson::from_stream_propagating_errors(stream))
 }
 
 #[utoipa::path(

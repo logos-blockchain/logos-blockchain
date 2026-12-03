@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, TryStreamExt as _};
 use lb_binary_codec::bincode::DeserializeOp as _;
 use lb_chain_service::{
     CryptarchiaInfo, DEFAULT_CHECKPOINT_INTERVAL_BLOCKS, LibCheckpoint, saved_tip_era,
@@ -436,11 +436,12 @@ async fn assert_recovered_immutable_range(
     let ids = timeout(
         Duration::from_secs(15),
         stream
-            .map(|event| event.block.header.id)
-            .collect::<Vec<_>>(),
+            .map_ok(|event| event.block.header.id)
+            .try_collect::<Vec<_>>(),
     )
     .await
-    .expect("the bounded immutable stream should finish");
+    .expect("the bounded immutable stream should finish")
+    .expect("the immutable range should be readable after restart");
 
     assert_eq!(
         ids, expected_ids,

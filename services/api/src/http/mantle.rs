@@ -254,7 +254,13 @@ where
         let storage = storage.clone();
         async move {
             let event = event.ok()?;
-            let block = storage.get_block(&event.block_id).await?;
+            let block = storage
+                .try_get_block(&event.block_id)
+                .await
+                .inspect_err(|error| {
+                    warn!(target: LOG_TARGET, block_id = %event.block_id, %error, "Failed to read a processed block for subscribers");
+                })
+                .ok()??;
             Some(BlockWithChainState {
                 block,
                 tip: event.tip,
@@ -288,7 +294,6 @@ async fn load_blocks_with_chain_state_by_ids<Transaction>(
     storage: &StorageApi<Transaction>,
     header_ids: Vec<HeaderId>,
     chain_info: &CryptarchiaInfo,
-    blocks_limit: usize,
 ) -> Result<Vec<BlockWithChainState<Transaction>>, super::DynError>
 where
     Transaction: Clone
@@ -302,15 +307,12 @@ where
         + Hashable<Hash = TxHash>
         + StorageSize,
 {
-    let mut blocks = Vec::with_capacity(header_ids.len().min(blocks_limit));
+    let mut blocks = Vec::with_capacity(header_ids.len());
     for header_id in header_ids {
-        let Some(block) = storage.get_block(&header_id).await else {
-            warn!(
-                target: LOG_TARGET,
-                "missing block body for indexed header {header_id}, skipping"
-            );
-            continue;
-        };
+        let block = storage
+            .try_get_block(&header_id)
+            .await?
+            .ok_or_else(|| format!("Missing body for indexed finalized block {header_id}"))?;
         blocks.push(BlockWithChainState {
             block,
             tip: chain_info.tip,
@@ -318,9 +320,6 @@ where
             lib: chain_info.lib,
             lib_slot: chain_info.lib_slot,
         });
-        if blocks.len() == blocks_limit {
-            break;
-        }
     }
 
     Ok(blocks)
@@ -401,7 +400,7 @@ where
             break;
         }
 
-        let Some(block) = storage.get_block(&current_id).await else {
+        let Some(block) = storage.try_get_block(&current_id).await? else {
             if retried {
                 return Err(format!(
                     "canonical chain inconsistency: missing block {current_id} while traversing \
@@ -486,7 +485,13 @@ where
     RuntimeServiceId:
         Debug + Send + Sync + Display + 'static + AsServiceId<StorageService<RuntimeServiceId>>,
 {
-    let limit = NonZeroUsize::new(remaining.saturating_mul(2).max(1))
+    // The genesis index entry anchors sync. Genesis has no stored block body.
+    let slot_from = slot_from.max(Slot::genesis().strict_add(1.into()));
+    if slot_from > immutable_slot_to {
+        return Ok(Vec::new());
+    }
+
+    let limit = NonZeroUsize::new(remaining)
         .expect("remaining is positive while fetching immutable blocks");
     let header_ids = get_immutable_block_ids_in_slot_range::<RuntimeServiceId>(
         handle,
@@ -497,7 +502,7 @@ where
     )
     .await?;
 
-    load_blocks_with_chain_state_by_ids(storage, header_ids, chain_info, remaining).await
+    load_blocks_with_chain_state_by_ids(storage, header_ids, chain_info).await
 }
 
 pub async fn get_blocks_in_slot_range_with_snapshot<Transaction, RuntimeServiceId>(
@@ -713,7 +718,7 @@ where
         Debug + Sync + Display + AsServiceId<StorageService<RuntimeServiceId>> + 'static,
 {
     let storage = StorageApi::<_>::from_overwatch_handle(handle).await?;
-    Ok(storage.get_block(&header_id).await)
+    storage.try_get_block(&header_id).await.map_err(Into::into)
 }
 
 /// Fetch transactions by their hashes.
@@ -726,19 +731,22 @@ where
 ///
 /// # Returns
 ///
-/// If successful, returns a stream of matching [`Transaction`]s.
-/// Returns a boxed `DynError` if any error occurs during processing.
+/// Returns matching transactions in request order. The stream yields errors for
+/// reads or decodes that fail and skips hashes with no stored transaction.
 pub async fn get_transactions<Transaction, RuntimeServiceId>(
     handle: &overwatch::overwatch::handle::OverwatchHandle<RuntimeServiceId>,
     tx_hashes: Vec<TxHash>,
-) -> Result<impl Stream<Item = Transaction> + use<Transaction, RuntimeServiceId>, super::DynError>
+) -> Result<
+    impl Stream<Item = Result<Transaction, super::DynError>> + use<Transaction, RuntimeServiceId>,
+    super::DynError,
+>
 where
     Transaction: DeserializeOwned + Hashable<Hash: Into<TxHash>> + Send + 'static,
     RuntimeServiceId:
         Debug + Sync + Display + AsServiceId<StorageService<RuntimeServiceId>> + 'static,
 {
     let storage = StorageApi::<_>::from_overwatch_handle(handle).await?;
-    storage.get_transactions(tx_hashes).await
+    storage.try_get_transactions(tx_hashes).await
 }
 
 /// Fetch a single transaction by its hash.
@@ -767,7 +775,7 @@ where
         get_transactions::<Transaction, RuntimeServiceId>(handle, vec![tx_hash]).await?;
 
     // Assume only one transaction is returned
-    Ok(stream.next().await)
+    stream.next().await.transpose()
 }
 
 pub async fn get_sdp_declarations<RuntimeServiceId>(
@@ -844,4 +852,58 @@ where
     Ok(chain_api
         .get_finalized_sdp_declarations(service_type)
         .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use lb_chain_service::State;
+    use lb_storage_service::StorageMsg;
+    use overwatch::services::relay::OutboundRelay;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn finalized_range_fails_when_an_indexed_block_cannot_be_loaded() {
+        let block_id = HeaderId::from([1; 32]);
+        let slot = Slot::new(1);
+        let chain_info = CryptarchiaInfo {
+            lib: block_id,
+            lib_slot: slot,
+            tip: block_id,
+            slot,
+            height: 1,
+            state: State::Online,
+        };
+
+        let (storage_tx, mut storage_rx) = mpsc::channel(1);
+        let storage =
+            StorageApi::<SignedOps<Preverified, StandardMode>>::new(OutboundRelay::new(storage_tx));
+        let read_failure = "forced storage read failure";
+        let storage_task = tokio::spawn(async move {
+            for reply in [Ok(None), Err(read_failure.to_owned())] {
+                let Some(StorageMsg::GetBlock {
+                    header_id,
+                    response_tx,
+                }) = storage_rx.recv().await
+                else {
+                    panic!("expected a block lookup");
+                };
+                assert_eq!(header_id, block_id);
+                response_tx.send(reply).unwrap();
+            }
+        });
+
+        for expected_error in [
+            format!("Missing body for indexed finalized block {block_id}"),
+            read_failure.to_owned(),
+        ] {
+            let error = load_blocks_with_chain_state_by_ids(&storage, vec![block_id], &chain_info)
+                .await
+                .err()
+                .expect("the finalized range must fail");
+            assert_eq!(error.to_string(), expected_error);
+        }
+        storage_task.await.unwrap();
+    }
 }

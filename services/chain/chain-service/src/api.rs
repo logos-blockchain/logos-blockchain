@@ -497,9 +497,11 @@ where
                 ApiError::CommsFailure(format!("{error} while sending GetBlockEvents"))
             })?;
 
-        rx.await.map_err(|relay_error| {
-            ApiError::CommsFailure(format!("{relay_error} while receiving GetBlockEvents"))
-        })
+        rx.await
+            .map_err(|relay_error| {
+                ApiError::CommsFailure(format!("{relay_error} while receiving GetBlockEvents"))
+            })?
+            .map_err(Into::into)
     }
 
     /// Selects uncles for a new block extending `parent` at `slot`.

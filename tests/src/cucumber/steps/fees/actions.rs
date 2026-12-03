@@ -8,7 +8,7 @@ use std::{
 };
 
 use cucumber::gherkin::Step;
-use futures::{StreamExt as _, future::join_all};
+use futures::{StreamExt as _, TryStreamExt as _, future::join_all};
 use lb_common_http_client::ApiBlock;
 use lb_config::deployment::GAS_PROFILE;
 use lb_core::{
@@ -419,7 +419,11 @@ async fn initial_history_and_first_block(
             .map_err(|source| format!("blocks range request failed: {source}"))?;
 
         let mut history = Vec::new();
-        while let Some(event) = stream.next().await {
+        while let Some(event) = stream
+            .try_next()
+            .await
+            .map_err(|source| format!("blocks range stream failed: {source}"))?
+        {
             if event.block.header.id != genesis_id {
                 history.push(event.block);
             }
