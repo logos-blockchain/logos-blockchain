@@ -1906,7 +1906,7 @@ mod tests {
             .preverify()
             .unwrap();
         let (_, _, _, deferred_proofs) = ledger_state
-            .try_apply_transaction::<_, HeaderId>(&single_era(config), &signed_tx)
+            .try_apply_transaction::<_, HeaderId>(&single_era(&config), &signed_tx)
             .unwrap();
         deferred_proofs.verify().unwrap();
     }
@@ -2226,7 +2226,7 @@ mod tests {
         }
     }
 
-    fn single_era(config: lb_ledger::Config) -> EraScheduledConfig {
+    fn single_era(config: &lb_ledger::Config) -> EraScheduledConfig {
         let timing = EraTiming {
             slot_duration: Duration::from_secs(1),
             epoch_length: config.epoch_length().try_into().unwrap(),
