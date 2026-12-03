@@ -52,6 +52,7 @@ lb-tracing-service               = { workspace = true }
 lb-tx-service                    = { workspace = true }
 lb-utils                         = { features = ["time"], workspace = true }
 lb-version                       = { workspace = true }
+lb-wallet                        = { workspace = true }
 lb-wallet-service                = { workspace = true }
 libp2p                           = { features = ["autonat", "gossipsub", "identify", "kad", "macros"], workspace = true }
 num-bigint                       = { workspace = true }
@@ -59,6 +60,7 @@ nutype                           = { features = ["serde"], workspace = true }
 overwatch                        = { workspace = true }
 rand                             = { workspace = true }
 regex                            = { features = ["std"], workspace = true }
+rustix                           = { features = ["fs", "std"], workspace = true }
 serde                            = { workspace = true }
 serde_json                       = { workspace = true }
 serde_with                       = { workspace = true }

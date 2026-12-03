@@ -1,28 +1,21 @@
-use std::collections::HashSet;
-
-use lb_binary_codec::bincode::{self, BoundedSerializeOp, UpperBoundedVec};
+use bytes::Bytes;
+use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError, length_prefix_len};
 use lb_core::header::HeaderId;
-use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
+use lb_utils::bounded::UpperBoundedBTreeSet;
+use strum::FromRepr;
 
 use crate::{
     BlocksUnavailableReason, SerialisedBlock, TipResponse, libp2p::provider::MAX_ADDITIONAL_BLOCKS,
 };
 
-/// Maximum configured-bincode size of a request, including five additional
-/// known block identifiers.
-pub const MAX_REQUEST_MESSAGE_BINCODE_SIZE: usize = bincode::BINCODE_ENUM_DISCRIMINANT_SIZE
-    + 3 * <HeaderId as BoundedSerializeOp>::MAX_ENCODED_SIZE
-    + bincode::BINCODE_LENGTH_PREFIX_SIZE
-    + MAX_ADDITIONAL_BLOCKS * <HeaderId as BoundedSerializeOp>::MAX_ENCODED_SIZE;
-
-/// Maximum configured-bincode size of a `BlocksResponse` frame whose block
-/// takes at most `max_block_size` bytes.
+/// Maximum size of a `BlocksResponse` whose block takes at most
+/// `max_block_size` bytes.
 #[must_use]
-pub const fn max_blocks_response_bincode_size(max_block_size: usize) -> usize {
-    bincode::BINCODE_ENUM_DISCRIMINANT_SIZE + bincode::BINCODE_LENGTH_PREFIX_SIZE + max_block_size
+pub const fn max_blocks_response_size(max_block_size: usize) -> usize {
+    size_of::<u8>() + max_block_size
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestMessage {
     /// A request to download blocks.
     Blocks(BlocksRequest),
@@ -30,12 +23,68 @@ pub enum RequestMessage {
     Tip,
 }
 
-impl BoundedSerializeOp for RequestMessage {
-    type Bytes = UpperBoundedVec<u8, MAX_REQUEST_MESSAGE_BINCODE_SIZE>;
+/// The tag of each [`RequestMessage`] variant on the wire.
+#[derive(Clone, Copy, FromRepr)]
+#[repr(u8)]
+enum RequestMessageKind {
+    Blocks = 0,
+    Tip = 1,
+}
+
+impl BinaryEncode for RequestMessage {
+    fn encoded_length(&self) -> usize {
+        size_of::<u8>()
+            + match self {
+                Self::Blocks(request) => request.encoded_length(),
+                Self::Tip => 0,
+            }
+    }
+
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        (self.kind() as u8).encode_into(out);
+        match self {
+            Self::Blocks(request) => request.encode_into(out),
+            Self::Tip => {}
+        }
+    }
+}
+
+impl BinaryDecode for RequestMessage {
+    type Context = ();
+
+    fn decode<'input>(
+        input: &'input [u8],
+        (): &Self::Context,
+    ) -> Result<(&'input [u8], Self), DecodeError> {
+        let (input, tag) = u8::decode(input, &())?;
+        let kind = RequestMessageKind::from_repr(tag)
+            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        match kind {
+            RequestMessageKind::Blocks => {
+                let (input, request) = BlocksRequest::decode(input, &())?;
+                Ok((input, Self::Blocks(request)))
+            }
+            RequestMessageKind::Tip => Ok((input, Self::Tip)),
+        }
+    }
+}
+
+impl RequestMessage {
+    /// The size of the largest request: a blocks request listing the most
+    /// additional blocks.
+    pub const MAX_ENCODED_SIZE: usize = size_of::<u8>() // tag
+        + BlocksRequest::MAX_ENCODED_SIZE;
+
+    const fn kind(&self) -> RequestMessageKind {
+        match self {
+            Self::Blocks(_) => RequestMessageKind::Blocks,
+            Self::Tip => RequestMessageKind::Tip,
+        }
+    }
 }
 
 /// A request to initiate block downloading from a peer.
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, BinaryEncode, BinaryDecode)]
 pub struct BlocksRequest {
     /// Return blocks up to `target_block`.
     pub target_block: HeaderId,
@@ -43,90 +92,42 @@ pub struct BlocksRequest {
     pub known_blocks: KnownBlocks,
 }
 
+/// The blocks, besides its tip and latest immutable block, that a requester
+/// lists as known.
+pub type AdditionalBlocks = UpperBoundedBTreeSet<HeaderId, MAX_ADDITIONAL_BLOCKS>;
+
 /// A set of block identifiers the syncing peer already knows.
-#[derive(Debug, Serialize, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, BinaryEncode, BinaryDecode)]
 pub struct KnownBlocks {
     /// The requester's canonical chain tip.
     pub local_tip: HeaderId,
     /// The latest immutable block.
     pub latest_immutable_block: HeaderId,
-    /// The list of additional blocks that the requester has.
-    pub additional_blocks: HashSet<HeaderId>,
+    /// The additional blocks that the requester has.
+    pub additional_blocks: AdditionalBlocks,
 }
 
-impl<'de> Deserialize<'de> for KnownBlocks {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        struct RawKnownBlocks {
-            local_tip: HeaderId,
-            latest_immutable_block: HeaderId,
-            #[serde(deserialize_with = "deserialize_additional_blocks")]
-            additional_blocks: Vec<HeaderId>,
-        }
-
-        let raw = RawKnownBlocks::deserialize(deserializer)?;
-        let mut additional_blocks = HashSet::with_capacity(raw.additional_blocks.len());
-        for block_id in raw.additional_blocks {
-            if !additional_blocks.insert(block_id) {
-                return Err(serde::de::Error::custom(
-                    "additional_blocks contains duplicate block identifiers",
-                ));
-            }
-        }
-
-        Ok(Self {
-            local_tip: raw.local_tip,
-            latest_immutable_block: raw.latest_immutable_block,
-            additional_blocks,
-        })
-    }
-}
-
-fn deserialize_additional_blocks<'de, D>(deserializer: D) -> Result<Vec<HeaderId>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    struct AdditionalBlocksVisitor;
-
-    impl<'de> Visitor<'de> for AdditionalBlocksVisitor {
-        type Value = Vec<HeaderId>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str(&format!(
-                "at most {MAX_ADDITIONAL_BLOCKS} additional block identifiers"
-            ))
-        }
-
-        fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::SeqAccess<'de>,
-        {
-            let mut block_ids = Vec::with_capacity(MAX_ADDITIONAL_BLOCKS);
-            while let Some(block_id) = sequence.next_element()? {
-                if block_ids.len() == MAX_ADDITIONAL_BLOCKS {
-                    return Err(serde::de::Error::custom(format_args!(
-                        "additional_blocks exceeds maximum of {MAX_ADDITIONAL_BLOCKS} entries"
-                    )));
-                }
-                block_ids.push(block_id);
-            }
-            Ok(block_ids)
-        }
-    }
-
-    deserializer.deserialize_seq(AdditionalBlocksVisitor)
+impl KnownBlocks {
+    /// The size of the largest known blocks: those listing the most additional
+    /// blocks.
+    const MAX_ENCODED_SIZE: usize = HeaderId::CANONICAL_ENCODED_SIZE // local_tip
+        + HeaderId::CANONICAL_ENCODED_SIZE // latest_immutable_block
+        + length_prefix_len::<MAX_ADDITIONAL_BLOCKS>()
+        + MAX_ADDITIONAL_BLOCKS * HeaderId::CANONICAL_ENCODED_SIZE;
 }
 
 impl BlocksRequest {
+    /// The size of the largest blocks request: one listing the most additional
+    /// blocks.
+    const MAX_ENCODED_SIZE: usize = HeaderId::CANONICAL_ENCODED_SIZE // target_block
+        + KnownBlocks::MAX_ENCODED_SIZE;
+
     #[must_use]
     pub const fn new(
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     ) -> Self {
         Self {
             target_block,
@@ -139,9 +140,10 @@ impl BlocksRequest {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlocksResponse {
-    /// A response containing a block.
+    /// A response containing a block. The block takes the rest of the message,
+    /// which the frame's length prefix delimits.
     Block(SerialisedBlock),
     /// A response indicating that no more blocks are available.
     NoMoreBlocks,
@@ -149,96 +151,94 @@ pub enum BlocksResponse {
     Failure(BlocksUnavailableReason),
 }
 
+/// The tag of each [`BlocksResponse`] variant on the wire.
+#[derive(Clone, Copy, FromRepr)]
+#[repr(u8)]
+enum BlocksResponseKind {
+    Block = 0,
+    NoMoreBlocks = 1,
+    Failure = 2,
+}
+
+impl BlocksResponse {
+    const fn kind(&self) -> BlocksResponseKind {
+        match self {
+            Self::Block(_) => BlocksResponseKind::Block,
+            Self::NoMoreBlocks => BlocksResponseKind::NoMoreBlocks,
+            Self::Failure(_) => BlocksResponseKind::Failure,
+        }
+    }
+}
+
+impl BinaryEncode for BlocksResponse {
+    fn encoded_length(&self) -> usize {
+        size_of::<u8>()
+            + match self {
+                Self::Block(block) => block.len(),
+                Self::NoMoreBlocks => 0,
+                Self::Failure(reason) => reason.encoded_length(),
+            }
+    }
+
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        (self.kind() as u8).encode_into(out);
+        match self {
+            Self::Block(block) => out.extend_from_slice(block),
+            Self::NoMoreBlocks => {}
+            Self::Failure(reason) => reason.encode_into(out),
+        }
+    }
+}
+
+impl BinaryDecode for BlocksResponse {
+    type Context = ();
+
+    fn decode<'input>(
+        input: &'input [u8],
+        (): &Self::Context,
+    ) -> Result<(&'input [u8], Self), DecodeError> {
+        let (input, tag) = u8::decode(input, &())?;
+        let kind = BlocksResponseKind::from_repr(tag)
+            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        match kind {
+            BlocksResponseKind::Block => {
+                let (block, rest) = input.split_at(input.len());
+                Ok((rest, Self::Block(Bytes::copy_from_slice(block))))
+            }
+            BlocksResponseKind::NoMoreBlocks => Ok((input, Self::NoMoreBlocks)),
+            BlocksResponseKind::Failure => {
+                let (input, reason) = BlocksUnavailableReason::decode(input, &())?;
+                Ok((input, Self::Failure(reason)))
+            }
+        }
+    }
+}
+
 // These compile-time guards justify removing the former shared Chain Sync
 // admission ceiling without making it runtime policy again.
 const _: () = {
-    assert!(
-        <RequestMessage as BoundedSerializeOp>::MAX_ENCODED_SIZE
-            <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE
-    );
-    assert!(
-        <TipResponse as BoundedSerializeOp>::MAX_ENCODED_SIZE
-            <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE
-    );
+    assert!(RequestMessage::MAX_ENCODED_SIZE <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE);
+    assert!(TipResponse::MAX_ENCODED_SIZE <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE);
 };
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
-    use lb_binary_codec::bincode::{
-        self, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _,
-    };
+    use lb_binary_codec::canonical::BinaryEncode as _;
     use lb_core::{
         block::{Block, BlockLimits},
         header::HeaderId,
     };
+    use lb_cryptarchia_engine::Slot;
+    use lb_utils::bounded::UpperBoundedBTreeSet;
 
-    use super::{
-        BlocksRequest, BlocksResponse, KnownBlocks, MAX_REQUEST_MESSAGE_BINCODE_SIZE,
-        RequestMessage, max_blocks_response_bincode_size,
+    use super::{BlocksRequest, BlocksResponse, RequestMessage, max_blocks_response_size};
+    use crate::{
+        BlocksUnavailableReason, TipResponse, TipResponseFailureReason,
+        libp2p::provider::MAX_ADDITIONAL_BLOCKS,
     };
-    use crate::BlocksUnavailableReason;
 
     /// The largest block of the test eras.
     const MAX_BLOCK_SIZE: usize = 1_024;
-
-    #[test]
-    fn known_blocks_rejects_more_than_maximum_encoded_entries() {
-        let request = BlocksRequest::new(
-            HeaderId::from([0; 32]),
-            HeaderId::from([1; 32]),
-            HeaderId::from([2; 32]),
-            (0..=5)
-                .map(|index| HeaderId::from([index; 32]))
-                .collect::<HashSet<_>>(),
-        );
-
-        assert!(BlocksRequest::from_bytes(&request.to_bytes().unwrap()).is_err());
-    }
-
-    #[test]
-    fn request_bounded_serialization_rejects_more_than_maximum_entries() {
-        let request = RequestMessage::Blocks(BlocksRequest::new(
-            HeaderId::from([0; 32]),
-            HeaderId::from([1; 32]),
-            HeaderId::from([2; 32]),
-            (3..9)
-                .map(|index| HeaderId::from([index; 32]))
-                .collect::<HashSet<_>>(),
-        ));
-
-        assert!(request.to_bounded_bytes().is_err());
-    }
-
-    #[test]
-    fn tip_request_bounded_serialization_preserves_its_bincode_bytes() {
-        let request = RequestMessage::Tip;
-        let ordinary = request.to_bytes().unwrap();
-        let bounded = request.to_bounded_bytes().unwrap();
-
-        assert_eq!(ordinary.len(), bincode::BINCODE_ENUM_DISCRIMINANT_SIZE);
-        assert_eq!(bounded.as_slice(), ordinary.as_ref());
-    }
-
-    #[test]
-    fn known_blocks_rejects_duplicate_encoded_entries() {
-        #[derive(serde::Serialize)]
-        struct RawKnownBlocks {
-            local_tip: HeaderId,
-            latest_immutable_block: HeaderId,
-            additional_blocks: Vec<HeaderId>,
-        }
-
-        let raw = RawKnownBlocks {
-            local_tip: HeaderId::from([0; 32]),
-            latest_immutable_block: HeaderId::from([1; 32]),
-            additional_blocks: vec![HeaderId::from([2; 32]); 2],
-        };
-        let bytes = raw.to_bytes().unwrap();
-
-        assert!(KnownBlocks::from_bytes(&bytes).is_err());
-    }
 
     #[test]
     fn request_bound_covers_the_maximum_known_block_set() {
@@ -246,80 +246,58 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([1; 32]),
             HeaderId::from([2; 32]),
-            (3..8)
-                .map(|index| HeaderId::from([index; 32]))
-                .collect::<HashSet<_>>(),
+            UpperBoundedBTreeSet::try_from_iter(
+                (3..3 + MAX_ADDITIONAL_BLOCKS).map(|index| HeaderId::from([index as u8; 32])),
+            )
+            .unwrap(),
         ));
-        let ordinary = request.to_bytes().unwrap();
-        let bounded = request.to_bounded_bytes().unwrap();
-        let ordinary: &[u8] = ordinary.as_ref();
 
-        assert_eq!(ordinary.len(), MAX_REQUEST_MESSAGE_BINCODE_SIZE);
-        assert_eq!(bounded.as_slice(), ordinary);
+        assert_eq!(request.encoded_length(), RequestMessage::MAX_ENCODED_SIZE);
     }
 
     #[test]
-    fn response_bound_includes_the_block_bincode_envelope() {
+    fn tip_bound_covers_every_tip_response() {
+        let tip = TipResponse::Tip {
+            tip: HeaderId::from([0; 32]),
+            slot: Slot::new(u64::MAX),
+            height: u64::MAX,
+        };
+
+        assert_eq!(tip.encoded_length(), TipResponse::MAX_ENCODED_SIZE);
+        for reason in [
+            TipResponseFailureReason::NodeNotOnline,
+            TipResponseFailureReason::Unknown,
+        ] {
+            assert!(TipResponse::Failure(reason).encoded_length() <= TipResponse::MAX_ENCODED_SIZE);
+        }
+    }
+
+    #[test]
+    fn response_bound_includes_the_block_envelope() {
         let response = BlocksResponse::Block(bytes::Bytes::from(vec![0; MAX_BLOCK_SIZE]));
 
         assert_eq!(
-            response.to_bytes().unwrap().len(),
-            max_blocks_response_bincode_size(MAX_BLOCK_SIZE)
+            response.encoded_length(),
+            max_blocks_response_size(MAX_BLOCK_SIZE)
         );
     }
 
     #[test]
     fn every_block_failure_reason_fits_the_response_bound() {
-        let reasons = [
-            (
-                BlocksUnavailableReason::BlockNotFound(HeaderId::from([0; 32])),
-                2 * bincode::BINCODE_ENUM_DISCRIMINANT_SIZE
-                    + <HeaderId as BoundedSerializeOp>::MAX_ENCODED_SIZE,
-            ),
-            (
-                BlocksUnavailableReason::StartBlockNotFound,
-                2 * bincode::BINCODE_ENUM_DISCRIMINANT_SIZE,
-            ),
-            (
-                BlocksUnavailableReason::Unknown,
-                2 * bincode::BINCODE_ENUM_DISCRIMINANT_SIZE,
-            ),
-        ];
+        // The smallest bound an era could set: the one of an era without uncles
+        // or transaction bytes.
+        let smallest_bound = max_blocks_response_size(Block::<()>::max_encoded_size(BlockLimits {
+            max_uncles: 0,
+            max_transactions: 0,
+            max_transactions_size: 0,
+        }));
 
-        for (reason, expected_size) in reasons {
-            let expected = reason.clone();
-            let response = BlocksResponse::Failure(reason);
-            let ordinary = response.to_bytes().unwrap();
-
-            assert_eq!(ordinary.len(), expected_size);
-            // The smallest bound an era could set: the one of an era without
-            // uncles or transaction bytes.
-            assert!(
-                ordinary.len()
-                    <= max_blocks_response_bincode_size(Block::<()>::max_encoded_size(
-                        BlockLimits {
-                            max_uncles: 0,
-                            max_transactions: 0,
-                            max_transactions_size: 0,
-                        }
-                    ))
-            );
-
-            match (expected, BlocksResponse::from_bytes(&ordinary).unwrap()) {
-                (
-                    BlocksUnavailableReason::BlockNotFound(expected),
-                    BlocksResponse::Failure(BlocksUnavailableReason::BlockNotFound(actual)),
-                ) => assert_eq!(expected, actual),
-                (
-                    BlocksUnavailableReason::StartBlockNotFound,
-                    BlocksResponse::Failure(BlocksUnavailableReason::StartBlockNotFound),
-                )
-                | (
-                    BlocksUnavailableReason::Unknown,
-                    BlocksResponse::Failure(BlocksUnavailableReason::Unknown),
-                ) => {}
-                _ => panic!("block failure reason did not round-trip"),
-            }
+        for reason in [
+            BlocksUnavailableReason::BlockNotFound(HeaderId::from([0; 32])),
+            BlocksUnavailableReason::StartBlockNotFound,
+            BlocksUnavailableReason::Unknown,
+        ] {
+            assert!(BlocksResponse::Failure(reason).encoded_length() <= smallest_bound);
         }
     }
 }

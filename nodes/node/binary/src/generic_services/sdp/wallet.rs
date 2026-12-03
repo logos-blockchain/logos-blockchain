@@ -2,6 +2,7 @@ use lb_core::{
     era::ForkDigest,
     mantle::{
         Note, Op, SignedOps,
+        gas::GasCost,
         ledger::verification_mode::StandardMode,
         note_set::{NoteSetIndex, NoteSetNullifier},
         transactions::{MantleTxBuilder, builder::ZkTransferOpening, states::Preverified},
@@ -13,9 +14,10 @@ use lb_sdp_service::{
     DeclarationRequest, RuntimeDeclaration,
     wallet::{SdpWalletAdapter as SdpWalletAdapterTrait, SdpWalletConfig, SdpWalletError},
 };
+use lb_wallet::WalletError;
 use lb_wallet_service::{
-    TipResponse,
-    api::{WalletApi, WalletServiceData, added_nullifiers},
+    TipResponse, WalletServiceError,
+    api::{WalletApi, WalletApiError, WalletServiceData, added_nullifiers},
 };
 use overwatch::{
     DynError,
@@ -45,13 +47,13 @@ where
         funded: &MantleTxBuilder,
         config: &SdpWalletConfig,
         reserved: Vec<NoteSetNullifier>,
-    ) -> Result<(), SdpWalletError> {
+    ) -> Result<GasCost, SdpWalletError> {
         let checked = match funded.tx_fee() {
             Ok(tx_fee) if tx_fee > config.max_tx_fee => Err(SdpWalletError::TxFeeExceedsMaxFee {
                 tx_fee,
                 max_fee: config.max_tx_fee,
             }),
-            Ok(_) => Ok(()),
+            Ok(tx_fee) => Ok(tx_fee),
             Err(error) => Err(error.into()),
         };
         if checked.is_err() {
@@ -95,7 +97,7 @@ where
                 vec![config.funding_pk],
             )
             .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+            .map_err(into_sdp_wallet_error)?;
         // The wallet holds the notes of the split until the transaction spends
         // them, so a declaration that fails before funding releases them.
         let split_notes = added_nullifiers(&tx_builder, &split_builder);
@@ -145,7 +147,7 @@ where
                 Some(config.max_tx_fee),
             )
             .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+            .map_err(into_sdp_wallet_error)?;
 
         let reserved = added_nullifiers(&tx_builder, &funded)
             .into_iter()
@@ -213,7 +215,7 @@ where
                 Some(config.max_tx_fee),
             )
             .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+            .map_err(into_sdp_wallet_error)?;
 
         let reserved = added_nullifiers(&tx_builder, &funded);
         self.check_tx_fee(&funded, config, reserved).await?;
@@ -233,7 +235,7 @@ where
         mut tx_builder: MantleTxBuilder,
         active: ActiveMessage,
         config: &SdpWalletConfig,
-    ) -> Result<ValidatedTx, SdpWalletError> {
+    ) -> Result<(ValidatedTx, GasCost), SdpWalletError> {
         tx_builder = tx_builder.push_op(Op::SDPActive(active))?;
 
         let TipResponse {
@@ -250,10 +252,10 @@ where
                 Some(config.max_tx_fee),
             )
             .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+            .map_err(into_sdp_wallet_error)?;
 
         let reserved = added_nullifiers(&tx_builder, &funded);
-        self.check_tx_fee(&funded, config, reserved).await?;
+        let tx_fee = self.check_tx_fee(&funded, config, reserved).await?;
 
         let signed_tx = self
             .api
@@ -262,7 +264,18 @@ where
             .map_err(|e| SdpWalletError::WalletApi(e.into()))?
             .response;
 
-        Ok(signed_tx)
+        Ok((signed_tx, tx_fee))
+    }
+}
+
+/// Maps a wallet API error: insufficient funds become
+/// [`SdpWalletError::Funding`], anything else [`SdpWalletError::WalletApi`].
+fn into_sdp_wallet_error(error: WalletApiError) -> SdpWalletError {
+    match error {
+        WalletApiError::Wallet(WalletServiceError::WalletError(
+            WalletError::InsufficientFunds { .. },
+        )) => SdpWalletError::Funding(error.into()),
+        error => SdpWalletError::WalletApi(error.into()),
     }
 }
 
@@ -279,7 +292,6 @@ pub fn split_root(tx_builder: &MantleTxBuilder) -> Result<Fr, DynError> {
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::{
-        gas::GasCost,
         notes::{NoteCommitment, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::builder::FundingNote,

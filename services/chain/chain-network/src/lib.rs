@@ -104,8 +104,7 @@ pub enum Error {
 impl From<lb_core::block::Error> for Error {
     fn from(e: lb_core::block::Error) -> Self {
         match e {
-            lb_core::block::Error::Serialisation(_)
-            | lb_core::block::Error::Header(_)
+            lb_core::block::Error::Header(_)
             | lb_core::block::Error::BodyRootMismatch
             | lb_core::block::Error::BoundedError(_)
             | lb_core::block::Error::ContentTooBig { .. } => Self::InvalidBlock(e.to_string()),
@@ -1006,8 +1005,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use futures::stream;
     use lb_binary_codec::canonical::BinaryDecodeExt as _;
     use lb_core::{
@@ -1016,7 +1013,7 @@ mod tests {
         proofs::leader_proof::Groth16LeaderProof,
     };
     use lb_cryptarchia_engine::Era;
-    use lb_cryptarchia_sync::TipResponse;
+    use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
     use lb_network_service::{backends::mock::Mock, message::BackendNetworkMsg};
     use lb_tx_service::TxsByPrefix;
     use overwatch::services::relay::OutboundRelay;
@@ -1310,7 +1307,7 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             unimplemented!()
         }
@@ -1320,7 +1317,7 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             Ok(Box::new(stream::iter(
                 self.download.clone().into_iter().map(Ok),

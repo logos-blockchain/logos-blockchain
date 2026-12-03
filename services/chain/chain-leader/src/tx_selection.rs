@@ -1,8 +1,7 @@
 use lb_core::{
     header::HeaderId,
     mantle::{
-        SignedOps, Value,
-        batch::DeferredProofs,
+        SignedOps, Value, batch,
         ledger::verification_mode::StandardMode,
         traits::{Hashable, StorageSize as _},
         transactions::{hash::TxHash, states::Preverified},
@@ -23,6 +22,12 @@ enum AssemblyState {
     StoreFailure,
 }
 
+/// Why a transaction could not be added to a proposal under construction.
+enum AddTransactionError {
+    Ledger(lb_ledger::LedgerError<HeaderId>),
+    Proof(batch::Error),
+}
+
 /// Ledger state, gas, and fees for a proposal under construction.
 #[derive(Clone)]
 struct BlockBuilder {
@@ -39,11 +44,14 @@ impl BlockBuilder {
         }
     }
 
+    /// Applies `tx` and verifies its batched proofs before counting its
+    /// execution gas against the block limit, so that only a transaction with
+    /// valid proofs can be rejected for exhausting the block's gas capacity.
     fn try_add_transaction(
         self,
         tx: &SignedOps<Preverified, StandardMode>,
         era_schedule: &EraScheduledConfig,
-    ) -> Result<(Self, DeferredProofs), lb_ledger::LedgerError<HeaderId>> {
+    ) -> Result<Self, AddTransactionError> {
         let Self {
             ledger_state,
             gas_and_fees,
@@ -51,18 +59,20 @@ impl BlockBuilder {
         let max_gas_per_block = config_for_slot(era_schedule, ledger_state.slot())
             .execution_market
             .max_gas_per_block;
-        let (ledger_state, tx_gas_and_fees, _events, deferred_proofs) =
-            ledger_state.try_apply_transaction::<_, HeaderId>(era_schedule, tx)?;
-        let gas_and_fees =
-            gas_and_fees.checked_add::<HeaderId>(tx_gas_and_fees, max_gas_per_block.into())?;
+        let (ledger_state, tx_gas_and_fees, _events, deferred_proofs) = ledger_state
+            .try_apply_transaction::<_, HeaderId>(era_schedule, tx)
+            .map_err(AddTransactionError::Ledger)?;
+        deferred_proofs
+            .verify()
+            .map_err(AddTransactionError::Proof)?;
+        let gas_and_fees = gas_and_fees
+            .checked_add::<HeaderId>(tx_gas_and_fees, max_gas_per_block.into())
+            .map_err(AddTransactionError::Ledger)?;
 
-        Ok((
-            Self {
-                ledger_state,
-                gas_and_fees,
-            },
-            deferred_proofs,
-        ))
+        Ok(Self {
+            ledger_state,
+            gas_and_fees,
+        })
     }
 
     #[must_use]
@@ -128,23 +138,23 @@ pub fn select_transactions(
                 continue;
             }
             match block_builder.clone().try_add_transaction(&tx, era_schedule) {
-                Ok((next_block_builder, deferred_proofs)) => match deferred_proofs.verify() {
-                    Ok(()) => {
-                        block_builder = next_block_builder;
-                        selected_txs.push(tx);
-                        assembly_state = AssemblyState::Progress;
-                    }
-                    Err(err) => {
-                        tracing::trace!(
-                            target: LOG_TARGET,
-                            tx = ?tx.hash(),
-                            %err,
-                            "deferred proof verification failed during block assembly",
-                        );
-                        still_pending.push(tx);
-                    }
-                },
-                Err(err @ lb_ledger::LedgerError::TooMuchExecutionGas { .. }) => {
+                Ok(next_block_builder) => {
+                    block_builder = next_block_builder;
+                    selected_txs.push(tx);
+                    assembly_state = AssemblyState::Progress;
+                }
+                Err(AddTransactionError::Proof(err)) => {
+                    tracing::trace!(
+                        target: LOG_TARGET,
+                        tx = ?tx.hash(),
+                        %err,
+                        "deferred proof verification failed during block assembly",
+                    );
+                    still_pending.push(tx);
+                }
+                Err(AddTransactionError::Ledger(
+                    err @ lb_ledger::LedgerError::TooMuchExecutionGas { .. },
+                )) => {
                     tracing::trace!(
                         target: LOG_TARGET,
                         tx = ?tx.hash(),
@@ -154,7 +164,9 @@ pub fn select_transactions(
                     assembly_state = AssemblyState::GasCapacityReached;
                     break;
                 }
-                Err(err @ lb_ledger::LedgerError::TooMuchTransactionExecutionGas { .. }) => {
+                Err(AddTransactionError::Ledger(
+                    err @ lb_ledger::LedgerError::TooMuchTransactionExecutionGas { .. },
+                )) => {
                     tracing::trace!(
                         target: LOG_TARGET,
                         tx = ?tx.hash(),
@@ -164,7 +176,7 @@ pub fn select_transactions(
                     invalid_tx_hashes.push(tx.hash());
                 }
                 // The node's own store failed, so no transaction can be judged.
-                Err(err) if err.is_store_failure() => {
+                Err(AddTransactionError::Ledger(err)) if err.is_store_failure() => {
                     tracing::warn!(
                         target: LOG_TARGET,
                         tx = ?tx.hash(),
@@ -174,7 +186,7 @@ pub fn select_transactions(
                     assembly_state = AssemblyState::StoreFailure;
                     break;
                 }
-                Err(err) => {
+                Err(AddTransactionError::Ledger(err)) => {
                     tracing::trace!(
                         target: LOG_TARGET,
                         "tx {:?} not (yet) applicable during block assembly: {:?}",
@@ -252,6 +264,19 @@ mod tests {
         funding_key: &ZkKey,
         commitment_root: Fr,
     ) -> Vec<SignedOps<Preverified, StandardMode>> {
+        transfer_transactions_proven_over(funding_notes, funding_key, commitment_root, |_, hash| {
+            hash
+        })
+    }
+
+    // As `transfer_transactions`, the proof of transaction `index` over
+    // `proven_msg(index, tx_hash)`: its proof verifies only if it is the hash.
+    fn transfer_transactions_proven_over(
+        funding_notes: &[Note],
+        funding_key: &ZkKey,
+        commitment_root: Fr,
+        proven_msg: impl Fn(usize, Fr) -> Fr,
+    ) -> Vec<SignedOps<Preverified, StandardMode>> {
         let mut mmr = CommitmentMmr::new();
         let mut paths = Vec::new();
         for note in funding_notes {
@@ -264,7 +289,8 @@ mod tests {
         funding_notes
             .iter()
             .zip(paths)
-            .map(|(note, path)| {
+            .enumerate()
+            .map(|(index, (note, path))| {
                 let ops = TxList::try_from_iter(std::iter::once(Op::Transfer(TransferOp::new(
                     [derive_note_nullifier(
                         &note.commitment(),
@@ -281,7 +307,7 @@ mod tests {
                     &[(*note, *funding_key.as_fr(), path)],
                     &[],
                     commitment_root,
-                    ops.hash().to_fr(),
+                    proven_msg(index, ops.hash().to_fr()),
                 );
                 let proofs = OpProofs::try_from_iter(std::iter::once(OpProof::ZkTransfer(
                     ZkTransferProof::new(transfer_proof),
@@ -428,5 +454,58 @@ mod tests {
                 block_txs.iter().cloned(),
             )
             .expect("the selected prefix must pass canonical application");
+    }
+
+    /// A transaction whose batched proof fails is inapplicable, rather than
+    /// ending the selection at the gas limit before its proof is checked.
+    #[test]
+    fn invalid_proof_does_not_end_selection_at_gas_limit() {
+        const VALID_COUNT: usize = 6;
+
+        let base = leadership::test_config();
+        let funding_key = ZkKey::zero();
+        let funding_notes = funding_notes(&funding_key, VALID_COUNT + 1);
+        let ledger_state = LedgerState::from_notes(
+            funding_notes.iter().copied(),
+            &base,
+            &leadership::genesis_parameters(),
+        );
+        let commitment_root = ledger_state.latest_note_sets().ledger().commitment_root();
+        // The last candidate's proof is over another message.
+        let candidates = transfer_transactions_proven_over(
+            &funding_notes,
+            &funding_key,
+            commitment_root,
+            |index, hash| if index == VALID_COUNT { Fr::ZERO } else { hash },
+        );
+        let invalid_proof_hash = candidates[VALID_COUNT].hash();
+        let gas_context = ledger_state.tx_context(base.gas_profile).gas_context;
+        let individual_gas = candidates[0]
+            .op_refs()
+            .execution_gas_consumption(&gas_context)
+            .unwrap()
+            .into_inner();
+        // The valid candidates fit, and the gas of the last one would exceed
+        // the block limit after them.
+        let config = Config {
+            execution_market: ExecutionMarketConfig {
+                max_gas_per_block: MaxGasPerBlock::new(
+                    individual_gas * VALID_COUNT as u64 + individual_gas / 2,
+                )
+                .unwrap(),
+                ..base.execution_market
+            },
+            ..base
+        };
+        let ledger_state = LedgerState::from_notes(
+            funding_notes.iter().copied(),
+            &config,
+            &leadership::genesis_parameters(),
+        );
+
+        let selection =
+            select_transactions(ledger_state, candidates, &leadership::single_era(config));
+        assert_eq!(selection.selected_txs.len(), VALID_COUNT);
+        assert_eq!(selection.invalid_tx_hashes, [invalid_proof_hash]);
     }
 }

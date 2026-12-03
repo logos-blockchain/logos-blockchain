@@ -89,7 +89,7 @@ impl ForkDigest {
         hasher.update(FORK_DIGEST_V1);
         hasher.update(genesis_id.encode());
         for era in era_digests {
-            hasher.update(era.0);
+            hasher.update(era.encode());
         }
         Self(hasher.finalize().into())
     }

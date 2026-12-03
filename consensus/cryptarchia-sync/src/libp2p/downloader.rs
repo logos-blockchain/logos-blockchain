@@ -12,7 +12,7 @@ use crate::{
         behaviour::{BlocksResponseReader, BoxedStream, TipResponseReader},
         errors::{ChainSyncError, ChainSyncErrorKind},
         messages::{BlocksResponse, RequestMessage},
-        packing::{unpack_from_reader, unpack_from_reader_up_to},
+        packing::unpack_from_reader,
         utils::{self, open_stream, send_message},
     },
     messages::SerialisedBlock,
@@ -43,7 +43,13 @@ impl Downloader {
         let mut stream = open_stream(peer_id, control, protocol_name).await?;
 
         let tip_request = RequestMessage::Tip;
-        send_message(peer_id, &mut stream, &tip_request).await?;
+        send_message(
+            peer_id,
+            &mut stream,
+            &tip_request,
+            RequestMessage::MAX_ENCODED_SIZE,
+        )
+        .await?;
 
         Ok(TipResponseReader::new(peer_id, stream, reply_sender))
     }
@@ -59,7 +65,13 @@ impl Downloader {
 
         let blocks_request = RequestMessage::Blocks(request);
 
-        send_message(peer_id, &mut stream, &blocks_request).await?;
+        send_message(
+            peer_id,
+            &mut stream,
+            &blocks_request,
+            RequestMessage::MAX_ENCODED_SIZE,
+        )
+        .await?;
 
         Ok(BlocksResponseReader::new(peer_id, stream, reply_sender))
     }
@@ -74,20 +86,23 @@ impl Downloader {
             reply_channel,
         } = tip_response_reader;
 
-        let response = time::timeout(timeout, unpack_from_reader::<TipResponse, _>(&mut stream))
-            .await
-            .map_err(|e| {
-                warn!(target: LOG_TARGET, "Timeout while receiving tip from peer {}", peer_id);
-                ChainSyncError::from((peer_id, e))
-            })?
-            .map_err(|e| ChainSyncError::from((peer_id, e)))
-            .and_then(|response| match response {
-                tip @ TipResponse::Tip { .. } => Ok(tip),
-                TipResponse::Failure(reason) => Err(ChainSyncError {
-                    peer: peer_id,
-                    kind: ChainSyncErrorKind::RequestTipError(reason),
-                }),
-            });
+        let response = time::timeout(
+            timeout,
+            unpack_from_reader::<TipResponse, _>(&mut stream, TipResponse::MAX_ENCODED_SIZE),
+        )
+        .await
+        .map_err(|e| {
+            warn!(target: LOG_TARGET, "Timeout while receiving tip from peer {}", peer_id);
+            ChainSyncError::from((peer_id, e))
+        })?
+        .map_err(|e| ChainSyncError::from((peer_id, e)))
+        .and_then(|response| match response {
+            tip @ TipResponse::Tip { .. } => Ok(tip),
+            TipResponse::Failure(reason) => Err(ChainSyncError {
+                peer: peer_id,
+                kind: ChainSyncErrorKind::RequestTipError(reason),
+            }),
+        });
 
         if let Err(e) = reply_channel.send(response) {
             debug!(
@@ -117,11 +132,8 @@ impl Downloader {
             reason = "Signature expected by `try_unfold`"
         )]
         let stream = stream::try_unfold(libp2p_stream, move |mut stream| async move {
-            let response = time::timeout(
-                timeout,
-                unpack_from_reader_up_to(&mut stream, max_response_size),
-            )
-            .await;
+            let response =
+                time::timeout(timeout, unpack_from_reader(&mut stream, max_response_size)).await;
 
             match response {
                 Ok(Ok(BlocksResponse::Block(block))) => Ok(Some((block, stream))),

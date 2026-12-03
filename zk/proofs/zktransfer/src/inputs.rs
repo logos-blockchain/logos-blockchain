@@ -31,7 +31,7 @@ impl ZkTransferWitnessInputs {
 }
 
 impl TryFrom<ZkTransferWitnessInputs> for lbc_transfer_sys::TransferWitnessInput<'_> {
-    type Error = lbp_error::Error;
+    type Error = lb_proofs_error::Error;
 
     fn try_from(value: ZkTransferWitnessInputs) -> Result<Self, Self::Error> {
         let inputs_json: ZkTransferInputsJson = value.into();

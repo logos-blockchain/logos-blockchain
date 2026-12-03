@@ -48,6 +48,7 @@ use lb_groth16::{
     CompressedGroth16Proof, Groth16Proof, Groth16ProofJsonDeser, groth16_batch_verify,
 };
 use lb_log_targets::proofs;
+use rayon::iter::{IntoParallelRefIterator as _, ParallelIterator as _};
 use tracing::error;
 pub use wallet_inputs::{
     InputPathAndSelectors, TX_COMMITMENT_TREE_DEPTH, ZkTransferInputNoteData,
@@ -62,7 +63,7 @@ pub const MAX_INPUTS: usize = 4;
 pub const MAX_OUTPUTS: usize = 8;
 
 pub type ZkTransferProof = CompressedGroth16Proof;
-pub type ProveError = lbp_error::Error;
+pub type ProveError = lb_proofs_error::Error;
 
 const LOG_TARGET: &str = proofs::ZKTRANSFER;
 
@@ -161,9 +162,10 @@ pub fn batch_verify(
         .collect();
 
     let expanded_proofs: Vec<Groth16Proof> = proofs_and_inputs
-        .iter()
-        .map(|(p, _)| Groth16Proof::try_from(p).map_err(|_| VerifyError::Expansion))
-        .collect::<Result<Vec<_>, _>>()?; // short-circuits on first failure
+        .par_iter()
+        .map(|(p, _)| Groth16Proof::try_from(p))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| VerifyError::Expansion)?; // short-circuits on first failure
 
     Ok(groth16_batch_verify(
         verification_key::ZKTRANSFER_VK.as_ref(),

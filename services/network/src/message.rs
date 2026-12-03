@@ -2,7 +2,7 @@ use std::{collections::HashSet, fmt::Debug};
 
 use educe::Educe;
 use lb_core::header::HeaderId;
-use lb_cryptarchia_sync::{BlocksProviderResponse, TipProviderResponse};
+use lb_cryptarchia_sync::{AdditionalBlocks, BlocksProviderResponse, TipProviderResponse};
 use tokio::sync::{mpsc::Sender, oneshot};
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
@@ -40,7 +40,7 @@ pub enum ChainSyncEvent {
         /// The latest immutable block.
         latest_immutable_block: HeaderId,
         /// The list of additional blocks that the requester has.
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
         /// Channel to send blocks to network.
         #[educe(Debug(ignore))]
         reply_sender: Sender<BlocksProviderResponse>,
