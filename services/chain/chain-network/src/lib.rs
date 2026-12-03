@@ -102,7 +102,6 @@ pub enum Error {
 impl From<lb_core::block::Error> for Error {
     fn from(e: lb_core::block::Error) -> Self {
         match e {
-            lb_core::block::Error::Signature => Self::InvalidSignature,
             lb_core::block::Error::Header(_)
             | lb_core::block::Error::BodyRootMismatch
             | lb_core::block::Error::KeyMismatch

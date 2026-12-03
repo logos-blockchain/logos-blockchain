@@ -110,10 +110,20 @@ impl StatelessVerifiedUncleHeaders {
 
         // Each uncle's header (including its signature) must be valid.
         for uncle in uncle_headers.iter() {
-            uncle.verify().map_err(|error| Error::InvalidUncle {
-                uncle: uncle.header().id(),
-                reason: UncleError::from(error),
-            })?;
+            let parent = cryptarchia
+                .consensus
+                .branches()
+                .get(&uncle.header().parent())
+                .ok_or_else(|| Error::InvalidUncle {
+                    uncle: uncle.header().id(),
+                    reason: UncleError::ParentNotOnChain,
+                })?;
+            uncle
+                .verify_statelessly(parent.slot())
+                .map_err(|error| Error::InvalidUncle {
+                    uncle: uncle.header().id(),
+                    reason: UncleError::InvalidHeader(error),
+                })?;
         }
 
         Ok(Self(uncle_headers))
@@ -238,22 +248,8 @@ pub enum UncleError {
     OnChain,
     #[error("invalid uncle header")]
     InvalidHeader(#[from] HeaderError),
-    #[error("invalid header signature")]
-    InvalidSignature,
     #[error("invalid proof of leadership")]
     InvalidProof,
-    #[error(transparent)]
-    Other(lb_core::block::Error),
-}
-
-impl From<lb_core::block::Error> for UncleError {
-    fn from(error: lb_core::block::Error) -> Self {
-        match error {
-            lb_core::block::Error::Header(e) => Self::InvalidHeader(e),
-            lb_core::block::Error::Signature => Self::InvalidSignature,
-            _ => Self::Other(error),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -534,6 +530,42 @@ mod tests {
     }
 
     #[test]
+    fn reject_uncle_not_newer_than_its_parent() {
+        let (cryptarchia, b1, u1, u1_key, ..) = chain_with_fork();
+
+        // The uncle extends `B1` at the slot of `B1`.
+        let header = Header::new(
+            b1.header().id(),
+            ContentId::from([0u8; 32]),
+            b1.header().slot(),
+            u1.header().leader_proof().clone(),
+        );
+        let signature = header.sign(&u1_key).unwrap();
+        let block = craft_block_with_uncles(
+            cryptarchia.tip(),
+            b1.header().slot().strict_add(1.into()),
+            UncleHeaders::try_new(vec![SignedHeader::new(header, signature)], 4).unwrap(),
+            u1.header().leader_proof(),
+            &u1_key,
+        );
+
+        let Err(err) = StatelessVerifiedUncleHeaders::new(
+            block.header(),
+            block.uncle_headers().clone(),
+            &cryptarchia,
+        ) else {
+            panic!("expected the block to be rejected");
+        };
+        assert!(matches!(
+            err,
+            Error::InvalidUncle {
+                reason: UncleError::InvalidHeader(HeaderError::SlotNotAfterParent),
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn reject_uncle_with_invalid_signature() {
         let (cryptarchia, _, u1, u1_key, ..) = chain_with_fork();
 
@@ -559,7 +591,7 @@ mod tests {
         assert!(matches!(
             err,
             Error::InvalidUncle {
-                reason: UncleError::InvalidSignature,
+                reason: UncleError::InvalidHeader(HeaderError::Signature),
                 ..
             }
         ));

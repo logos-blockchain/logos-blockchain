@@ -2,7 +2,7 @@
 
 use lb_binary_codec::canonical::BinaryDecode;
 use lb_core::{
-    block::{Block, BlockTransactions, UncleHeaders, verify_header_alone, verify_header_signature},
+    block::{Block, BlockTransactions, UncleHeaders, verify_header_statelessly},
     header::{Header, HeaderId},
     mantle::{
         TxHash,
@@ -79,20 +79,12 @@ impl StatelessVerifiedBlockHeader {
             return Err(Error::AlreadyApplied(id));
         }
 
-        verify_header_alone(&header).map_err(Error::InvalidHeader)?;
-
-        if cryptarchia
-            .consensus
-            .branches()
-            .get(&header.parent())
-            .is_none()
-        {
+        let Some(parent) = cryptarchia.consensus.branches().get(&header.parent()) else {
             return Err(Error::ParentMissing {
                 parent: header.parent(),
                 info: Box::new(cryptarchia.info()),
             });
-        }
-
+        };
         if header.slot() > current_slot {
             return Err(Error::FutureBlock {
                 block_slot: header.slot(),
@@ -100,7 +92,8 @@ impl StatelessVerifiedBlockHeader {
             });
         }
 
-        verify_header_signature(&header, &signature).map_err(|_| Error::InvalidSignature)?;
+        verify_header_statelessly(&header, &signature, parent.slot())
+            .map_err(Error::InvalidHeader)?;
 
         let uncle_headers =
             StatelessVerifiedUncleHeaders::new(&header, uncle_headers, cryptarchia)?;

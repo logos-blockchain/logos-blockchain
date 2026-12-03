@@ -95,8 +95,6 @@ pub(crate) const LOG_TARGET: &str = chain::service::ROOT;
 pub enum Error {
     #[error("Invalid block header: {0}")]
     InvalidHeader(HeaderError),
-    #[error("Invalid header signature")]
-    InvalidSignature,
     #[error("Block slot {block:?} is not after its parent's slot {parent:?}")]
     InvalidSlot { parent: Slot, block: Slot },
     #[error("Invalid proof of leadership")]

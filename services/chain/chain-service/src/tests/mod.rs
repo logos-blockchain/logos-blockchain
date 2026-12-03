@@ -14,7 +14,7 @@ use lb_binary_codec::{
 };
 use lb_core::{
     block::{
-        Block, BlockTransactions, SignedHeader, TxInBlock, UncleHeaders,
+        Block, BlockTransactions, HeaderError, SignedHeader, TxInBlock, UncleHeaders,
         genesis::GenesisBlockBuilder,
     },
     era::{AcceptedForkDigests, ForkDigest},
@@ -659,6 +659,35 @@ fn future_block_is_rejected_only_from_network() {
     assert_eq!(cryptarchia.tip(), block.header().id());
 }
 
+/// A header at the slot of its parent is rejected before any ledger state is
+/// read.
+#[test]
+fn header_not_newer_than_its_parent_is_rejected() {
+    let (cryptarchia, b1, u1, u1_key, ..) = chain_with_fork();
+    let block = Block::<SignedOps<Preverified, StandardMode>>::create(
+        b1.header().id(),
+        b1.header().slot(),
+        UncleHeaders::empty(),
+        u1.header().leader_proof().clone(),
+        BlockTransactions::empty(),
+        u32::MAX,
+        &u1_key,
+    )
+    .unwrap();
+
+    let result = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::SlotNotAfterParent))
+    ));
+}
+
 /// A copy of a block whose signature does not verify over its header is
 /// rejected, as is the block ID it carries, which commits to no signature.
 #[test]
@@ -674,7 +703,10 @@ fn tampered_signature_is_rejected() {
         &cryptarchia,
         block.header().slot(),
     );
-    assert!(matches!(result, Err(Error::InvalidSignature)));
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::Signature))
+    ));
 }
 
 /// A block whose parent this node does not have is reported as missing its

@@ -6,7 +6,7 @@ use std::{
 
 use futures::{Stream, TryStreamExt as _};
 use lb_core::{
-    block::UncleHeaders,
+    block::{HeaderError, UncleHeaders},
     events::Events,
     header::{Header, HeaderId},
     sdp::{Declaration, DeclarationId},
@@ -674,10 +674,10 @@ impl From<crate::Error> for ApiError {
                 current_slot,
             },
             crate::Error::AlreadyApplied(block_id) => Self::AlreadyApplied(block_id),
+            crate::Error::InvalidHeader(HeaderError::Signature) => Self::InvalidSignature,
             crate::Error::InvalidHeader(err) => Self::InvalidHeader(err.to_string()),
             crate::Error::InvalidSlot { parent, block } => Self::InvalidSlot { parent, block },
             crate::Error::InvalidLeaderProof => Self::InvalidLeaderProof,
-            crate::Error::InvalidSignature => Self::InvalidSignature,
             crate::Error::Storage(reason) => Self::Storage(reason),
             crate::Error::BatchDeferredProofVerification(err) => {
                 Self::DeferredProofVerification(err)
