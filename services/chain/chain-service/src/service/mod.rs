@@ -7,7 +7,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     pin::Pin,
     sync::Arc,
-    time::Duration,
 };
 
 use bytes::Bytes;
@@ -50,9 +49,9 @@ use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
-    ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
-    Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query,
-    TryApplyBlockOutcome, metrics,
+    BootstrapConfig, ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState,
+    EpochStateQueryResult, Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo,
+    Query, TryApplyBlockOutcome, metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
@@ -321,7 +320,7 @@ where
     sync_blocks_provider: BlockProvider<Tx>,
     slot_timer: lb_time_service::EpochSlotTickStream,
     state_recording_timer: tokio::time::Interval,
-    prolonged_bootstrap_period: Duration,
+    bootstrap_config: BootstrapConfig,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
     genesis_block: Box<GenesisBlock>,
     /// The chain job underway, if any, which the service loop polls along with
@@ -370,7 +369,7 @@ where
             sync_blocks_provider: self.sync_blocks_provider,
             slot_timer: self.slot_timer,
             state_recording_timer: self.state_recording_timer,
-            prolonged_bootstrap_period: self.prolonged_bootstrap_period,
+            bootstrap_config: self.bootstrap_config,
             epoch_state_query_sources: self.epoch_state_query_sources,
             genesis_block: self.genesis_block,
             job_underway: self.job_underway,
@@ -2153,7 +2152,7 @@ fn log_lib_advanced(
 
 #[cfg(test)]
 mod tests {
-    use std::{iter, sync::mpsc as std_mpsc};
+    use std::{iter, sync::mpsc as std_mpsc, time::Duration};
 
     use futures::channel::mpsc as slot_tick_channel;
     use lb_core::mantle::{Note, SignedOps};
@@ -2176,7 +2175,7 @@ mod tests {
         *,
     };
     use crate::{
-        CryptarchiaInfo,
+        CryptarchiaInfo, OfflineGracePeriodConfig,
         sync::config::BlockProviderConfig,
         tests::{
             genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on, ledger_config, note,
@@ -2335,7 +2334,11 @@ mod tests {
             ),
             slot_timer: Box::pin(slot_timer),
             state_recording_timer: interval(Duration::from_hours(1)),
-            prolonged_bootstrap_period,
+            bootstrap_config: BootstrapConfig {
+                prolonged_bootstrap_period,
+                force_bootstrap: false,
+                offline_grace_period: OfflineGracePeriodConfig::default(),
+            },
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
             genesis_block: Box::new(genesis_block_with(&[])),
             job_underway: None,

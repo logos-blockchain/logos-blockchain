@@ -68,7 +68,9 @@ where
     }
 
     async fn run_event_loop(&mut self) {
-        let mut pbp_timer = Box::pin(tokio::time::sleep(self.prolonged_bootstrap_period));
+        let mut pbp_timer = Box::pin(tokio::time::sleep(
+            self.bootstrap_config.prolonged_bootstrap_period,
+        ));
         loop {
             tokio::select! {
                 // Going online changes the chain, which a block underway

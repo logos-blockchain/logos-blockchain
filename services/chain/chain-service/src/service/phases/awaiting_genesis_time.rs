@@ -3,7 +3,6 @@ use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     pin::Pin,
     sync::Arc,
-    time::Duration,
 };
 
 use futures::{StreamExt as _, stream::FuturesUnordered};
@@ -29,8 +28,8 @@ use tracing::{debug, error, info};
 
 use super::{InitialBlockDownload, Phase, PhaseTag};
 use crate::{
-    AppliedBlock, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, Error, LOG_TARGET,
-    LibUpdate, ProcessedBlockEvent, StartingState,
+    AppliedBlock, BootstrapConfig, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, Error,
+    LOG_TARGET, LibUpdate, ProcessedBlockEvent, StartingState,
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
     service::{Service, reject_chain_sync_event},
@@ -90,7 +89,7 @@ where
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
         state_recording_timer: tokio::time::Interval,
-        prolonged_bootstrap_period: Duration,
+        bootstrap_config: BootstrapConfig,
     ) -> Self {
         let StartingState::Genesis { genesis_block } = &starting_state;
         let genesis_block = genesis_block.clone();
@@ -112,7 +111,7 @@ where
             sync_blocks_provider,
             slot_timer,
             state_recording_timer,
-            prolonged_bootstrap_period,
+            bootstrap_config,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
             genesis_block,
             job_underway: None,
