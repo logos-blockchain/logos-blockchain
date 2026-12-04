@@ -1,5 +1,5 @@
 use core::fmt::{self, Debug};
-use std::{collections::HashSet, pin::Pin, time::Duration};
+use std::{collections::HashSet, pin::Pin};
 
 use futures::StreamExt as _;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
@@ -23,8 +23,8 @@ use tracing::{debug, error, info};
 
 use super::{InitialBlockDownload, Phase, PhaseTag};
 use crate::{
-    AppliedBlock, ConsensusMsg, Cryptarchia, Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent,
-    StartingState,
+    AppliedBlock, BootstrapConfig, ConsensusMsg, Cryptarchia, Error, LOG_TARGET, LibUpdate,
+    ProcessedBlockEvent, StartingState,
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
     service::{Service, reject_chain_sync_event},
@@ -83,7 +83,7 @@ where
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
         state_recording_timer: tokio::time::Interval,
-        prolonged_bootstrap_period: Duration,
+        bootstrap_config: BootstrapConfig,
     ) -> Self {
         Self {
             phase: AwaitingGenesisTime {
@@ -101,7 +101,7 @@ where
             sync_blocks_provider,
             slot_timer,
             state_recording_timer,
-            prolonged_bootstrap_period,
+            bootstrap_config,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
         }
     }
