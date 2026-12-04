@@ -1,11 +1,11 @@
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
-use lb_cryptarchia_engine::UncleSlots;
+use lb_cryptarchia_engine::{Slot, UncleSlots};
 use lb_key_management_system_keys::keys::Ed25519Signature;
 use lb_utils::bounded::{BoundedError, UpperRuntimeBoundedVec};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    block::Error,
+    block::HeaderError,
     header::{Header, HeaderId},
 };
 
@@ -107,8 +107,9 @@ impl SignedHeader {
         &self.signature
     }
 
-    pub fn verify(&self) -> Result<(), Error> {
-        crate::block::verify_header_alone(&self.header)?;
-        crate::block::verify_header_signature(&self.header, &self.signature)
+    /// Verifies the header and its signature without a ledger state, given the
+    /// slot of its parent. See [`crate::block::verify_header_statelessly`].
+    pub fn verify_statelessly(&self, parent_slot: Slot) -> Result<(), HeaderError> {
+        crate::block::verify_header_statelessly(&self.header, &self.signature, parent_slot)
     }
 }
