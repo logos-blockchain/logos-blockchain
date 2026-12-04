@@ -2006,7 +2006,7 @@ mod tests {
 
     /// A ticket whose claim is owned by the ticket's own key.
     fn ticket() -> (UnsecuredZkKey, ClaimPowRewardOp) {
-        let secret_key = UnsecuredZkKey::from_rng(&mut rand::thread_rng());
+        let secret_key = UnsecuredZkKey::from_rng(&mut rand::rng());
         let claim = ClaimPowRewardOp {
             epoch_nonce: *ZkPublicKey::zero().as_fr(),
             block_hash: [0u8; 32],

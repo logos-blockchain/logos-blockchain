@@ -4,7 +4,7 @@ use hex::ToHex as _;
 use lb_binary_codec::bincode::SerializeOp as _;
 use lb_key_management_system_service::keys::{ZkKey, ZkPublicKey};
 use num_bigint::BigUint;
-use rand::Rng as _;
+use rand::RngExt as _;
 use thiserror::Error;
 
 /// Collection of wallet accounts that should be funded at genesis.
@@ -149,7 +149,7 @@ impl WalletAccount {
 
     pub fn random() -> Result<Self, WalletConfigError> {
         let mut seed = [0u8; 32];
-        rand::thread_rng().fill(&mut seed);
+        rand::rng().fill(&mut seed);
 
         let secret_key = ZkKey::from(BigUint::from_bytes_le(&seed));
         let index = u64::from_le_bytes(seed[..8].try_into().expect("seed has len 32"));

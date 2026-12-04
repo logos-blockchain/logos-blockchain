@@ -29,7 +29,7 @@ tracing            = { workspace = true }
 divan        = { workspace = true }
 lb-poseidon2 = { workspace = true }
 num-bigint   = { workspace = true }
-rand         = { workspace = true }
+rand         = { features = ["thread_rng"], workspace = true }
 
 [[bench]]
 harness = false

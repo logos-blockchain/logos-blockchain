@@ -22,7 +22,7 @@ use libp2p::{
     swarm::{ConnectionId, DialError, SwarmEvent, dial_opts::DialOpts},
 };
 use multiaddr::multiaddr;
-use rand_010::SeedableRng;
+use rand::SeedableRng;
 
 pub use crate::{
     SwarmConfig,
@@ -36,12 +36,12 @@ const IDLE_CONN_TIMEOUT: Duration = Duration::from_mins(5);
 const LOG_TARGET: &str = lb_log_targets_libp2p::ROOT;
 
 /// Wraps [`libp2p::Swarm`], and config it for use within Logos blockchain.
-pub struct Swarm<Rng: rand_010::Rng + SeedableRng + Send + 'static> {
+pub struct Swarm<Rng: rand::Rng + SeedableRng + Send + 'static> {
     // A core libp2p swarm
     pub(crate) swarm: libp2p::Swarm<Behaviour<Rng>>,
 }
 
-impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     /// Builds a [`Swarm`] configured for use with Logos blockchain on top of a
     /// tokio executor, whose chain sync carries blocks of up to
     /// `chain_sync_max_block_size` bytes.
@@ -136,7 +136,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     }
 }
 
-impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> futures::Stream for Swarm<Rng> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> futures::Stream for Swarm<Rng> {
     type Item = SwarmEvent<BehaviourEvent<Rng>>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {

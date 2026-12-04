@@ -151,13 +151,13 @@ mod tests {
     use lb_groth16::Fr;
     use lb_poseidon2::{Digest as _, Poseidon2Bn254Hasher};
     use num_bigint::BigUint;
-    use rand::RngCore as _;
+    use rand::Rng as _;
 
     use super::*;
 
     #[test]
     fn test_full_flow() {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let sks: [Fr; 32] = std::iter::repeat_with(|| BigUint::from(rng.next_u64()).into())
             .take(32)
             .collect::<Vec<_>>()

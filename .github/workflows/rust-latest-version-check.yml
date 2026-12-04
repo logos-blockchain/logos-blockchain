@@ -1,4 +1,4 @@
-name: Check for a new Rust version and run `cargo-features-manager`
+name: Check for a new Rust version
 
 on:
   schedule:

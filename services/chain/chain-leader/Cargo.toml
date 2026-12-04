@@ -32,7 +32,7 @@ lb-tx-service                    = { workspace = true }
 lb-utils                         = { features = ["tokio"], workspace = true }
 lb-wallet-service                = { workspace = true }
 overwatch                        = { workspace = true }
-rand                             = { workspace = true }
+rand                             = { features = ["sys_rng"], workspace = true }
 serde                            = { workspace = true }
 thiserror                        = { workspace = true }
 tokio                            = { workspace = true }

@@ -30,7 +30,6 @@ use lb_key_management_system_service::keys::UnsecuredEd25519Key;
 use lb_libp2p::{Protocol, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, Swarm, core::transport::ListenerId, identity::Keypair};
 use libp2p_swarm_test::SwarmExt as _;
-use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use tokio::{
     sync::{broadcast, mpsc},
@@ -179,7 +178,7 @@ impl SwarmBuilder {
             swarm_message_receiver,
             incoming_message_sender,
             self.public_info,
-            ChaCha20Rng::from_entropy(),
+            rand::make_rng::<ChaCha20Rng>(),
             self.max_dial_attempts
                 .unwrap_or_else(|| 3u64.try_into().unwrap()),
             1usize.try_into().unwrap(),

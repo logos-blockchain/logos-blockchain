@@ -387,7 +387,7 @@ mod tests {
 
     use lb_pol::LotteryConstants;
     use lb_utils::math::ProperFraction;
-    use rand::RngCore as _;
+    use rand::Rng as _;
 
     use super::*;
 
@@ -436,7 +436,7 @@ mod tests {
 
     fn rand_inputs(lottery_constants: &LotteryConstants) -> (LeaderPublic, Fr, Fr) {
         let (lottery_0, lottery_1) = lottery_constants.compute_lottery_values(1);
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let public = LeaderPublic::new(
             Fr::ZERO,
             Fr::ZERO,

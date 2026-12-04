@@ -723,7 +723,7 @@ mod tests {
     use lb_cryptarchia_engine::Slot;
     use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, bytes::Bytes, swarm::SwarmEvent};
     use libp2p_swarm_test::SwarmExt as _;
-    use rand::{Rng as _, thread_rng};
+    use rand::RngExt as _;
     use tokio::sync::{mpsc, oneshot};
 
     use crate::{
@@ -913,7 +913,7 @@ mod tests {
 
         let provider_addr: Multiaddr = format!(
             "/ip4/127.0.0.1/udp/{}/quic-v1",
-            thread_rng().gen_range(10000..60000)
+            rand::rng().random_range(10000..60000)
         )
         .parse()
         .unwrap();
@@ -1517,7 +1517,7 @@ mod tests {
 
         let provider_addr: Multiaddr = format!(
             "/ip4/127.0.0.1/udp/{}/quic-v1",
-            thread_rng().gen_range(10000..60000)
+            rand::rng().random_range(10000..60000)
         )
         .parse()
         .unwrap();

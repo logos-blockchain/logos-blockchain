@@ -77,7 +77,7 @@ use overwatch::{
         state::StateUpdater,
     },
 };
-use rand::{RngCore, SeedableRng as _, seq::SliceRandom as _};
+use rand::{SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng, seq::SliceRandom as _};
 use rand_chacha::ChaCha20Rng;
 use tokio::sync::oneshot;
 use tracing::{debug, error, info};
@@ -430,7 +430,7 @@ where
             &sdp_relay,
             last_saved_state,
             state_updater,
-            ChaCha20Rng::from_entropy(),
+            ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)),
         )
         .await;
 
@@ -825,12 +825,12 @@ where
             // relaying it, so it needs its own verifier for the epoch.
             proofs_verifier: ProofsVerifier::new(current_epoch_poq_verification_inputs),
         },
-        ChaCha20Rng::from_entropy(),
+        ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)),
         runtime_components.non_ephemeral_signing_key.clone(),
     );
 
     // Rng for releasing messages.
-    let rng = ChaCha20Rng::from_entropy();
+    let rng = ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng));
 
     // The transactions a previous run had queued, back in the shared queue that
     // also holds proposals.
@@ -1681,7 +1681,7 @@ fn handle_local_transaction<
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
     NodeId: Eq + Hash + Send + 'static,
-    Rng: RngCore + Clone + Send + Unpin,
+    Rng: rand::Rng + Clone + Send + Unpin,
     BackendSettings: Clone + Send + Sync,
     ProofsVerifier: ProofsVerifierTrait,
 {
@@ -2114,7 +2114,7 @@ fn schedule_local_encapsulated_message<
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
     NodeId: Eq + Hash + Send + 'static,
-    Rng: RngCore + Clone + Send + Unpin,
+    Rng: rand::Rng + Clone + Send + Unpin,
     BackendSettings: Clone + Send + Sync,
     ProofsVerifier: ProofsVerifierTrait,
 {
@@ -2254,7 +2254,7 @@ fn handle_incoming_blend_message<Rng, BackendSettings, NetworkSettings, ProofsVe
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
-    Rng: RngCore + Clone + Send + Unpin,
+    Rng: rand::Rng + Clone + Send + Unpin,
     BackendSettings: Clone,
     ProofsVerifier: ProofsVerifierTrait,
 {
@@ -2532,7 +2532,7 @@ async fn handle_release_round<
 ) -> ServiceState<Backend::Settings, Dispatcher::Settings>
 where
     NodeId: Eq + Hash + 'static,
-    Rng: RngCore + Send,
+    Rng: rand::Rng + Send,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
     ProofsVerifier: ProofsVerifierTrait,
@@ -2630,7 +2630,7 @@ async fn handle_release_round_for_old_epoch<
     blend_configs: &EraSchedule<CoreServiceEraSettings>,
 ) where
     NodeId: Eq + Hash + 'static,
-    Rng: RngCore + Send,
+    Rng: rand::Rng + Send,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
 {

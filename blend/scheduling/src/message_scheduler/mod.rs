@@ -10,7 +10,6 @@ use core::{
 use fork_stream::StreamExt as _;
 use futures::{Stream, StreamExt as _};
 use lb_log_targets::blend;
-use rand::RngCore;
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_stream::wrappers::IntervalStream;
 use tracing::trace;
@@ -118,7 +117,7 @@ pub struct EpochMessageScheduler<Rng, ProcessedMessage, DataMessage> {
 
 impl<Rng, ProcessedMessage, DataMessage> EpochMessageScheduler<Rng, ProcessedMessage, DataMessage>
 where
-    Rng: RngCore + Clone + Unpin,
+    Rng: rand::Rng + Clone + Unpin,
     ProcessedMessage: Debug + Unpin,
     DataMessage: Debug + Unpin,
 {

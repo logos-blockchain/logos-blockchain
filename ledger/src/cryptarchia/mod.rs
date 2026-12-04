@@ -887,7 +887,7 @@ pub mod tests {
     };
     use lb_utils::{bounded::BoundedError, math::PositiveRatio};
     use num_bigint::BigUint;
-    use rand::{RngCore as _, thread_rng};
+    use rand::Rng as _;
 
     use super::*;
     use crate::{
@@ -909,7 +909,7 @@ pub mod tests {
     #[must_use]
     pub fn utxo_with_sk() -> (ZkKey, Utxo) {
         let mut op_id = [0u8; 32];
-        thread_rng().fill_bytes(&mut op_id);
+        rand::rng().fill_bytes(&mut op_id);
         let zk_sk = ZkKey::from(BigUint::from(0u64));
         let utxo = Utxo {
             op_id,
@@ -1306,10 +1306,10 @@ pub mod tests {
         let id = apply_and_add_utxo(ledger, parent, slot, utxo_proof, utxo_add);
 
         let mut zk_key = [0u8; 16];
-        thread_rng().fill_bytes(&mut zk_key);
+        rand::rng().fill_bytes(&mut zk_key);
         let zk_key: ZkKey = fr_from_bytes(&zk_key).unwrap().into();
         let mut signing_key_bytes = [0u8; 32];
-        thread_rng().fill_bytes(&mut signing_key_bytes);
+        rand::rng().fill_bytes(&mut signing_key_bytes);
         let signing_key = Ed25519Key::from_bytes(&signing_key_bytes);
         let declare_op = SDPDeclareOp {
             service_type: ServiceType::BlendNetwork,

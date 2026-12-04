@@ -189,14 +189,14 @@ pub fn remove_withdrawn_declarations(
 mod tests {
     use lb_key_management_system_keys::keys::ZkKey;
     use num_bigint::BigUint;
-    use rand::{RngCore as _, thread_rng};
+    use rand::Rng as _;
 
     use super::*;
     use crate::{mantle::Utxo, sdp::DeclarationMessage};
 
     fn utxo() -> Utxo {
         let mut op_id = [0u8; 32];
-        thread_rng().fill_bytes(&mut op_id);
+        rand::rng().fill_bytes(&mut op_id);
         let zk_sk = ZkKey::from(BigUint::from(0u64));
         Utxo {
             op_id,

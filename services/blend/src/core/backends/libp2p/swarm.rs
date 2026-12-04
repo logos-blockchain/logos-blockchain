@@ -34,7 +34,6 @@ use libp2p::{
     identity::Keypair,
     swarm::{ConnectionId, dial_opts::PeerCondition},
 };
-use rand::RngCore;
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
     time::sleep,
@@ -175,7 +174,7 @@ enum LogLevel {
 
 impl<Rng, ProofsVerifier> BlendSwarm<Rng, ProofsVerifier>
 where
-    Rng: RngCore,
+    Rng: rand::Rng,
     ProofsVerifier: ProofsVerifierTrait + Clone + Send + Sync + 'static,
 {
     pub(super) fn new(

@@ -40,7 +40,7 @@ use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::ZkKey;
 use lb_utils::math::ProperFraction;
 use num_bigint::BigUint;
-use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
 use crate::{
     Config, Ledger, WINDOW_SIZE,
@@ -283,13 +283,13 @@ fn slot_won(config: &Config, total_stake_estimate: Value, rng: &mut StdRng) -> b
     let slot_activation_coeff = config.consensus_config.slot_activation_coeff().as_f64();
     let winning_prob =
         1.0 - (1.0 - slot_activation_coeff).powf(TOTAL_STAKE as f64 / total_stake_estimate as f64);
-    rng.gen_bool(winning_prob)
+    rng.random_bool(winning_prob)
 }
 
 /// Picks the parent of a new block: the honest tip, or a diverging one with
 /// the probability `fork_rate`.
 fn pick_parent(engine: &Cryptarchia<HeaderId>, fork_rate: f64, rng: &mut StdRng) -> HeaderId {
-    if rng.gen_bool(fork_rate) {
+    if rng.random_bool(fork_rate) {
         diverging_parent(engine, rng)
     } else {
         engine.tip()
@@ -300,11 +300,11 @@ fn pick_parent(engine: &Cryptarchia<HeaderId>, fork_rate: f64, rng: &mut StdRng)
 /// an ancestor of the honest tip, which opens a new fork.
 fn diverging_parent(engine: &Cryptarchia<HeaderId>, rng: &mut StdRng) -> HeaderId {
     let fork_tips = engine.non_canonical_forks().collect::<Vec<_>>();
-    if !fork_tips.is_empty() && rng.gen_bool(FORK_EXTENSION_RATE) {
-        return fork_tips[rng.gen_range(0..fork_tips.len())].id();
+    if !fork_tips.is_empty() && rng.random_bool(FORK_EXTENSION_RATE) {
+        return fork_tips[rng.random_range(0..fork_tips.len())].id();
     }
     let mut ancestor = engine.tip();
-    for _ in 0..rng.gen_range(1..=MAX_FORK_DEPTH) {
+    for _ in 0..rng.random_range(1..=MAX_FORK_DEPTH) {
         let Some(branch) = engine.branches().get(&ancestor) else {
             break;
         };

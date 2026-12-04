@@ -21,7 +21,7 @@ serde             = { features = ["derive"], workspace = true }
 num-bigint        = { workspace = true }
 quickcheck        = { workspace = true }
 quickcheck_macros = { workspace = true }
-rand              = { workspace = true }
+rand              = { features = ["thread_rng"], workspace = true }
 
 [lints]
 workspace = true

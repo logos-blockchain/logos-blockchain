@@ -10,7 +10,7 @@ use lb_log_targets::network_service;
 use lb_time::Era;
 use rand::{
     SeedableRng as _,
-    distributions::{Distribution as _, WeightedIndex},
+    distr::{Distribution as _, weighted::WeightedIndex},
     rngs::StdRng,
 };
 use serde::{Deserialize, Serialize};

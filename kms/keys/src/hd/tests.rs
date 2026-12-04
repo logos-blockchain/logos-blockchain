@@ -1,7 +1,6 @@
 use arbitrary_int::u31;
 use lb_groth16::{Fr, fr_to_bytes};
 use lb_poseidon2::{Digest as _, Poseidon2Bn254Hasher};
-use rand::thread_rng;
 
 use crate::hd::{ExtendedSecretKey, HardenedIndex, MasterKey, MasterSeed, Mnemonic, ZK_KEY_DST};
 
@@ -71,9 +70,9 @@ fn mnemonic_with_24_words_is_accepted() {
 
 #[test]
 fn generated_mnemonic_has_12_words() {
-    let mnemonic = Mnemonic::generate(&mut thread_rng());
+    let mnemonic = Mnemonic::generate(&mut rand::rng());
     assert_eq!(mnemonic.0.word_count(), 12);
-    assert_ne!(mnemonic, Mnemonic::generate(&mut thread_rng()));
+    assert_ne!(mnemonic, Mnemonic::generate(&mut rand::rng()));
 }
 
 #[test]
