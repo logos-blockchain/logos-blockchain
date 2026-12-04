@@ -294,7 +294,7 @@ impl UserConfig {
         Ok(ProviderIdentity {
             service_type: ServiceType::BlendNetwork,
             provider_id: self.blend_provider_id()?,
-            zk_id: self.blend_zk_key()?.1,
+            zk_id: self.blend_zk_id()?,
         })
     }
 

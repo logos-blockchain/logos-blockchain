@@ -6,7 +6,7 @@ use std::{
 
 use bytes::Bytes;
 use lb_core::sdp::{ProviderId, ServiceType};
-use lb_key_management_system_service::keys::{Ed25519Key, ZkPublicKey};
+use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key};
 use lb_sdp_service::ProviderIdentity;
 use lb_services_utils::overwatch::RecoveryData;
 use lb_tracing::logging::local::TextKind;
@@ -170,6 +170,25 @@ fn minimal_user_config() -> UserConfig {
         .known_keys
         .insert("funding_key_id".into(), ZkPublicKey::zero());
     config
+}
+
+#[test]
+fn blend_provider_identity_uses_the_quota_public_key() {
+    let mut config = minimal_user_config();
+    let quota_key = ZkKey::new(7u64.into());
+    let quota_id = kdf_public_key(quota_key.as_fr());
+    assert_ne!(quota_id, quota_key.to_public_key());
+    config.kms.backend.keys.insert(
+        "non_ephemeral_signing_key_id".into(),
+        Key::Ed25519(Ed25519Key::from_bytes(&[1; 32])),
+    );
+    config
+        .kms
+        .backend
+        .keys
+        .insert("secret_key_kms_id".into(), Key::Zk(quota_key));
+
+    assert_eq!(config.blend_provider_identity().unwrap().zk_id, quota_id);
 }
 
 #[test]
