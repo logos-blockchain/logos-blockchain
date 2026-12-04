@@ -76,9 +76,10 @@ fn hash(input: &[u8], output_size: usize) -> Vec<u8> {
     let output_size = output_size.min(MAX_OUTPUT_SIZE);
     let mut core = Blake2bVarCore::new_with_params(&[], &[], 0, output_size);
     let mut buffer = Buffer::<Blake2bVarCore>::default();
-    for part in [b"BLENDING_TOKEN_EVALUATION_V1".as_slice(), input] {
-        buffer.digest_blocks(part, |blocks| core.update_blocks(blocks));
-    }
+    buffer.digest_blocks(b"BLENDING_TOKEN_EVALUATION_V1", |blocks| {
+        core.update_blocks(blocks);
+    });
+    buffer.digest_blocks(input, |blocks| core.update_blocks(blocks));
     let mut output = Output::<Blake2bVarCore>::default();
     core.finalize_variable_core(&mut buffer, &mut output);
     output[..output_size].to_vec()
