@@ -1437,8 +1437,8 @@ where
         Ok(ZkTransferProof::new(proof))
     }
 
-    // The Ed25519 signature of `op`: by the inscription signer, or by the
-    // provider of the declaration.
+    // The Ed25519 signature of `op`: by the inscription signer, channel or
+    // zone, or by the provider of the declaration.
     async fn op_signature(
         tx_hash: TxHash,
         op: &OpRef<'_>,
@@ -1455,6 +1455,7 @@ where
                 signer
             }
             OpRef::SDPDeclare(declare_op) => declare_op.provider_id.0,
+            OpRef::ZoneInscribe(inscribe_op) => inscribe_op.signer,
             OpRef::SDPWithdraw(withdraw_op) => {
                 Self::declaration_provider(&withdraw_op.declaration_id, tip_ledger)?
             }
@@ -2358,8 +2359,12 @@ const fn op_proof(
         (OpRef::SDPDeclare(_) | OpRef::SDPWithdraw(_), Some(zk_proof), Some(signature)) => Ok(
             OpProof::ZkAndEd25519Sigs(ZkAndEd25519Proof::new(zk_proof, signature)),
         ),
-        (OpRef::SDPActive(_), None, Some(signature)) => Ok(OpProof::Ed25519Sig(signature)),
-        (OpRef::ClaimPowReward(_), None, None) => Ok(OpProof::None(NoOpProof)),
+        (OpRef::SDPActive(_) | OpRef::ZoneInscribe(_), None, Some(signature)) => {
+            Ok(OpProof::Ed25519Sig(signature))
+        }
+        (OpRef::ClaimPowReward(_) | OpRef::ZoneCreate(_), None, None) => {
+            Ok(OpProof::None(NoOpProof))
+        }
         _ => Err(WalletServiceError::OpProofParts),
     }
 }

@@ -22,7 +22,7 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
-            zone::create::ZoneCreateOp,
+            zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
         },
         zone::{ZoneConfig, ZoneVerificationKey},
     },
@@ -200,3 +200,17 @@ pub const ZONE_CREATE_PAYLOAD_HEX: &str = "4040404040404040404040404040404040404
 #[cfg(test)]
 pub const ZONE_CREATE_OP_ID_HEX: &str =
     "f78eebd3aceccfda41d1510ebb216932c0cfa0900d39edcdbfcab8092d9f913b";
+
+/// The `ZONE_INSCRIBE` vector of Mantle.
+pub static ZONE_INSCRIBE: LazyLock<ZoneInscribeOp> = LazyLock::new(|| ZoneInscribeOp {
+    zone: L2Id::from([0x44u8; 32]),
+    inscription: Inscription::new_unchecked(b"zone-inscription".to_vec()),
+    parent: MsgId::from([0x45u8; 32]),
+    signer: Ed25519Key::from_bytes(&[15; 32]).public_key(),
+});
+
+/// The payload of the `ZONE_INSCRIBE` vector of Mantle, and its `op_id`.
+pub const ZONE_INSCRIBE_PAYLOAD_HEX: &str = "4444444444444444444444444444444444444444444444444444444444444444100000007a6f6e652d696e736372697074696f6e4545454545454545454545454545454545454545454545454545454545454545d9bf2148748a85c89da5aad8ee0b0fc2d105fd39d41a4c796536354f0ae2900c";
+#[cfg(test)]
+pub const ZONE_INSCRIBE_OP_ID_HEX: &str =
+    "a782cd66d60e5afdd094fc9ff07b99d389560eebecc4f35185ee6af8492f720b";

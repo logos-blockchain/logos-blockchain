@@ -21,7 +21,10 @@ use lb_core::{
             pow::{ClaimPowRewardError, PowReward},
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferError,
-            zone::create::{ZoneCreateExecutionContext, ZoneCreateOp},
+            zone::{
+                create::{ZoneCreateExecutionContext, ZoneCreateOp},
+                inscribe::{ZoneInscribeExecutionContext, ZoneInscribeOp},
+            },
         },
         transactions::{GenesisDeclarations, states::Verified},
     },
@@ -263,6 +266,23 @@ impl LedgerState {
         self.channels = result.channels;
 
         Ok((self, result.note_sets, events))
+    }
+
+    pub fn try_apply_zone_inscription(
+        mut self,
+        inscribe_op: SignedOperation<ZoneInscribeOp, Verified, StandardMode>,
+        block_slot: Slot,
+    ) -> Result<(Self, Vec<TxEvent>), Error> {
+        let (result, events) = inscribe_op
+            .execute(ZoneInscribeExecutionContext {
+                channels: self.channels,
+                block_slot,
+            })
+            .map_err(|(_signed_operation, error)| error)
+            .inspect_err(|err| error!(target: LOG_TARGET, %err, "failed to inscribe on a zone"))?;
+        self.channels = result.channels;
+
+        Ok((self, events))
     }
 
     pub fn try_apply_sdp_declaration(
