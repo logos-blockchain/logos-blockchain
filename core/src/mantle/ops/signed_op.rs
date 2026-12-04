@@ -20,6 +20,7 @@ use crate::mantle::{
         transfer::{TransferOp, TransferValidationContext},
         zone::{
             create::{ZoneCreateOp, ZoneCreateValidationContext},
+            deposit::{ZoneDepositOp, ZoneDepositValidationContext},
             inscribe::{
                 ZoneInscribeOp, ZoneInscribePreverificationContext, ZoneInscribeValidationContext,
             },
@@ -50,6 +51,7 @@ pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     ClaimPowReward(SignedOperation<ClaimPowRewardOp, State, Mode>),
     ZoneCreate(SignedOperation<ZoneCreateOp, State, Mode>),
     ZoneInscribe(SignedOperation<ZoneInscribeOp, State, Mode>),
+    ZoneDeposit(SignedOperation<ZoneDepositOp, State, Mode>),
 }
 
 impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
@@ -67,6 +69,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ClaimPowReward(signed_operation) => signed_operation.operation().into(),
             Self::ZoneCreate(signed_operation) => signed_operation.operation().into(),
             Self::ZoneInscribe(signed_operation) => signed_operation.operation().into(),
+            Self::ZoneDeposit(signed_operation) => signed_operation.operation().into(),
         }
     }
 
@@ -84,6 +87,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ClaimPowReward(signed_operation) => signed_operation.proof().into(),
             Self::ZoneCreate(signed_operation) => signed_operation.proof().into(),
             Self::ZoneInscribe(signed_operation) => signed_operation.proof().into(),
+            Self::ZoneDeposit(signed_operation) => signed_operation.proof().into(),
         }
     }
 
@@ -110,6 +114,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ClaimPowReward(signed_operation) => signed_operation.into_state().into(),
             Self::ZoneCreate(signed_operation) => signed_operation.into_state().into(),
             Self::ZoneInscribe(signed_operation) => signed_operation.into_state().into(),
+            Self::ZoneDeposit(signed_operation) => signed_operation.into_state().into(),
         }
     }
 }
@@ -163,6 +168,10 @@ impl SignedOp<Unverified, StandardMode> {
                 .map(SignedOp::from)
                 .map_err(VerificationError::ClaimPowRewardError),
             Self::ZoneCreate(op) => op
+                .into_preverified(&())
+                .map(SignedOp::from)
+                .map_err(VerificationError::ChannelVerificationError),
+            Self::ZoneDeposit(op) => op
                 .into_preverified(&())
                 .map(SignedOp::from)
                 .map_err(VerificationError::ChannelVerificationError),
@@ -339,6 +348,18 @@ impl SignedOp<Preverified, StandardMode> {
                     .map(Into::into)
                     .map_err(map_verify_failure)
             }
+            Self::ZoneDeposit(op) => {
+                let context = ZoneDepositValidationContext {
+                    channels: helper.get_channels(),
+                    note_sets: helper.get_note_sets(),
+                    tx_notes: helper.get_tx_notes(),
+                    block_number: helper.get_block_number(),
+                    tx_hash_view,
+                };
+                op.into_verified_deferred(&context, deferred_proofs)
+                    .map(Into::into)
+                    .map_err(map_verify_failure)
+            }
             Self::ZoneInscribe(op) => {
                 let context = ZoneInscribeValidationContext {
                     channels: helper.get_channels(),
@@ -378,6 +399,7 @@ impl_from_signed_operation! {
     ClaimPowRewardOp => ClaimPowReward,
     ZoneCreateOp => ZoneCreate,
     ZoneInscribeOp => ZoneInscribe,
+    ZoneDepositOp => ZoneDeposit,
 }
 
 macro_rules! impl_try_from_op_and_proof {
@@ -416,6 +438,7 @@ impl_try_from_op_and_proof! {
     ClaimPowReward => ClaimPowRewardOp,
     ZoneCreate => ZoneCreateOp,
     ZoneInscribe => ZoneInscribeOp,
+    ZoneDeposit => ZoneDepositOp,
 }
 
 #[cfg(test)]

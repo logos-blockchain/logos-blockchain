@@ -23,6 +23,7 @@ use lb_core::{
             transfer::TransferError,
             zone::{
                 create::{ZoneCreateExecutionContext, ZoneCreateOp},
+                deposit::{ZoneDepositExecutionContext, ZoneDepositOp},
                 inscribe::{ZoneInscribeExecutionContext, ZoneInscribeOp},
             },
         },
@@ -283,6 +284,25 @@ impl LedgerState {
         self.channels = result.channels;
 
         Ok((self, events))
+    }
+
+    pub fn try_apply_zone_deposit(
+        mut self,
+        deposit_op: SignedOperation<ZoneDepositOp, Verified, StandardMode>,
+        note_sets: NoteSets,
+        tx_notes: &mut TxNoteState,
+    ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let (result, events) = deposit_op
+            .execute(ZoneDepositExecutionContext {
+                channels: self.channels,
+                note_sets,
+                tx_notes,
+            })
+            .map_err(|(_signed_operation, error)| error)
+            .inspect_err(|err| error!(target: LOG_TARGET, %err, "failed to deposit into a zone"))?;
+        self.channels = result.channels;
+
+        Ok((self, result.note_sets, events))
     }
 
     pub fn try_apply_sdp_declaration(

@@ -96,8 +96,13 @@ impl AdmissionLimits {
                     });
                 }
             }
-            if let OpRef::ZoneInscribe(inscription) = op {
-                let size = inscription.inscription.len();
+            let zone_inscription = match op {
+                OpRef::ZoneInscribe(inscription) => Some(&inscription.inscription),
+                OpRef::ZoneDeposit(deposit) => Some(&deposit.inscription),
+                _ => None,
+            };
+            if let Some(inscription) = zone_inscription {
+                let size = inscription.len();
                 if size > self.max_op_data_size {
                     return Err(MempoolError::InscriptionTooLarge {
                         size,

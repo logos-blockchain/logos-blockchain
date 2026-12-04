@@ -12,7 +12,7 @@ use crate::mantle::{
     ops::{
         channel::withdraw::ChannelWithdrawOp,
         pow::ClaimPowRewardOp,
-        zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
+        zone::{create::ZoneCreateOp, deposit::ZoneDepositOp, inscribe::ZoneInscribeOp},
     },
 };
 
@@ -31,6 +31,7 @@ pub enum OpSer<'a> {
     ClaimPowReward(OpWire<{ ClaimPowRewardOp::CODE }, &'a ClaimPowRewardOp>),
     ZoneCreate(OpWire<{ ZoneCreateOp::CODE }, &'a ZoneCreateOp>),
     ZoneInscribe(OpWire<{ ZoneInscribeOp::CODE }, &'a ZoneInscribeOp>),
+    ZoneDeposit(OpWire<{ ZoneDepositOp::CODE }, &'a ZoneDepositOp>),
 }
 
 impl<'a> From<&'a Op> for OpSer<'a> {
@@ -47,6 +48,7 @@ impl<'a> From<&'a Op> for OpSer<'a> {
             Op::ClaimPowReward(op) => Self::ClaimPowReward(OpWire::new(op)),
             Op::ZoneCreate(op) => Self::ZoneCreate(OpWire::new(op)),
             Op::ZoneInscribe(op) => Self::ZoneInscribe(OpWire::new(op)),
+            Op::ZoneDeposit(op) => Self::ZoneDeposit(OpWire::new(op)),
         }
     }
 }
@@ -65,6 +67,7 @@ impl<'a> From<OpRef<'a>> for OpSer<'a> {
             OpRef::ClaimPowReward(op) => Self::ClaimPowReward(OpWire::new(op)),
             OpRef::ZoneCreate(op) => Self::ZoneCreate(OpWire::new(op)),
             OpRef::ZoneInscribe(op) => Self::ZoneInscribe(OpWire::new(op)),
+            OpRef::ZoneDeposit(op) => Self::ZoneDeposit(OpWire::new(op)),
         }
     }
 }
@@ -84,6 +87,7 @@ pub enum OpDe {
     ClaimPowReward(OpWire<{ ClaimPowRewardOp::CODE }, ClaimPowRewardOp>),
     ZoneCreate(OpWire<{ ZoneCreateOp::CODE }, ZoneCreateOp>),
     ZoneInscribe(OpWire<{ ZoneInscribeOp::CODE }, ZoneInscribeOp>),
+    ZoneDeposit(OpWire<{ ZoneDepositOp::CODE }, ZoneDepositOp>),
 }
 
 impl From<OpDe> for Op {
@@ -100,6 +104,7 @@ impl From<OpDe> for Op {
             OpDe::ClaimPowReward(w) => Self::ClaimPowReward(w.into_op()),
             OpDe::ZoneCreate(w) => Self::ZoneCreate(w.into_op()),
             OpDe::ZoneInscribe(w) => Self::ZoneInscribe(w.into_op()),
+            OpDe::ZoneDeposit(w) => Self::ZoneDeposit(w.into_op()),
         }
     }
 }
