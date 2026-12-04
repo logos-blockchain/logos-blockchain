@@ -13,15 +13,9 @@ const LOG_TARGET: &str = lb_log_targets_libp2p::behaviour::nat::state_machine::P
 /// the state machine transitions to the `TestIfPublic` state to re-evaluate the
 /// node's reachability.
 impl OnEvent for State<Public> {
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "TODO: address this in a dedicated refactor"
-    )]
     fn on_event(self: Box<Self>, event: Event, command_tx: &CommandTx) -> Box<dyn OnEvent> {
         match event {
-            Event::ExternalAddressConfirmed(addr) | Event::AutonatClientTestOk(addr)
-                if self.state.address() == &addr =>
-            {
+            Event::AutonatClientTestOk(addr) if self.state.address() == &addr => {
                 command_tx.force_send(Command::ScheduleAutonatClientTest(addr));
                 self
             }
@@ -39,15 +33,6 @@ impl OnEvent for State<Public> {
                 } else {
                     self
                 }
-            }
-            Event::ExternalAddressConfirmed(addr) => {
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    "State<Public>: ignoring external address confirmation for {} (expected {}).",
-                    addr,
-                    self.state.address(),
-                );
-                self
             }
             Event::AutonatClientTestOk(addr) => {
                 tracing::warn!(
@@ -83,27 +68,9 @@ mod tests {
         transitions::fixtures::{
             ADDR, ADDR_1, all_events, autonat_failed, autonat_failed_address_mismatch, autonat_ok,
             autonat_ok_address_mismatch, default_gateway_changed,
-            default_gateway_changed_no_local_address, external_address_confirmed,
-            external_address_confirmed_address_mismatch, mapping_failed,
+            default_gateway_changed_no_local_address, mapping_failed,
         },
     };
-
-    #[test]
-    fn external_address_confirmed_event_causes_scheduling_new_test() {
-        let (tx, mut rx) = unbounded_channel();
-        let mut state_machine = StateMachine::new(tx);
-        state_machine.inner = Some(Public::for_test(ADDR.clone()));
-        let event = external_address_confirmed();
-        state_machine.on_test_event(event);
-        assert_eq!(
-            state_machine.inner.as_ref().unwrap(),
-            &Public::for_test(ADDR.clone())
-        );
-        assert_eq!(
-            rx.try_recv(),
-            Ok(Command::ScheduleAutonatClientTest(ADDR.clone()))
-        );
-    }
 
     #[test]
     fn autonat_ok_event_causes_scheduling_new_test() {
@@ -154,19 +121,6 @@ mod tests {
     }
 
     #[test]
-    fn address_mismatch_in_external_address_confirmed_event_is_ignored() {
-        let (tx, mut rx) = unbounded_channel();
-        let mut state_machine = StateMachine::new(tx);
-        state_machine.inner = Some(Public::for_test(ADDR.clone()));
-        state_machine.on_test_event(external_address_confirmed_address_mismatch());
-        assert_eq!(
-            state_machine.inner.as_ref().unwrap(),
-            &Public::for_test(ADDR.clone())
-        );
-        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
-    }
-
-    #[test]
     fn address_mismatch_in_autonat_ok_event_is_ignored() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
@@ -212,8 +166,6 @@ mod tests {
         state_machine.inner = Some(Public::for_test(ADDR.clone()));
 
         let mut other_events = all_events();
-        other_events.remove(&external_address_confirmed());
-        other_events.remove(&external_address_confirmed_address_mismatch());
         other_events.remove(&autonat_ok());
         other_events.remove(&autonat_ok_address_mismatch());
         other_events.remove(&autonat_failed());
