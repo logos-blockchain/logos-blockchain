@@ -75,10 +75,10 @@ use crate::{
             wallet_notes::WalletNotes,
         },
         wallet::{
-            ChannelDepositArguments, TransferFundsArguments, channel_deposit, free_known_addresses,
-            free_leader_aged_notes, free_wallet_notes, get_balance, get_known_addresses,
-            get_leader_aged_notes, get_wallet_notes, submit_signed_transaction, transfer_funds,
-            wallet_fund_tx,
+            ChannelDepositArguments, TransferFundsArguments, ZkChannelDepositArguments,
+            channel_deposit, free_known_addresses, free_leader_aged_notes, free_wallet_notes,
+            get_balance, get_known_addresses, get_leader_aged_notes, get_wallet_notes,
+            submit_signed_transaction, transfer_funds, wallet_fund_tx, zk_channel_deposit,
         },
     },
     errors::free_operation_status,
@@ -238,6 +238,7 @@ mod no_node {
             assert_eq!(code(get_leader_aged_notes(node, ptr::null())), np);
             assert_eq!(code(transfer_funds(node, ptr::null())), np);
             assert_eq!(code(channel_deposit(node, ptr::null())), np);
+            assert_eq!(code(zk_channel_deposit(node, ptr::null())), np);
             assert_eq!(code(wallet_fund_tx(node, s)), np);
             assert_eq!(code(submit_signed_transaction(node, s)), np);
             assert_eq!(code(pow_start_mining(node)), np);
@@ -980,6 +981,62 @@ mod with_node {
             );
             deposit(zero.as_ptr(), key.as_ptr(), key.as_ptr(), 1, 3);
             deposit(zero.as_ptr(), key.as_ptr(), key.as_ptr(), u64::MAX, 3);
+
+            let inscription = [4u8, 5, 6];
+            let zk_channel_deposit = |zk_channel: *const u8,
+                                      funding_key: *const u8,
+                                      intent: *const u8,
+                                      amount: u64,
+                                      len: usize| {
+                let arguments = ZkChannelDepositArguments {
+                    optional_tip: ptr::null(),
+                    zk_channel_id: zk_channel,
+                    funding_public_key: funding_key,
+                    amount,
+                    intent,
+                    inscription: if len == usize::MAX {
+                        ptr::null()
+                    } else {
+                        inscription.as_ptr()
+                    },
+                    inscription_len: if len == usize::MAX { 3 } else { len },
+                };
+                log(
+                    "zk_channel_deposit",
+                    zk_channel_deposit(node, &raw const arguments),
+                )
+            };
+            assert_eq!(
+                zk_channel_deposit(ptr::null(), key.as_ptr(), zero.as_ptr(), 1, 0),
+                np
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), ptr::null(), zero.as_ptr(), 1, 0),
+                np
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), ptr::null(), 1, 0),
+                np
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), zero.as_ptr(), 1, usize::MAX),
+                np
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), zero.as_ptr(), 0, 0),
+                OperationStatusCode::RuntimeError
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), invalid_key.as_ptr(), zero.as_ptr(), 1, 3),
+                OperationStatusCode::DynError
+            );
+            // An intent outside the field.
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), invalid_key.as_ptr(), 1, 3),
+                OperationStatusCode::DynError
+            );
+            // No ZK channel `0`: the deposit is built, then fails to apply.
+            zk_channel_deposit(zero.as_ptr(), key.as_ptr(), zero.as_ptr(), 1, 3);
 
             let not_utf8 = CString::new(vec![0xFF, 0xFE]).unwrap();
             for json in [c"{", c"{}", c"null", not_utf8.as_c_str()] {

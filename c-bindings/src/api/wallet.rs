@@ -12,15 +12,16 @@ use lb_core::{
     header::HeaderId as CoreHeaderId,
     mantle::{
         Note, TxHash,
-        ops::channel::{ChannelId, deposit::Metadata},
+        ops::channel::{ChannelId, deposit::Metadata, inscribe::Inscription},
         traits::Hashable as _,
     },
 };
-use lb_groth16::{fr_from_bytes, fr_to_bytes};
+use lb_groth16::{Fr, fr_from_bytes, fr_to_bytes};
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_node::api::calls::{
     channel::{self, Deposit, DepositFunding},
     mempool, wallet,
+    zk_channel::{self, ZkChannelDeposit as ZkChannelDepositRequest},
 };
 
 use crate::{
@@ -873,6 +874,223 @@ pub unsafe extern "C" fn channel_deposit(
         metadata,
     ));
     FfiChannelDepositResult::ok(hash.0)
+}
+
+/// A ZK channel deposit submitted by [`zk_channel_deposit`].
+#[repr(C)]
+#[derive(Default)]
+pub struct ZkChannelDeposit {
+    /// The hash of the submitted transaction.
+    pub transaction_hash: Hash,
+    /// The `op_id` of the deposit, which a step of the ZK channel lists to mint
+    /// it.
+    pub deposit_id: Hash,
+}
+
+pub type FfiZkChannelDepositResult = FfiStatusResult<ZkChannelDeposit>;
+
+/// Arguments for [`zk_channel_deposit`].
+///
+/// The node's wallet splits a note of exactly `amount` from the notes of
+/// `funding_public_key` (which owns them and any change), the deposit spends it
+/// into the ZK channel, where it waits until a step of the ZK channel mints it,
+/// and the wallet pays the fees of the transaction from other notes of
+/// `funding_public_key`.
+#[repr(C)]
+pub struct ZkChannelDepositArguments {
+    /// Optional pointer to the header ID to build against. If null, the current
+    /// tip is used.
+    pub optional_tip: *const HeaderId,
+    /// The 32-byte ZK channel ID to deposit into.
+    pub zk_channel_id: *const u8,
+    /// The 32-byte public key funding the deposit and its fees (owns the
+    /// funding notes and any change).
+    pub funding_public_key: *const u8,
+    /// The exact amount to deposit into the ZK channel.
+    pub amount: u64,
+    /// The 32-byte little-endian field element the depositor expects from the
+    /// ZK channel, `intent`.
+    pub intent: *const u8,
+    /// The ZK channel message of the deposit, which `intent` can commit to. May
+    /// be null iff `inscription_len` is 0.
+    pub inscription: *const u8,
+    pub inscription_len: usize,
+}
+
+impl ZkChannelDepositArguments {
+    /// Validates that all required pointers are non-null.
+    ///
+    /// # Safety
+    ///
+    /// This function dereferences raw pointers.
+    pub unsafe fn validate(&self) -> Result<(), OperationStatus> {
+        if self.zk_channel_id.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `zk_channel_id` pointer.",
+            ));
+        }
+        if self.funding_public_key.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `funding_public_key` pointer.",
+            ));
+        }
+        if self.intent.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `intent` pointer.",
+            ));
+        }
+        if self.inscription.is_null() && self.inscription_len != 0 {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `inscription` pointer with non-zero length.",
+            ));
+        }
+        if self.amount == 0 {
+            return Err(OperationStatus::error(
+                OperationStatusCode::RuntimeError,
+                "ZkChannelDeposit `amount` must be greater than zero.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Builds, signs and submits a deposit of `amount` into a ZK channel, funded
+/// by `funding_public_key`, which also receives the change.
+///
+/// This is a synchronous wrapper around
+/// [`zk_channel::prepare_deposit`] that then submits the transaction.
+///
+/// # Returns
+///
+/// A [`Result`] containing the hash of the submitted transaction and the
+/// deposit id on success, or an [`OperationStatus`] error on failure.
+pub(crate) fn zk_channel_deposit_sync(
+    node: &LogosBlockchainNode,
+    tip: Option<CoreHeaderId>,
+    zk_channel_id: ChannelId,
+    funding_public_key: ZkPublicKey,
+    amount: Value,
+    intent: Fr,
+    inscription: Inscription,
+) -> StatusResult<(TxHash, Hash)> {
+    let prepared = node.call(
+        "Failed to deposit to ZK channel",
+        zk_channel::prepare_deposit(
+            node.get_overwatch_handle(),
+            ZkChannelDepositRequest {
+                zk_channel_id,
+                amount,
+                intent,
+                inscription,
+                funding: DepositFunding {
+                    tip,
+                    change_public_key: funding_public_key,
+                    funding_public_keys: vec![funding_public_key],
+                    max_tx_fee: None,
+                },
+            },
+        ),
+    )?;
+    node.call(
+        "Failed to add transaction to mempool",
+        mempool::add_tx(node.get_overwatch_handle(), prepared.transaction),
+    )?;
+    Ok((prepared.hash, prepared.deposit_id))
+}
+
+/// Submits an amount-based ZK channel deposit.
+///
+/// The node's wallet splits a note of exactly `amount` from the funding notes,
+/// so the ZK channel receives exactly `amount` once a step mints the deposit,
+/// and pays the fees of the transaction from other funding notes. A deposit the
+/// funding notes cannot also pay the fees of fails, and releases the notes it
+/// reserved.
+///
+/// # Arguments
+///
+/// - `node`: A non-null pointer to a [`LogosBlockchainNode`] instance.
+/// - `arguments`: A non-null pointer to a [`ZkChannelDepositArguments`].
+///
+/// # Returns
+///
+/// A [`FfiZkChannelDepositResult`] containing the submitted transaction
+/// [`Hash`] (little-endian) and the `op_id` of the deposit on success, or an
+/// [`OperationStatus`] error on failure.
+///
+/// # Safety
+///
+/// This function is unsafe because it dereferences raw pointers. The caller
+/// must ensure that all pointers are valid.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zk_channel_deposit(
+    node: *const LogosBlockchainNode,
+    arguments: *const ZkChannelDepositArguments,
+) -> FfiZkChannelDepositResult {
+    return_error_if_null_pointer!(node);
+    return_error_if_null_pointer!(arguments);
+    let arguments = unsafe { &*arguments };
+    unwrap_or_return_error!(unsafe { arguments.validate() });
+
+    let zk_channel_id = {
+        let bytes = unsafe { std::slice::from_raw_parts(arguments.zk_channel_id, 32) };
+        let Ok(array): Result<[u8; 32], _> = bytes.try_into() else {
+            return FfiZkChannelDepositResult::err(OperationStatus::error(
+                OperationStatusCode::RuntimeError,
+                "Invalid zk_channel_id length.",
+            ));
+        };
+        ChannelId::from(array)
+    };
+    let funding_public_key =
+        unwrap_or_return_error!(unsafe { parse_public_key(arguments.funding_public_key) });
+    let intent = {
+        let bytes = unsafe { std::slice::from_raw_parts(arguments.intent, 32) };
+        unwrap_or_return_error!(fr_from_bytes(bytes).map_err(|error| {
+            OperationStatus::error(
+                OperationStatusCode::DynError,
+                format!("Invalid intent: {error:?}"),
+            )
+        }))
+    };
+    let amount = Value::from(arguments.amount);
+
+    let inscription_bytes = if arguments.inscription_len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(arguments.inscription, arguments.inscription_len) }
+            .to_vec()
+    };
+    let inscription = unwrap_or_return_error!(
+        Inscription::try_new(inscription_bytes, u32::MAX).map_err(|error| {
+            OperationStatus::error(
+                OperationStatusCode::DynError,
+                format!("Invalid inscription: {error:?}"),
+            )
+        })
+    );
+
+    let node = unsafe { &*node };
+    let tip = (!arguments.optional_tip.is_null())
+        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
+
+    let (hash, deposit_id) = unwrap_or_return_error!(zk_channel_deposit_sync(
+        node,
+        tip,
+        zk_channel_id,
+        funding_public_key,
+        amount,
+        intent,
+        inscription,
+    ));
+    FfiZkChannelDepositResult::ok(ZkChannelDeposit {
+        transaction_hash: hash.0,
+        deposit_id,
+    })
 }
 
 /// Funds a transaction from the node's wallet.
