@@ -9,7 +9,10 @@ use crate::mantle::OpProof;
 use crate::mantle::ops::{
     ChannelInscribeProof, ZkTransferProof,
     op_proof::samples::{SampleProof as _, sample_proof_for},
+    zk_channel::prove::ZkChannelProveProof,
 };
+#[cfg(any(test, feature = "test-utils"))]
+use crate::mantle::zk_channel::StfProof;
 use crate::{
     crypto::{Digest as _, Hash, Hasher},
     mantle::{
@@ -26,7 +29,7 @@ use crate::{
             transfer::TransferOp,
             zk_channel::{
                 create::ZkChannelCreateOp, deposit::ZkChannelDepositOp,
-                inscribe::ZkChannelInscribeOp,
+                inscribe::ZkChannelInscribeOp, prove::ZkChannelProveOp,
             },
         },
     },
@@ -75,6 +78,7 @@ pub enum Op {
     ZkChannelCreate(ZkChannelCreateOp),
     ZkChannelInscribe(ZkChannelInscribeOp),
     ZkChannelDeposit(ZkChannelDepositOp),
+    ZkChannelProve(ZkChannelProveOp),
 }
 
 /// Delegates serialization through the [`OpInternal`] representation.
@@ -165,6 +169,8 @@ impl BinaryDecode for Op {
                 .map(|(rest, op)| (rest, Self::ZkChannelInscribe(op))),
             ZkChannelDepositOp::CODE => ZkChannelDepositOp::decode(input, max_op_data_size)
                 .map(|(rest, op)| (rest, Self::ZkChannelDeposit(op))),
+            ZkChannelProveOp::CODE => ZkChannelProveOp::decode(input, &())
+                .map(|(rest, op)| (rest, Self::ZkChannelProve(op))),
             other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
@@ -201,6 +207,15 @@ impl Op {
             Self::ZkChannelCreate(op) => sample_proof_for(op),
             Self::ZkChannelInscribe(op) => sample_proof_for(op),
             Self::ZkChannelDeposit(op) => sample_proof_for(op),
+            // One transfer proof per transfer, so a `SignedOps` sample decodes.
+            Self::ZkChannelProve(op) => OpProof::ZkChannelProve(ZkChannelProveProof {
+                transfer_proofs: op
+                    .transfers
+                    .iter()
+                    .map(|_| ZkTransferProof::sample())
+                    .collect(),
+                stf_proof: StfProof::sample(),
+            }),
         }
     }
 }
@@ -230,6 +245,7 @@ impl_from_operation! {
     ZkChannelCreate => ZkChannelCreateOp,
     ZkChannelInscribe => ZkChannelInscribeOp,
     ZkChannelDeposit => ZkChannelDepositOp,
+    ZkChannelProve => ZkChannelProveOp,
 }
 
 #[cfg(test)]
@@ -315,6 +331,7 @@ mod tests {
             Op::ZkChannelCreate(_) => matches!(op_proof, OpProof::None(_)),
             Op::ZkChannelInscribe(_) => matches!(op_proof, OpProof::Ed25519Sig(_)),
             Op::ZkChannelDeposit(_) => matches!(op_proof, OpProof::ZkTransfer(_)),
+            Op::ZkChannelProve(_) => matches!(op_proof, OpProof::ZkChannelProve(_)),
         }
     }
 
@@ -389,7 +406,7 @@ mod tests {
     fn execution_gas_follows_the_mantle_gas_table() {
         use crate::mantle::{
             fixtures::ops::op_values::{
-                ZK_CHANNEL_CREATE, ZK_CHANNEL_DEPOSIT, ZK_CHANNEL_INSCRIBE,
+                ZK_CHANNEL_CREATE, ZK_CHANNEL_DEPOSIT, ZK_CHANNEL_INSCRIBE, ZK_CHANNEL_PROVE,
             },
             gas::{
                 Gas,
@@ -431,6 +448,9 @@ mod tests {
             (Op::ZkChannelInscribe(ZK_CHANNEL_INSCRIBE.clone()), 583),
             // 1 input, no output: 26 + 4177 + 1758, as a channel deposit
             (Op::ZkChannelDeposit(ZK_CHANNEL_DEPOSIT.clone()), 5_961),
+            // EXECUTION_ZK_CHANNEL_PROOF_GAS, one transfer of 1 input and 2 outputs
+            // (10 + 4177 + 1758 + 2 * 58) and EXECUTION_ZK_CHANNEL_KEY_GAS
+            (Op::ZkChannelProve(ZK_CHANNEL_PROVE.clone()), 6_063),
         ] {
             assert_eq!(
                 op.by_ref().execution_gas(&GAS_PROFILE, &FixedThresholds(2)),
@@ -454,7 +474,7 @@ mod tests {
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             zk_channel::{
                 create::ZkChannelCreateOp, deposit::ZkChannelDepositOp,
-                inscribe::ZkChannelInscribeOp,
+                inscribe::ZkChannelInscribeOp, prove::ZkChannelProveOp,
             },
         };
 
@@ -471,11 +491,12 @@ mod tests {
             ZkChannelCreateOp::CODE,
             ZkChannelInscribeOp::CODE,
             ZkChannelDepositOp::CODE,
+            ZkChannelProveOp::CODE,
         ];
         assert_eq!(
             table,
             [
-                0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41, 0x42
+                0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41, 0x42, 0x43
             ]
         );
         for opcode in 0..=u8::MAX {

@@ -1593,6 +1593,17 @@ impl LedgerState {
                 balance = add_excess(balance, excess_value)?;
                 tx_events.extend(events);
             }
+            SignedOp::ZkChannelProve(signed_operation) => {
+                let (result, note_sets, events) = self.mantle_ledger.try_apply_zk_channel_prove(
+                    signed_operation,
+                    self.cryptarchia_ledger.latest_note_sets().clone(),
+                    tx_notes,
+                    self.cryptarchia_ledger.slot,
+                )?;
+                self.mantle_ledger = result;
+                self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
+                tx_events.extend(events);
+            }
             SignedOp::ZkChannelInscribe(signed_operation) => {
                 check_op_data_size(signed_operation.operation().inscription.len(), config)?;
                 let (result, events) = self.mantle_ledger.try_apply_zk_channel_inscription(
@@ -1764,8 +1775,10 @@ mod tests {
                 sdp::{SDPWithdrawOp, SdpError},
                 transfer::{TransferError, TransferOp, test_utils::prove_transfer},
                 zk_channel::{
-                    create::ZkChannelCreateOp, deposit::ZkChannelDepositOp,
+                    create::ZkChannelCreateOp,
+                    deposit::ZkChannelDepositOp,
                     inscribe::ZkChannelInscribeOp,
+                    prove::{ZkChannelProveOp, ZkChannelProveProof},
                 },
             },
             traits::Hashable as _,
@@ -1774,7 +1787,10 @@ mod tests {
                 hash::TxHashView,
                 states::{Preverified, Unverified},
             },
-            zk_channel::test_utils::sample_config,
+            zk_channel::{
+                STF_PUBLIC_INPUTS, StfProof, StfPublicInputs, ZkChannelVerificationKey,
+                test_utils::sample_config,
+            },
         },
         proofs::{
             channel_multi_sig_proof::{ChannelMultiSigProof, IndexedSignatures},
@@ -1782,7 +1798,10 @@ mod tests {
         },
         sdp::{ActivityError, ActivityMetadata, DeclarationId, Nonce},
     };
-    use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Field as _};
+    use lb_groth16::{
+        AdditiveGroup as _, CompressedGroth16Proof, Field as _,
+        test_utils::{sum_square_prove, sum_square_setup},
+    };
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey, ZkKey,
         ZkPublicKey,
@@ -3687,6 +3706,113 @@ mod tests {
         assert_eq!(
             (pending.value, pending.intent),
             (deposit.value, deposit.intent)
+        );
+    }
+
+    #[test]
+    fn zk_channel_prove_mints_a_deposit_under_a_valid_stf_proof() {
+        let test_config = config();
+        let eras = single_era(test_config.clone());
+        let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
+        let (signing_key, _) = create_test_keys();
+        let (stf_key, stf_proving_key) = sum_square_setup::<STF_PUBLIC_INPUTS>(3);
+        let mut create = zk_channel_create();
+        create.config.keys = signing_key.public_key().into();
+        create.config.verification_key = ZkChannelVerificationKey::try_from(&stf_key).unwrap();
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zk_channel_create_tx(create.clone()))
+            .unwrap();
+
+        let inscription = ZkChannelInscribeOp {
+            zk_channel: create.zk_channel,
+            inscription: Inscription::new_unchecked(b"state transition".to_vec()),
+            parent: create.parent,
+            signer: signing_key.public_key(),
+        };
+        let deposit = ZkChannelDepositOp {
+            zk_channel: create.zk_channel,
+            inputs: [NoteNullifier(Fr::ONE)].into(),
+            commitment_merkle_root: ledger_root(&state),
+            excess_value: 0x49,
+            value: 0x4a,
+            intent: Fr::from(0x4bu64),
+            inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
+        };
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zk_channel_inscribe_tx(inscription.clone(), &signing_key),
+            )
+            .unwrap();
+        let deposit_tx = SignedOps::from_parts(
+            Ops::new(FORK_DIGEST, [Op::ZkChannelDeposit(deposit.clone())]),
+            OpProofs::from([OpProof::ZkTransfer(zero_proof())]),
+        )
+        .unwrap()
+        .preverify()
+        .unwrap();
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, deposit_tx)
+            .unwrap();
+
+        let slot = state.cryptarchia_ledger.slot;
+        let step = ZkChannelProveOp {
+            zk_channel: create.zk_channel,
+            inscription_id: inscription.op_id(),
+            deposits: [deposit.op_id()].into(),
+            transfers: [].into(),
+            state_root: Fr::from(99u64),
+            stf_slot: slot,
+            next_config: None,
+        };
+        let ops = Ops::new(FORK_DIGEST, [Op::ZkChannelProve(step.clone())]);
+        let config_root = create.config.root();
+        let public = StfPublicInputs {
+            state_root: create.state_root,
+            next_state_root: step.state_root,
+            config_root,
+            next_config_root: config_root,
+            inscription_id: step.msg(),
+            inscription_slot: slot,
+            stf_slot: slot,
+            tx_hash: ops.hash().to_fr(),
+        };
+        let stf_proof = sum_square_prove(&stf_proving_key, public.to_array(), 5);
+        let proof = ZkChannelProveProof {
+            transfer_proofs: Vec::new(),
+            stf_proof: StfProof::new(CompressedGroth16Proof::try_from(&stf_proof).unwrap()),
+        };
+        let tx = SignedOps::from_parts(ops, OpProofs::from([OpProof::ZkChannelProve(proof)]))
+            .unwrap()
+            .preverify()
+            .unwrap();
+
+        let (state, balance, _, _, deferred) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, tx)
+            .unwrap();
+        deferred.verify().unwrap();
+
+        assert_eq!(balance, 0);
+        let zk_channel = &state
+            .mantle_ledger
+            .channels()
+            .zk_channel_data(create.zk_channel)
+            .unwrap()
+            .zk_state;
+        assert_eq!(zk_channel.state_root, step.state_root);
+        assert_eq!(zk_channel.deposits.size(), 0);
+        assert_eq!(zk_channel.unproven.peek(), None);
+        let deposit_note = step.deposit_note(deposit.value).unwrap();
+        assert_eq!(
+            state
+                .latest_note_sets()
+                .channel(&create.zk_channel)
+                .unwrap()
+                .commitment_root(),
+            CommitmentMmr::new()
+                .push(deposit_note)
+                .unwrap()
+                .frontier_root()
         );
     }
 

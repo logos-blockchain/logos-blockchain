@@ -1,13 +1,15 @@
 //! The state of a ZK channel (Mantle ZK channels): its configuration, the
 //! verification key of its STF proofs and what it holds between steps.
 
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 
 use ark_ff::PrimeField as _;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use lb_cryptarchia_engine::Slot;
 use lb_groth16::{
-    CompressedGroth16VerificationKey, Fr, Groth16AlphaBeta, Groth16VerificationKey, serde::serde_fr,
+    COMPRESSED_PROOF_SIZE, CompressedGroth16Proof, CompressedGroth16VerificationKey, Fr,
+    Groth16PreparedVerificationKey, Groth16Proof, Groth16VerificationKey, groth16_verify,
+    serde::serde_fr,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
@@ -16,15 +18,12 @@ use crate::{
     mantle::{
         Value,
         channel::{SlotTimeframe, SlotTimeout},
-        ops::channel::VerifiedChannelKeys,
+        ops::{ZkTransferProof, channel::VerifiedChannelKeys},
     },
 };
 
-/// The number of public inputs of an STF proof.
-///
-/// They are the state root, the next state root, the config root, the next
-/// config root, the `op_id` and the slot of the proven inscription, the
-/// `stf_slot` of the step and `mantle_txhash_fr`.
+/// The number of public inputs of an STF proof, the fields of
+/// [`StfPublicInputs`].
 pub const STF_PUBLIC_INPUTS: usize = 8;
 /// One `ic` point per public input, plus one.
 pub const ZK_CHANNEL_KEY_IC_LEN: usize = STF_PUBLIC_INPUTS + 1;
@@ -33,6 +32,40 @@ pub const ZK_CHANNEL_KEY_IC_LEN: usize = STF_PUBLIC_INPUTS + 1;
 pub const ZK_CHANNEL_KEY_SIZE: usize = 32 + 3 * 64 + ZK_CHANNEL_KEY_IC_LEN * 32;
 
 const ZK_CHANNEL_CONFIG_V1: &[u8] = b"ZK_CHANNEL_CONFIG_V1";
+
+/// The public inputs of an STF proof: the state of a ZK channel before and
+/// after a step, the inscription it proves and the transaction that carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StfPublicInputs {
+    pub state_root: Fr,
+    pub next_state_root: Fr,
+    pub config_root: Fr,
+    pub next_config_root: Fr,
+    /// `op_id_k`, the `op_id` of the proven inscription.
+    pub inscription_id: Fr,
+    /// `slot_k`, the slot of the proven inscription.
+    pub inscription_slot: Slot,
+    pub stf_slot: Slot,
+    /// `mantle_txhash_fr`, the hash of the transaction of the step.
+    pub tx_hash: Fr,
+}
+
+impl StfPublicInputs {
+    /// The public inputs in the order the STF circuit takes them.
+    #[must_use]
+    pub fn to_array(&self) -> [Fr; STF_PUBLIC_INPUTS] {
+        [
+            self.state_root,
+            self.next_state_root,
+            self.config_root,
+            self.next_config_root,
+            self.inscription_id,
+            Fr::from(self.inscription_slot.into_inner()),
+            Fr::from(self.stf_slot.into_inner()),
+            self.tx_hash,
+        ]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ZkChannelKeyError {
@@ -147,24 +180,19 @@ impl<'de> Deserialize<'de> for ZkChannelVerificationKey {
     }
 }
 
-/// The verification key a ZK channel stores: its points, checked, with the
-/// pairing `e(alpha, beta)` computed once, when the key is stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The verification key a ZK channel stores: its points, checked, and the key
+/// prepared for verification once, when it is stored: `e(alpha, beta)` and the
+/// line coefficients of `-gamma` and `-delta`.
+#[derive(Clone)]
 pub struct ZkChannelKey {
     key: ZkChannelVerificationKey,
-    groth16_key: Groth16VerificationKey,
-    alpha_beta: Groth16AlphaBeta,
+    prepared: Groth16PreparedVerificationKey,
 }
 
 impl ZkChannelKey {
     pub fn new(key: ZkChannelVerificationKey) -> Result<Self, ZkChannelKeyError> {
-        let groth16_key = key.to_groth16()?;
-        let alpha_beta = groth16_key.alpha_beta();
-        Ok(Self {
-            key,
-            groth16_key,
-            alpha_beta,
-        })
+        let prepared = key.to_groth16()?.into_prepared();
+        Ok(Self { key, prepared })
     }
 
     #[must_use]
@@ -173,14 +201,117 @@ impl ZkChannelKey {
     }
 
     #[must_use]
-    pub const fn groth16_key(&self) -> &Groth16VerificationKey {
-        &self.groth16_key
+    pub const fn prepared(&self) -> &Groth16PreparedVerificationKey {
+        &self.prepared
+    }
+
+    /// Verifies an STF proof for its public inputs, under the prepared key.
+    pub fn verify(
+        &self,
+        proof: &StfProof,
+        public: &StfPublicInputs,
+    ) -> Result<bool, StfProofError> {
+        let proof =
+            Groth16Proof::try_from(proof.as_proof()).map_err(|_| StfProofError::Expansion)?;
+        groth16_verify(&self.prepared, &proof, &public.to_array())
+            .map_err(|error| StfProofError::Verification(error.to_string()))
+    }
+}
+
+// The prepared key derives from the points, so the points alone tell two keys
+// apart and describe one.
+impl PartialEq for ZkChannelKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for ZkChannelKey {}
+
+impl fmt::Debug for ZkChannelKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ZkChannelKey")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The STF proof of a step, `Groth16Proof` in the spec: a compressed Groth16
+/// proof under the key of its ZK channel. It is encoded as a `ZkTransfer`
+/// proof is, but never verified as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StfProof(CompressedGroth16Proof);
+
+impl StfProof {
+    #[must_use]
+    pub const fn new(proof: CompressedGroth16Proof) -> Self {
+        Self(proof)
     }
 
     #[must_use]
-    pub const fn alpha_beta(&self) -> &Groth16AlphaBeta {
-        &self.alpha_beta
+    pub const fn as_proof(&self) -> &CompressedGroth16Proof {
+        &self.0
     }
+}
+
+impl Serialize for StfProof {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ZkTransferProof::new(self.0).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StfProof {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ZkTransferProof::deserialize(deserializer).map(|proof| Self(*proof.as_proof()))
+    }
+}
+
+impl BinaryEncode for StfProof {
+    fn encoded_length(&self) -> usize {
+        COMPRESSED_PROOF_SIZE
+    }
+
+    fn encode_into(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0.to_bytes());
+    }
+}
+
+impl BinaryDecode for StfProof {
+    type Context = ();
+
+    fn decode<'input>(
+        input: &'input [u8],
+        (): &Self::Context,
+    ) -> Result<(&'input [u8], Self), DecodeError> {
+        let (rest, bytes) = <[u8; COMPRESSED_PROOF_SIZE]>::decode(input, &())?;
+        let proof = CompressedGroth16Proof::try_from_bytes(&bytes)
+            .map_err(|error| DecodeError::invalid_value::<Self>(error.to_string()))?;
+        Ok((rest, Self(proof)))
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+mod samples {
+    use lb_groth16::{COMPRESSED_PROOF_SIZE, CompressedGroth16Proof};
+
+    use super::StfProof;
+    use crate::mantle::ops::op_proof::samples::SampleProof;
+
+    impl SampleProof for StfProof {
+        fn sample() -> Self {
+            Self::new(CompressedGroth16Proof::from_bytes(
+                &[0; COMPRESSED_PROOF_SIZE],
+            ))
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StfProofError {
+    #[error("the STF proof does not decompress")]
+    Expansion,
+    #[error("{0}")]
+    Verification(String),
 }
 
 // Only the points are written: the decompressed key and `alpha_beta` are
@@ -253,7 +384,7 @@ pub struct ZkData {
     pub deposits: rpds::HashTrieMapSync<Hash, PendingDeposit>,
     /// The `op_id` and the block slot of each unproven inscription, oldest
     /// first.
-    pub unproven: rpds::VectorSync<(Hash, Slot)>,
+    pub unproven: rpds::QueueSync<(Hash, Slot)>,
 }
 
 impl ZkData {
@@ -265,7 +396,7 @@ impl ZkData {
             state_root,
             config_root,
             deposits: rpds::HashTrieMapSync::new_sync(),
-            unproven: rpds::VectorSync::new_sync(),
+            unproven: rpds::Queue::new_sync(),
         }
     }
 }
@@ -379,9 +510,13 @@ mod tests {
         let key = sample_key();
         assert_eq!(key.encode().len(), ZK_CHANNEL_KEY_SIZE);
         let stored = ZkChannelKey::new(key.clone()).expect("the sample key has valid points");
-        assert_eq!(*stored.alpha_beta(), stored.groth16_key().alpha_beta());
+        let groth16_key = key.to_groth16().unwrap();
         assert_eq!(
-            ZkChannelVerificationKey::try_from(stored.groth16_key()).unwrap(),
+            stored.prepared().to_bytes(),
+            groth16_key.clone().into_prepared().to_bytes()
+        );
+        assert_eq!(
+            ZkChannelVerificationKey::try_from(&groth16_key).unwrap(),
             key
         );
         let json = serde_json::to_string(&stored).unwrap();

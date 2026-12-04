@@ -6,7 +6,10 @@ use crate::mantle::{
     OpRef,
     channel::Channels,
     gas::{Gas, GasOverflow, GasProfile, NoteSetKey, OpGasContext, ThresholdSource},
-    ops::channel::{ChannelId, ChannelKeyIndex, inscribe::Step},
+    ops::{
+        channel::{ChannelId, ChannelKeyIndex, inscribe::Step},
+        zk_channel::prove::ZkChannelTransfer,
+    },
     transactions::tx_list::ops::OpsGasContext,
 };
 
@@ -173,6 +176,22 @@ impl<C: ChannelSource> TxGasState<C> {
                 self.change(NoteSetKey::Sdp);
             }
             OpRef::SDPWithdraw(_) => self.change(NoteSetKey::Sdp),
+            // A step changes the set of its ZK channel when it mints deposits or a
+            // transfer moves ZK channel notes, and buffers its payouts in the ledger
+            // set. Its transfers reference the live ZK channel set, no root.
+            OpRef::ZkChannelProve(operation) => {
+                if !operation.deposits.is_empty()
+                    || operation
+                        .transfers
+                        .iter()
+                        .any(ZkChannelTransfer::moves_zk_channel_notes)
+                {
+                    self.change(NoteSetKey::Channel(operation.zk_channel));
+                }
+                for transfer in operation.transfers.iter() {
+                    self.buffer(NoteSetKey::Ledger, transfer.payouts.len());
+                }
+            }
             // A ZK channel deposit spends from the ledger set and adds to no set.
             OpRef::ZkChannelDeposit(operation) => {
                 self.extend_root_over_buffer(NoteSetKey::Ledger, operation.commitment_merkle_root);

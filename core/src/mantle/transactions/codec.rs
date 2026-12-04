@@ -6,7 +6,7 @@ use crate::{
     mantle::{
         OpRef,
         gas::ThresholdSource as _,
-        ops::ChannelInscribeProof,
+        ops::{ChannelInscribeProof, zk_channel::prove::ZkChannelProveProof},
         transactions::{
             thresholds::TxGasState,
             tx_list::{OpRefs, ops::OpsGasContext},
@@ -31,6 +31,11 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
                 // ChannelInscribeOpProof = Ed25519Signature *ZkTransfer
                 OpRef::ChannelInscribe(operation) => {
                     ChannelInscribeProof::encoded_length_for(operation)
+                }
+
+                // ZkChannelProveOpProof = *ZkTransfer Groth16Proof
+                OpRef::ZkChannelProve(operation) => {
+                    ZkChannelProveProof::encoded_length_for(operation)
                 }
 
                 // ChannelMultiSigProof

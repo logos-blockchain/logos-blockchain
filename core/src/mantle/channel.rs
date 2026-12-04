@@ -21,7 +21,7 @@ use crate::{
             },
         },
         transactions::states::Verified,
-        zk_channel::{ZkChannelConfig, ZkChannelKeyError, ZkData},
+        zk_channel::{StfProofError, ZkChannelConfig, ZkChannelKeyError, ZkData},
     },
 };
 
@@ -112,8 +112,31 @@ pub enum Error {
     StepProofCount { steps: usize, proofs: usize },
     #[error("Note {0:?} is consumed by two steps of the inscription")]
     StepDoubleSpend(NoteNullifier),
-    #[error("The deposited value and the excess value of a deposit overflow a u64")]
+    #[error("The deposited values overflow a u64")]
     DepositOverflow,
+    #[error("The step carries {proofs} transfer proofs for {transfers} transfers")]
+    ZkChannelTransferProofCount { transfers: usize, proofs: usize },
+    #[error(
+        "The step of {zk_channel:?} names {inscription_id:?}, not its oldest unproven inscription"
+    )]
+    NotOldestInscription {
+        zk_channel: ChannelId,
+        inscription_id: [u8; 32],
+    },
+    #[error("The step mints the deposit {0:?} twice")]
+    DuplicateDeposit([u8; 32]),
+    #[error("The deposit {0:?} is not pending in the ZK channel")]
+    DepositNotPending([u8; 32]),
+    #[error("Note {0:?} is consumed by two transfers of the step")]
+    ZkChannelDoubleSpend(NoteNullifier),
+    #[error("The STF slot {stf_slot:?} of the step is after its block slot {block_slot:?}")]
+    StfSlotAhead { stf_slot: Slot, block_slot: Slot },
+    #[error("The step of {zk_channel:?} carries a next configuration with its current config root")]
+    UnchangedZkChannelConfig { zk_channel: ChannelId },
+    #[error("The STF proof of the step of {zk_channel:?} is invalid")]
+    InvalidStfProof { zk_channel: ChannelId },
+    #[error(transparent)]
+    StfProof(#[from] StfProofError),
 }
 
 impl Error {
@@ -136,7 +159,16 @@ impl Error {
             | Self::ZkTransferInputs(_)
             | Self::StepProofCount { .. }
             | Self::StepDoubleSpend(_)
-            | Self::DepositOverflow => false,
+            | Self::DepositOverflow
+            | Self::ZkChannelTransferProofCount { .. }
+            | Self::NotOldestInscription { .. }
+            | Self::DuplicateDeposit(_)
+            | Self::DepositNotPending(_)
+            | Self::ZkChannelDoubleSpend(_)
+            | Self::StfSlotAhead { .. }
+            | Self::UnchangedZkChannelConfig { .. }
+            | Self::InvalidStfProof { .. }
+            | Self::StfProof(_) => false,
         }
     }
 }

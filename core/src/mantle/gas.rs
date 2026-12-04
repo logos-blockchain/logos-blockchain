@@ -53,8 +53,11 @@ impl BinaryEncode for Gas {
 
 codec_fixtures!(Gas, encode_only, Gas::new(0x0807_0605_0403_0201) => "0102030405060708");
 
-/// `EXECUTION_ZK_CHANNEL_KEY_GAS`: checking the points of a ZK channel key, its
-/// pairing `e(alpha, beta)` and the config root of its configuration.
+/// `EXECUTION_ZK_CHANNEL_KEY_GAS`: storing the key of a ZK channel.
+///
+/// That checks the points of the key, prepares it (its pairing `e(alpha,
+/// beta)` and the line coefficients of `-gamma` and `-delta`) and computes the
+/// config root of its configuration.
 ///
 /// Held at 1 and out of the era profile until it is measured (#4369).
 pub const ZK_CHANNEL_KEY_GAS: Gas = Gas::new(1);
