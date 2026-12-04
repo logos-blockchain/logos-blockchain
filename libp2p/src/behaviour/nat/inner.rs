@@ -29,7 +29,7 @@ use crate::{
         gateway_monitor::{
             GatewayDetector, GatewayMonitor, GatewayMonitorEvent, SystemGatewayDetector,
         },
-        state_machine::{Command, StateMachine},
+        state_machine::{Command, StateMachine, is_global},
     },
     config::TraversalSettings,
 };
@@ -137,7 +137,7 @@ where
 
 impl<Rng, Mapper, Detector> InnerNatBehaviour<Rng, Mapper, Detector>
 where
-    Rng: rand_010::Rng + 'static,
+    Rng: rand::Rng + 'static,
     Mapper: NatMapper + 'static,
     Detector: GatewayDetector + 'static,
 {
@@ -192,8 +192,9 @@ fn first_address_on<'listen>(
 }
 
 /// Whether `candidate`, an address at which a peer reports seeing this node,
-/// can be one: one of `listen_addresses` with only its IP replaced, by a global
-/// IP or by one of the node's own.
+/// can be one: one of `listen_addresses` with its IP replaced, by one of the
+/// node's own or by a global IP. A NAT in between can also have rewritten the
+/// port of a global one.
 fn is_plausible_candidate(candidate: &Multiaddr, listen_addresses: &[Multiaddr]) -> bool {
     let Some(Protocol::Ip4(ip)) = candidate.iter().next() else {
         return false;
@@ -201,31 +202,23 @@ fn is_plausible_candidate(candidate: &Multiaddr, listen_addresses: &[Multiaddr])
     let is_own_ip = listen_addresses
         .iter()
         .any(|address| address.iter().next() == Some(Protocol::Ip4(ip)));
+    if !is_own_ip && !is_global(ip) {
+        return false;
+    }
+    let comparable = |protocol| match protocol {
+        Protocol::Udp(_) if !is_own_ip => Protocol::Udp(0),
+        Protocol::Tcp(_) if !is_own_ip => Protocol::Tcp(0),
+        protocol => protocol,
+    };
 
-    (is_global(ip) || is_own_ip)
-        && listen_addresses.iter().any(|address| {
-            let mut protocols = address.iter();
-            matches!(protocols.next(), Some(Protocol::Ip4(_)))
-                && protocols.eq(candidate.iter().skip(1))
-        })
-}
-
-/// `Ipv4Addr::is_global`, which is unstable, with multicast excluded too.
-const fn is_global(ip: Ipv4Addr) -> bool {
-    let [a, b, c, d] = ip.octets();
-    !(a == 0
-        || ip.is_private()
-        // Shared address space, 100.64.0.0/10.
-        || (a == 100 && b & 0b1100_0000 == 0b0100_0000)
-        || ip.is_loopback()
-        || ip.is_link_local()
-        // IETF protocol assignments, 192.0.0.0/24, but for the two global ones.
-        || (a == 192 && b == 0 && c == 0 && d != 9 && d != 10)
-        || ip.is_documentation()
-        // Benchmarking, 198.18.0.0/15.
-        || (a == 198 && b & 0xfe == 18)
-        // Multicast, reserved and broadcast, 224.0.0.0/3.
-        || a >= 224)
+    listen_addresses.iter().any(|address| {
+        let mut protocols = address.iter();
+        matches!(protocols.next(), Some(Protocol::Ip4(_)))
+            && protocols
+                .map(comparable)
+                // Compare only protocol type, ignoring the port, which a NAT can rewrite.
+                .eq(candidate.iter().skip(1).map(comparable))
+    })
 }
 
 impl<Rng, Mapper, Detector> NetworkBehaviour for InnerNatBehaviour<Rng, Mapper, Detector>
@@ -443,6 +436,8 @@ mod tests {
 
         for candidate in [
             "/ip4/1.2.3.4/udp/3000/quic-v1",
+            // A NAT rewrote the port.
+            "/ip4/1.2.3.4/udp/3001/quic-v1",
             "/ip4/192.168.1.10/udp/3000/quic-v1",
             "/ip4/127.0.0.1/udp/3000/quic-v1",
         ] {
@@ -454,11 +449,12 @@ mod tests {
 
         for candidate in [
             // Not shaped like a listen address.
-            "/ip4/1.2.3.4/udp/3001/quic-v1",
             "/ip4/1.2.3.4/tcp/3000",
             "/ip4/1.2.3.4/udp/3000/quic-v1/p2p-circuit",
             "/ip6/2001:4860::1/udp/3000/quic-v1",
             "/dns4/example.com/udp/3000/quic-v1",
+            // No NAT sits between a peer and the node's own IP.
+            "/ip4/192.168.1.10/udp/3001/quic-v1",
             // Another host's private IP.
             "/ip4/192.168.1.11/udp/3000/quic-v1",
             // Not globally reachable.
