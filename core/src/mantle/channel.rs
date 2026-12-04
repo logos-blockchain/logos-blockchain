@@ -21,6 +21,7 @@ use crate::{
             },
         },
         transactions::states::Verified,
+        zone::{ZoneConfig, ZoneKeyError, ZoneState},
     },
 };
 
@@ -90,6 +91,10 @@ pub enum Error {
     },
     #[error("No Operation acts on the null channel, whose inscriptions are those of Genesis")]
     NullChannel,
+    #[error("A channel or a zone already exists under {id:?}")]
+    AlreadyExists { id: L2Id },
+    #[error(transparent)]
+    ZoneKey(#[from] ZoneKeyError),
     #[error("{channel_id:?} is a {actual:?}, the Operation acts on a {expected:?}")]
     WrongKind {
         channel_id: L2Id,
@@ -120,6 +125,8 @@ impl Error {
             | Self::InvalidChannelConfig
             | Self::ThresholdUnmet { .. }
             | Self::NullChannel
+            | Self::AlreadyExists { .. }
+            | Self::ZoneKey(_)
             | Self::WrongKind { .. }
             | Self::ZkTransferInputs(_)
             | Self::StepProofCount { .. }
@@ -164,8 +171,10 @@ pub struct L2State {
     pub posting_timeframe: SlotTimeframe, // number of slots (0 = infinity)
     pub posting_timeout: SlotTimeout,     // number of slots (0 = no timeout)
 
-    // Kind. The note set is the one of the id, `NoteSetIndex::Channel(id)`.
+    // Kind and bridging. The note set is the one of the id,
+    // `NoteSetIndex::Channel(id)`.
     pub kind: L2Kind,
+    pub zone: Option<ZoneState>,
 }
 
 impl Default for ChannelsAndZones {
@@ -302,6 +311,48 @@ impl ChannelsAndZones {
                 posting_timeframe: 0.into(),
                 posting_timeout: 0.into(),
                 kind: L2Kind::Channel,
+                zone: None,
+            },
+        );
+        (self, note_sets)
+    }
+
+    /// Creates the zone, with a note set of its own, under `config`: the
+    /// accredited keys and rotation parameters of the configuration, `zone` as
+    /// its bridging state, and `parent` as its tip, which its first
+    /// inscription names.
+    #[must_use]
+    pub fn create_zone(
+        mut self,
+        zone_id: L2Id,
+        block_slot: Slot,
+        parent: MsgId,
+        config: &ZoneConfig,
+        zone: ZoneState,
+        note_sets: NoteSets,
+    ) -> (Self, NoteSets) {
+        let note_sets = note_sets.with_channel(zone_id);
+        let keys = UnverifiedChannelKeys::new_unchecked(
+            config
+                .keys
+                .iter()
+                .map(|key| key.into_unverified())
+                .collect(),
+        );
+        self.channels = self.channels.insert(
+            zone_id,
+            L2State {
+                accredited_keys: Arc::new(keys),
+                configuration_threshold: 1,
+                tip_message: parent,
+                config_tip_hash: MsgId::root(),
+                tip_slot: block_slot,
+                tip_sequencer: 0,
+                tip_sequencer_starting_slot: block_slot,
+                posting_timeframe: config.posting_timeframe.clone(),
+                posting_timeout: config.posting_timeout.clone(),
+                kind: L2Kind::Zone,
+                zone: Some(zone),
             },
         );
         (self, note_sets)
@@ -420,6 +471,7 @@ mod tests {
             tip_message: MsgId::root(),
             config_tip_hash: MsgId::root(),
             kind: L2Kind::Channel,
+            zone: None,
         }
     }
 
@@ -458,6 +510,7 @@ mod tests {
                 posting_timeframe: 0.into(),
                 posting_timeout: 0.into(),
                 kind: L2Kind::Channel,
+                zone: None,
             })
         );
     }

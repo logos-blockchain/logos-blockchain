@@ -9,6 +9,7 @@ pub mod notes;
 pub mod ops;
 pub mod traits;
 pub mod transactions;
+pub mod zone;
 
 pub use gas::GasProfile;
 pub use ledger::Value;

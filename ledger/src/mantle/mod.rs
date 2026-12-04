@@ -21,6 +21,7 @@ use lb_core::{
             pow::{ClaimPowRewardError, PowReward},
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferError,
+            zone::create::{ZoneCreateExecutionContext, ZoneCreateOp},
         },
         transactions::{GenesisDeclarations, states::Verified},
     },
@@ -240,6 +241,25 @@ impl LedgerState {
             .inspect_err(
                 |err| error!(target: LOG_TARGET, %err, "failed to apply channel set-keys message"),
             )?;
+        self.channels = result.channels;
+
+        Ok((self, result.note_sets, events))
+    }
+
+    pub fn try_apply_zone_create(
+        mut self,
+        create_op: SignedOperation<ZoneCreateOp, Verified, StandardMode>,
+        note_sets: NoteSets,
+        block_slot: Slot,
+    ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let (result, events) = create_op
+            .execute(ZoneCreateExecutionContext {
+                channels: self.channels,
+                note_sets,
+                block_slot,
+            })
+            .map_err(|(_signed_operation, error)| error)
+            .inspect_err(|err| error!(target: LOG_TARGET, %err, "failed to create a zone"))?;
         self.channels = result.channels;
 
         Ok((self, result.note_sets, events))

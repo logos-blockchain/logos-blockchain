@@ -105,7 +105,8 @@ impl<C: ChannelSource> TxGasState<C> {
         self.changed_note_sets.insert(set);
     }
 
-    // A channel created by the transaction: its new note set is changed.
+    // A channel or a zone created by the transaction: its new note set is
+    // changed.
     fn create_channel(&mut self, channel: L2Id) {
         self.change(NoteSetKey::Channel(channel));
     }
@@ -173,6 +174,7 @@ impl<C: ChannelSource> TxGasState<C> {
             }
             OpRef::SDPWithdraw(_) => self.change(NoteSetKey::Sdp),
             OpRef::SDPActive(_) => {}
+            OpRef::ZoneCreate(operation) => self.create_channel(operation.zone),
         }
     }
 }

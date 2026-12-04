@@ -512,6 +512,7 @@ pub mod test_utils {
             posting_timeframe: SlotTimeframe::from(0),
             posting_timeout: SlotTimeout::from(0),
             kind: L2Kind::Channel,
+            zone: None,
         }
     }
 }

@@ -778,6 +778,7 @@ mod tests {
             posting_timeframe: operation.posting_timeframe.clone(),
             posting_timeout: operation.posting_timeout.clone(),
             kind: L2Kind::Channel,
+            zone: None,
         }
     }
 
