@@ -48,7 +48,8 @@ Pick it for the testnet alone. It may differ from what the release candidates di
 - [ ] Edit the name of this issue to use the actual version being released
 - [ ] Post `<previous release>`
 - [ ] If the release promotes a release candidate: verify that `release/X.Y` has no commit after the latest candidate, `X.Y.Z-rc.N` (`git log --oneline X.Y.Z-rc.N..origin/release/X.Y` prints nothing), and post the link of the latest release candidate GH release and the release candidate checklist that we are promoting to a full release
-- [ ] **Patch** without release candidates (variant C only): check that every fix the release needs is merged into `release/X.Y`: each merged pull request labelled `backport/X.Y` (`is:pr is:merged base:master label:backport/X.Y`) is backported or has a counterpart, and no open pull request against `release/X.Y` (`is:pr is:open base:release/X.Y`) is meant for this release
+- [ ] **Patch** without release candidates (variant C only): check that every fix the release needs from `master` is merged into `release/X.Y`. Such fixes carry the `backport/X.Y` label on their `master` pull request: each one (`is:pr is:merged base:master label:backport/X.Y`) has its backport or counterpart merged, or waits for a later release. Post the ones that wait
+- [ ] **Patch** without release candidates: check that no pull request against `release/X.Y` meant for this release is still open (`is:pr is:open base:release/X.Y`)
 - [ ] **Patch** without release candidates: post the pull requests merged into `release/X.Y` since `<previous release>`. Each one says whether it is a backport, has a counterpart on `master`, or is release only, and none breaks the [compatibility][releasing-patch] of the release with `<previous release>`
 
 ## Chain setup
@@ -166,14 +167,12 @@ The fleet keeps its state and its keys. Do NOT run the cleanup above.
 # Post-Release
 
 - [ ] **A and B**: post which release lines no longer follow the chain: for A, every earlier line; for B, every line without the new era, once the era starts. They get no more patches for this chain
-- [ ] If this release changed which lines run on the testnet, or which ones get fixes, update the [maintained lines][releasing-lines] with a pull request against `master`
 - [ ] Update the release checklist template (this file and also `release-candidate.md`), [RELEASING.md][releasing], or the GitHub release template with anything that was missing or that was fixed during the release process. Backport to the maintained lines the fixes to the release tooling they carry
 
 ---
 
 [releasing]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md
 [releasing-patch]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md#versions
-[releasing-lines]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md#maintained-lines
 [logos-tools-image-container-registry]: https://github.com/logos-blockchain/logos-blockchain/pkgs/container/logos-blockchain
 [ceremony-workflow]: https://github.com/logos-blockchain/logos-blockchain/actions/workflows/genesis-ceremony.yml
 [testnet-web-ui]: https://testnet.blockchain.logos.co/web

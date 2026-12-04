@@ -34,7 +34,7 @@ Tick one option in each list, then delete the steps and sections of the options 
 - [ ] **New line**: a candidate of `X.Y.0`, the first release of the line. The line's first candidate cuts `release/X.Y` from `master`: it is the way to release what only `master` has
 - [ ] **Patch**: a candidate of a later release of the line, `X.Y.Z`, cut from `release/X.Y`. Use it when everything the release needs is on `release/X.Y`, or can be backported to it, and the release is [compatible][releasing-patch] with the line's previous release
 
-Below, `<previous release>` is, for a patch, the line's latest release, and for a new line, the release the testnet runs.
+Below, `<previous release>` is, for a patch, the line's latest release, and for a new line, the latest release of the line before it.
 
 **What the candidate does to the devnet chain**
 
@@ -53,13 +53,16 @@ Pick it for the devnet alone. It usually matches what the release does to the ch
 ### New line
 
 - [ ] **First candidate**: cut `release/X.Y` from the `master` commit the line starts from, one whose [post-merge checks][post-merge-checks] passed, and push it: `git switch -c release/X.Y <commit> && git push -u origin release/X.Y`. Post the commit
-- [ ] **First candidate**: create the `backport/X.Y` label, and add the line to the [maintained lines][releasing-lines] with a pull request against `master`
+- [ ] **First candidate**: create the `backport/X.Y` label, e.g., `gh label create backport/X.Y --description "On the master PR of a fix release/X.Y needs too"`
+- [ ] **Later candidates**: check that every fix the release needs from `master` is merged into `release/X.Y`. Such fixes carry the `backport/X.Y` label on their `master` pull request: each one (`is:pr is:merged base:master label:backport/X.Y`) has its backport or counterpart merged, or waits for a later release. Post the ones that wait
+- [ ] **Later candidates**: check that no pull request against `release/X.Y` meant for this release is still open (`is:pr is:open base:release/X.Y`)
 - [ ] **Later candidates**: post the pull requests merged into `release/X.Y` since the previous candidate. Each one says whether it is a backport, has a counterpart on `master`, or is release only
 - [ ] **Later candidates that need more of `master` than a few backports**: re-cut the line, which is only allowed until `X.Y.0` is released. Hard reset `release/X.Y` onto the new `master` commit, cherry-pick onto it with `git cherry-pick -x` the line's commits that `master` does not have, version bumps aside, and force-push it, which the branch protection must allow. Post the commit the line now starts from, and the commits re-applied. Once `X.Y.0` is released, release a new line instead
 
 ### Patch
 
-- [ ] Check that every fix the release needs is merged into `release/X.Y`: each merged pull request labelled `backport/X.Y` (`is:pr is:merged base:master label:backport/X.Y`) is backported or has a counterpart, and no open pull request against `release/X.Y` (`is:pr is:open base:release/X.Y`) is meant for this release
+- [ ] Check that every fix the release needs from `master` is merged into `release/X.Y`. Such fixes carry the `backport/X.Y` label on their `master` pull request: each one (`is:pr is:merged base:master label:backport/X.Y`) has its backport or counterpart merged, or waits for a later release. Post the ones that wait
+- [ ] Check that no pull request against `release/X.Y` meant for this release is still open (`is:pr is:open base:release/X.Y`)
 - [ ] Post the pull requests merged into `release/X.Y` since `<previous release>`. Each one says whether it is a backport, has a counterpart on `master`, or is release only. Every other commit since then (`git log --oneline <previous release>..origin/release/X.Y`) is a version bump
 - [ ] Check that none of them breaks the [compatibility][releasing-patch] of the release with `<previous release>`. One that does waits for the next line
 
@@ -161,7 +164,6 @@ The fleet keeps its state and its keys. Do NOT run the cleanup above.
 [releasing]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md
 [releasing-fixes]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md#where-a-fix-goes
 [releasing-patch]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md#versions
-[releasing-lines]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md#maintained-lines
 [post-merge-checks]: https://github.com/logos-blockchain/logos-blockchain/actions/workflows/post-merge-checks.yml
 [logos-tools-image-container-registry]: https://github.com/logos-blockchain/logos-blockchain/pkgs/container/logos-blockchain
 [ceremony-workflow]: https://github.com/logos-blockchain/logos-blockchain/actions/workflows/genesis-ceremony.yml
