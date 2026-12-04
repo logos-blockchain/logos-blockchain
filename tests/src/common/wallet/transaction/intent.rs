@@ -8,7 +8,7 @@ use lb_config::{
 };
 use lb_core::mantle::{
     Note, Op,
-    ops::channel::inscribe::InscriptionOp,
+    ops::channel::{MsgId, inscribe::InscriptionOp},
     transactions::{
         GasPrices, MantleTxBuilder,
         tx_list::ops::{OpsContext, OpsGasContext},
@@ -17,6 +17,7 @@ use lb_core::mantle::{
 use lb_key_management_system_service::keys::{Ed25519Key, ZkPublicKey};
 
 use super::{builder_funding::random_nonce, error::WalletTransactionError};
+use crate::common::mantle_inscription::channel_creation_op;
 #[derive(Clone)]
 pub struct WalletTransactionIntent {
     tx_builder: MantleTxBuilder,
@@ -72,11 +73,18 @@ impl WalletTransactionIntent {
 
     /// Add a channel inscription before the builder-managed transfer op.
     /// Its signature is generated after funding has fixed the complete tx hash.
+    /// The first inscription of a channel, with a `ZERO` parent, comes after
+    /// the configuration creating the channel.
     pub fn with_leading_inscription(
         mut self,
         operation: InscriptionOp,
         signing_key: Ed25519Key,
     ) -> Result<Self, WalletTransactionError> {
+        if operation.parent == MsgId::root() {
+            self.tx_builder = self
+                .tx_builder
+                .push_op(channel_creation_op(operation.channel_id, &signing_key))?;
+        }
         self.tx_builder = self.tx_builder.push_op(Op::ChannelInscribe(operation))?;
         self.leading_inscription_signers.push(signing_key);
         Ok(self)
@@ -116,7 +124,7 @@ fn transfer_output_total(tx_builder: &MantleTxBuilder) -> Result<u64, WalletTran
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::ops::channel::{
-        L2Id, MsgId,
+        L2Id,
         inscribe::{Inscription, MiniBlocks},
     };
 
@@ -136,13 +144,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hybrid_intent_contains_one_leading_inscription_and_the_transfer() {
+    fn hybrid_intent(parent: MsgId) -> (MantleTxBuilder, Vec<Ed25519Key>) {
         let signing_key = Ed25519Key::from_bytes(&[0x42; 32]);
         let inscription = InscriptionOp {
             channel_id: L2Id::from([0x24; 32]),
             inscription: Inscription::new_unchecked(1u64.to_le_bytes().to_vec()),
-            parent: MsgId::root(),
+            parent,
             signer: signing_key.public_key().into_unverified(),
             mini_blocks: MiniBlocks::default(),
         };
@@ -151,6 +158,24 @@ mod tests {
             .with_leading_inscription(inscription, signing_key)
             .expect("hybrid intent");
         let (builder, _, _, inscription_signers) = intent.into_parts();
+        (builder, inscription_signers)
+    }
+
+    #[test]
+    fn hybrid_intent_creates_the_channel_of_a_first_inscription() {
+        let (builder, inscription_signers) = hybrid_intent(MsgId::root());
+        // the configuration creating the channel, the inscription, then the
+        // funding Transfer
+        assert_eq!(
+            builder.openings().keys().copied().collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert_eq!(inscription_signers.len(), 1);
+    }
+
+    #[test]
+    fn hybrid_intent_extending_a_channel_holds_the_inscription_and_the_transfer() {
+        let (builder, inscription_signers) = hybrid_intent(MsgId::from([1; 32]));
         // the funding Transfer follows the inscription
         assert_eq!(
             builder.openings().keys().copied().collect::<Vec<_>>(),

@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    num::NonZeroUsize,
+    num::{NonZero, NonZeroUsize},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -15,12 +15,14 @@ use lb_core::{
             ChannelInscribeProof, Op, OpProof,
             channel::{
                 L2Id, MsgId,
+                config::ChannelConfigOp,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
         },
         traits::Hashable as _,
-        transactions::{OpProofs, Ops, hash::TxHash, states::Preverified},
+        transactions::{OpProofs, Ops, TxList, hash::TxHash, states::Preverified},
     },
+    proofs::channel_multi_sig_proof::ChannelMultiSigProof,
 };
 use lb_key_management_system_service::keys::Ed25519Key;
 use rand::{seq::SliceRandom as _, thread_rng};
@@ -377,14 +379,43 @@ fn build_inscription_transaction(
     };
     let msg_id = op.id();
 
-    let mantle_tx = Ops::new(fork_digest, [Op::ChannelInscribe(op)]);
+    // The first inscription of the channel comes after the configuration
+    // creating it, which accredits the signing key alone and takes no
+    // signature.
+    let creation = (channel.parent == MsgId::root()).then(|| {
+        ChannelConfigOp::new(
+            channel.channel_id,
+            MsgId::root(),
+            channel.signing_key.public_key().into(),
+            0.into(),
+            0.into(),
+            NonZero::<u16>::MIN,
+        )
+        .expect("one key reaches a threshold of one")
+    });
+    let mantle_tx = Ops::new(
+        fork_digest,
+        TxList::new_unchecked(
+            creation
+                .map(Op::ChannelConfig)
+                .into_iter()
+                .chain([Op::ChannelInscribe(op)])
+                .collect(),
+        ),
+    );
     let tx_hash = mantle_tx.hash();
 
     let ed25519_signature = channel.signing_key.sign_payload(tx_hash.as_signing_bytes());
 
-    let op_proofs_wrapper = OpProofs::from([OpProof::ChannelInscribe(
-        ChannelInscribeProof::without_steps(ed25519_signature),
-    )]);
+    let op_proofs_wrapper = OpProofs::new_unchecked(
+        (channel.parent == MsgId::root())
+            .then(|| OpProof::ChannelMultiSigProof(ChannelMultiSigProof::empty()))
+            .into_iter()
+            .chain([OpProof::ChannelInscribe(
+                ChannelInscribeProof::without_steps(ed25519_signature),
+            )])
+            .collect(),
+    );
     let signed_tx = SignedOps::from_parts(mantle_tx, op_proofs_wrapper)
         .map_err(|error| InscriptionWorkloadError::SignedTransactionBuild(error.to_string()))?
         .preverify()

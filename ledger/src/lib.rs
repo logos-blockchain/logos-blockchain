@@ -2748,7 +2748,16 @@ mod tests {
                 .get_declaration(&declaration.id())
                 .is_some()
         );
-        assert!(state.latest_note_sets().channel(&NULL_CHANNEL_ID).is_none());
+        // The null channel exists before Genesis with the first channel note
+        // set, which the genesis inscriptions leave empty.
+        assert_eq!(
+            state
+                .latest_note_sets()
+                .channel(&NULL_CHANNEL_ID)
+                .cloned()
+                .map(TypedNoteSet::into_inner),
+            Some(NoteSet::empty())
+        );
 
         // C_LEAD of epochs 0 and 1 is the eligible root after the genesis
         // transaction.
@@ -3012,23 +3021,27 @@ mod tests {
             .expect("Test transaction should have valid signatures")
     }
 
+    // The first configuration of a channel, which creates it accrediting the
+    // signing key alone.
+    fn channel_creation(id: L2Id, signing_key: &Ed25519Key) -> ChannelConfigOp {
+        ChannelConfigOp::new(
+            id,
+            MsgId::root(),
+            signing_key.public_key().into(),
+            0.into(),
+            0.into(),
+            NonZero::<u16>::MIN,
+        )
+        .unwrap()
+    }
+
     fn create_channel(
         ledger_state: LedgerState,
         eras: &EraScheduledConfig,
         id: L2Id,
         signing_key: &Ed25519Key,
-        verifying_key: UnverifiedEd25519PublicKey,
     ) -> LedgerState {
-        let tx = create_signed_tx(
-            Op::ChannelInscribe(InscriptionOp {
-                channel_id: id,
-                inscription: Inscription::new_unchecked(vec![1, 2, 3, 4]),
-                parent: MsgId::root(),
-                signer: verifying_key,
-                mini_blocks: MiniBlocks::default(),
-            }),
-            &Key::Ed25519(signing_key.clone()),
-        );
+        let tx = create_genesis_config_tx(channel_creation(id, signing_key));
         ledger_state
             .try_apply_tx_operations::<_, HeaderId>(eras, tx)
             .unwrap()
@@ -3247,20 +3260,36 @@ mod tests {
             signer: verifying_key.into_unverified(),
             mini_blocks: MiniBlocks::default(),
         };
+        let tx = create_signed_tx(
+            Op::ChannelInscribe(inscribe_op.clone()),
+            &Key::Ed25519(signing_key.clone()),
+        );
 
-        let tx = create_signed_tx(Op::ChannelInscribe(inscribe_op), &Key::Ed25519(signing_key));
-        let result = state.try_apply_tx_operations::<_, HeaderId>(&eras, tx);
-        assert!(result.is_ok());
+        // Only a configuration creates a channel
+        assert!(matches!(
+            state
+                .clone()
+                .try_apply_tx_operations::<_, HeaderId>(&eras, tx.clone()),
+            Err(LedgerError::VerificationError(
+                VerificationError::ChannelVerificationError(
+                    mantle::channel::Error::ChannelNotFound { .. }
+                )
+            ))
+        ));
 
-        let (new_state, _, _, events, deferred_proofs) = result.unwrap();
+        let state = create_channel(state, &eras, channel_id, &signing_key);
+        let (new_state, _, _, events, deferred_proofs) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, tx)
+            .unwrap();
         deferred_proofs.verify().unwrap();
 
-        assert!(
+        assert_eq!(
             new_state
                 .mantle_ledger
                 .channels()
-                .channels
-                .contains_key(&channel_id)
+                .channel_state(&channel_id)
+                .map(|channel| channel.tip_message),
+            Some(inscribe_op.id())
         );
         assert_eq!(
             new_state
@@ -3324,19 +3353,12 @@ mod tests {
         let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         let (signing_key, verifying_key) = create_test_keys();
         let channel_id = L2Id::from([4; 32]);
-        // Inscribes the 4 bytes the era allows.
-        let state = create_channel(
-            state,
-            &eras,
-            channel_id,
-            &signing_key,
-            verifying_key.into_unverified(),
-        );
+        let state = create_channel(state, &eras, channel_id, &signing_key);
         let refused = Some(LedgerError::OpDataTooLarge { size: 5, max: 4 });
 
         let inscription = create_signed_tx(
             Op::ChannelInscribe(InscriptionOp {
-                channel_id: L2Id::from([5; 32]),
+                channel_id,
                 inscription: Inscription::new_unchecked(vec![1; 5]),
                 parent: MsgId::root(),
                 signer: verifying_key.into_unverified(),
@@ -3428,7 +3450,7 @@ mod tests {
         let eras = single_era(test_config.clone());
         let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         let (_, verifying_key) = create_test_keys();
-        let channel_id = L2Id::from([0u8; 32]);
+        let channel_id = L2Id::from([1u8; 32]);
 
         let config_with_parent = |parent| {
             ChannelConfigOp::new(
@@ -3480,9 +3502,12 @@ mod tests {
         let eras = single_era(test_config.clone());
         let mut state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         let (signing_key, verifying_key) = create_test_keys();
-        let channel_id = L2Id::from([0u8; 32]);
+        let channel_id = L2Id::from([1u8; 32]);
 
-        // Create the channel, its config tip stays ZERO
+        // Create the channel, then inscribe: no inscription moves the config
+        // tip
+        let creation = channel_creation(channel_id, &signing_key);
+        state = create_channel(state, &eras, channel_id, &signing_key);
         let first_inscribe = InscriptionOp {
             channel_id,
             inscription: Inscription::new_unchecked(vec![1, 2, 3]),
@@ -3503,7 +3528,7 @@ mod tests {
         // Sign a configuration against the current config tip
         let config_op = ChannelConfigOp::new(
             channel_id,
-            MsgId::root(),
+            creation.id(),
             verifying_key.into(),
             0.into(),
             0.into(),
@@ -3554,7 +3579,7 @@ mod tests {
         let eras = single_era(test_config.clone());
         let mut state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         let (signing_key, verifying_key) = create_test_keys();
-        let channel_id = L2Id::from([0u8; 32]);
+        let channel_id = L2Id::from([1u8; 32]);
 
         let config_with = |parent, posting_timeframe: u32| {
             ChannelConfigOp::new(
@@ -3616,9 +3641,11 @@ mod tests {
         let eras = single_era(test_config.clone());
         let mut state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         let (signing_key, verifying_key) = create_test_keys();
-        let channel_id = L2Id::from([0u8; 32]);
+        let channel_id = L2Id::from([1u8; 32]);
 
-        // Create the channel, the message tip is now I1
+        // Create the channel, then inscribe: the message tip is now I1
+        let creation = channel_creation(channel_id, &signing_key);
+        state = create_channel(state, &eras, channel_id, &signing_key);
         let first_inscribe = InscriptionOp {
             channel_id,
             inscription: Inscription::new_unchecked(vec![1, 2, 3]),
@@ -3638,7 +3665,7 @@ mod tests {
         // A configuration keeping the signer accredited executes
         let config_op = ChannelConfigOp::new(
             channel_id,
-            MsgId::root(),
+            creation.id(),
             verifying_key.into(),
             0.into(),
             0.into(),
@@ -3824,15 +3851,9 @@ mod tests {
         let test_config = config();
         let eras = single_era(test_config.clone());
         let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
-        let (signing_key, verifying_key) = create_test_keys();
+        let (signing_key, _) = create_test_keys();
         let channel_id = L2Id::from([1u8; 32]);
-        let state = create_channel(
-            state,
-            &eras,
-            channel_id,
-            &signing_key,
-            verifying_key.into_unverified(),
-        );
+        let state = create_channel(state, &eras, channel_id, &signing_key);
         let root = ledger_root(&state);
         let deposit = DepositOp {
             channel_id,
@@ -3966,13 +3987,7 @@ mod tests {
 
         let (signing_key, verifying_key) = create_test_keys_with_seed(9);
         let channel_id = L2Id::from([41u8; 32]);
-        let state = create_channel(
-            state,
-            &eras,
-            channel_id,
-            &signing_key,
-            verifying_key.into_unverified(),
-        );
+        let state = create_channel(state, &eras, channel_id, &signing_key);
 
         assert_set_commitments(state.aged_note_sets().ledger(), &ledger_commitments);
         assert_eq!(
@@ -5375,13 +5390,7 @@ mod tests {
         let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         let (signing_key, verifying_key) = create_test_keys();
         let channel_id = L2Id::from([1u8; 32]);
-        let state = create_channel(
-            state,
-            &eras,
-            channel_id,
-            &signing_key,
-            verifying_key.into_unverified(),
-        );
+        let state = create_channel(state, &eras, channel_id, &signing_key);
         let channel = state
             .mantle_ledger()
             .channels()
@@ -5448,13 +5457,7 @@ mod tests {
         let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         let (signing_key, verifying_key) = create_test_keys();
         let channel_id = L2Id::from([1u8; 32]);
-        let state = create_channel(
-            state,
-            &eras,
-            channel_id,
-            &signing_key,
-            verifying_key.into_unverified(),
-        );
+        let state = create_channel(state, &eras, channel_id, &signing_key);
         let channel = state
             .mantle_ledger()
             .channels()
@@ -5512,6 +5515,10 @@ mod tests {
                         inscribe.steps().map(|_| zero_proof()).collect(),
                     ))
                 }
+                // A configuration creating its channel takes no signature
+                Op::ChannelConfig(_) => {
+                    OpProof::ChannelMultiSigProof(ChannelMultiSigProof::empty())
+                }
                 _ => OpProof::ZkTransfer(zero_proof()),
             })
             .collect();
@@ -5523,8 +5530,8 @@ mod tests {
 
     // The wallet estimate and the ledger charge the same Execution Gas for a
     // transaction mixing every priced shape: a Transfer buffering outputs for
-    // the Transfer after it, a Deposit, and an inscription creating its channel
-    // with a step of `buffered = 1`.
+    // the Transfer after it, a configuration creating a channel, a Deposit, and
+    // an inscription with a step of `buffered = 1`.
     #[test]
     fn wallet_estimate_matches_the_ledger_charge() {
         let test_config = config();
@@ -5560,18 +5567,12 @@ mod tests {
             excess_value: 0,
             metadata: Metadata::empty(),
         };
+        let creation = channel_creation(channel_id, &signing_key);
         // One mini-block covering the deposit.
-        let creation = InscriptionOp {
-            channel_id,
-            inscription: Inscription::new_unchecked(vec![1]),
-            parent: MsgId::root(),
-            signer: verifying_key.into_unverified(),
-            mini_blocks: MiniBlocks::default(),
-        };
         let inscribe = InscriptionOp {
             channel_id,
             inscription: Inscription::new_unchecked(vec![2]),
-            parent: creation.id(),
+            parent: MsgId::root(),
             signer: verifying_key.into_unverified(),
             mini_blocks: one_step(11, 12, channel_root),
         };
@@ -5579,7 +5580,7 @@ mod tests {
             vec![
                 Op::Transfer(funding),
                 Op::Transfer(second_transfer),
-                Op::ChannelInscribe(creation),
+                Op::ChannelConfig(creation),
                 Op::ChannelDeposit(deposit),
                 Op::ChannelInscribe(inscribe),
             ],
@@ -5606,7 +5607,7 @@ mod tests {
 
         // The first Transfer (10 + 4177 + 1758 + 2 * 58), the second one with
         // its root extended over the 2 commitments buffered (10 + 4177
-        // + 2332 + 2 * 60 + 1758 + 58), the creating inscription, the
+        // + 2332 + 2 * 60 + 1758 + 58), the creating configuration, the
         // Deposit with its root extended over the 3 buffered (26 + 4177 +
         // 2332 + 3 * 60 + 1758 + 58) and the inscription of the step
         // buffering 1 (28 + 4177 + 2332 + 60 + 1758 + 58).
@@ -5615,7 +5616,7 @@ mod tests {
             Gas::new(
                 (10 + 4_177 + 1_758 + 116)
                     + (10 + 4_177 + 2_332 + 120 + 1_758 + 58)
-                    + (26 + 557)
+                    + 24
                     + (26 + 4_177 + 2_332 + 180 + 1_758 + 58)
                     + (26 + 557)
                     + (28 + 4_177 + 2_332 + 60 + 1_758 + 58)
@@ -5635,15 +5636,9 @@ mod tests {
         let test_config = config();
         let eras = single_era(test_config.clone());
         let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
-        let (signing_key, verifying_key) = create_test_keys();
+        let (signing_key, _) = create_test_keys();
         let channel_id = L2Id::from([1u8; 32]);
-        let state = create_channel(
-            state,
-            &eras,
-            channel_id,
-            &signing_key,
-            verifying_key.into_unverified(),
-        );
+        let state = create_channel(state, &eras, channel_id, &signing_key);
         let channel_root = state
             .latest_note_sets()
             .channel(&channel_id)
@@ -5788,7 +5783,7 @@ mod tests {
     // following it is verified against a threshold of 1 rather than 0. Predict
     // 0 and the transaction is funded short and rejected.
     #[test]
-    fn test_fee_estimate_covers_inscribe_then_config_in_one_tx() {
+    fn test_fee_estimate_covers_config_then_inscribe_in_one_tx() {
         let test_config = config();
         let eras = single_era(test_config.clone());
         let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
@@ -5811,18 +5806,16 @@ mod tests {
             NonZero::<u16>::MIN,
         )
         .unwrap();
+        // The configuration creates the channel the inscription extends
         let ops = vec![
-            Op::ChannelInscribe(inscribe_op),
             Op::ChannelConfig(config_op),
+            Op::ChannelInscribe(inscribe_op),
         ];
 
-        let tx_hash = Ops::new(FORK_DIGEST, TxList::new_unchecked(ops.clone())).hash();
-        let inscribe_key = Key::Ed25519(signing_key.clone());
-        let config_key = Key::MultiSequencer(ChannelMultiSigProof::new(IndexedSignatures::from((
-            0,
-            signing_key.sign_payload(tx_hash.as_signing_bytes()),
-        ))));
-        let tx = create_multi_signed_tx(ops, vec![&inscribe_key, &config_key]);
+        let inscribe_key = Key::Ed25519(signing_key);
+        // A channel that does not exist yet takes no signature
+        let config_key = Key::MultiSequencer(ChannelMultiSigProof::empty());
+        let tx = create_multi_signed_tx(ops, vec![&config_key, &inscribe_key]);
 
         let prices = GasPrices::new(
             GENESIS_EXECUTION_GAS_PRICE.get(),
@@ -5840,11 +5833,12 @@ mod tests {
             .unwrap();
         deferred_proofs.verify().unwrap();
 
-        // The config is priced against the channel the inscription created.
-        assert_eq!(operations_gas.into_inner(), (26 + 557) + (24 + 557));
+        // The config creating the channel is priced at a threshold of 0, and
+        // the inscription follows it.
+        assert_eq!(operations_gas.into_inner(), 24 + (26 + 557));
 
-        // The transaction adds its bytes and the one channel note set it
-        // changed.
+        // The transaction adds its bytes and the note set of the channel it
+        // created.
         let execution_gas = operations_gas
             .checked_add(GAS_PROFILE.tx_terms_gas(tx.storage_size(), 1).unwrap())
             .unwrap();
@@ -5867,6 +5861,7 @@ mod tests {
         let channel_id = L2Id::from([5; 32]);
 
         // First, create a channel with one message
+        state = create_channel(state, &eras, channel_id, &signing_key);
         let first_inscribe = InscriptionOp {
             channel_id,
             inscription: Inscription::new_unchecked(vec![1, 2, 3]),
@@ -5910,9 +5905,10 @@ mod tests {
             ))
         ));
 
-        // Writing into an empty channel with a parent != MsgId::root() should
+        // Writing into a new channel with a parent != MsgId::root() should
         // also fail
         let empty_channel_id = L2Id::from([8; 32]);
+        state = create_channel(state, &eras, empty_channel_id, &signing_key);
         let empty_inscribe = InscriptionOp {
             channel_id: empty_channel_id,
             inscription: Inscription::new_unchecked(vec![7, 8, 9]),
@@ -5946,6 +5942,7 @@ mod tests {
         let channel_id = L2Id::from([6; 32]);
 
         // First, create a channel with authorized signer
+        state = create_channel(state, &eras, channel_id, &signing_key);
         let first_inscribe = InscriptionOp {
             channel_id,
             inscription: Inscription::new_unchecked(vec![1, 2, 3]),
@@ -5990,8 +5987,8 @@ mod tests {
 
     #[test]
     fn test_multiple_operations_in_transaction() {
-        // Create channel 1 by posting an inscription
-        // Create channel 2 by posting an inscription
+        // Create channel 1 and channel 2 by their first configuration
+        // Post an inscription in each
         // Change the keys for channel 1
         // Post another inscription in channel 1
         let test_config = config();
@@ -6004,6 +6001,9 @@ mod tests {
 
         let channel1 = L2Id::from([10; 32]);
         let channel2 = L2Id::from([20; 32]);
+
+        let creation1 = channel_creation(channel1, &sk1);
+        let creation2 = channel_creation(channel2, &sk2);
 
         let inscribe_op1 = InscriptionOp {
             channel_id: channel1,
@@ -6023,7 +6023,7 @@ mod tests {
 
         let config_op = ChannelConfigOp::new(
             channel1,
-            MsgId::root(),
+            creation1.id(),
             [vk3, vk4].into(),
             0.into(),
             0.into(),
@@ -6040,6 +6040,8 @@ mod tests {
         };
 
         let ops = vec![
+            Op::ChannelConfig(creation1),
+            Op::ChannelConfig(creation2),
             Op::ChannelInscribe(inscribe_op1),
             Op::ChannelInscribe(inscribe_op2),
             Op::ChannelConfig(config_op.clone()),
@@ -6055,6 +6057,8 @@ mod tests {
         let tx = create_multi_signed_tx(
             ops,
             vec![
+                &Key::MultiSequencer(ChannelMultiSigProof::empty()),
+                &Key::MultiSequencer(ChannelMultiSigProof::empty()),
                 &Key::Ed25519(sk1),
                 &Key::Ed25519(sk2),
                 &Key::MultiSequencer(config_proof),
@@ -6067,40 +6071,11 @@ mod tests {
             .unwrap()
             .0;
 
-        assert!(
-            result
-                .mantle_ledger
-                .channels()
-                .channels
-                .contains_key(&channel1)
-        );
-        assert!(
-            result
-                .mantle_ledger
-                .channels()
-                .channels
-                .contains_key(&channel2)
-        );
-        assert_eq!(
-            result
-                .mantle_ledger
-                .channels()
-                .channels
-                .get(&channel1)
-                .unwrap()
-                .tip_message,
-            inscribe_op3.id()
-        );
-        assert_eq!(
-            result
-                .mantle_ledger
-                .channels()
-                .channels
-                .get(&channel1)
-                .unwrap()
-                .config_tip_hash,
-            config_op.id()
-        );
+        let channels = result.mantle_ledger.channels();
+        let channel1 = channels.channel_state(&channel1).unwrap();
+        assert!(channels.channel_state(&channel2).is_some());
+        assert_eq!(channel1.tip_message, inscribe_op3.id());
+        assert_eq!(channel1.config_tip_hash, config_op.id());
     }
 
     /// The Blend rewards refuse every activity until they have a target epoch,
