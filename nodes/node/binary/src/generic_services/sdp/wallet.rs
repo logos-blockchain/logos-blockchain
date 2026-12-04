@@ -1,10 +1,12 @@
+#[cfg(test)]
+use lb_core::mantle::transactions::ReservationId;
 use lb_core::{
     era::ForkDigest,
     mantle::{
         Note, Op, SignedOps,
         gas::GasCost,
         ledger::verification_mode::StandardMode,
-        note_set::{NoteSetIndex, NoteSetNullifier},
+        note_set::NoteSetIndex,
         transactions::{MantleTxBuilder, builder::ZkTransferOpening, states::Preverified},
     },
     sdp::{ActiveMessage, DeclarationMessage, WithdrawMessage},
@@ -17,7 +19,7 @@ use lb_sdp_service::{
 use lb_wallet::WalletError;
 use lb_wallet_service::{
     TipResponse, WalletServiceError,
-    api::{WalletApi, WalletApiError, WalletServiceData, added_nullifiers},
+    api::{WalletApi, WalletApiError, WalletServiceData},
 };
 use overwatch::{
     DynError,
@@ -39,27 +41,20 @@ where
     S::Message: Send,
     R: AsServiceId<S> + std::fmt::Debug + std::fmt::Display + Sync,
 {
-    // Rejects a funded transaction whose fee exceeds the configured maximum,
-    // releasing `reserved`, the notes this request reserved for it. A funding
-    // capped at that maximum exceeds it only when its mandatory fee does.
-    async fn check_tx_fee(
-        &self,
+    // Rejects a funded transaction whose fee exceeds the configured maximum.
+    // The enclosing reservation scope releases its current ownership group.
+    fn check_tx_fee(
         funded: &MantleTxBuilder,
         config: &SdpWalletConfig,
-        reserved: Vec<NoteSetNullifier>,
     ) -> Result<GasCost, SdpWalletError> {
-        let checked = match funded.tx_fee() {
+        match funded.tx_fee() {
             Ok(tx_fee) if tx_fee > config.max_tx_fee => Err(SdpWalletError::TxFeeExceedsMaxFee {
                 tx_fee,
                 max_fee: config.max_tx_fee,
             }),
             Ok(tx_fee) => Ok(tx_fee),
             Err(error) => Err(error.into()),
-        };
-        if checked.is_err() {
-            self.api.release_pending_notes(reserved).await;
         }
-        checked
     }
 }
 
@@ -84,85 +79,71 @@ where
         declaration: DeclarationRequest,
         config: &SdpWalletConfig,
     ) -> Result<SignedOps<Preverified, StandardMode>, SdpWalletError> {
-        let TipResponse {
-            tip: split_tip,
-            response: (split_builder, exact),
-        } = self
-            .api
-            .prepare_exact_note(
-                None,
-                tx_builder.clone(),
-                declaration.amount,
-                config.funding_pk,
-                vec![config.funding_pk],
-            )
+        self.api
+            .with_reservations(async move |scope| {
+                let TipResponse {
+                    tip: split_tip,
+                    response: (split_builder, exact),
+                } = self
+                    .api
+                    .prepare_exact_note(
+                        None,
+                        tx_builder.clone(),
+                        declaration.amount,
+                        config.funding_pk,
+                        vec![config.funding_pk],
+                    )
+                    .await
+                    .map_err(into_sdp_wallet_error)?;
+                scope.track_builder(&split_builder);
+                let commitment_merkle_root =
+                    split_root(&split_builder).map_err(SdpWalletError::WalletApi)?;
+                let tx_builder = split_builder.clone().push_op_with_opening(
+                    Op::SDPDeclare(DeclarationMessage {
+                        service_type: declaration.service_type,
+                        locators: declaration.locators,
+                        provider_id: declaration.provider_id,
+                        zk_id: declaration.zk_id,
+                        note_pk: declaration.note_pk,
+                        note_stake_pk: declaration.note_stake_pk,
+                        inputs: [exact.nullifier].into(),
+                        commitment_merkle_root,
+                        amount: declaration.amount,
+                    }),
+                    ZkTransferOpening {
+                        inputs: vec![exact.note],
+                        outputs: vec![],
+                    },
+                )?;
+                let TipResponse {
+                    tip,
+                    response: funded,
+                } = self
+                    .api
+                    .fund_tx(
+                        Some(split_tip),
+                        tx_builder,
+                        config.funding_pk,
+                        vec![config.funding_pk],
+                        None,
+                        Some(config.max_tx_fee),
+                    )
+                    .await
+                    .map_err(into_sdp_wallet_error)?;
+                scope.track_builder(&funded);
+                Self::check_tx_fee(&funded, config)?;
+                let signed = self
+                    .api
+                    .sign_tx(Some(tip), funded)
+                    .await
+                    .map_err(|e| SdpWalletError::WalletApi(e.into()))?
+                    .response;
+                if let Some(id) = signed.reservation_id {
+                    scope.track_reservation(id);
+                }
+                Ok(signed.transaction)
+            })
             .await
-            .map_err(into_sdp_wallet_error)?;
-        // The wallet holds the notes of the split until the transaction spends
-        // them, so a declaration that fails before funding releases them.
-        let split_notes = added_nullifiers(&tx_builder, &split_builder);
-        let declared = async {
-            let commitment_merkle_root =
-                split_root(&split_builder).map_err(SdpWalletError::WalletApi)?;
-            Ok(split_builder.clone().push_op_with_opening(
-                Op::SDPDeclare(DeclarationMessage {
-                    service_type: declaration.service_type,
-                    locators: declaration.locators,
-                    provider_id: declaration.provider_id,
-                    zk_id: declaration.zk_id,
-                    note_pk: declaration.note_pk,
-                    note_stake_pk: declaration.note_stake_pk,
-                    inputs: [exact.nullifier].into(),
-                    commitment_merkle_root,
-                    amount: declaration.amount,
-                }),
-                ZkTransferOpening {
-                    inputs: vec![exact.note],
-                    outputs: vec![],
-                },
-            )?)
-        }
-        .await;
-        let tx_builder = match declared {
-            Ok(tx_builder) => tx_builder,
-            Err(error) => {
-                self.api.release_pending_notes(split_notes).await;
-                return Err(error);
-            }
-        };
-        // A funding that fails releases the notes of `tx_builder` in the
-        // wallet.
-        let TipResponse {
-            tip,
-            response: funded,
-        } = self
-            .api
-            .fund_tx(
-                // the split names the spend root of this tip
-                Some(split_tip),
-                tx_builder.clone(),
-                config.funding_pk,
-                vec![config.funding_pk],
-                None,
-                Some(config.max_tx_fee),
-            )
-            .await
-            .map_err(into_sdp_wallet_error)?;
-
-        let reserved = added_nullifiers(&tx_builder, &funded)
-            .into_iter()
-            .chain(split_notes)
-            .collect();
-        self.check_tx_fee(&funded, config, reserved).await?;
-
-        let signed_tx = self
-            .api
-            .sign_tx(Some(tip), funded)
-            .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?
-            .response;
-
-        Ok(signed_tx)
     }
 
     async fn withdraw_tx(
@@ -201,33 +182,37 @@ where
             },
         )?;
 
-        let TipResponse {
-            tip,
-            response: funded,
-        } = self
-            .api
-            .fund_tx(
-                None,
-                tx_builder.clone(),
-                config.funding_pk,
-                vec![config.funding_pk],
-                None,
-                Some(config.max_tx_fee),
-            )
+        self.api
+            .with_reservations(async move |scope| {
+                let TipResponse {
+                    tip,
+                    response: funded,
+                } = self
+                    .api
+                    .fund_tx(
+                        None,
+                        tx_builder,
+                        config.funding_pk,
+                        vec![config.funding_pk],
+                        None,
+                        Some(config.max_tx_fee),
+                    )
+                    .await
+                    .map_err(into_sdp_wallet_error)?;
+                scope.track_builder(&funded);
+                Self::check_tx_fee(&funded, config)?;
+                let signed = self
+                    .api
+                    .sign_tx(Some(tip), funded)
+                    .await
+                    .map_err(|e| SdpWalletError::WalletApi(e.into()))?
+                    .response;
+                if let Some(id) = signed.reservation_id {
+                    scope.track_reservation(id);
+                }
+                Ok(signed.transaction)
+            })
             .await
-            .map_err(into_sdp_wallet_error)?;
-
-        let reserved = added_nullifiers(&tx_builder, &funded);
-        self.check_tx_fee(&funded, config, reserved).await?;
-
-        let signed_tx = self
-            .api
-            .sign_tx(Some(tip), funded)
-            .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?
-            .response;
-
-        Ok(signed_tx)
     }
 
     async fn active_tx(
@@ -238,38 +223,41 @@ where
     ) -> Result<(ValidatedTx, GasCost), SdpWalletError> {
         tx_builder = tx_builder.push_op(Op::SDPActive(active))?;
 
-        let TipResponse {
-            tip,
-            response: funded,
-        } = self
-            .api
-            .fund_tx(
-                None,
-                tx_builder.clone(),
-                config.funding_pk,
-                vec![config.funding_pk],
-                None,
-                Some(config.max_tx_fee),
-            )
+        self.api
+            .with_reservations(async move |scope| {
+                let TipResponse {
+                    tip,
+                    response: funded,
+                } = self
+                    .api
+                    .fund_tx(
+                        None,
+                        tx_builder,
+                        config.funding_pk,
+                        vec![config.funding_pk],
+                        None,
+                        Some(config.max_tx_fee),
+                    )
+                    .await
+                    .map_err(into_sdp_wallet_error)?;
+                scope.track_builder(&funded);
+                let tx_fee = Self::check_tx_fee(&funded, config)?;
+                let signed = self
+                    .api
+                    .sign_tx(Some(tip), funded)
+                    .await
+                    .map_err(|e| SdpWalletError::WalletApi(e.into()))?
+                    .response;
+                if let Some(id) = signed.reservation_id {
+                    scope.track_reservation(id);
+                }
+                Ok((signed.transaction, tx_fee))
+            })
             .await
-            .map_err(into_sdp_wallet_error)?;
-
-        let reserved = added_nullifiers(&tx_builder, &funded);
-        let tx_fee = self.check_tx_fee(&funded, config, reserved).await?;
-
-        let signed_tx = self
-            .api
-            .sign_tx(Some(tip), funded)
-            .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?
-            .response;
-
-        Ok((signed_tx, tx_fee))
     }
 }
 
-/// Maps a wallet API error: insufficient funds become
-/// [`SdpWalletError::Funding`], anything else [`SdpWalletError::WalletApi`].
+/// Maps insufficient funding separately from other wallet API errors.
 fn into_sdp_wallet_error(error: WalletApiError) -> SdpWalletError {
     match error {
         WalletApiError::Wallet(WalletServiceError::WalletError(
@@ -303,9 +291,42 @@ mod tests {
     use super::*;
     use crate::{RuntimeServiceId, generic_services};
 
+    #[test]
+    fn an_accepted_funding_returns_its_fee() {
+        let funded = MantleTxBuilder::new()
+            .extend_funding_inputs(
+                Fr::from(5u64),
+                [FundingNote {
+                    note: Note::new(10, Fr::from(1u64), ZkPublicKey::zero()),
+                    nullifier: NoteNullifier(Fr::from(3u64)),
+                }],
+            )
+            .unwrap();
+        let config = SdpWalletConfig {
+            max_tx_fee: GasCost::new(10),
+            funding_pk: ZkPublicKey::zero(),
+        };
+        assert_eq!(
+            generic_services::SdpWalletAdapter::<RuntimeServiceId>::check_tx_fee(&funded, &config)
+                .unwrap(),
+            GasCost::new(10)
+        );
+    }
+
+    #[test]
+    fn insufficient_wallet_funds_are_reported_as_funding_errors() {
+        let error = WalletApiError::Wallet(WalletServiceError::WalletError(
+            WalletError::InsufficientFunds { available: 9 },
+        ));
+        assert!(matches!(
+            into_sdp_wallet_error(error),
+            SdpWalletError::Funding(_)
+        ));
+    }
+
     #[tokio::test]
-    async fn a_fee_above_the_cap_releases_the_notes_of_the_funding_alone() {
-        // the input of the caller's own op may be reserved by another request
+    async fn a_fee_above_the_cap_releases_the_funded_transaction_reservations() {
+        // Funding transfers both operation and fee inputs to the new owner.
         let unfunded = MantleTxBuilder::new()
             .push_op(Op::Transfer(TransferOp::new(
                 [NoteNullifier(Fr::from(2u64))].into(),
@@ -313,7 +334,8 @@ mod tests {
                 Fr::from(5u64),
                 0,
             )))
-            .unwrap();
+            .unwrap()
+            .with_reservation_id([1; 32]);
         let nullifier = NoteNullifier(Fr::from(3u64));
         let funded = unfunded
             .clone()
@@ -335,15 +357,27 @@ mod tests {
             funding_pk: ZkPublicKey::zero(),
         };
 
+        let result = adapter
+            .api
+            .with_reservations(async |scope| {
+                scope.track_builder(&funded);
+                generic_services::SdpWalletAdapter::<RuntimeServiceId>::check_tx_fee(
+                    &funded, &config,
+                )
+            })
+            .await;
         assert!(matches!(
-            adapter
-                .check_tx_fee(&funded, &config, added_nullifiers(&unfunded, &funded))
-                .await,
+            result,
             Err(SdpWalletError::TxFeeExceedsMaxFee { .. })
         ));
-        assert!(matches!(
-            msg_receiver.try_recv(),
-            Ok(WalletMsg::ReleasePendingNotes { nullifiers }) if nullifiers == [NoteSetNullifier::Ledger(nullifier)]
-        ));
+        let Some(WalletMsg::CleanupReservations {
+            reservation_ids,
+            cancelled_handoffs,
+        }) = msg_receiver.recv().await
+        else {
+            panic!("fee rejection must release the funded reservation group");
+        };
+        assert_eq!(reservation_ids, vec![ReservationId::from_bytes([1; 32])]);
+        assert_eq!(cancelled_handoffs.len(), 0);
     }
 }

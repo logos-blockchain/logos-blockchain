@@ -1,3 +1,5 @@
+use std::fmt;
+
 use lb_core::{
     header::HeaderId,
     mantle::{
@@ -13,7 +15,7 @@ use lb_core::{
                 withdraw::ChannelWithdrawOp,
             },
         },
-        transactions::builder::ZkTransferOpening,
+        transactions::{ReservationId, builder::ZkTransferOpening},
     },
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
@@ -43,19 +45,38 @@ pub struct ChannelStepRequest {
 
 /// A step with its proof and the openings of the notes it creates, the
 /// change last.
-#[derive(Debug)]
 pub struct ChannelStep {
     pub step: Step,
     pub proof: ZkTransferProof,
     pub outputs: Vec<Note>,
+    pub reservation_id: ReservationId,
+}
+
+impl fmt::Debug for ChannelStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChannelStep")
+            .field("step", &self.step)
+            .field("proof", &self.proof)
+            .field("outputs", &self.outputs)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A withdrawal of channel notes of the wallet, each released as a ledger
 /// note of the same value and key.
-#[derive(Debug)]
 pub struct ChannelWithdrawal {
     pub op: ChannelWithdrawOp,
     pub opening: ZkTransferOpening,
+    pub reservation_id: ReservationId,
+}
+
+impl fmt::Debug for ChannelWithdrawal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChannelWithdrawal")
+            .field("op", &self.op)
+            .field("opening", &self.opening)
+            .finish_non_exhaustive()
+    }
 }
 
 // A step spending the channel notes of the wallet, with the opening and the
@@ -122,6 +143,7 @@ pub fn build_withdrawal(
     channel_id: ChannelId,
     notes: &[NoteCommitment],
     state: &ServiceState<'_>,
+    owner: ReservationId,
 ) -> Result<ChannelWithdrawal, WalletServiceError> {
     let note_set = channel_note_set(channel_id)
         .ok_or(WalletServiceError::ChannelWithoutNoteSet(channel_id))?;
@@ -161,6 +183,7 @@ pub fn build_withdrawal(
     };
     Ok(ChannelWithdrawal {
         op,
+        reservation_id: owner,
         opening: ZkTransferOpening {
             inputs: inputs.iter().map(|owned| owned.note).collect(),
             outputs,

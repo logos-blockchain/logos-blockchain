@@ -117,8 +117,9 @@ pub mod transfer_funds {
     use lb_core::{
         header::HeaderId,
         mantle::{
-            Note, SignedOps, TxHash, Value, ledger::verification_mode::StandardMode,
-            transactions::states::Unverified,
+            Note, SignedOps, TxHash, Value,
+            ledger::verification_mode::StandardMode,
+            transactions::{ReservationId, states::Unverified},
         },
     };
     use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -148,10 +149,18 @@ pub mod transfer_funds {
     /// Persist this whole response before publishing `transaction` through
     /// `/mempool/add/tx`. If submission needs retrying, submit the same saved
     /// transaction again.
+    /// Release capabilities only when permanently abandoning an unsubmitted
+    /// transaction. Retain them after successful or uncertain submission.
+    /// Response construction does not guarantee client receipt. LIB-based
+    /// expiry is the fallback, by default after 10 immutable blocks.
     #[derive(Serialize, Deserialize)]
     pub struct WalletPrepareTransferResponseBody<Tx = SignedOps<Unverified, StandardMode>> {
         pub hash: TxHash,
         pub transaction: Tx,
+        /// Wallet-local capabilities for abandoning this prepared transfer's
+        /// reservations. Use them only with the wallet that prepared it.
+        #[serde(default)]
+        pub reservation_ids: Vec<ReservationId>,
         /// The note paid to the recipient. A recipient whose wallet is not this
         /// node's imports it to spend it.
         pub recipient_note: Note,
@@ -200,7 +209,7 @@ pub mod fund {
         mantle::{
             OpProof,
             gas::GasCost,
-            transactions::{Ops, builder::MantleTxBuilder},
+            transactions::{Ops, ReservationId, builder::MantleTxBuilder},
         },
     };
     use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -209,6 +218,9 @@ pub mod fund {
     #[derive(Serialize, Deserialize)]
     pub struct WalletFundRequestBody {
         pub tip: Option<HeaderId>,
+        /// Reservation capabilities in this builder must have been issued by
+        /// the wallet receiving this request. Include externally prepared
+        /// channel steps without the other wallet's capabilities.
         pub tx_builder: MantleTxBuilder,
         /// A wallet-owned key included in `funding_public_keys`.
         pub change_public_key: ZkPublicKey,
@@ -243,6 +255,24 @@ pub mod fund {
         /// funded transaction hash. `None` if funding required no transfer
         /// (zero fee and no inputs pulled in).
         pub transfer_proof: Option<OpProof>,
+        /// Wallet-local capabilities for abandoning this funded transaction's
+        /// reservations. Use them only with the wallet that funded it.
+        /// Release only upon permanent abandonment before submission. Retain
+        /// them after successful or uncertain submission. Response construction
+        /// does not guarantee receipt. LIB-based expiry is the fallback.
+        #[serde(default)]
+        pub reservation_ids: Vec<ReservationId>,
+    }
+
+    /// Permanently abandon a capability issued by this wallet.
+    ///
+    /// Do not release it after successful submission or while the submission
+    /// outcome is uncertain. Release cannot cancel a submitted transaction.
+    /// Reservations otherwise expire after LIB progress (10 immutable blocks
+    /// by default).
+    #[derive(Serialize, Deserialize)]
+    pub struct WalletReleaseReservationRequestBody {
+        pub reservation_id: ReservationId,
     }
 }
 

@@ -1933,13 +1933,23 @@ where
         claims,
         &nullifiers,
     )?;
-    let signed_tx = wallet_api.sign_tx(Some(tip), tx_builder).await?.response;
-    // The wallet adopts the change once its commitment is appended; a signing
-    // failure leaves no opening of a note that never lands.
-    for change in change_notes {
-        wallet_api.import_note(change, NoteSetIndex::Ledger).await?;
-    }
-    Ok(signed_tx)
+    wallet_api
+        .with_reservations(async move |scope| {
+            let reservation_builder = tx_builder.clone();
+            let signed = wallet_api.sign_tx(Some(tip), tx_builder).await?.response;
+            let reservation_builder = match signed.reservation_id {
+                Some(id) => reservation_builder.with_additional_reservation_id(id),
+                None => reservation_builder,
+            };
+            scope.track_builder(&reservation_builder);
+            // The wallet adopts each change once its commitment is appended.
+            // If registration fails, the scope releases this signed claim.
+            for change in change_notes {
+                wallet_api.import_note(change, NoteSetIndex::Ledger).await?;
+            }
+            Ok(signed.transaction)
+        })
+        .await
 }
 
 /// How many of `tickets` claims a transaction takes: as many as `reward_pool`

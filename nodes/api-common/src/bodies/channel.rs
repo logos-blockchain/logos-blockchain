@@ -13,7 +13,7 @@ use lb_core::{
                 inscribe::{Inscription, Step, serde_inscription},
             },
         },
-        transactions::{hash::TxHash, states::Unverified},
+        transactions::{ReservationId, hash::TxHash, states::Unverified},
     },
 };
 use lb_key_management_system_keys::keys::ZkPublicKey;
@@ -38,10 +38,18 @@ pub struct ChannelDepositRequestBody {
 /// Persist this whole response before publishing `transaction` through
 /// `/mempool/add/tx`. If submission needs retrying, submit the same saved
 /// transaction again.
+/// Release capabilities only when permanently abandoning an unsubmitted
+/// transaction. Retain them after successful or uncertain submission.
+/// Server-side response construction does not guarantee client receipt;
+/// reservations expire after LIB progress, by default 10 immutable blocks.
 #[derive(Serialize, Deserialize)]
 pub struct ChannelPrepareDepositResponseBody<Tx = SignedOps<Unverified, StandardMode>> {
     pub hash: TxHash,
     pub transaction: Tx,
+    /// Wallet-local capabilities for abandoning this prepared deposit's
+    /// reservations. Use them only with the wallet that prepared the deposit.
+    #[serde(default)]
+    pub reservation_ids: Vec<ReservationId>,
     /// The note paid to the holder in the channel. A holder whose wallet is not
     /// this node's imports it to withdraw it.
     pub holder_note: Note,
@@ -102,6 +110,14 @@ pub struct ChannelStepResponseBody {
     pub tip: HeaderId,
     pub step: Step,
     pub proof: ZkTransferProof,
+    /// A wallet-local capability. Attach it only when the builder will be
+    /// funded, signed, or proven by the wallet that issued it. A sequencer
+    /// using another wallet includes the step without this capability; the
+    /// issuing wallet continues to manage its own reservation.
+    /// Release it only on permanent abandonment. Successful response
+    /// construction does not guarantee client receipt. LIB-based expiry is
+    /// the fallback.
+    pub reservation_id: ReservationId,
     /// The openings of the notes the step creates, the change last. A payee
     /// whose wallet is not this node's imports its note to spend it.
     pub outputs: Vec<Note>,
