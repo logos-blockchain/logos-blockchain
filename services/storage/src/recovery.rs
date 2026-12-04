@@ -164,7 +164,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use tokio::{
         runtime::Handle,
-        sync::{mpsc, watch},
+        sync::{mpsc, oneshot, watch},
     };
 
     use super::*;
@@ -254,6 +254,7 @@ mod tests {
             .try_send(StorageMsg::Store {
                 key: Bytes::from_static(b"filler"),
                 value: Bytes::new(),
+                response_tx: oneshot::channel().0,
             })
             .unwrap();
 
@@ -297,19 +298,27 @@ mod tests {
         );
 
         status.send(ServiceStatus::Ready).unwrap();
-        timeout(
-            Duration::from_secs(1),
-            backend.save_state(TestState {
-                value: "next snapshot".into(),
-            }),
-        )
+        let save = backend.save_state(TestState {
+            value: "next snapshot".into(),
+        });
+        let acknowledge = async {
+            let StorageMsg::Store {
+                key, response_tx, ..
+            } = receiver.recv().await.unwrap()
+            else {
+                panic!("expected a recovery write after storage restarts");
+            };
+
+            assert_eq!(key, recovery_key(TestSettings::RECOVERY_KEY_SUFFIX));
+            response_tx.send(Ok(())).unwrap();
+        };
+
+        let (result, ()) = timeout(Duration::from_secs(1), async {
+            tokio::join!(save, acknowledge)
+        })
         .await
-        .expect("the next save should enqueue after storage restarts")
-        .unwrap();
-        assert!(matches!(
-            receiver.try_recv().unwrap(),
-            StorageMsg::Store { key, .. } if key == recovery_key(TestSettings::RECOVERY_KEY_SUFFIX)
-        ));
+        .expect("storage should acknowledge the save after restarting");
+        result.unwrap();
     }
 
     #[tokio::test]
@@ -334,13 +343,13 @@ mod tests {
         let snapshot = TestState {
             value: "snapshot while stopped".into(),
         };
-        timeout(Duration::from_secs(1), backend.save_state(snapshot.clone()))
+        let result = timeout(Duration::from_secs(1), backend.save_state(snapshot.clone()))
             .await
-            .expect("the save should have room to enqueue")
-            .unwrap();
+            .expect("a stopped storage service cannot acknowledge the queued save");
+        assert!(matches!(result, Err(RecoveryError::NotRunning(_))));
 
         status.send(ServiceStatus::Ready).unwrap();
-        let StorageMsg::Store { key, value } = receiver.try_recv().unwrap() else {
+        let StorageMsg::Store { key, value, .. } = receiver.try_recv().unwrap() else {
             panic!("expected the queued snapshot");
         };
 

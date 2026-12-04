@@ -67,8 +67,7 @@ impl<RuntimeServiceId> StorageService<RuntimeServiceId> {
     ///
     /// Each request takes its turn from `turns` on arrival and holds it until
     /// it finishes: reads overlap, and a write runs alone. So writes land in
-    /// arrival order, and a request sees every write that arrived before it,
-    /// which callers count on for the writes they get no reply to.
+    /// arrival order, and a request sees every write that arrived before it.
     async fn serve(
         mut requests: InboundRelay<StorageMsg>,
         backend: RocksBackend,
@@ -153,6 +152,13 @@ mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
+    use lb_core::{
+        era::ForkDigest,
+        mantle::{
+            Op, ops::channel::inscribe::InscriptionOp, traits::Hashable as _,
+            transactions::tx_list::ops::Ops,
+        },
+    };
     use overwatch::services::relay::{OutboundRelay, Relay};
     use tempfile::TempDir;
     use tokio::{
@@ -161,6 +167,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::api::StorageApi;
 
     /// Long enough for a request that isn't held back to have started.
     const SETTLE_TIME: Duration = Duration::from_millis(100);
@@ -182,6 +189,10 @@ mod tests {
                 column_family: None,
             })
             .unwrap();
+            Self::start_with_backend(directory, backend)
+        }
+
+        fn start_with_backend(directory: TempDir, backend: RocksBackend) -> Self {
             let Relay {
                 inbound_relay,
                 outbound_relay,
@@ -202,14 +213,17 @@ mod tests {
             }
         }
 
-        async fn store(&self, value: &'static str) {
+        async fn send_store(&self, value: &'static str) -> oneshot::Receiver<Result<(), String>> {
+            let (response_tx, response) = oneshot::channel();
             self.requests
                 .send(StorageMsg::Store {
                     key: "key".into(),
                     value: value.into(),
+                    response_tx,
                 })
                 .await
                 .unwrap();
+            response
         }
 
         async fn send_load(&self) -> oneshot::Receiver<Option<Bytes>> {
@@ -241,12 +255,18 @@ mod tests {
         // Holds the write back, so that the read arrives while it's pending.
         let slow_read = service.turns.read().await;
 
-        service.store("value").await;
+        let mut stored = service.send_store("value").await;
         let mut loaded = service.send_load().await;
         sleep(SETTLE_TIME).await;
+        assert_eq!(stored.try_recv(), Err(oneshot::error::TryRecvError::Empty));
         assert!(loaded.try_recv().is_err());
 
         drop(slow_read);
+        timeout(REPLY_TIMEOUT, stored)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert_eq!(
             timeout(REPLY_TIMEOUT, loaded).await.unwrap().unwrap(),
             Some("value".into())
@@ -272,15 +292,56 @@ mod tests {
             .await
             .unwrap();
 
-        service.store("second").await;
+        let stored = service.send_store("second").await;
         let loaded = service.send_load().await;
         sleep(SETTLE_TIME).await;
         release.send(()).unwrap();
 
+        timeout(REPLY_TIMEOUT, stored)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert_eq!(
             timeout(REPLY_TIMEOUT, loaded).await.unwrap().unwrap(),
             Some("second".into())
         );
+    }
+
+    #[tokio::test]
+    async fn failed_writes_return_backend_errors_to_the_caller() {
+        let directory = TempDir::new().unwrap();
+        let settings = RocksBackendSettings {
+            db_path: directory.path().into(),
+            read_only: false,
+            column_family: None,
+        };
+        drop(RocksBackend::new(settings.clone()).unwrap());
+        let backend = RocksBackend::new(RocksBackendSettings {
+            read_only: true,
+            ..settings
+        })
+        .unwrap();
+        let service = RunningService::start_with_backend(directory, backend);
+        let api = StorageApi::new(service.requests.clone());
+        let tx = Ops::new(
+            ForkDigest::from([0; 32]),
+            [Op::ChannelInscribe(InscriptionOp::sample())],
+        );
+        let hash = tx.hash();
+
+        for result in [
+            api.store("recovery/test".into(), "snapshot").await,
+            api.store_transaction(hash, tx.clone()).await,
+            api.store_transactions(vec![tx]).await,
+            api.remove_transactions(&[hash]).await,
+        ] {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("read only mode"),
+                "expected the read-only write error, got {error}"
+            );
+        }
     }
 
     // `blocking_recv` panics on an async task, and on a single thread the

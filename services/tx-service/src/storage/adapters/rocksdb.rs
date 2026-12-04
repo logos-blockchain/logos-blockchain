@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     backend::MempoolError,
-    storage::{BlockSlotLookup, MempoolStorageAdapter},
+    storage::{BlockSlotLookup, MempoolStorageAdapter, WriteReply},
 };
 
 /// How many block lookups [`RocksStorageAdapter::get_block_slots`] keeps in
@@ -66,11 +66,20 @@ where
 
     async fn complete_era_transition(&mut self, _ended_era: Era) {}
 
-    async fn store_item(&mut self, key: Self::Key, item: Self::Item) -> Result<(), Self::Error> {
-        self.storage
-            .store_transaction(key.into(), item)
+    async fn store_item(
+        &mut self,
+        key: Self::Key,
+        item: Self::Item,
+    ) -> Result<WriteReply<Self::Error>, Self::Error> {
+        let reply = self
+            .storage
+            .enqueue_transaction(key.into(), item)
             .await
-            .map_err(MempoolError::DynamicPoolError)
+            .map_err(MempoolError::DynamicPoolError)?;
+
+        Ok(Box::pin(async move {
+            reply.await.map_err(MempoolError::DynamicPoolError)
+        }))
     }
 
     async fn get_items(
@@ -89,12 +98,27 @@ where
         Ok(items)
     }
 
-    async fn remove_items(&mut self, keys: &[Self::Key]) -> Result<(), Self::Error> {
-        let hashes: Vec<TxHash> = keys.iter().cloned().map(Into::into).collect();
+    async fn contains_item(&self, key: &Self::Key) -> Result<bool, Self::Error> {
         self.storage
-            .remove_transactions(&hashes)
+            .contains_transaction(key.clone().into())
             .await
             .map_err(MempoolError::DynamicPoolError)
+    }
+
+    async fn remove_items(
+        &mut self,
+        keys: &[Self::Key],
+    ) -> Result<WriteReply<Self::Error>, Self::Error> {
+        let hashes: Vec<TxHash> = keys.iter().cloned().map(Into::into).collect();
+        let reply = self
+            .storage
+            .enqueue_remove_transactions(&hashes)
+            .await
+            .map_err(MempoolError::DynamicPoolError)?;
+
+        Ok(Box::pin(async move {
+            reply.await.map_err(MempoolError::DynamicPoolError)
+        }))
     }
 
     async fn get_block_slots(
