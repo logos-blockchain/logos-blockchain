@@ -2,7 +2,7 @@ use std::{num::NonZero, sync::LazyLock};
 
 use lb_binary_codec::canonical::BinaryDecode as _;
 use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
-use lb_cryptarchia_engine::Epoch;
+use lb_cryptarchia_engine::{Epoch, Slot};
 use lb_groth16::Fr;
 use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519PublicKey, ZkPublicKey};
 
@@ -22,7 +22,12 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
-            zone::{create::ZoneCreateOp, deposit::ZoneDepositOp, inscribe::ZoneInscribeOp},
+            zone::{
+                create::ZoneCreateOp,
+                deposit::ZoneDepositOp,
+                inscribe::ZoneInscribeOp,
+                prove::{ZoneProveOp, ZoneTransfer},
+            },
         },
         zone::{ZoneConfig, ZoneVerificationKey},
     },
@@ -231,3 +236,37 @@ pub const ZONE_DEPOSIT_PAYLOAD_HEX: &str = "464646464646464646464646464646464646
 #[cfg(test)]
 pub const ZONE_DEPOSIT_OP_ID_HEX: &str =
     "8e42d5b7bf2a6facb47e2ebf990ecc7368b7418c2fc5dc3b6e9dde0a43452a02";
+
+/// The `ZONE_PROVE` vector of Mantle, with a next configuration.
+pub static ZONE_PROVE: LazyLock<ZoneProveOp> = LazyLock::new(|| ZoneProveOp {
+    zone: L2Id::from([0x4cu8; 32]),
+    inscription_id: [0x56; 32],
+    deposits: [[0x4d; 32]].into(),
+    transfers: [ZoneTransfer {
+        inputs: [NoteNullifier(Fr::from(0x4eu64))].into(),
+        outputs: [NoteCommitment(Fr::from(0x4fu64))].into(),
+        payouts: [NoteCommitment(Fr::from(0x50u64))].into(),
+    }]
+    .into(),
+    state_root: Fr::from(0x51u64),
+    stf_slot: Slot::from(0x54u64),
+    next_config: Some(ZoneConfig {
+        keys: [Ed25519PublicKey::from_bytes(
+            &hex::decode("fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618")
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        )
+        .unwrap()]
+        .into(),
+        posting_timeframe: 0x52.into(),
+        posting_timeout: 0x53.into(),
+        verification_key: ZONE_KEY.clone(),
+    }),
+});
+
+/// The payload of the `ZONE_PROVE` vector of Mantle, and its `op_id`.
+pub const ZONE_PROVE_PAYLOAD_HEX: &str = "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c565656565656565656565656565656565656565656565656565656565656565601004d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d0100014e00000000000000000000000000000000000000000000000000000000000000014f0000000000000000000000000000000000000000000000000000000000000001500000000000000000000000000000000000000000000000000000000000000051000000000000000000000000000000000000000000000000000000000000005400000000000000010100fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f61852000000530000000100000000000000000000000000000000000000000000000000000000000000b9b3b4620913f849ee2aa6a9cfd35c9d146f3e7c27596cc3e8d311fd3472dc2779ad28398ced57998435d8c63164b86d7033733ab82101b6379bf1b45d203ea0f5c7fb9406fade12005e9ab08c477e8d5e7192e12628e551900eb14d784e0606856eb6ff324f82c9a7a078686b1504bcebe4cf5dcd9151734297bb572f7714102ce236b4ddb40977fd454c08e570151342c4cc50a86380c3472f6a6ff8dbdd296f237195c2856d5a3f8ca190f6666f2084d776f9935a48a2d57a569e476806a9a93f16faa7a849e89ca35389d8dee46243772b760402bc66f7e0fe0edf39c117f94a688c5b3dfe2a762ab3d315927156987792e7d92f79e0f4523f1a41caf40978e0ffab866b3a9876bd01b8ecc66fcb86936277f425539a758dbbd32e2b0717636a302c88373904f75a15fe21c13882a8fe9c3be9f572f4100c48231dd5b18869b8433bc4184f193f6816e6b710c7a9297d77eac0e9fec05412ff8dea309703b445404b921d95c60479caf418a57fda721ca74e35e2a904d81a9fb957a2d309ef493dfc801fb7a82cc12ae97f478224b8cdee518680a89d1809b037557014aa51c82b00d1b7c09fb02665f3e4d95af76601048d11b4c99aabd18c1c472cd3a53f2ff530e029b508e46914b4fdc3b8f8179f67653409560ff1a4a7c88c6fe885";
+#[cfg(test)]
+pub const ZONE_PROVE_OP_ID_HEX: &str =
+    "4d22f4b796d6ee6c1c181a2c85b9abe08bf75c9170ffffd2fe0f49c608e51140";

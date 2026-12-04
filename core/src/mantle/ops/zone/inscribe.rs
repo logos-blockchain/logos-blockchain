@@ -191,7 +191,7 @@ impl<Mode: VerificationMode> ExecutableOperation
         let zone_state = ZoneState {
             unproven: zone_state
                 .unproven
-                .push_back((operation.op_id(), context.block_slot)),
+                .enqueue((operation.op_id(), context.block_slot)),
             ..zone_state.clone()
         };
         let zone = L2State {

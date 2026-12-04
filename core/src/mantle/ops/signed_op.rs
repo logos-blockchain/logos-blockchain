@@ -24,6 +24,7 @@ use crate::mantle::{
             inscribe::{
                 ZoneInscribeOp, ZoneInscribePreverificationContext, ZoneInscribeValidationContext,
             },
+            prove::{ZoneProveOp, ZoneProveValidationContext},
         },
     },
     transactions::{
@@ -34,11 +35,6 @@ use crate::mantle::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "an SDP declaration, with its locators and its two note keys, is the largest \
-              operation; boxing it would change the shape every match on a signed operation reads"
-)]
 pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     ChannelInscribe(SignedOperation<InscriptionOp, State, Mode>),
     ChannelConfig(SignedOperation<ChannelConfigOp, State, Mode>),
@@ -52,6 +48,7 @@ pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     ZoneCreate(SignedOperation<ZoneCreateOp, State, Mode>),
     ZoneInscribe(SignedOperation<ZoneInscribeOp, State, Mode>),
     ZoneDeposit(SignedOperation<ZoneDepositOp, State, Mode>),
+    ZoneProve(SignedOperation<ZoneProveOp, State, Mode>),
 }
 
 impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
@@ -70,6 +67,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZoneCreate(signed_operation) => signed_operation.operation().into(),
             Self::ZoneInscribe(signed_operation) => signed_operation.operation().into(),
             Self::ZoneDeposit(signed_operation) => signed_operation.operation().into(),
+            Self::ZoneProve(signed_operation) => signed_operation.operation().into(),
         }
     }
 
@@ -88,6 +86,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZoneCreate(signed_operation) => signed_operation.proof().into(),
             Self::ZoneInscribe(signed_operation) => signed_operation.proof().into(),
             Self::ZoneDeposit(signed_operation) => signed_operation.proof().into(),
+            Self::ZoneProve(signed_operation) => signed_operation.proof().into(),
         }
     }
 
@@ -115,6 +114,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZoneCreate(signed_operation) => signed_operation.into_state().into(),
             Self::ZoneInscribe(signed_operation) => signed_operation.into_state().into(),
             Self::ZoneDeposit(signed_operation) => signed_operation.into_state().into(),
+            Self::ZoneProve(signed_operation) => signed_operation.into_state().into(),
         }
     }
 }
@@ -172,6 +172,10 @@ impl SignedOp<Unverified, StandardMode> {
                 .map(SignedOp::from)
                 .map_err(VerificationError::ChannelVerificationError),
             Self::ZoneDeposit(op) => op
+                .into_preverified(&())
+                .map(SignedOp::from)
+                .map_err(VerificationError::ChannelVerificationError),
+            Self::ZoneProve(op) => op
                 .into_preverified(&())
                 .map(SignedOp::from)
                 .map_err(VerificationError::ChannelVerificationError),
@@ -348,6 +352,17 @@ impl SignedOp<Preverified, StandardMode> {
                     .map(Into::into)
                     .map_err(map_verify_failure)
             }
+            Self::ZoneProve(op) => {
+                let context = ZoneProveValidationContext {
+                    channels: helper.get_channels(),
+                    note_sets: helper.get_note_sets(),
+                    block_slot: helper.get_block_slot(),
+                    tx_hash_view,
+                };
+                op.into_verified_deferred(&context, deferred_proofs)
+                    .map(Into::into)
+                    .map_err(map_verify_failure)
+            }
             Self::ZoneDeposit(op) => {
                 let context = ZoneDepositValidationContext {
                     channels: helper.get_channels(),
@@ -400,6 +415,7 @@ impl_from_signed_operation! {
     ZoneCreateOp => ZoneCreate,
     ZoneInscribeOp => ZoneInscribe,
     ZoneDepositOp => ZoneDeposit,
+    ZoneProveOp => ZoneProve,
 }
 
 macro_rules! impl_try_from_op_and_proof {
@@ -439,6 +455,7 @@ impl_try_from_op_and_proof! {
     ZoneCreate => ZoneCreateOp,
     ZoneInscribe => ZoneInscribeOp,
     ZoneDeposit => ZoneDepositOp,
+    ZoneProve => ZoneProveOp,
 }
 
 #[cfg(test)]

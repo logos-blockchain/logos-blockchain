@@ -109,8 +109,23 @@ pub enum Error {
     StepProofCount { steps: usize, proofs: usize },
     #[error("Note {0:?} is consumed by two steps of the inscription")]
     StepDoubleSpend(NoteNullifier),
-    #[error("The deposited value and the excess value of a deposit overflow a u64")]
+    #[error("The deposited values overflow a u64")]
     DepositOverflow,
+    #[error("The step carries {proofs} transfer proofs for {transfers} transfers")]
+    ZoneTransferProofCount { transfers: usize, proofs: usize },
+    #[error("The step of {zone:?} names {inscription_id:?}, not its oldest unproven inscription")]
+    NotOldestInscription {
+        zone: L2Id,
+        inscription_id: [u8; 32],
+    },
+    #[error("The step mints the deposit {0:?} twice")]
+    DuplicateDeposit([u8; 32]),
+    #[error("The deposit {0:?} is not pending in the zone")]
+    DepositNotPending([u8; 32]),
+    #[error("Note {0:?} is consumed by two transfers of the step")]
+    ZoneDoubleSpend(NoteNullifier),
+    #[error("The STF slot {stf_slot:?} of the step is after its block slot {block_slot:?}")]
+    StfSlotAhead { stf_slot: Slot, block_slot: Slot },
 }
 
 impl Error {
@@ -133,7 +148,13 @@ impl Error {
             | Self::ZkTransferInputs(_)
             | Self::StepProofCount { .. }
             | Self::StepDoubleSpend(_)
-            | Self::DepositOverflow => false,
+            | Self::DepositOverflow
+            | Self::ZoneTransferProofCount { .. }
+            | Self::NotOldestInscription { .. }
+            | Self::DuplicateDeposit(_)
+            | Self::DepositNotPending(_)
+            | Self::ZoneDoubleSpend(_)
+            | Self::StfSlotAhead { .. } => false,
         }
     }
 }
