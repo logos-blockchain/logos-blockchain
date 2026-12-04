@@ -5,18 +5,18 @@
 
 use std::{collections::HashMap, error::Error};
 
-use lb_cryptarchia_sync::ChainSyncError;
-use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
-use libp2p::{PeerId, StreamProtocol, autonat, identify, identity, kad};
-use rand::RngCore;
-use thiserror::Error;
-
-use crate::{
-    IdentifySettings, KademliaSettings, NatSettings, behaviour::gossipsub::compute_message_id,
+use libp2p::{
+    PeerId, StreamProtocol, autonat,
+    connection_limits::{self, ConnectionLimits},
+    identify, identity, kad,
 };
+use rand_010::SeedableRng;
+
+use crate::{ConnectionLimitsSettings, IdentifySettings, KademliaSettings, NatSettings};
 
 pub mod chainsync;
 pub mod gossipsub;
+pub mod ip_limits;
 pub mod kademlia;
 pub mod nat;
 
@@ -27,6 +27,7 @@ pub(crate) struct BehaviourConfig {
     pub kademlia_config: KademliaSettings,
     pub identify_config: IdentifySettings,
     pub nat_config: NatSettings,
+    pub connection_limits_config: ConnectionLimitsSettings,
     pub kad_protocol_name: StreamProtocol,
     pub identify_protocol_name: StreamProtocol,
     pub chain_sync_protocol_name: StreamProtocol,
@@ -36,27 +37,24 @@ pub(crate) struct BehaviourConfig {
     pub max_data_size_by_topic: HashMap<libp2p::gossipsub::TopicHash, usize>,
 }
 
-#[derive(Debug, Error)]
-pub enum BehaviourError {
-    #[error("Operation not supported")]
-    OperationNotSupported,
-    #[error("Chainsync error: {0}")]
-    ChainSyncError(#[from] ChainSyncError),
-}
-
 // A module of its own so the expectation covers only the derived code.
 #[expect(
     unreachable_code,
-    reason = "The `NetworkBehaviour` derive forwards `chain_sync`'s `Infallible` handler events. Remove when updating to a version that fixes this."
+    reason = "The `NetworkBehaviour` derive forwards the `Infallible` handler events of `chain_sync` and of the connection limits. Remove when updating to a version that fixes this."
 )]
 mod composed {
-    use libp2p::{autonat, identify, kad, swarm::NetworkBehaviour};
-    use rand::RngCore;
+    use libp2p::{autonat, connection_limits, identify, kad, swarm::NetworkBehaviour};
+    use rand_010::SeedableRng;
 
-    use super::nat;
+    use super::{ip_limits, nat};
 
     #[derive(NetworkBehaviour)]
-    pub struct Behaviour<Rng: Clone + Send + RngCore + 'static> {
+    pub struct Behaviour<Rng: rand_010::Rng + SeedableRng + Send + 'static> {
+        // The limits come first: the swarm offers a new connection to each
+        // behaviour in field order, so one over a limit is refused before the
+        // others set anything up for it.
+        pub(crate) ip_limits: ip_limits::Behaviour,
+        pub(crate) connection_limits: connection_limits::Behaviour,
         pub(crate) gossipsub: libp2p::gossipsub::Behaviour,
         // todo: support persistent store if needed
         pub(crate) kademlia: kad::Behaviour<kad::store::MemoryStore>,
@@ -68,10 +66,10 @@ mod composed {
     }
 }
 
-impl<Rng: Clone + Send + RngCore + 'static> Behaviour<Rng> {
+impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Behaviour<Rng> {
     pub(crate) fn new(
         config: BehaviourConfig,
-        rng: Rng,
+        mut rng: Rng,
     ) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let BehaviourConfig {
             gossipsub_config,
@@ -80,6 +78,7 @@ impl<Rng: Clone + Send + RngCore + 'static> Behaviour<Rng> {
             chain_sync_config,
             chain_sync_max_block_size,
             nat_config,
+            connection_limits_config,
             kad_protocol_name,
             identify_protocol_name,
             chain_sync_protocol_name,
@@ -87,23 +86,23 @@ impl<Rng: Clone + Send + RngCore + 'static> Behaviour<Rng> {
             max_data_size_by_topic,
         } = config;
 
-        let peer_id = PeerId::from(public_key.clone());
-        let gossipsub_config = gossipsub::configure_topic_size_limits(
-            gossipsub_config,
-            peer_id,
-            max_data_size_by_topic,
-        )?;
+        let ip_limits = ip_limits::Behaviour::new(connection_limits_config.max_incoming_per_ip);
+        let connection_limits = connection_limits::Behaviour::new(
+            ConnectionLimits::default()
+                .with_max_pending_incoming(Some(
+                    connection_limits_config.max_pending_incoming.get(),
+                ))
+                .with_max_established_incoming(Some(
+                    connection_limits_config.max_established_incoming.get(),
+                ))
+                .with_max_established_per_peer(Some(
+                    connection_limits_config.max_established_per_peer.get(),
+                )),
+        );
 
-        let gossipsub = libp2p::gossipsub::Behaviour::new(
-            libp2p::gossipsub::MessageAuthenticity::Author(peer_id),
-            libp2p::gossipsub::ConfigBuilder::from(gossipsub_config)
-                .validation_mode(libp2p::gossipsub::ValidationMode::None)
-                .message_id_fn(compute_message_id)
-                // This is only the fallback for topics without an explicit
-                // application-data limit; known topics retain their overrides.
-                .max_transmit_size(MAX_WIRE_MESSAGE_SIZE)
-                .build()?,
-        )?;
+        let peer_id = PeerId::from(public_key.clone());
+        let gossipsub =
+            gossipsub::new_behaviour(gossipsub_config, peer_id, max_data_size_by_topic)?;
 
         let identify = identify::Behaviour::new(
             identify_config.to_libp2p_config(public_key, &identify_protocol_name),
@@ -115,7 +114,7 @@ impl<Rng: Clone + Send + RngCore + 'static> Behaviour<Rng> {
             kademlia_config.to_libp2p_config(kad_protocol_name),
         );
 
-        let autonat_server = autonat::v2::server::Behaviour::new(rng.clone());
+        let autonat_server = autonat::v2::server::Behaviour::new(rng.fork());
         let nat = nat::Behaviour::new(rng, &nat_config);
 
         let chain_sync = lb_cryptarchia_sync::Behaviour::new(
@@ -125,6 +124,8 @@ impl<Rng: Clone + Send + RngCore + 'static> Behaviour<Rng> {
         );
 
         Ok(Self {
+            ip_limits,
+            connection_limits,
             gossipsub,
             kademlia,
             identify,
@@ -141,7 +142,7 @@ mod tests {
 
     use lb_cryptarchia_sync::Config as ChainSyncConfig;
     use libp2p::gossipsub as libp2p_gossipsub;
-    use rand::rngs::OsRng;
+    use rand_010::rngs::StdRng;
 
     use super::*;
     use crate::behaviour::gossipsub::configure_topic_size_limits;
@@ -163,12 +164,19 @@ mod tests {
         .unwrap();
         let topic_limit = gossipsub_config.max_transmit_size_for_topic(&topic_hash);
 
-        let mut behaviour = Behaviour::<OsRng>::new(
+        let rng = StdRng::seed_from_u64(0);
+        let mut behaviour = Behaviour::<StdRng>::new(
             BehaviourConfig {
                 gossipsub_config,
                 kademlia_config: KademliaSettings::default(),
                 identify_config: IdentifySettings::default(),
                 nat_config: NatSettings::default(),
+                connection_limits_config: ConnectionLimitsSettings {
+                    max_pending_incoming: 128.try_into().unwrap(),
+                    max_established_incoming: 512.try_into().unwrap(),
+                    max_established_per_peer: 8.try_into().unwrap(),
+                    max_incoming_per_ip: 8.try_into().unwrap(),
+                },
                 kad_protocol_name: StreamProtocol::new("/test/kad/1.0.0"),
                 identify_protocol_name: StreamProtocol::new("/test/identify/1.0.0"),
                 chain_sync_protocol_name: StreamProtocol::new("/test/chainsync/1.0.0"),
@@ -181,7 +189,7 @@ mod tests {
                 chain_sync_max_block_size: 1_024,
                 max_data_size_by_topic: HashMap::new(),
             },
-            OsRng,
+            rng,
         )
         .unwrap();
 

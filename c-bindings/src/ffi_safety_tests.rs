@@ -45,7 +45,10 @@ use tempfile::TempDir;
 use crate::{
     LogosBlockchainNode, OperationStatus, OperationStatusCode,
     api::{
-        blend::{blend_info, blend_join_as_core_node},
+        blend::{
+            blend_info, blend_join_as_core_node, blend_requirements, blend_rewards, blend_status,
+            blend_withdraw,
+        },
         chain::{get_chain_id, get_fork_digest},
         channel::get_channel_state,
         config::{GenerateConfigArgs, generate_user_config, participate, show_config},
@@ -247,6 +250,10 @@ mod no_node {
             assert_eq!(code(pow_status(node)), np);
             assert_eq!(code(blend_join_as_core_node(node, s, 1)), np);
             assert_eq!(code(blend_info(node)), np);
+            assert_eq!(code(blend_requirements(node)), np);
+            assert_eq!(code(blend_withdraw(node)), np);
+            assert_eq!(code(blend_rewards(node)), np);
+            assert_eq!(code(blend_status(node)), np);
             assert_eq!(code(shutdown_node(ptr::null_mut())), np);
 
             assert_eq!(code(start_lb_node(null_s, null_s)), np);

@@ -145,6 +145,9 @@ pub fn run_node_from_config(
 
     let eras = config.deployment.era_schedule();
 
+    report_unused_state(&config.user);
+    // Read before the user settings are consumed piecewise below.
+    let provider_identity = config.user.blend_provider_identity()?;
     let storage_config = StorageConfig {
         user: config.user.storage,
     }
@@ -204,7 +207,7 @@ pub fn run_node_from_config(
     let sdp_config = SdpConfig {
         user: config.user.sdp,
     }
-    .into_sdp_service_settings(recovery_data.clone());
+    .into_sdp_service_settings(provider_identity, recovery_data.clone());
 
     let pow_config = PoWConfig {
         user: config.user.pow,
@@ -251,6 +254,31 @@ pub fn run_node_from_config(
     )
     .map_err(|e| eyre!("Error encountered: {}", e))?;
     Ok(app)
+}
+
+/// Tells of the DBs earlier releases left under the state folder. This build
+/// does not read them: it syncs again into the DB of its own state version.
+/// They are left in place, for a node going back to the release it was on.
+fn report_unused_state(config: &UserConfig) {
+    for earlier_db in config
+        .storage
+        .backend
+        .earlier_db_paths(&config.state.base_folder)
+    {
+        if earlier_db.exists() {
+            eprintln!(
+                "The state at {} was written by an earlier release and is not used; it can be \
+                 removed.",
+                earlier_db.display()
+            );
+        }
+    }
+    if config.sdp.declaration.is_some() {
+        eprintln!(
+            "`sdp.declaration` is not used: the node finds its declaration in the ledger by its \
+             keys. It can be removed."
+        );
+    }
 }
 
 pub async fn get_services_to_start(

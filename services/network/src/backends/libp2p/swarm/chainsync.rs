@@ -3,10 +3,12 @@ use std::{collections::HashSet, fmt::Debug};
 use lb_cryptarchia_sync::{BlocksUnavailableReason, ProviderResponse, TipResponseFailureReason};
 use lb_libp2p::{
     PeerId,
-    cryptarchia_sync::{BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse},
+    cryptarchia_sync::{
+        AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse,
+    },
 };
 use lb_log_targets::network_service;
-use rand::RngCore;
+use rand_010::SeedableRng;
 use tokio::sync::{
     mpsc::{self, error::TrySendError},
     oneshot,
@@ -31,7 +33,7 @@ pub enum ChainSyncCommand {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
         reply_sender: oneshot::Sender<SerialisedBlockStream>,
     },
     /// Hand the chain sync requests to `events_tx`, in place of whoever had
@@ -68,20 +70,14 @@ impl Debug for ChainSyncCommand {
     }
 }
 
-impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "The command handler keeps all chainsync command dispatch in one place."
-    )]
+impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
     pub(super) fn handle_chainsync_command(&mut self, command: ChainSyncCommand) {
         match command {
             ChainSyncCommand::EligiblePeers { reply_sender } => {
                 log_error!(reply_sender.send(self.chainsync_eligible_peers()));
             }
             ChainSyncCommand::RequestTip { peer, reply_sender } => {
-                if let Err(e) = self.swarm.request_tip(peer, reply_sender) {
-                    tracing::error!(target: LOG_TARGET, "failed to request tip: {e:?}");
-                }
+                self.swarm.request_tip(peer, reply_sender);
             }
             ChainSyncCommand::DownloadBlocks {
                 peer,
@@ -91,19 +87,14 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
                 additional_blocks,
                 reply_sender,
             } => {
-                if let Err(e) = self.swarm.request_blocks(
+                self.swarm.request_blocks(
                     peer,
                     target_block,
                     local_tip,
                     latest_immutable_block,
                     additional_blocks,
                     reply_sender,
-                ) {
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "failed to request blocks download: {e:?}"
-                    );
-                }
+                );
             }
             ChainSyncCommand::SetSubscriber { events_tx } => {
                 self.chainsync_events_tx = Some(events_tx);

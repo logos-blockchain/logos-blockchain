@@ -370,6 +370,7 @@ mod tests {
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::{EpochConfig, Era, Slot, UncleSlots};
+    use lb_cryptarchia_sync::AdditionalBlocks;
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_ledger::{
         LedgerState,
@@ -876,7 +877,7 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             unimplemented!()
         }
@@ -886,9 +887,9 @@ mod tests {
             target_block: HeaderId,
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
-            additional_blocks: HashSet<HeaderId>,
+            additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
-            let mut known_blocks = additional_blocks;
+            let mut known_blocks: HashSet<HeaderId> = additional_blocks.iter().copied().collect();
             known_blocks.insert(local_tip);
             known_blocks.insert(latest_immutable_block);
 

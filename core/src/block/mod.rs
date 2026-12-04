@@ -39,8 +39,6 @@ pub struct BlockLimits {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("Failed to serialize: {0}")]
-    Serialisation(#[from] lb_binary_codec::bincode::Error),
     #[error("Failed to verify header alone: {0}")]
     Header(#[from] HeaderError),
     #[error("Body root mismatch: calculated body does not match header")]

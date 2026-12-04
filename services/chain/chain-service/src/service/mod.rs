@@ -46,9 +46,10 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
-    AppliedBlock, BlockWithVerifiedHeader, ChainServiceInfo, ConsensusMsg, Cryptarchia,
-    CryptarchiaConsensusState, EpochStateQueryResult, Error, LOG_TARGET, LibUpdate,
-    ProcessedBlockEvent, PrunedBlocksInfo, Query, TryApplyBlockOutcome, metrics,
+    AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
+    ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
+    Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query,
+    TryApplyBlockOutcome, metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
@@ -655,6 +656,24 @@ where
                     error!(target: LOG_TARGET, "Could not send SDP snapshot through channel");
                 });
             }
+            Query::GetBlendRewards {
+                declaration_id,
+                reply_channel,
+            } => {
+                let rewards = self.blend_rewards(&declaration_id);
+                reply_channel.send(rewards).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send Blend rewards through channel");
+                });
+            }
+            Query::GetBlendStatus {
+                declaration_id,
+                reply_channel,
+            } => {
+                let status = self.blend_status(declaration_id.as_ref());
+                reply_channel.send(status).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send Blend status through channel");
+                });
+            }
             Query::GetEpochState {
                 slot,
                 reply_channel,
@@ -750,6 +769,45 @@ where
         };
         self.epoch_state_query_sources
             .record(query_result.source_tip_id, query_source);
+    }
+
+    /// The Blend rewards at the tip of the declaration `declaration_id`
+    fn blend_rewards(&self, declaration_id: &DeclarationId) -> Option<BlendRewards> {
+        let tip = self.cryptarchia.tip();
+        let ledger_state = self.cryptarchia.ledger.state(&tip)?;
+        let sdp_ledger = ledger_state.mantle_ledger().sdp_ledger();
+        let declaration = sdp_ledger.get_declaration(declaration_id)?;
+        Some(BlendRewards {
+            note_pk: declaration.note_pk,
+            estimate: sdp_ledger.blend_reward_estimate(&declaration.provider_id),
+        })
+    }
+
+    fn blend_status(&self, declaration_id: Option<&DeclarationId>) -> Option<BlendStatus> {
+        let ledger_state = {
+            let tip = self.cryptarchia.tip();
+            self.cryptarchia.ledger.state(&tip)?
+        };
+        let epoch_state = ledger_state.epoch_state();
+        let declaration = {
+            let sdp_ledger = ledger_state.mantle_ledger().sdp_ledger();
+            declaration_id.and_then(|declaration_id| {
+                let declaration = sdp_ledger.get_declaration(declaration_id)?;
+                let in_snapshot = epoch_state
+                    .active_declarations
+                    .for_service(&ServiceType::BlendNetwork)
+                    .is_some_and(|declarations| declarations.contains_key(declaration_id));
+                Some(BlendDeclarationStatus {
+                    declaration: declaration.clone(),
+                    is_in_snapshot: in_snapshot,
+                    estimate: sdp_ledger.blend_reward_estimate(&declaration.provider_id),
+                })
+            })
+        };
+        Some(BlendStatus {
+            epoch: epoch_state.epoch,
+            declaration_status: declaration,
+        })
     }
 
     /// The blocks that a new block extending `parent` at `slot` can carry as
@@ -1844,6 +1902,7 @@ mod tests {
     use futures::channel::mpsc as slot_tick_channel;
     use lb_core::mantle::{Note, SignedOps};
     use lb_cryptarchia_engine::{Era, State};
+    use lb_cryptarchia_sync::AdditionalBlocks;
     use lb_groth16::Fr;
     use lb_storage_service::StorageMsg;
     use lb_time_service::SlotTick;
@@ -2175,7 +2234,7 @@ mod tests {
                 target_block: HeaderId::from([9; 32]),
                 requester_tip: genesis,
                 latest_immutable_block: genesis,
-                additional_blocks: HashSet::new(),
+                additional_blocks: AdditionalBlocks::empty(),
                 reply_sender,
             }))
             .await;

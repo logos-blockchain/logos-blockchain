@@ -22,8 +22,9 @@ use thiserror::Error;
 use tokio::sync::{broadcast, oneshot};
 
 use crate::{
-    AppliedBlock, BlockWithVerifiedHeader, ChainServiceInfo, ConsensusMsg, CryptarchiaInfo,
-    EpochStateQueryResult, LibUpdate, ProcessedBlockEvent, Query, VerifiedBlockHeader,
+    AppliedBlock, BlendRewards, BlendStatus, BlockWithVerifiedHeader, ChainServiceInfo,
+    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LibUpdate, ProcessedBlockEvent, Query,
+    VerifiedBlockHeader,
 };
 
 pub trait CryptarchiaServiceData:
@@ -402,6 +403,66 @@ where
 
         rx.await.map_err(|relay_error| {
             ApiError::CommsFailure(format!("{relay_error} while receiving GetSdpSnapshot"))
+        })
+    }
+
+    /// Fetch the Blend rewards at the tip of the declaration `declaration_id`
+    ///
+    /// # Returns
+    ///
+    /// The [`BlendRewards`] for the epoch being paid out, or `None` if the
+    /// declaration is not in the tip's ledger.
+    pub async fn get_blend_rewards(
+        &self,
+        declaration_id: DeclarationId,
+    ) -> Result<Option<BlendRewards>, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+
+        self.relay
+            .send(
+                Query::GetBlendRewards {
+                    declaration_id,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending GetBlendRewards"))
+            })?;
+
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving GetBlendRewards"))
+        })
+    }
+
+    /// Fetch the Blend status at the tip, with the declaration `declaration_id`
+    /// if there is one
+    ///
+    /// # Returns
+    ///
+    /// The [`BlendStatus`], or `None` if there's no ledger state for the tip.
+    pub async fn get_blend_status(
+        &self,
+        declaration_id: Option<DeclarationId>,
+    ) -> Result<Option<BlendStatus>, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+
+        self.relay
+            .send(
+                Query::GetBlendStatus {
+                    declaration_id,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending GetBlendStatus"))
+            })?;
+
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving GetBlendStatus"))
         })
     }
 

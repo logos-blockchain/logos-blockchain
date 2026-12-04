@@ -1,6 +1,7 @@
 pub mod blend;
 pub mod chain;
 pub mod channel;
+mod common;
 pub mod config;
 pub mod cryptarchia;
 pub mod deployment;
@@ -11,6 +12,7 @@ pub mod metrics;
 pub mod network;
 pub mod peer;
 pub mod pow;
+pub mod sdp;
 pub mod storage;
 pub mod subscriptions;
 pub mod time;

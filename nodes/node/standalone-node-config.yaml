@@ -31,11 +31,9 @@ network:
         opportunistic_graft_ticks: 60
         opportunistic_graft_peers: 2
         gossip_retransimission: 3
-        max_messages_per_rpc: null
-        max_ihave_length: 5000
-        max_ihave_messages: 10
+        max_publish_messages: 5000
+        max_ihave_messages_heartbeat: 10
         iwant_followup_time: 3s
-        published_message_ids_cache_time: 10s
       kademlia:
         query_timeout: null
         replication_factor: null
@@ -69,6 +67,11 @@ network:
           retry_interval: 30s
         gateway_monitor:
           check_interval: 5m
+      connection_limits:
+        max_pending_incoming: 128
+        max_established_incoming: 512
+        max_established_per_peer: 8
+        max_incoming_per_ip: 8
     initial_peers: [ ]
 blend:
   non_ephemeral_signing_key_id: aa70aafc48536ae13168ed4845981a40cbd2dc1c38df88d04c46250e9ad65ce0
@@ -119,6 +122,7 @@ time:
       timeout: 5s
       listening_interface: 0.0.0.0
     update_interval: 15s
+    max_offset: 500ms
 sdp:
   declaration: null
   wallet:

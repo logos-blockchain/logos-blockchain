@@ -4,6 +4,7 @@ use lb_core::{
     era::ForkDigest,
     mantle::{
         Note, Op, SignedOps,
+        gas::GasCost,
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
         transactions::{MantleTxBuilder, builder::ZkTransferOpening, states::Preverified},
@@ -15,9 +16,10 @@ use lb_sdp_service::{
     DeclarationRequest, RuntimeDeclaration,
     wallet::{SdpWalletAdapter as SdpWalletAdapterTrait, SdpWalletConfig, SdpWalletError},
 };
+use lb_wallet::WalletError;
 use lb_wallet_service::{
-    TipResponse,
-    api::{WalletApi, WalletServiceData},
+    TipResponse, WalletServiceError,
+    api::{WalletApi, WalletApiError, WalletServiceData},
 };
 use overwatch::{
     DynError,
@@ -44,13 +46,13 @@ where
     fn check_tx_fee(
         funded: &MantleTxBuilder,
         config: &SdpWalletConfig,
-    ) -> Result<(), SdpWalletError> {
+    ) -> Result<GasCost, SdpWalletError> {
         match funded.tx_fee() {
             Ok(tx_fee) if tx_fee > config.max_tx_fee => Err(SdpWalletError::TxFeeExceedsMaxFee {
                 tx_fee,
                 max_fee: config.max_tx_fee,
             }),
-            Ok(_) => Ok(()),
+            Ok(tx_fee) => Ok(tx_fee),
             Err(error) => Err(error.into()),
         }
     }
@@ -92,7 +94,7 @@ where
                         vec![config.funding_pk],
                     )
                     .await
-                    .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+                    .map_err(into_sdp_wallet_error)?;
                 scope.track_builder(&split_builder);
                 let commitment_merkle_root =
                     split_root(&split_builder).map_err(SdpWalletError::WalletApi)?;
@@ -127,7 +129,7 @@ where
                         Some(config.max_tx_fee),
                     )
                     .await
-                    .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+                    .map_err(into_sdp_wallet_error)?;
                 scope.track_builder(&funded);
                 Self::check_tx_fee(&funded, config)?;
                 let signed = self
@@ -196,7 +198,7 @@ where
                         Some(config.max_tx_fee),
                     )
                     .await
-                    .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+                    .map_err(into_sdp_wallet_error)?;
                 scope.track_builder(&funded);
                 Self::check_tx_fee(&funded, config)?;
                 let signed = self
@@ -218,7 +220,7 @@ where
         mut tx_builder: MantleTxBuilder,
         active: ActiveMessage,
         config: &SdpWalletConfig,
-    ) -> Result<ValidatedTx, SdpWalletError> {
+    ) -> Result<(ValidatedTx, GasCost), SdpWalletError> {
         tx_builder = tx_builder.push_op(Op::SDPActive(active))?;
 
         self.api
@@ -237,9 +239,9 @@ where
                         Some(config.max_tx_fee),
                     )
                     .await
-                    .map_err(|e| SdpWalletError::WalletApi(e.into()))?;
+                    .map_err(into_sdp_wallet_error)?;
                 scope.track_builder(&funded);
-                Self::check_tx_fee(&funded, config)?;
+                let tx_fee = Self::check_tx_fee(&funded, config)?;
                 let signed = self
                     .api
                     .sign_tx(Some(tip), funded)
@@ -249,9 +251,19 @@ where
                 if let Some(id) = signed.reservation_id {
                     scope.track_reservation(id);
                 }
-                Ok(signed.transaction)
+                Ok((signed.transaction, tx_fee))
             })
             .await
+    }
+}
+
+/// Maps insufficient funding separately from other wallet API errors.
+fn into_sdp_wallet_error(error: WalletApiError) -> SdpWalletError {
+    match error {
+        WalletApiError::Wallet(WalletServiceError::WalletError(
+            WalletError::InsufficientFunds { .. },
+        )) => SdpWalletError::Funding(error.into()),
+        error => SdpWalletError::WalletApi(error.into()),
     }
 }
 
@@ -268,7 +280,6 @@ pub fn split_root(tx_builder: &MantleTxBuilder) -> Result<Fr, DynError> {
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::{
-        gas::GasCost,
         notes::{NoteCommitment, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::builder::FundingNote,
@@ -279,6 +290,39 @@ mod tests {
 
     use super::*;
     use crate::{RuntimeServiceId, generic_services};
+
+    #[test]
+    fn an_accepted_funding_returns_its_fee() {
+        let funded = MantleTxBuilder::new()
+            .extend_funding_inputs(
+                Fr::from(5u64),
+                [FundingNote {
+                    note: Note::new(10, Fr::from(1u64), ZkPublicKey::zero()),
+                    nullifier: NoteNullifier(Fr::from(3u64)),
+                }],
+            )
+            .unwrap();
+        let config = SdpWalletConfig {
+            max_tx_fee: GasCost::new(10),
+            funding_pk: ZkPublicKey::zero(),
+        };
+        assert_eq!(
+            generic_services::SdpWalletAdapter::<RuntimeServiceId>::check_tx_fee(&funded, &config)
+                .unwrap(),
+            GasCost::new(10)
+        );
+    }
+
+    #[test]
+    fn insufficient_wallet_funds_are_reported_as_funding_errors() {
+        let error = WalletApiError::Wallet(WalletServiceError::WalletError(
+            WalletError::InsufficientFunds { available: 9 },
+        ));
+        assert!(matches!(
+            into_sdp_wallet_error(error),
+            SdpWalletError::Funding(_)
+        ));
+    }
 
     #[tokio::test]
     async fn a_fee_above_the_cap_releases_the_funded_transaction_reservations() {
