@@ -1569,6 +1569,16 @@ impl LedgerState {
                     self.cryptarchia_ledger.update_note_sets(result.note_sets);
                 tx_events.extend(events);
             }
+            SignedOp::ZoneCreate(signed_operation) => {
+                let (result, note_sets, events) = self.mantle_ledger.try_apply_zone_create(
+                    signed_operation,
+                    self.cryptarchia_ledger.latest_note_sets().clone(),
+                    self.cryptarchia_ledger.slot,
+                )?;
+                self.mantle_ledger = result;
+                self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
+                tx_events.extend(events);
+            }
         }
 
         Ok((self, balance, tx_events))
@@ -1707,6 +1717,7 @@ mod tests {
         block::genesis::GenesisBlockBuilder,
         mantle::{
             GenesisTime, Op, OpProof, SignedOps,
+            channel::L2Kind,
             gas::TxGasCalculator as _,
             note_set::{
                 CommitmentMmr, NoteSet, NoteSetIndex, NoteSetUpdate, TxBuffer, TxNoteState,
@@ -1717,7 +1728,7 @@ mod tests {
                 derive_note_nullifier,
             },
             ops::{
-                ChannelInscribeProof, OpId as _, SignedOperation, ZkAndEd25519Proof,
+                ChannelInscribeProof, NoOpProof, OpId as _, SignedOperation, ZkAndEd25519Proof,
                 ZkTransferProof,
                 channel::{
                     L2Id, MsgId, NULL_CHANNEL_ID,
@@ -1729,6 +1740,7 @@ mod tests {
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},
                 transfer::{TransferError, TransferOp, test_utils::prove_transfer},
+                zone::create::ZoneCreateOp,
             },
             traits::Hashable as _,
             transactions::{
@@ -3397,6 +3409,62 @@ mod tests {
                 .err(),
             refused
         );
+    }
+
+    fn zone_create_tx(operation: ZoneCreateOp) -> SignedOps<Preverified, StandardMode> {
+        let ops = Ops::new(
+            FORK_DIGEST,
+            TxList::new_unchecked(vec![Op::ZoneCreate(operation)]),
+        );
+        let proofs = OpProofs::new_unchecked(vec![OpProof::None(NoOpProof)]);
+        SignedOps::from_parts(ops, proofs)
+            .unwrap()
+            .preverify()
+            .unwrap()
+    }
+
+    #[test]
+    fn zone_create_creates_a_zone_under_a_free_id_only() {
+        let test_config = config();
+        let eras = single_era(test_config.clone());
+        let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
+        let operation = ZoneCreateOp::sample();
+
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zone_create_tx(operation.clone()))
+            .unwrap();
+        let zone = state
+            .mantle_ledger
+            .channels()
+            .channel_state(&operation.zone)
+            .unwrap();
+        assert_eq!(zone.kind, L2Kind::Zone);
+        assert_eq!(zone.tip_message, operation.parent);
+        assert!(state.latest_note_sets().channel(&operation.zone).is_some());
+
+        // Neither a second zone nor a channel can take the id.
+        assert!(matches!(
+            state
+                .clone()
+                .try_apply_tx_operations::<_, HeaderId>(&eras, zone_create_tx(operation.clone())),
+            Err(LedgerError::VerificationError(
+                VerificationError::ChannelVerificationError(
+                    mantle::channel::Error::AlreadyExists { .. }
+                )
+            ))
+        ));
+        let (signing_key, _) = create_test_keys();
+        assert!(matches!(
+            state.try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                create_genesis_config_tx(channel_creation(operation.zone, &signing_key)),
+            ),
+            Err(LedgerError::VerificationError(
+                VerificationError::ChannelVerificationError(
+                    mantle::channel::Error::WrongKind { .. }
+                )
+            ))
+        ));
     }
 
     #[test]
@@ -6388,10 +6456,7 @@ mod tests {
     mod pow {
         use std::num::NonZeroU64;
 
-        use lb_core::mantle::ops::{
-            NoOpProof,
-            pow::{ClaimPowRewardError, ClaimPowRewardOp, PowTarget},
-        };
+        use lb_core::mantle::ops::pow::{ClaimPowRewardError, ClaimPowRewardOp, PowTarget};
 
         use super::*;
         use crate::config::RewardPoWConfig;

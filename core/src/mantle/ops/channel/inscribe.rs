@@ -889,6 +889,7 @@ mod tests {
                 posting_timeframe: 1.into(),
                 posting_timeout: 0.into(),
                 kind: L2Kind::Channel,
+                zone: None,
             })
         );
         assert_eq!(events, []);

@@ -24,6 +24,7 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
+            zone::create::ZoneCreateOp,
         },
     },
 };
@@ -68,6 +69,7 @@ pub enum Op {
     SDPActive(SDPActiveOp),
     Transfer(TransferOp),
     ClaimPowReward(ClaimPowRewardOp),
+    ZoneCreate(ZoneCreateOp),
 }
 
 /// Delegates serialization through the [`OpInternal`] representation.
@@ -152,6 +154,9 @@ impl BinaryDecode for Op {
             }
             ClaimPowRewardOp::CODE => ClaimPowRewardOp::decode(input, &())
                 .map(|(rest, op)| (rest, Self::ClaimPowReward(op))),
+            ZoneCreateOp::CODE => {
+                ZoneCreateOp::decode(input, &()).map(|(rest, op)| (rest, Self::ZoneCreate(op)))
+            }
             other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
@@ -185,6 +190,7 @@ impl Op {
             Self::SDPActive(op) => sample_proof_for(op),
             Self::Transfer(op) => sample_proof_for(op),
             Self::ClaimPowReward(op) => sample_proof_for(op),
+            Self::ZoneCreate(op) => sample_proof_for(op),
         }
     }
 }
@@ -211,6 +217,7 @@ impl_from_operation! {
     SDPActive => SDPActiveOp,
     Transfer => TransferOp,
     ClaimPowReward => ClaimPowRewardOp,
+    ZoneCreate => ZoneCreateOp,
 }
 
 #[cfg(test)]
@@ -271,10 +278,11 @@ mod tests {
     }
 
     #[test]
-    fn leader_claim_opcode_is_no_operation() {
+    fn the_retired_leader_claim_payload_is_no_zone_create() {
         use lb_binary_codec::canonical::BinaryDecode as _;
 
-        // 0x40 was LEADER_CLAIM, followed by its 96 byte payload.
+        // 0x40 was LEADER_CLAIM, followed by its 96 byte payload; it is now
+        // ZONE_CREATE, which that payload is too short for.
         let mut bytes = vec![0u8; 97];
         bytes[0] = 0x40;
         assert!(Op::decode(&bytes, &u32::MAX).is_err());
@@ -292,6 +300,7 @@ mod tests {
             Op::SDPActive(_) => matches!(op_proof, OpProof::Ed25519Sig(_)),
             Op::Transfer(_) => matches!(op_proof, OpProof::ZkTransfer(_)),
             Op::ClaimPowReward(_) => matches!(op_proof, OpProof::None(_)),
+            Op::ZoneCreate(_) => matches!(op_proof, OpProof::None(_)),
         }
     }
 
@@ -376,6 +385,7 @@ mod tests {
                 },
                 pow::ClaimPowRewardOp,
                 sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
+                zone::create::ZoneCreateOp,
             },
         };
 
@@ -399,6 +409,8 @@ mod tests {
             // 15117 + 557
             (Op::SDPActive(SDPActiveOp::sample()), 15_674),
             (Op::ClaimPowReward(ClaimPowRewardOp::sample()), 1_506),
+            // EXECUTION_ZONE_KEY_GAS, held at 1
+            (Op::ZoneCreate(ZoneCreateOp::sample()), 1),
         ] {
             assert_eq!(
                 op.by_ref().execution_gas(&GAS_PROFILE, &FixedThresholds(2)),
@@ -420,6 +432,7 @@ mod tests {
             },
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
+            zone::create::ZoneCreateOp,
         };
 
         let table = [
@@ -432,10 +445,11 @@ mod tests {
             SDPWithdrawOp::CODE,
             SDPActiveOp::CODE,
             ClaimPowRewardOp::CODE,
+            ZoneCreateOp::CODE,
         ];
         assert_eq!(
             table,
-            [0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30]
+            [0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40]
         );
         for opcode in 0..=u8::MAX {
             let unknown = Op::decode(&[opcode], &u32::MAX).err()

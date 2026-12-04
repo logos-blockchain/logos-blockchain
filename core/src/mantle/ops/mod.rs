@@ -16,6 +16,7 @@ pub mod signed_op_error;
 pub mod signed_operation;
 pub mod transfer;
 pub mod zk_transfer;
+pub mod zone;
 
 use std::sync::LazyLock;
 

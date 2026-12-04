@@ -18,6 +18,7 @@ use crate::mantle::{
             SDPWithdrawOp, SDPWithdrawValidationContext, declare::SDPDeclarePreverificationContext,
         },
         transfer::{TransferOp, TransferValidationContext},
+        zone::create::{ZoneCreateOp, ZoneCreateValidationContext},
     },
     transactions::{
         OperationVerificationHelper,
@@ -42,6 +43,7 @@ pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     SDPActive(SignedOperation<SDPActiveOp, State, Mode>),
     Transfer(SignedOperation<TransferOp, State, Mode>),
     ClaimPowReward(SignedOperation<ClaimPowRewardOp, State, Mode>),
+    ZoneCreate(SignedOperation<ZoneCreateOp, State, Mode>),
 }
 
 impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
@@ -57,6 +59,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::SDPActive(signed_operation) => signed_operation.operation().into(),
             Self::Transfer(signed_operation) => signed_operation.operation().into(),
             Self::ClaimPowReward(signed_operation) => signed_operation.operation().into(),
+            Self::ZoneCreate(signed_operation) => signed_operation.operation().into(),
         }
     }
 
@@ -72,6 +75,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::SDPActive(signed_operation) => signed_operation.proof().into(),
             Self::Transfer(signed_operation) => signed_operation.proof().into(),
             Self::ClaimPowReward(signed_operation) => signed_operation.proof().into(),
+            Self::ZoneCreate(signed_operation) => signed_operation.proof().into(),
         }
     }
 
@@ -96,6 +100,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::SDPActive(signed_operation) => signed_operation.into_state().into(),
             Self::Transfer(signed_operation) => signed_operation.into_state().into(),
             Self::ClaimPowReward(signed_operation) => signed_operation.into_state().into(),
+            Self::ZoneCreate(signed_operation) => signed_operation.into_state().into(),
         }
     }
 }
@@ -148,6 +153,10 @@ impl SignedOp<Unverified, StandardMode> {
                 .into_preverified(&())
                 .map(SignedOp::from)
                 .map_err(VerificationError::ClaimPowRewardError),
+            Self::ZoneCreate(op) => op
+                .into_preverified(&())
+                .map(SignedOp::from)
+                .map_err(VerificationError::ChannelVerificationError),
         }
     }
 }
@@ -307,6 +316,14 @@ impl SignedOp<Preverified, StandardMode> {
                     .map(Into::into)
                     .map_err(map_verify_failure)
             }
+            Self::ZoneCreate(op) => {
+                let context = ZoneCreateValidationContext {
+                    channels: helper.get_channels(),
+                };
+                op.into_verified(&context)
+                    .map(Into::into)
+                    .map_err(map_verify_failure)
+            }
         }
     }
 }
@@ -335,6 +352,7 @@ impl_from_signed_operation! {
     SDPActiveOp => SDPActive,
     TransferOp => Transfer,
     ClaimPowRewardOp => ClaimPowReward,
+    ZoneCreateOp => ZoneCreate,
 }
 
 macro_rules! impl_try_from_op_and_proof {
@@ -371,6 +389,7 @@ impl_try_from_op_and_proof! {
     SDPActive => SDPActiveOp,
     Transfer => TransferOp,
     ClaimPowReward => ClaimPowRewardOp,
+    ZoneCreate => ZoneCreateOp,
 }
 
 #[cfg(test)]
