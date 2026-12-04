@@ -250,16 +250,31 @@ impl ChannelsAndZones {
     /// The channel a channel Operation acts on: one that exists, is not the
     /// null channel and is of kind `CHANNEL`.
     pub fn channel(&self, channel_id: L2Id) -> Result<&L2State, Error> {
+        self.of_kind(channel_id, L2Kind::Channel)
+    }
+
+    /// The zone a zone Operation acts on: one that exists, is not the null
+    /// channel and is of kind `ZONE`.
+    pub fn zone(&self, zone_id: L2Id) -> Result<(&L2State, &ZoneState), Error> {
+        let state = self.of_kind(zone_id, L2Kind::Zone)?;
+        let zone = state
+            .zone
+            .as_ref()
+            .expect("a zone holds the state of its kind");
+        Ok((state, zone))
+    }
+
+    fn of_kind(&self, channel_id: L2Id, expected: L2Kind) -> Result<&L2State, Error> {
         if channel_id == NULL_CHANNEL_ID {
             return Err(Error::NullChannel);
         }
         let channel = self
             .channel_state(&channel_id)
             .ok_or(Error::ChannelNotFound { channel_id })?;
-        if channel.kind != L2Kind::Channel {
+        if channel.kind != expected {
             return Err(Error::WrongKind {
                 channel_id,
-                expected: L2Kind::Channel,
+                expected,
                 actual: channel.kind,
             });
         }

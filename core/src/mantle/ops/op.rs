@@ -24,7 +24,7 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
-            zone::create::ZoneCreateOp,
+            zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
         },
     },
 };
@@ -70,6 +70,7 @@ pub enum Op {
     Transfer(TransferOp),
     ClaimPowReward(ClaimPowRewardOp),
     ZoneCreate(ZoneCreateOp),
+    ZoneInscribe(ZoneInscribeOp),
 }
 
 /// Delegates serialization through the [`OpInternal`] representation.
@@ -157,6 +158,8 @@ impl BinaryDecode for Op {
             ZoneCreateOp::CODE => {
                 ZoneCreateOp::decode(input, &()).map(|(rest, op)| (rest, Self::ZoneCreate(op)))
             }
+            ZoneInscribeOp::CODE => ZoneInscribeOp::decode(input, max_op_data_size)
+                .map(|(rest, op)| (rest, Self::ZoneInscribe(op))),
             other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
@@ -191,6 +194,7 @@ impl Op {
             Self::Transfer(op) => sample_proof_for(op),
             Self::ClaimPowReward(op) => sample_proof_for(op),
             Self::ZoneCreate(op) => sample_proof_for(op),
+            Self::ZoneInscribe(op) => sample_proof_for(op),
         }
     }
 }
@@ -218,6 +222,7 @@ impl_from_operation! {
     Transfer => TransferOp,
     ClaimPowReward => ClaimPowRewardOp,
     ZoneCreate => ZoneCreateOp,
+    ZoneInscribe => ZoneInscribeOp,
 }
 
 #[cfg(test)]
@@ -301,6 +306,7 @@ mod tests {
             Op::Transfer(_) => matches!(op_proof, OpProof::ZkTransfer(_)),
             Op::ClaimPowReward(_) => matches!(op_proof, OpProof::None(_)),
             Op::ZoneCreate(_) => matches!(op_proof, OpProof::None(_)),
+            Op::ZoneInscribe(_) => matches!(op_proof, OpProof::Ed25519Sig(_)),
         }
     }
 
@@ -385,7 +391,7 @@ mod tests {
                 },
                 pow::ClaimPowRewardOp,
                 sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
-                zone::create::ZoneCreateOp,
+                zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
             },
         };
 
@@ -411,6 +417,8 @@ mod tests {
             (Op::ClaimPowReward(ClaimPowRewardOp::sample()), 1_506),
             // EXECUTION_ZONE_KEY_GAS, held at 1
             (Op::ZoneCreate(ZoneCreateOp::sample()), 1),
+            // 26 + 557, as a channel inscription without steps
+            (Op::ZoneInscribe(ZoneInscribeOp::sample()), 583),
         ] {
             assert_eq!(
                 op.by_ref().execution_gas(&GAS_PROFILE, &FixedThresholds(2)),
@@ -432,7 +440,7 @@ mod tests {
             },
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
-            zone::create::ZoneCreateOp,
+            zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
         };
 
         let table = [
@@ -446,10 +454,13 @@ mod tests {
             SDPActiveOp::CODE,
             ClaimPowRewardOp::CODE,
             ZoneCreateOp::CODE,
+            ZoneInscribeOp::CODE,
         ];
         assert_eq!(
             table,
-            [0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40]
+            [
+                0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41
+            ]
         );
         for opcode in 0..=u8::MAX {
             let unknown = Op::decode(&[opcode], &u32::MAX).err()

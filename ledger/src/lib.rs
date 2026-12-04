@@ -1579,6 +1579,13 @@ impl LedgerState {
                 self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
                 tx_events.extend(events);
             }
+            SignedOp::ZoneInscribe(signed_operation) => {
+                let (result, events) = self
+                    .mantle_ledger
+                    .try_apply_zone_inscription(signed_operation, self.cryptarchia_ledger.slot)?;
+                self.mantle_ledger = result;
+                tx_events.extend(events);
+            }
         }
 
         Ok((self, balance, tx_events))
@@ -1740,7 +1747,7 @@ mod tests {
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},
                 transfer::{TransferError, TransferOp, test_utils::prove_transfer},
-                zone::create::ZoneCreateOp,
+                zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
             },
             traits::Hashable as _,
             transactions::{
@@ -3465,6 +3472,80 @@ mod tests {
                 )
             ))
         ));
+    }
+
+    fn zone_inscribe_tx(
+        operation: ZoneInscribeOp,
+        signing_key: &Ed25519Key,
+    ) -> SignedOps<Preverified, StandardMode> {
+        let ops = Ops::new(
+            FORK_DIGEST,
+            TxList::new_unchecked(vec![Op::ZoneInscribe(operation)]),
+        );
+        let signature = signing_key.sign_payload(ops.hash().as_signing_bytes());
+        let proofs = OpProofs::new_unchecked(vec![OpProof::Ed25519Sig(signature)]);
+        SignedOps::from_parts(ops, proofs)
+            .unwrap()
+            .preverify()
+            .unwrap()
+    }
+
+    #[test]
+    fn zone_inscribe_extends_the_zone_and_queues_its_inscriptions() {
+        let test_config = config();
+        let eras = single_era(test_config.clone());
+        let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
+        let (signing_key, _) = create_test_keys();
+        let mut create = ZoneCreateOp::sample();
+        create.config.keys = signing_key.public_key().into();
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zone_create_tx(create.clone()))
+            .unwrap();
+
+        let first = ZoneInscribeOp {
+            zone: create.zone,
+            inscription: Inscription::new_unchecked(b"first".to_vec()),
+            parent: create.parent,
+            signer: signing_key.public_key(),
+        };
+        let second = ZoneInscribeOp {
+            inscription: Inscription::new_unchecked(b"second".to_vec()),
+            parent: first.id(),
+            ..first
+        };
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zone_inscribe_tx(first.clone(), &signing_key),
+            )
+            .unwrap();
+
+        // An inscription that does not follow the new tip fails.
+        assert!(matches!(
+            state.clone().try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zone_inscribe_tx(first.clone(), &signing_key),
+            ),
+            Err(LedgerError::VerificationError(
+                VerificationError::ChannelVerificationError(
+                    mantle::channel::Error::InvalidParent { .. }
+                )
+            ))
+        ));
+
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zone_inscribe_tx(second.clone(), &signing_key),
+            )
+            .unwrap();
+        let (zone, zone_state) = state.mantle_ledger.channels().zone(create.zone).unwrap();
+        assert_eq!(zone.tip_message, second.id());
+        let slot = state.cryptarchia_ledger.slot;
+        assert_eq!(
+            zone_state.unproven.iter().copied().collect::<Vec<_>>(),
+            [(first.op_id(), slot), (second.op_id(), slot)]
+        );
     }
 
     #[test]

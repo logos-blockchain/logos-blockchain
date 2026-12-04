@@ -14,7 +14,7 @@ use crate::mantle::{
         pow::ClaimPowRewardOp,
         sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
         transfer::TransferOp,
-        zone::create::ZoneCreateOp,
+        zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
     },
 };
 
@@ -30,6 +30,7 @@ pub enum OpRef<'a> {
     Transfer(&'a TransferOp),
     ClaimPowReward(&'a ClaimPowRewardOp),
     ZoneCreate(&'a ZoneCreateOp),
+    ZoneInscribe(&'a ZoneInscribeOp),
 }
 
 const fn code_of<T>(_op: &T) -> u8
@@ -58,6 +59,7 @@ impl OpRef<'_> {
             Self::Transfer(op) => op.execution_gas(profile, context),
             Self::ClaimPowReward(op) => op.execution_gas(profile, context),
             Self::ZoneCreate(op) => op.execution_gas(profile, context),
+            Self::ZoneInscribe(op) => op.execution_gas(profile, context),
         }
     }
 
@@ -74,6 +76,7 @@ impl OpRef<'_> {
             Self::Transfer(_) => "Transfer",
             Self::ClaimPowReward(_) => "ClaimPowReward",
             Self::ZoneCreate(_) => "ZoneCreate",
+            Self::ZoneInscribe(_) => "ZoneInscribe",
         }
     }
 
@@ -89,6 +92,7 @@ impl OpRef<'_> {
             Self::Transfer(op) => code_of(*op),
             Self::ClaimPowReward(op) => code_of(*op),
             Self::ZoneCreate(op) => code_of(*op),
+            Self::ZoneInscribe(op) => code_of(*op),
         }
     }
 }
@@ -106,6 +110,7 @@ impl BinaryEncode for OpRef<'_> {
             Self::Transfer(op) => op.encoded_length(),
             Self::ClaimPowReward(op) => op.encoded_length(),
             Self::ZoneCreate(op) => op.encoded_length(),
+            Self::ZoneInscribe(op) => op.encoded_length(),
         };
         self.code().encoded_length().checked_add(payload).unwrap()
     }
@@ -123,6 +128,7 @@ impl BinaryEncode for OpRef<'_> {
             Self::Transfer(op) => op.encode_into(out),
             Self::ClaimPowReward(op) => op.encode_into(out),
             Self::ZoneCreate(op) => op.encode_into(out),
+            Self::ZoneInscribe(op) => op.encode_into(out),
         }
     }
 }
@@ -154,6 +160,7 @@ impl_owned_ref_conversions! {
         TransferOp => Transfer,
         ClaimPowRewardOp => ClaimPowReward,
         ZoneCreateOp => ZoneCreate,
+        ZoneInscribeOp => ZoneInscribe,
 }
 
 impl Serialize for OpRef<'_> {

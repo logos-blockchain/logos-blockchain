@@ -10,7 +10,9 @@ use super::{
 use crate::mantle::{
     ledger::ProvableOperation as _,
     ops::{
-        channel::withdraw::ChannelWithdrawOp, pow::ClaimPowRewardOp, zone::create::ZoneCreateOp,
+        channel::withdraw::ChannelWithdrawOp,
+        pow::ClaimPowRewardOp,
+        zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
     },
 };
 
@@ -28,6 +30,7 @@ pub enum OpSer<'a> {
     SDPActive(OpWire<{ SDPActiveOp::CODE }, &'a SDPActiveOp>),
     ClaimPowReward(OpWire<{ ClaimPowRewardOp::CODE }, &'a ClaimPowRewardOp>),
     ZoneCreate(OpWire<{ ZoneCreateOp::CODE }, &'a ZoneCreateOp>),
+    ZoneInscribe(OpWire<{ ZoneInscribeOp::CODE }, &'a ZoneInscribeOp>),
 }
 
 impl<'a> From<&'a Op> for OpSer<'a> {
@@ -43,6 +46,7 @@ impl<'a> From<&'a Op> for OpSer<'a> {
             Op::SDPActive(op) => Self::SDPActive(OpWire::new(op)),
             Op::ClaimPowReward(op) => Self::ClaimPowReward(OpWire::new(op)),
             Op::ZoneCreate(op) => Self::ZoneCreate(OpWire::new(op)),
+            Op::ZoneInscribe(op) => Self::ZoneInscribe(OpWire::new(op)),
         }
     }
 }
@@ -60,6 +64,7 @@ impl<'a> From<OpRef<'a>> for OpSer<'a> {
             OpRef::Transfer(op) => Self::Transfer(OpWire::new(op)),
             OpRef::ClaimPowReward(op) => Self::ClaimPowReward(OpWire::new(op)),
             OpRef::ZoneCreate(op) => Self::ZoneCreate(OpWire::new(op)),
+            OpRef::ZoneInscribe(op) => Self::ZoneInscribe(OpWire::new(op)),
         }
     }
 }
@@ -78,6 +83,7 @@ pub enum OpDe {
     SDPActive(OpWire<{ SDPActiveOp::CODE }, SDPActiveOp>),
     ClaimPowReward(OpWire<{ ClaimPowRewardOp::CODE }, ClaimPowRewardOp>),
     ZoneCreate(OpWire<{ ZoneCreateOp::CODE }, ZoneCreateOp>),
+    ZoneInscribe(OpWire<{ ZoneInscribeOp::CODE }, ZoneInscribeOp>),
 }
 
 impl From<OpDe> for Op {
@@ -93,6 +99,7 @@ impl From<OpDe> for Op {
             OpDe::SDPActive(w) => Self::SDPActive(w.into_op()),
             OpDe::ClaimPowReward(w) => Self::ClaimPowReward(w.into_op()),
             OpDe::ZoneCreate(w) => Self::ZoneCreate(w.into_op()),
+            OpDe::ZoneInscribe(w) => Self::ZoneInscribe(w.into_op()),
         }
     }
 }

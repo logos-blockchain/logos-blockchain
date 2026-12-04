@@ -9,10 +9,9 @@ use lb_key_management_system_keys::keys::UnverifiedEd25519PublicKey;
 use lb_utils::bounded::{Bounded, NonEmptyBoundedVec, UpperBoundedVec, UpperRuntimeBoundedVec};
 use serde::{Deserialize, Serialize};
 
-use super::{L2Id, MsgId};
+use super::{L2Id, MsgId, inscription_id};
 use crate::{
     block::BlockNumber,
-    crypto::{Digest as _, Hasher},
     events::TxEvent,
     mantle::{
         batch::{DeferredZkTransfer, InscriptionDeferredProofs},
@@ -156,10 +155,7 @@ impl InscriptionOp {
     /// encoding of the operation.
     #[must_use]
     pub fn id(&self) -> MsgId {
-        let mut hasher = Hasher::new();
-        hasher.update(b"INSCRIPTION_ID_V1");
-        hasher.update(self.encode().as_ref());
-        MsgId(hasher.finalize().into())
+        inscription_id(&self.encode())
     }
 
     /// The bytes of the inscription and of the inscriptions of the steps, which
@@ -531,7 +527,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        crypto::Hash,
+        crypto::{Digest as _, Hash, Hasher},
         mantle::{
             TxHash,
             channel::L2Kind,

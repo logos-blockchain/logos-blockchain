@@ -46,6 +46,16 @@ fn step_id(dst: &[u8], channel_id: &L2Id, step: &impl BinaryEncode) -> Fr {
     Fr::from_le_bytes_mod_order(&digest)
 }
 
+/// The message an encoded channel or zone inscription leaves its tip at:
+/// `blake2b256(b"INSCRIPTION_ID_V1" || inscription)`.
+#[must_use]
+pub fn inscription_id(encoded: &[u8]) -> MsgId {
+    let mut hasher = Hasher::new();
+    hasher.update(b"INSCRIPTION_ID_V1");
+    hasher.update(encoded);
+    MsgId(hasher.finalize().into())
+}
+
 impl BoundedSerializeOp for L2Id {
     type Bytes = [u8; 32];
 }
