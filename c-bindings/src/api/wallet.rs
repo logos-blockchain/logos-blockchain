@@ -11,9 +11,14 @@ use lb_core::{
         gas::GasCost,
         ledger::verification_mode::StandardMode,
         notes::NoteCommitment as CoreNoteCommitment,
-        ops::channel::{
-            L2Id,
-            deposit::{DepositOp, Metadata},
+        ops::{
+            OpId as _,
+            channel::{
+                L2Id,
+                deposit::{DepositOp, Metadata},
+                inscribe::Inscription,
+            },
+            zone::deposit::ZoneDepositOp,
         },
         traits::Hashable,
         transactions::{
@@ -1194,6 +1199,300 @@ pub unsafe extern "C" fn channel_deposit(
         metadata,
     ));
     FfiChannelDepositResult::ok(transaction.hash().0)
+}
+
+/// A zone deposit submitted by [`zone_deposit`].
+#[repr(C)]
+#[derive(Default)]
+pub struct ZoneDeposit {
+    /// The hash of the submitted transaction.
+    pub transaction_hash: Hash,
+    /// The `op_id` of the deposit, which a step of the zone lists to mint it.
+    pub deposit_id: Hash,
+}
+
+pub type FfiZoneDepositResult = FfiStatusResult<ZoneDeposit>;
+
+/// Arguments for [`zone_deposit`].
+///
+/// The node's wallet splits a note of exactly `amount` from the notes of
+/// `funding_public_key` (which owns them and any change), the deposit spends it
+/// into the zone, where it waits until a step of the zone mints it, and the
+/// wallet pays the fees of the transaction from other notes of
+/// `funding_public_key`.
+#[repr(C)]
+pub struct ZoneDepositArguments {
+    /// Optional pointer to the header ID to build against. If null, the current
+    /// tip is used.
+    pub optional_tip: *const HeaderId,
+    /// The 32-byte zone ID to deposit into.
+    pub zone_id: *const u8,
+    /// The 32-byte public key funding the deposit and its fees (owns the
+    /// funding notes and any change).
+    pub funding_public_key: *const u8,
+    /// The exact amount to deposit into the zone.
+    pub amount: u64,
+    /// The 32-byte little-endian field element the depositor expects from the
+    /// zone, `intent`.
+    pub intent: *const u8,
+    /// The zone message of the deposit, which `intent` can commit to. May be
+    /// null iff `inscription_len` is 0.
+    pub inscription: *const u8,
+    pub inscription_len: usize,
+}
+
+impl ZoneDepositArguments {
+    /// Validates that all required pointers are non-null.
+    ///
+    /// # Safety
+    ///
+    /// This function dereferences raw pointers.
+    pub unsafe fn validate(&self) -> Result<(), OperationStatus> {
+        if self.zone_id.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZoneDeposit contains a null `zone_id` pointer.",
+            ));
+        }
+        if self.funding_public_key.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZoneDeposit contains a null `funding_public_key` pointer.",
+            ));
+        }
+        if self.intent.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZoneDeposit contains a null `intent` pointer.",
+            ));
+        }
+        if self.inscription.is_null() && self.inscription_len != 0 {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZoneDeposit contains a null `inscription` pointer with non-zero length.",
+            ));
+        }
+        if self.amount == 0 {
+            return Err(OperationStatus::error(
+                OperationStatusCode::RuntimeError,
+                "ZoneDeposit `amount` must be greater than zero.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Builds, signs and submits a zone deposit of exactly `amount`, as the node's
+/// `/zone/prepare-deposit` HTTP handler prepares one: the wallet splits a note
+/// of exactly `amount` from the notes of `funding_public_key` (change to the
+/// same key), the [`ZoneDepositOp`] spends it into the zone, and the wallet
+/// funds the fees of the transaction from other notes of `funding_public_key`.
+///
+/// Returns the submitted transaction and the `op_id` of the deposit.
+pub(crate) fn zone_deposit_sync(
+    node: &LogosBlockchainNode,
+    tip: lb_core::header::HeaderId,
+    zone_id: L2Id,
+    funding_public_key: ZkPublicKey,
+    amount: Value,
+    intent: lb_groth16::Fr,
+    inscription: Inscription,
+) -> StatusResult<(SignedOps<Preverified, StandardMode>, Hash)> {
+    let runtime_handle = node.get_runtime_handle()?;
+    runtime_handle.block_on(async {
+        let handle = node.get_overwatch_handle();
+        let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
+
+        // 1. The wallet splits a note of exactly `amount`, change to the
+        //    funding key.
+        let TipResponse {
+            tip: split_tip,
+            response: (split_builder, exact),
+        } = api
+            .prepare_exact_note(
+                Some(tip),
+                MantleTxBuilder::new(),
+                amount,
+                funding_public_key,
+                vec![funding_public_key],
+            )
+            .await
+            .map_err(|error| {
+                OperationStatus::error(
+                    OperationStatusCode::DynError,
+                    format!("Failed to split the deposit note: {error}"),
+                )
+            })?;
+        // 2. The deposit spends the note into the zone. The wallet holds the
+        //    notes of the split until the transaction spends them, so a deposit
+        //    that fails before signing releases them.
+        let deposit = split_root(&split_builder)
+            .map_err(|error| {
+                OperationStatus::error(
+                    OperationStatusCode::RuntimeError,
+                    format!("Failed to read the split root: {error}"),
+                )
+            })
+            .and_then(|commitment_merkle_root| {
+                let deposit = ZoneDepositOp {
+                    zone: zone_id,
+                    inputs: [exact.nullifier].into(),
+                    commitment_merkle_root,
+                    excess_value: 0,
+                    value: amount,
+                    intent,
+                    inscription,
+                };
+                let deposit_id = deposit.op_id();
+                split_builder
+                    .clone()
+                    .push_op_with_opening(
+                        Op::ZoneDeposit(deposit),
+                        ZkTransferOpening {
+                            inputs: vec![exact.note],
+                            outputs: Vec::new(),
+                        },
+                    )
+                    .map(|tx_builder| (tx_builder, deposit_id))
+                    .map_err(|error| {
+                        OperationStatus::error(
+                            OperationStatusCode::DynError,
+                            format!("Failed to push the zone deposit op: {error}"),
+                        )
+                    })
+            });
+        let (tx_builder, deposit_id) = match deposit {
+            Ok(deposit) => deposit,
+            Err(error) => {
+                api.release_pending_notes(split_builder.nullifiers_consumed().collect())
+                    .await;
+                return Err(error);
+            }
+        };
+
+        // 3. Fund the fees, against the tip the split is proven at.
+        let TipResponse {
+            tip,
+            response: funded_tx_builder,
+        } = fund_deposit(&api, split_tip, tx_builder, funding_public_key).await?;
+
+        // 4. Sign against the tip the transaction is funded at.
+        let signed_tx = api
+            .sign_tx(Some(tip), funded_tx_builder)
+            .await
+            .map_err(|error| {
+                OperationStatus::error(
+                    OperationStatusCode::DynError,
+                    format!("Failed to sign the zone deposit tx: {error}"),
+                )
+            })?
+            .response;
+
+        // 5. Submit to the mempool.
+        if let Err(error) = mempool::add_tx(handle, signed_tx.clone(), Hashable::hash).await {
+            return Err(OperationStatus::error(
+                OperationStatusCode::DynError,
+                format!("Failed to add transaction to mempool: {error}"),
+            ));
+        }
+        Ok((signed_tx, deposit_id))
+    })
+}
+
+/// Submits an amount-based zone deposit.
+///
+/// The node's wallet splits a note of exactly `amount` from the funding notes,
+/// so the zone receives exactly `amount` once a step mints the deposit, and
+/// pays the fees of the transaction from other funding notes. A deposit the
+/// funding notes cannot also pay the fees of fails, and releases the notes it
+/// reserved.
+///
+/// # Arguments
+///
+/// - `node`: A non-null pointer to a [`LogosBlockchainNode`] instance.
+/// - `arguments`: A non-null pointer to a [`ZoneDepositArguments`].
+///
+/// # Returns
+///
+/// A [`FfiZoneDepositResult`] containing the submitted transaction [`Hash`]
+/// (little-endian) and the `op_id` of the deposit on success, or an
+/// [`OperationStatus`] error on failure.
+///
+/// # Safety
+///
+/// This function is unsafe because it dereferences raw pointers. The caller
+/// must ensure that all pointers are valid.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zone_deposit(
+    node: *const LogosBlockchainNode,
+    arguments: *const ZoneDepositArguments,
+) -> FfiZoneDepositResult {
+    return_error_if_null_pointer!(node);
+    return_error_if_null_pointer!(arguments);
+    let arguments = unsafe { &*arguments };
+    unwrap_or_return_error!(unsafe { arguments.validate() });
+
+    let zone_id = {
+        let bytes = unsafe { std::slice::from_raw_parts(arguments.zone_id, 32) };
+        let Ok(array): Result<[u8; 32], _> = bytes.try_into() else {
+            return FfiZoneDepositResult::err(OperationStatus::error(
+                OperationStatusCode::RuntimeError,
+                "Invalid zone_id length.",
+            ));
+        };
+        L2Id::from(array)
+    };
+    let funding_public_key =
+        unwrap_or_return_error!(unsafe { parse_public_key(arguments.funding_public_key) });
+    let intent = {
+        let bytes = unsafe { std::slice::from_raw_parts(arguments.intent, 32) };
+        unwrap_or_return_error!(fr_from_bytes(bytes).map_err(|error| {
+            OperationStatus::error(
+                OperationStatusCode::DynError,
+                format!("Invalid intent: {error:?}"),
+            )
+        }))
+    };
+    let amount = Value::from(arguments.amount);
+
+    let inscription_bytes = if arguments.inscription_len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(arguments.inscription, arguments.inscription_len) }
+            .to_vec()
+    };
+    let inscription = unwrap_or_return_error!(
+        Inscription::try_new(inscription_bytes, u32::MAX).map_err(|error| {
+            OperationStatus::error(
+                OperationStatusCode::DynError,
+                format!("Invalid inscription: {error:?}"),
+            )
+        })
+    );
+
+    let node = unsafe { &*node };
+    let tip = if arguments.optional_tip.is_null() {
+        unwrap_or_return_error!(get_cryptarchia_info_sync(node))
+            .cryptarchia_info
+            .tip
+    } else {
+        lb_core::header::HeaderId::from(unsafe { *arguments.optional_tip })
+    };
+
+    let (transaction, deposit_id) = unwrap_or_return_error!(zone_deposit_sync(
+        node,
+        tip,
+        zone_id,
+        funding_public_key,
+        amount,
+        intent,
+        inscription,
+    ));
+    FfiZoneDepositResult::ok(ZoneDeposit {
+        transaction_hash: transaction.hash().0,
+        deposit_id,
+    })
 }
 
 /// Funds a transaction from the node's wallet.
