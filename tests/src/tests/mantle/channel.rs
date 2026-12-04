@@ -46,6 +46,7 @@ use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
     common::{
         mantle_inscription::{channel_creation_op, channel_creation_proof},
+        mantle_tx::{wait_for_spendable_note, wait_for_tx_inclusion},
         manual_cluster::{
             ManualNodeLayout, api_url, get_wallet_balance, start_local_manual_cluster_with_layout,
             wait_for_nodes_height, wait_for_spendable,
@@ -870,54 +871,6 @@ fn channel_test_config(mut config: RunConfig) -> RunConfig {
         })
         .expect("The changed deployment must be valid.");
     config
-}
-
-// Wait for this transaction's change, rather than any mature note. Pin the
-// next preparation to the same state so a competing tip cannot hide its fee
-// source.
-async fn wait_for_spendable_note(
-    node: &NodeHttpClient,
-    public_key: ZkPublicKey,
-    commitment: NoteCommitment,
-) -> HeaderId {
-    let http = CommonHttpClient::new(None);
-    timeout(Duration::from_mins(2), async {
-        loop {
-            if let Ok(balance) = http
-                .get_wallet_balance(api_url(node, ""), public_key, None)
-                .await
-                && balance.notes.contains_key(&commitment)
-                && !balance.pending_notes.contains(&commitment)
-            {
-                return balance.tip;
-            }
-            sleep(Duration::from_millis(500)).await;
-        }
-    })
-    .await
-    .expect("the transaction's change should become spendable")
-}
-
-async fn wait_for_tx_inclusion(
-    block_stream: &mut (impl futures::Stream<Item = ProcessedBlockEvent> + Unpin),
-    tx_hash: TxHash,
-    label: &str,
-) -> HeaderId {
-    timeout(Duration::from_mins(5), async {
-        while let Some(event) = block_stream.next().await {
-            if event
-                .block
-                .transactions
-                .iter()
-                .any(|tx| tx.hash() == tx_hash)
-            {
-                return event.block.header.id;
-            }
-        }
-        panic!("blocks stream ended before {label} tx was observed");
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for the {label} tx to be included in a block"))
 }
 
 async fn wait_for_wallet_balance(

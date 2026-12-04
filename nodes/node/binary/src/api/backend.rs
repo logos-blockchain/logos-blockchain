@@ -49,7 +49,7 @@ use crate::{
             blend_join_network, blend_rewards, blend_status, channel, channel_step,
             channel_withdraw, post_activity, post_declaration, post_withdrawal, pow_claim,
             pow_claimable_rewards, pow_start_auto_claim, pow_start_mining, pow_status,
-            pow_stop_auto_claim, pow_stop_mining, prepare_channel_deposit,
+            pow_stop_auto_claim, pow_stop_mining, prepare_channel_deposit, prepare_zone_deposit,
         },
         openapi::ApiDoc,
         routes::api_routes,

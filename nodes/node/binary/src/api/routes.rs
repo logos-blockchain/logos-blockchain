@@ -48,6 +48,7 @@ macro_rules! api_routes {
             post lb_http_api_common::paths::CHANNEL_STEP => crate::api::handlers::channel_step, channel_step::<WalletService, RuntimeServiceId>;
             post lb_http_api_common::paths::CHANNEL_WITHDRAW => crate::api::handlers::channel_withdraw, channel_withdraw::<WalletService, MempoolStorageAdapter, RuntimeServiceId>;
             post lb_http_api_common::paths::CHANNEL_PREPARE_DEPOSIT => crate::api::handlers::prepare_channel_deposit, prepare_channel_deposit::<WalletService, RuntimeServiceId>;
+            post lb_http_api_common::paths::ZONE_PREPARE_DEPOSIT => crate::api::handlers::prepare_zone_deposit, prepare_zone_deposit::<WalletService, RuntimeServiceId>;
             post lb_http_api_common::paths::SDP_POST_DECLARATION => crate::api::handlers::post_declaration, post_declaration::<SdpMempool, SdpWallet, Cryptarchia<RuntimeServiceId>, SdpStateStorage, RuntimeServiceId>;
             post lb_http_api_common::paths::SDP_POST_ACTIVITY => crate::api::handlers::post_activity, post_activity::<SdpMempool, SdpWallet, Cryptarchia<RuntimeServiceId>, SdpStateStorage, RuntimeServiceId>;
             post lb_http_api_common::paths::SDP_POST_WITHDRAWAL => crate::api::handlers::post_withdrawal, post_withdrawal::<SdpMempool, SdpWallet, Cryptarchia<RuntimeServiceId>, SdpStateStorage, RuntimeServiceId>;

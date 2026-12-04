@@ -36,6 +36,7 @@ use lb_http_api_common::{
             import::WalletImportNoteRequestBody,
             transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
+        zone::{ZoneDepositRequestBody, ZonePrepareDepositResponseBody},
     },
     paths::{
         BLEND_DISPERSE_TRANSACTION, BLEND_JOIN_NETWORK, BLEND_PENDING_TRANSACTIONS, BLOCK_EVENTS,
@@ -43,7 +44,7 @@ use lb_http_api_common::{
         CHANNEL_PREPARE_DEPOSIT, CHANNEL_STEP, CHANNEL_WITHDRAW, CRYPTARCHIA_INFO,
         CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES, MANTLE_GAS_PRICES, MANTLE_LIMITS,
         MANTLE_SDP_FINALIZED_DECLARATION, MANTLE_SDP_FINALIZED_DECLARATIONS, MEMPOOL_ADD_TX,
-        NODE_VERSION, SDP_POST_DECLARATION, TIME_INFO,
+        NODE_VERSION, SDP_POST_DECLARATION, TIME_INFO, ZONE_PREPARE_DEPOSIT,
         wallet::{BALANCE, FUND, IMPORT_NOTE, TRANSACTIONS_PREPARE_TRANSFER_FUNDS},
     },
     queries::BlocksStreamQuery,
@@ -531,6 +532,23 @@ impl CommonHttpClient {
     ) -> Result<ChannelPrepareDepositResponseBody, Error> {
         let request_url = base_url
             .join(CHANNEL_PREPARE_DEPOSIT.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Prepare a signed zone deposit without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_zone_deposit(
+        &self,
+        base_url: Url,
+        body: ZoneDepositRequestBody,
+    ) -> Result<ZonePrepareDepositResponseBody, Error> {
+        let request_url = base_url
+            .join(ZONE_PREPARE_DEPOSIT.trim_start_matches('/'))
             .map_err(Error::Url)?;
 
         self.post(request_url, &body).await

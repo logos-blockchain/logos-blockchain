@@ -5,6 +5,7 @@ pub mod chain;
 pub mod channel;
 pub mod mantle;
 pub mod wallet;
+pub mod zone;
 
 /// A no-operation body for endpoints that do not require a request or response
 /// body.
