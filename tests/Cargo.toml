@@ -33,7 +33,7 @@ educe                            = { features = ["Default"], workspace = true }
 futures                          = { workspace = true }
 futures-util                     = { workspace = true }
 hex                              = { workspace = true }
-humantime                        = { workspace = true }
+jiff                             = { features = ["alloc"], workspace = true }
 lb-api-common                    = { workspace = true }
 lb-binary-codec                  = { workspace = true }
 lb-chain-service                 = { workspace = true }

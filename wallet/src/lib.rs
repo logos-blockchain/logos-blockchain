@@ -626,7 +626,7 @@ fn group_events(
     (header_events, tx_events)
 }
 
-fn op_id_ref(op_ref: &OpRef) -> Option<Hash> {
+fn op_id_ref(op_ref: &OpRef<'_>) -> Option<Hash> {
     match op_ref {
         OpRef::LeaderClaim(o) => Some(o.op_id()),
         OpRef::ChannelWithdraw(o) => Some(o.op_id()),

@@ -168,7 +168,7 @@ fn wallet_data() -> PoCWalletInputsData {
 }
 
 #[divan::bench]
-fn bench_prove(bencher: divan::Bencher) {
+fn bench_prove(bencher: divan::Bencher<'_, '_>) {
     let chain = chain_data();
     let wallet = wallet_data();
 

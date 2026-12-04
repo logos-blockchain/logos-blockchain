@@ -122,7 +122,7 @@ impl<Rng: rand::Rng + 'static> NetworkBehaviour for Behaviour<Rng> {
         )
     }
 
-    fn on_swarm_event(&mut self, event: FromSwarm) {
+    fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
         if let Some(inner_behaviour) = self.inner_behaviour.as_mut() {
             inner_behaviour.on_swarm_event(event);
         } else if let FromSwarm::NewListenAddr(NewListenAddr { addr, .. }) = event {

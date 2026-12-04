@@ -32,7 +32,7 @@ const BLOCKS_PER_EPOCH: u64 = 21_600;
 /// Insert 21,600 vouchers into an empty MMR.
 /// 21600/50=432 newly added voucher paths are tracked/updated.
 #[divan::bench(sample_count = SAMPLE_COUNT)]
-fn mmr_1st_epoch(bencher: Bencher) {
+fn mmr_1st_epoch(bencher: Bencher<'_, '_>) {
     bench_mmr_epoch(bencher, 0);
 }
 
@@ -40,19 +40,19 @@ fn mmr_1st_epoch(bencher: Bencher) {
 /// (216,000). 21600/60*10=4320 existing tracked vouchers are updated,
 /// and 432 newly added voucher paths are tracked/updated.
 #[divan::bench(sample_count = SAMPLE_COUNT)]
-fn mmr_11th_epoch(bencher: Bencher) {
+fn mmr_11th_epoch(bencher: Bencher<'_, '_>) {
     bench_mmr_epoch(bencher, BLOCKS_PER_EPOCH * 10);
 }
 
 /// Same as [`mmr_1st_epoch`] but no path tracking since Tree keeps all leaves.
 #[divan::bench(sample_count = SAMPLE_COUNT)]
-fn tree_1st_epoch(bencher: Bencher) {
+fn tree_1st_epoch(bencher: Bencher<'_, '_>) {
     bench_tree_epoch(bencher, 0);
 }
 
 /// Same as [`mmr_11th_epoch`] but no path tracking since Tree keeps all leaves.
 #[divan::bench(sample_count = SAMPLE_COUNT)]
-fn tree_11th_epoch(bencher: Bencher) {
+fn tree_11th_epoch(bencher: Bencher<'_, '_>) {
     bench_tree_epoch(bencher, BLOCKS_PER_EPOCH * 10);
 }
 
@@ -72,7 +72,7 @@ fn voucher_leaf(i: u64) -> Fr {
 /// Simulate one full epoch of 21,600 insertions into an MMR that already has
 /// `initial_size` elements. Every NUM_NODES-th insertion adds a new tracked
 /// path (our node's vouchers). Measures total time for the epoch.
-fn bench_mmr_epoch(bencher: Bencher, initial_size: u64) {
+fn bench_mmr_epoch(bencher: Bencher<'_, '_>, initial_size: u64) {
     let mut mmr = Mmr::new();
     let mut paths: Vec<lb_mmr::MerklePath> = Vec::new();
 
@@ -103,7 +103,7 @@ fn bench_mmr_epoch(bencher: Bencher, initial_size: u64) {
 }
 
 /// Same epoch simulation for [`DynamicMerkleTree`]. Insert 21,600 elements.
-fn bench_tree_epoch(bencher: Bencher, initial_size: u64) {
+fn bench_tree_epoch(bencher: Bencher<'_, '_>, initial_size: u64) {
     let mut tree = Tree::new();
     for i in 0..initial_size {
         let (new_tree, _) = tree.insert(voucher_leaf(i));

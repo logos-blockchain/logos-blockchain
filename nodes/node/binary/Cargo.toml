@@ -20,7 +20,7 @@ dhat                             = { optional = true, workspace = true }
 futures                          = { workspace = true }
 hex                              = { workspace = true }
 http                             = { workspace = true }
-humantime                        = { workspace = true }
+jiff                             = { features = ["alloc"], workspace = true }
 lb-api-common                    = { workspace = true }
 lb-api-service                   = { workspace = true }
 lb-binary-codec                  = { workspace = true }

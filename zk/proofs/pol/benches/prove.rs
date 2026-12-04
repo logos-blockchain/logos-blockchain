@@ -141,7 +141,7 @@ fn make_inputs() -> PolWitnessInputs {
 }
 
 #[divan::bench]
-fn bench_prove(bencher: divan::Bencher) {
+fn bench_prove(bencher: divan::Bencher<'_, '_>) {
     let inputs = make_inputs();
     bencher
         .with_inputs(|| inputs.clone())

@@ -68,7 +68,7 @@ impl ConnectionState {
         }
     }
 
-    fn on_connection_event(self, event: ConnectionEvent) -> Self {
+    fn on_connection_event(self, event: ConnectionEvent<'_>) -> Self {
         match self {
             Self::Starting(s) => s.on_connection_event(event),
             Self::ReadyToReceive(s) => s.on_connection_event(event),
@@ -96,7 +96,7 @@ trait StateTrait: Into<ConnectionState> {
         self.into()
     }
 
-    fn on_connection_event(self, _event: ConnectionEvent) -> ConnectionState {
+    fn on_connection_event(self, _event: ConnectionEvent<'_>) -> ConnectionState {
         self.into()
     }
 
@@ -171,7 +171,7 @@ impl libp2p::swarm::ConnectionHandler for ConnectionHandler {
         self.state = Some(state.on_behaviour_event(event));
     }
 
-    fn on_connection_event(&mut self, event: ConnectionEvent) {
+    fn on_connection_event(&mut self, event: ConnectionEvent<'_>) {
         let state = self.state.take().expect("Inconsistent state");
         self.state = Some(state.on_connection_event(event));
     }

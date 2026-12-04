@@ -86,14 +86,14 @@ fn blake2b(inputs: &[&[u8]]) -> [u8; 32] {
 // from the Poseidon2 and nested Blake2b-Poseidon2 hash benches to isolate
 // hashing only performance.
 #[divan::bench(args = SIZES)]
-fn bench_encode_mantle_tx(bencher: Bencher, size: usize) {
+fn bench_encode_mantle_tx(bencher: Bencher<'_, '_>, size: usize) {
     let tx = make_inscription_tx(size);
     bencher.bench_local(|| black_box(tx.encode()));
 }
 
 // Poseidon2 hash directly over payload field-elements.
 #[divan::bench(args = SIZES)]
-fn bench_poseidon2_hash(bencher: Bencher, size: usize) {
+fn bench_poseidon2_hash(bencher: Bencher<'_, '_>, size: usize) {
     let tx = make_inscription_tx(size);
     bencher.bench_local(|| black_box(tx.hash()));
 }
@@ -101,7 +101,7 @@ fn bench_poseidon2_hash(bencher: Bencher, size: usize) {
 // Blake2b over encoded bytes, then Poseidon2 over the compact 32-byte
 // digest.
 #[divan::bench(args = SIZES)]
-fn bench_blake2b_poseidon2_hash(bencher: Bencher, size: usize) {
+fn bench_blake2b_poseidon2_hash(bencher: Bencher<'_, '_>, size: usize) {
     bencher
         .with_inputs(|| make_inscription_tx(size))
         .bench_values(|tx| {
@@ -119,7 +119,7 @@ fn bench_blake2b_poseidon2_hash(bencher: Bencher, size: usize) {
 
 // Ed25519 signature over the tx hash (payload size has no influence here)
 #[divan::bench()]
-fn bench_sign_a_ed25519_payload(bencher: Bencher) {
+fn bench_sign_a_ed25519_payload(bencher: Bencher<'_, '_>) {
     let signing_key = Ed25519Key::from_bytes(&[1; 32]);
     bencher
         .with_inputs(|| {
@@ -133,7 +133,7 @@ fn bench_sign_a_ed25519_payload(bencher: Bencher) {
 
 // ZkKey multi-sign proof (payload size has no influence here)
 #[divan::bench()]
-fn bench_sign_b_zk_key_multi_sign_no_keys(bencher: Bencher) {
+fn bench_sign_b_zk_key_multi_sign_no_keys(bencher: Bencher<'_, '_>) {
     bencher
         .with_inputs(|| {
             let tx = make_inscription_tx(1);
@@ -144,7 +144,10 @@ fn bench_sign_b_zk_key_multi_sign_no_keys(bencher: Bencher) {
 
 // Verify ops proofs
 #[divan::bench(args = SIZES)]
-fn bench_sign_c_mantle_tx_new_verify_ops_proofs_single_proof(bencher: Bencher, size: usize) {
+fn bench_sign_c_mantle_tx_new_verify_ops_proofs_single_proof(
+    bencher: Bencher<'_, '_>,
+    size: usize,
+) {
     let signing_key = Ed25519Key::from_bytes(&[1; 32]);
     bencher
         .with_inputs(|| {
@@ -164,7 +167,7 @@ fn bench_sign_c_mantle_tx_new_verify_ops_proofs_single_proof(bencher: Bencher, s
 // - ZkKey multi-sign proof
 // - Verify ops proofs (`tx.hash()` re-calculated here)
 #[divan::bench(args = SIZES)]
-fn bench_sign_d_fully_empty(bencher: Bencher, size: usize) {
+fn bench_sign_d_fully_empty(bencher: Bencher<'_, '_>, size: usize) {
     let signing_key = Ed25519Key::from_bytes(&[1; 32]);
     bencher
         .with_inputs(|| {
@@ -181,14 +184,14 @@ fn bench_sign_d_fully_empty(bencher: Bencher, size: usize) {
 
 // Encode a `SignedOps` to bytes.
 #[divan::bench(args = SIZES)]
-fn bench_encode_mantle_transaction(bencher: Bencher, size: usize) {
+fn bench_encode_mantle_transaction(bencher: Bencher<'_, '_>, size: usize) {
     let signed_tx = make_signed_tx(size);
     bencher.bench_local(|| black_box(signed_tx.encode()));
 }
 
 // Decode a `SignedOps` from bytes.
 #[divan::bench(args = SIZES)]
-fn bench_decode_mantle_transaction(bencher: Bencher, size: usize) {
+fn bench_decode_mantle_transaction(bencher: Bencher<'_, '_>, size: usize) {
     let signed_tx = make_signed_tx(size);
     let encoded = signed_tx.encode();
     bencher.bench_local(|| {
