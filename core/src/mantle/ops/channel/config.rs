@@ -6,13 +6,12 @@ use lb_cryptarchia_engine::Slot;
 use lb_key_management_system_keys::keys::Ed25519Key;
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelId, MsgId};
+use super::{ChannelId, MsgId, NULL_CHANNEL_ID};
 use crate::{
-    crypto::{Digest as _, Hasher},
     events::TxEvent,
     mantle::{
         Value,
-        channel::{Channels, Error, SlotTimeframe, SlotTimeout},
+        channel::{ChannelKind, Channels, Error, SlotTimeframe, SlotTimeout},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -20,7 +19,7 @@ use crate::{
         },
         note_set::NoteSets,
         ops::{
-            SignedOperation,
+            OpId, SignedOperation,
             channel::{UnverifiedChannelKeys, VerifiedChannelKeys},
         },
         transactions::{
@@ -110,14 +109,12 @@ impl ChannelConfigOp {
         self.configuration_threshold
     }
 
-    /// `blake2b256(b"CHANNEL_CONFIG_ID_V1" || operation)`, over the canonical
-    /// encoding of the operation.
+    /// The `op_id` of the operation: the configuration tip it leaves its
+    /// channel at, which the next configuration of the channel names as its
+    /// parent.
     #[must_use]
     pub fn id(&self) -> MsgId {
-        let mut hasher = Hasher::new();
-        hasher.update(b"CHANNEL_CONFIG_ID_V1");
-        hasher.update(self.encode());
-        MsgId(hasher.finalize().into())
+        MsgId(self.op_id())
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -190,6 +187,12 @@ pub struct ChannelConfigExecutionContext {
     pub block_slot: Slot,
 }
 
+impl OpId for ChannelConfigOp {
+    fn op_bytes(&self) -> Vec<u8> {
+        self.encode_to_vec()
+    }
+}
+
 impl ProvableOperation for ChannelConfigOp {
     type Proof = ChannelMultiSigProof;
     const CODE: u8 = 0x10;
@@ -240,7 +243,21 @@ impl VerifiableOperation<StandardMode>
         // proof and index. This is enforced by the proof structure that
         // enforces it.
 
+        // The null channel only takes the genesis inscriptions
+        if operation.channel == NULL_CHANNEL_ID {
+            return Err(Error::NullChannel);
+        }
+
         if let Some(channel) = context.channels.channels.get(&operation.channel).cloned() {
+            // A configuration configures a channel, never a ZK channel
+            if channel.kind != ChannelKind::Channel {
+                return Err(Error::WrongKind {
+                    channel_id: operation.channel,
+                    expected: ChannelKind::Channel,
+                    actual: channel.kind,
+                });
+            }
+
             // Check the configuration extends the last configuration of the
             // channel
             if operation.parent != channel.config_tip_hash {
@@ -398,7 +415,7 @@ mod tests {
     // carry two bodies priced differently.
     #[test]
     fn genesis_config_rejects_a_non_empty_proof() {
-        let op = genesis_config_op(ChannelId::from([0u8; 32]));
+        let op = genesis_config_op(ChannelId::from([1u8; 32]));
         let tx_hash = TxHash::from([7u8; 32]);
         let tx_hash_view = TxHashView::new(tx_hash);
         let context = ChannelConfigValidationContext {
@@ -423,7 +440,7 @@ mod tests {
 
     #[test]
     fn genesis_config_accepts_an_empty_proof() {
-        let op = genesis_config_op(ChannelId::from([0u8; 32]));
+        let op = genesis_config_op(ChannelId::from([1u8; 32]));
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
             channels: &Channels::new(),
@@ -435,6 +452,54 @@ mod tests {
             .unwrap();
 
         assert!(signed_operation.verify(&context).is_ok());
+    }
+
+    #[test]
+    fn verify_rejects_the_null_channel() {
+        let op = genesis_config_op(NULL_CHANNEL_ID);
+        let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
+        let context = ChannelConfigValidationContext {
+            channels: &Channels::new(),
+            tx_hash_view: &tx_hash_view,
+        };
+        let signed_operation =
+            SignedOperation::<_, Unverified, StandardMode>::new(op, ChannelMultiSigProof::empty())
+                .into_preverified(&())
+                .unwrap();
+
+        assert_eq!(signed_operation.verify(&context), Err(Error::NullChannel));
+    }
+
+    #[test]
+    fn verify_rejects_a_zk_channel() {
+        let op = genesis_config_op(ChannelId::from([1u8; 32]));
+        let mut channels = Channels::new();
+        channels.channels.insert_mut(
+            op.channel,
+            ChannelState {
+                kind: ChannelKind::ZkChannel,
+                ..make_channel_state(None)
+            },
+        );
+        let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
+        let context = ChannelConfigValidationContext {
+            channels: &channels,
+            tx_hash_view: &tx_hash_view,
+        };
+        let channel_id = op.channel;
+        let signed_operation =
+            SignedOperation::<_, Unverified, StandardMode>::new(op, ChannelMultiSigProof::empty())
+                .into_preverified(&())
+                .unwrap();
+
+        assert_eq!(
+            signed_operation.verify(&context),
+            Err(Error::WrongKind {
+                channel_id,
+                expected: ChannelKind::Channel,
+                actual: ChannelKind::ZkChannel,
+            })
+        );
     }
 
     fn with_keys_and_configuration_threshold(
@@ -715,6 +780,7 @@ mod tests {
             tip_sequencer_starting_slot: block_slot,
             posting_timeframe: operation.posting_timeframe.clone(),
             posting_timeout: operation.posting_timeout.clone(),
+            kind: ChannelKind::Channel,
         }
     }
 

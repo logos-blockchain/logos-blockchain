@@ -27,6 +27,7 @@ use tracing::info;
 use crate::{
     common::{
         chain::{scan_chain_until, wait_for_transactions_inclusion},
+        mantle_channel::{channel_creation_op, channel_creation_proof},
         wallet::{random_nonce, record_note_openings},
     },
     cucumber::{
@@ -432,8 +433,9 @@ async fn step_fund_inscription_transaction(
     let funding_pk = funding_wallet.public_key()?;
     let client = world.resolve_node_http_client(&node_name)?;
 
-    // Deterministic sequencer key claiming a fresh channel; every scenario
-    // runs on a fresh chain, so the channel cannot pre-exist.
+    // Deterministic sequencer key creating a fresh channel and inscribing its
+    // first message; every scenario runs on a fresh chain, so the channel
+    // cannot pre-exist.
     let signing_key = Ed25519Key::from_bytes(&[7u8; 32]);
     let channel_id = ChannelId::from(signing_key.public_key().to_bytes());
     let inscription = Inscription::new_unchecked(b"wallet fund endpoint".to_vec());
@@ -446,7 +448,8 @@ async fn step_fund_inscription_transaction(
     };
 
     let tx_builder = MantleTxBuilder::new()
-        .push_op(Op::ChannelInscribe(inscription_op))
+        .push_op(channel_creation_op(channel_id, &signing_key))
+        .and_then(|tx_builder| tx_builder.push_op(Op::ChannelInscribe(inscription_op)))
         .map_err(|source| StepError::LogicalError {
             message: format!(
                 "Step `{}` error: failed to push inscription op: {source}",
@@ -466,13 +469,15 @@ async fn step_fund_inscription_transaction(
         });
     };
     let ops = response.funded_tx;
-    if ops.len() != 2
-        || !matches!(ops[0], Op::ChannelInscribe(_))
-        || !matches!(ops[1], Op::Transfer(_))
+    if ops.len() != 3
+        || !matches!(ops[0], Op::ChannelConfig(_))
+        || !matches!(ops[1], Op::ChannelInscribe(_))
+        || !matches!(ops[2], Op::Transfer(_))
     {
         return Err(StepError::LogicalError {
             message: format!(
-                "Step `{}` error: funded inscription must be [inscribe, fee transfer], got {} ops",
+                "Step `{}` error: funded inscription must be [config, inscribe, fee transfer], \
+                 got {} ops",
                 step.value,
                 ops.len()
             ),
@@ -482,6 +487,7 @@ async fn step_fund_inscription_transaction(
     let tx_hash = ops.hash();
     let signature = signing_key.sign_payload(tx_hash.as_signing_bytes());
     let op_proofs = OpProofs::from([
+        channel_creation_proof(),
         OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(signature)),
         transfer_proof,
     ]);

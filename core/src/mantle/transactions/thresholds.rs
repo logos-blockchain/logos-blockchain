@@ -6,7 +6,7 @@ use crate::mantle::{
     OpRef,
     channel::Channels,
     gas::{Gas, GasOverflow, GasProfile, NoteSetKey, OpGasContext, ThresholdSource},
-    ops::channel::{ChannelId, ChannelKeyIndex, NULL_CHANNEL_ID, inscribe::Step},
+    ops::channel::{ChannelId, ChannelKeyIndex, inscribe::Step},
     transactions::tx_list::ops::OpsGasContext,
 };
 
@@ -105,12 +105,9 @@ impl<C: ChannelSource> TxGasState<C> {
         self.changed_note_sets.insert(set);
     }
 
-    // A channel created by the transaction: its new note set is changed, and
-    // the null channel has none.
+    // A channel created by the transaction: its new note set is changed.
     fn create_channel(&mut self, channel: ChannelId) {
-        if channel != NULL_CHANNEL_ID {
-            self.change(NoteSetKey::Channel(channel));
-        }
+        self.change(NoteSetKey::Channel(channel));
     }
 
     // The number of channel and SDP note sets the transaction changed so far.
@@ -153,17 +150,12 @@ impl<C: ChannelSource> TxGasState<C> {
                 let set = NoteSetKey::Channel(operation.channel_id);
                 self.extend_root_over_buffer(set, operation.commitment_merkle_root);
             }
-            // An inscription creates the channel when it does not exist yet, and
-            // changes its set when a step spends from it or adds to it. The steps
-            // of a mini-block cover the buffer as it stands when the mini-block
-            // starts. Each step then buffers the notes it creates.
+            // An inscription changes the set of its channel when a step spends
+            // from it or adds to it. The steps of a mini-block cover the buffer
+            // as it stands when the mini-block starts. Each step then buffers
+            // the notes it creates.
             OpRef::ChannelInscribe(operation) => {
                 let set = NoteSetKey::Channel(operation.channel_id);
-                if !self.channel_exists(&operation.channel_id) {
-                    self.configuration_thresholds
-                        .insert(operation.channel_id, 1);
-                    self.create_channel(operation.channel_id);
-                }
                 if operation.steps().any(moves_notes) {
                     self.change(set);
                 }
@@ -423,11 +415,14 @@ mod tests {
     }
 
     #[test]
-    fn inscription_without_steps_creating_a_channel_changes_its_set() {
+    fn inscription_creates_no_channel() {
         let context = empty();
         let mut state = TxGasState::new(&context);
-        state.apply(Op::ChannelInscribe(InscriptionOp::sample()).by_ref());
-        assert_eq!(state.changed_note_sets(), 1);
+        let inscription = InscriptionOp::sample();
+        let channel = inscription.channel_id;
+        state.apply(Op::ChannelInscribe(inscription).by_ref());
+        assert_eq!(state.changed_note_sets(), 0);
+        assert_eq!(state.configuration_threshold(&channel), 0);
     }
 
     #[test]
@@ -468,27 +463,6 @@ mod tests {
         let mut state = TxGasState::new(&context);
         state.apply(Op::ChannelInscribe(inscription).by_ref());
         assert_eq!(state.changed_note_sets(), 0);
-    }
-
-    #[test]
-    fn creating_the_null_channel_changes_no_set() {
-        let context = empty();
-        let mut state = TxGasState::new(&context);
-        let inscription = InscriptionOp {
-            channel_id: NULL_CHANNEL_ID,
-            ..InscriptionOp::sample()
-        };
-        state.apply(Op::ChannelInscribe(inscription).by_ref());
-        assert_eq!(state.changed_note_sets(), 0);
-    }
-
-    #[test]
-    fn inscription_with_an_empty_step_creating_a_channel_changes_its_set() {
-        let context = empty();
-        let mut state = TxGasState::new(&context);
-        let inscription = inscription_with(vec![empty_step()]);
-        state.apply(Op::ChannelInscribe(inscription).by_ref());
-        assert_eq!(state.changed_note_sets(), 1);
     }
 
     #[test]
@@ -547,17 +521,6 @@ mod tests {
         assert_eq!(state.configuration_threshold(&channel), 0);
         state.apply(Op::ChannelConfig(config).by_ref());
         assert_eq!(state.configuration_threshold(&channel), threshold);
-    }
-
-    #[test]
-    fn inscription_creating_a_channel_sets_its_threshold_to_one() {
-        let inscription = InscriptionOp::sample();
-        let channel = inscription.channel_id;
-        let context = empty();
-        let mut state = TxGasState::new(&context);
-        assert_eq!(state.configuration_threshold(&channel), 0);
-        state.apply(Op::ChannelInscribe(inscription).by_ref());
-        assert_eq!(state.configuration_threshold(&channel), 1);
     }
 
     #[test]

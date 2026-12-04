@@ -6,7 +6,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Op, Value,
-        channel::{ChannelState, channel_note_set},
+        channel::ChannelState,
         gas::GasCost,
         ops::channel::{
             ChannelId,
@@ -144,9 +144,11 @@ pub async fn prepare_deposit(
             .get_known_addresses()
             .await?
             .contains(&request.holder_public_key)
-            && let Some(note_set) = find_state(handle, request.channel_id)
+            && let Ok(note_set) = ledger_state(handle)
                 .await?
-                .and_then(|_| channel_note_set(request.channel_id))
+                .mantle_ledger()
+                .channels()
+                .note_set_index(request.channel_id)
         {
             wallet.import_note(holder_note, note_set).await?;
         }

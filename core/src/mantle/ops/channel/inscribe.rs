@@ -12,11 +12,10 @@ use serde::{Deserialize, Serialize};
 use super::{ChannelId, MsgId};
 use crate::{
     block::BlockNumber,
-    crypto::{Digest as _, Hasher},
     events::TxEvent,
     mantle::{
         batch::{DeferredZkTransfer, InscriptionDeferredProofs},
-        channel::{ChannelState, Channels, Error, channel_note_set},
+        channel::{ChannelState, Channels, Error},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -26,7 +25,6 @@ use crate::{
         notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
         ops::{
             ChannelInscribeProof, OpId, SignedOperation, ZkTransferProof,
-            channel::UnverifiedChannelKeys,
             zk_transfer::{check_zk_transfer_bounds, defer_zk_transfer},
         },
         transactions::{
@@ -153,14 +151,11 @@ impl BinaryDecode for InscriptionOp {
 }
 
 impl InscriptionOp {
-    /// `blake2b256(b"INSCRIPTION_ID_V1" || operation)`, over the canonical
-    /// encoding of the operation.
+    /// The `op_id` of the operation: the tip it leaves its channel at, which
+    /// the next inscription of the channel names as its parent.
     #[must_use]
     pub fn id(&self) -> MsgId {
-        let mut hasher = Hasher::new();
-        hasher.update(b"INSCRIPTION_ID_V1");
-        hasher.update(self.encode().as_ref());
-        MsgId(hasher.finalize().into())
+        MsgId(self.op_id())
     }
 
     /// The bytes of the inscription and of the inscriptions of the steps, which
@@ -198,44 +193,35 @@ impl InscriptionOp {
     }
 
     // The note set of the channel the inscription extends, after checking the
-    // inscription may extend it. A channel being created holds no note yet.
+    // inscription may extend it: the channel exists, is not the null one, is of
+    // kind `CHANNEL`, and the inscription follows its tip from the sequencer on
+    // duty.
     fn verify_channel(
         &self,
         context: &InscriptionValidationContext<'_>,
-    ) -> Result<Option<NoteSetIndex>, Error> {
-        if let Some(channel) = context.channels.channels.get(&self.channel_id) {
-            // Check the parent corresponds to the payload
-            if self.parent != channel.tip_message {
-                return Err(Error::InvalidParent {
-                    channel_id: self.channel_id,
-                    parent: self.parent.into(),
-                    actual: channel.tip_message.into(),
-                });
-            }
+    ) -> Result<NoteSetIndex, Error> {
+        let channel = context.channels.channel_data(self.channel_id)?;
 
-            // Check that the signer is the authorized one
-            if self.signer
-                != channel.accredited_keys[channel.round_robin(context.block_slot).0 as usize]
-            {
-                return Err(Error::UnauthorizedSigner {
-                    channel_id: self.channel_id,
-                    signer: format!("{signer:?}", signer = self.signer),
-                });
-            }
-
-            Ok(channel_note_set(self.channel_id))
-        } else if self.parent != MsgId::root() {
-            // The channel doesn't exist, so the parent must be ZERO
-            Err(Error::InvalidParent {
+        // Check the parent corresponds to the payload
+        if self.parent != channel.tip_message {
+            return Err(Error::InvalidParent {
                 channel_id: self.channel_id,
                 parent: self.parent.into(),
-                actual: MsgId::root().into(),
-            })
-        } else {
-            // A channel being created holds no note yet, so its inscription
-            // carries no step
-            Ok(None)
+                actual: channel.tip_message.into(),
+            });
         }
+
+        // Check that the signer is the authorized one
+        if self.signer
+            != channel.accredited_keys[channel.round_robin(context.block_slot).0 as usize]
+        {
+            return Err(Error::UnauthorizedSigner {
+                channel_id: self.channel_id,
+                signer: format!("{signer:?}", signer = self.signer),
+            });
+        }
+
+        Ok(NoteSetIndex::Channel(self.channel_id))
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -353,16 +339,13 @@ impl VerifiableOperation<StandardMode>
 
     fn verify(&self, context: &Self::Context<'_>) -> Result<Self::DeferredProof, Self::Error> {
         let operation = self.operation();
-        let note_set = operation.verify_channel(context)?;
+        let index = operation.verify_channel(context)?;
 
         // The signature is cheap and checked by `preverify`, only the step
         // proofs are deferred.
         if operation.mini_blocks.is_empty() {
             return Ok(InscriptionDeferredProofs::default());
         }
-        let index = note_set.ok_or(Error::NoNoteSet {
-            channel_id: operation.channel_id,
-        })?;
         let mut step_proofs = self.proof().step_proofs.iter();
         let verifier = operation.mini_blocks.iter().try_fold(
             StepVerifier::new(operation, context, index),
@@ -487,27 +470,22 @@ impl<Mode: VerificationMode> ExecutableOperation
     ) -> Result<(Self::Context<'a>, Vec<TxEvent>), Self::Error> {
         let operation = self.operation();
 
-        // if the channel doesn't exist, create it
-        (context.channels, context.note_sets) = context.channels.create_if_not_exists(
-            operation.channel_id,
-            context.block_slot,
-            UnverifiedChannelKeys::from(operation.signer),
-            context.note_sets,
-        );
+        // Only a `CHANNEL_CONFIG` creates a channel, and the null channel
+        // exists before Genesis.
         let channel = context
             .channels
             .channel_state(&operation.channel_id)
             .cloned()
-            .expect("the channel exists once created");
+            .ok_or(Error::ChannelNotFound {
+                channel_id: operation.channel_id,
+            })?;
 
         // Apply the steps to the channel note set, in order
         if !operation.mini_blocks.is_empty() {
             let note_set = context
                 .note_sets
                 .channel(&operation.channel_id)
-                .ok_or(Error::NoNoteSet {
-                    channel_id: operation.channel_id,
-                })?
+                .expect("a channel holds a note set")
                 .clone();
             let index = note_set.index();
             // The outputs of the steps extend the buffer the next Operations of
@@ -549,14 +527,16 @@ mod tests {
 
     use super::*;
     use crate::{
-        crypto::Hash,
+        crypto::{Digest as _, Hash, Hasher},
         mantle::{
             TxHash,
+            channel::ChannelKind,
             gas::test_utils::{FixedThresholds, GAS_PROFILE},
-            note_set::{CommitmentMmr, NoteSetError, TypedNoteSet},
+            note_set::{CommitmentMmr, NoteSetError},
             notes::{self, derive_note_nullifier},
             ops::{
-                channel::NULL_CHANNEL_ID, op_proof::samples::SampleProof as _,
+                channel::{NULL_CHANNEL_ID, UnverifiedChannelKeys},
+                op_proof::samples::SampleProof as _,
                 transfer::test_utils::prove_transfer,
             },
             transactions::tx_list::signed_ops::test_utils::make_channel_state,
@@ -700,30 +680,11 @@ mod tests {
     }
 
     #[test]
-    fn verify_accepts_an_unregistered_channel_rooted_inscription() {
-        let signed_operation = preverified(InscriptionOp::sample());
-
-        assert!(
-            signed_operation
-                .verify(&InscriptionValidationContext {
-                    channels: &Channels::new(),
-                    note_sets: &NoteSets::new(),
-                    tx_notes: &TxNoteState::new(),
-                    block_slot: Slot::from(0),
-                    block_number: 1,
-                })
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn verify_rejects_an_unrooted_inscription_on_an_unregistered_channel() {
-        let operation = InscriptionOp {
-            parent: MsgId([1u8; 32]),
-            ..InscriptionOp::sample()
-        };
+    fn verify_rejects_an_inscription_on_a_channel_no_config_created() {
+        // Only a `CHANNEL_CONFIG` creates a channel, even with a `ZERO` parent
+        let operation = InscriptionOp::sample();
+        assert_eq!(operation.parent, MsgId::root());
         let channel_id = operation.channel_id;
-        let parent = operation.parent;
         let signed_operation = preverified(operation);
 
         assert_eq!(
@@ -736,11 +697,7 @@ mod tests {
                     block_number: 1,
                 })
                 .unwrap_err(),
-            Error::InvalidParent {
-                channel_id,
-                parent: parent.into(),
-                actual: MsgId::root().into(),
-            }
+            Error::ChannelNotFound { channel_id }
         );
     }
 
@@ -854,13 +811,9 @@ mod tests {
     }
 
     #[test]
-    fn execute_bootstraps_a_channel_the_ledger_does_not_hold_yet() {
+    fn execute_rejects_a_channel_the_ledger_does_not_hold() {
         let operation = InscriptionOp::sample();
         let channel_id = operation.channel_id;
-        let signer = operation.signer;
-        let message_id = operation.id();
-        let block_slot = Slot::from(7u64);
-
         let signed_operation: SignedOperation<_, _, StandardMode> = SignedOperation::new(
             operation,
             <InscriptionOp as ProvableOperation>::Proof::sample(),
@@ -868,67 +821,16 @@ mod tests {
         .into_state_trusted();
 
         let mut tx_notes = TxNoteState::new();
-
-        let (context, events) = signed_operation
-            .execute(InscriptionExecutionContext {
-                channels: Channels::new(),
-                note_sets: NoteSets::new(),
-                tx_notes: &mut tx_notes,
-                block_slot,
-            })
-            .expect("inscribing never fails");
-
+        let result = signed_operation.execute(InscriptionExecutionContext {
+            channels: Channels::new(),
+            note_sets: NoteSets::new(),
+            tx_notes: &mut tx_notes,
+            block_slot: Slot::from(7u64),
+        });
         assert_eq!(
-            context.channels.channel_state(&channel_id),
-            Some(&ChannelState {
-                accredited_keys: Arc::new(UnverifiedChannelKeys::from(signer)),
-                configuration_threshold: 1,
-                tip_message: message_id,
-                config_tip_hash: MsgId::root(),
-                tip_slot: block_slot,
-                tip_sequencer: 0,
-                tip_sequencer_starting_slot: block_slot,
-                posting_timeframe: 0.into(),
-                posting_timeout: 0.into(),
-            })
+            result.map(|_| ()).unwrap_err().1,
+            Error::ChannelNotFound { channel_id }
         );
-        assert_eq!(
-            context
-                .note_sets
-                .channel(&channel_id)
-                .cloned()
-                .map(TypedNoteSet::into_inner),
-            Some(NoteSet::empty())
-        );
-        assert_eq!(events, []);
-    }
-
-    #[test]
-    fn execute_bootstraps_the_null_channel_without_a_note_set() {
-        let operation = InscriptionOp {
-            channel_id: NULL_CHANNEL_ID,
-            ..InscriptionOp::sample()
-        };
-        let signed_operation: SignedOperation<_, _, StandardMode> = SignedOperation::new(
-            operation,
-            <InscriptionOp as ProvableOperation>::Proof::sample(),
-        )
-        .into_state_trusted();
-
-        let mut tx_notes = TxNoteState::new();
-
-        let (context, _) = signed_operation
-            .execute(InscriptionExecutionContext {
-                channels: Channels::new(),
-                note_sets: NoteSets::new(),
-                tx_notes: &mut tx_notes,
-                block_slot: Slot::from(7u64),
-            })
-            .expect("inscribing never fails");
-
-        assert!(context.channels.channel_state(&NULL_CHANNEL_ID).is_some());
-        assert_eq!(context.note_sets.channel(&NULL_CHANNEL_ID), None);
-        assert_eq!(context.note_sets, NoteSets::new());
     }
 
     #[test]
@@ -982,6 +884,7 @@ mod tests {
                 tip_sequencer_starting_slot: Slot::from(1u64),
                 posting_timeframe: 1.into(),
                 posting_timeout: 0.into(),
+                kind: ChannelKind::Channel,
             })
         );
         assert_eq!(events, []);
@@ -1199,11 +1102,23 @@ mod tests {
     }
 
     #[test]
-    fn verify_rejects_steps_on_a_channel_being_created_and_on_the_null_channel() {
-        // Neither holds a note: the null channel has no note set, and a channel
-        // being created gets its set only when the inscription
-        // executes.
-        for channel_id in [NULL_CHANNEL_ID, ChannelId::from([5u8; 32])] {
+    fn verify_rejects_the_null_channel_and_a_missing_channel() {
+        // The null channel exists, but only the genesis inscriptions extend it
+        let (channels, note_sets) = Channels::new().create_channel(
+            NULL_CHANNEL_ID,
+            Slot::from(0u64),
+            UnverifiedChannelKeys::from(signer().public_key().into_unverified()),
+            NoteSets::new(),
+        );
+        for (channel_id, error) in [
+            (NULL_CHANNEL_ID, Error::NullChannel),
+            (
+                ChannelId::from([5u8; 32]),
+                Error::ChannelNotFound {
+                    channel_id: ChannelId::from([5u8; 32]),
+                },
+            ),
+        ] {
             let operation = InscriptionOp {
                 channel_id,
                 ..with_steps(vec![step(&[nullifier(2)], &[commitment(3)], root())])
@@ -1214,13 +1129,13 @@ mod tests {
                 })
                 .unwrap()
                 .verify(&InscriptionValidationContext {
-                    channels: &Channels::new(),
-                    note_sets: &NoteSets::new(),
+                    channels: &channels,
+                    note_sets: &note_sets,
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0u64),
                     block_number: 1,
                 });
-            assert_eq!(deferred.unwrap_err(), Error::NoNoteSet { channel_id });
+            assert_eq!(deferred.unwrap_err(), error);
         }
     }
 

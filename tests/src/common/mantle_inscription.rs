@@ -21,6 +21,11 @@ use lb_core::mantle::{
 };
 use lb_key_management_system_service::keys::{Ed25519Key, Ed25519Signature};
 
+use crate::common::mantle_channel::{channel_creation_op, channel_creation_proof};
+
+/// An inscription of `signing_key` on the channel. Without a `parent` the
+/// inscription is the first of a new channel, and the configuration creating
+/// the channel comes before it, see [`inscription_proofs`].
 pub fn build_inscription_tx_builder(
     inscription: Inscription,
     signing_key: &Ed25519Key,
@@ -38,7 +43,14 @@ pub fn build_inscription_tx_builder(
         ),
     };
 
-    let tx_builder = MantleTxBuilder::new()
+    let tx_builder = if parent.is_none() {
+        MantleTxBuilder::new()
+            .push_op(channel_creation_op(channel_id, signing_key))
+            .expect("channel creation should fit op bounds")
+    } else {
+        MantleTxBuilder::new()
+    };
+    let tx_builder = tx_builder
         .push_op(Op::ChannelInscribe(InscriptionOp {
             channel_id,
             inscription,
@@ -49,6 +61,21 @@ pub fn build_inscription_tx_builder(
         .expect("inscription test builder should fit op bounds");
 
     (tx_builder, tx_context)
+}
+
+/// The proofs of [`build_inscription_tx_builder`] for the same `parent`.
+#[must_use]
+pub fn inscription_proofs(
+    tx_hash: TxHash,
+    signing_key: &Ed25519Key,
+    parent: Option<MsgId>,
+) -> Vec<OpProof> {
+    parent
+        .is_none()
+        .then(channel_creation_proof)
+        .into_iter()
+        .chain([inscription_signature_proof(tx_hash, signing_key)])
+        .collect()
 }
 
 #[must_use]
@@ -64,8 +91,11 @@ pub fn inscription_signature_proof(tx_hash: TxHash, signing_key: &Ed25519Key) ->
 
 #[must_use]
 pub fn channel_id_for_payload_size(payload_size: usize) -> ChannelId {
+    // The last byte keeps an empty payload off the null channel, which takes
+    // no inscription.
     let mut bytes = [0u8; 32];
     bytes[..8].copy_from_slice(&(payload_size as u64).to_le_bytes());
+    bytes[31] = 1;
 
     ChannelId::from(bytes)
 }

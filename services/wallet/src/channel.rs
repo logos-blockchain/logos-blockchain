@@ -2,7 +2,6 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Value,
-        channel::channel_note_set,
         note_set::NoteSetIndex,
         notes::{InputNullifiers, NoteCommitment, OutputCommitments},
         ops::{
@@ -58,13 +57,14 @@ pub struct ChannelWithdrawal {
     pub opening: ZkTransferOpening,
 }
 
-// A step spending the channel notes of the wallet, with the opening and the
-// witness of its ZkTransfer and the note set of the channel.
+// A step spending the channel notes of the wallet in `note_set`, the note set
+// of the channel, with the opening and the witness of its ZkTransfer.
 pub fn build_step(
     tip: HeaderId,
+    note_set: NoteSetIndex,
     request: ChannelStepRequest,
     state: &ServiceState<'_>,
-) -> Result<(Step, ZkTransferOpening, OpWitness, NoteSetIndex), WalletServiceError> {
+) -> Result<(Step, ZkTransferOpening, OpWitness), WalletServiceError> {
     let ChannelStepRequest {
         channel_id,
         appended,
@@ -73,8 +73,6 @@ pub fn build_step(
         change_pk,
         holder_pks,
     } = request;
-    let note_set = channel_note_set(channel_id)
-        .ok_or(WalletServiceError::ChannelWithoutNoteSet(channel_id))?;
     // A step spends at least one note, so it has to move some value.
     if payments.iter().all(|(_, value)| *value == 0) {
         return Err(WalletServiceError::EmptyChannelStep);
@@ -113,18 +111,18 @@ pub fn build_step(
         &opening,
         msg,
     )?;
-    Ok((step, opening, witness, note_set))
+    Ok((step, opening, witness))
 }
 
-// The withdrawal of `notes` from the channel at the spend state of `tip`.
+// The withdrawal of `notes` from the channel, whose note set is `note_set`, at
+// the spend state of `tip`.
 pub fn build_withdrawal(
     tip: HeaderId,
     channel_id: ChannelId,
+    note_set: NoteSetIndex,
     notes: &[NoteCommitment],
     state: &ServiceState<'_>,
 ) -> Result<ChannelWithdrawal, WalletServiceError> {
-    let note_set = channel_note_set(channel_id)
-        .ok_or(WalletServiceError::ChannelWithoutNoteSet(channel_id))?;
     let spend_state = state.wallet().spend_state(tip)?;
     // A note another withdrawal waits to spend, or a transaction or a step
     // in flight spends, is left to it.

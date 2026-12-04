@@ -464,7 +464,7 @@ pub mod test_utils {
 
     use crate::mantle::{
         Op,
-        channel::{ChannelState, SlotTimeframe, SlotTimeout},
+        channel::{ChannelKind, ChannelState, SlotTimeframe, SlotTimeout},
         fixtures::ops::op_values::FORK_DIGEST,
         ops::channel::{
             MsgId, UnverifiedChannelKeys,
@@ -511,6 +511,7 @@ pub mod test_utils {
 
             posting_timeframe: SlotTimeframe::from(0),
             posting_timeout: SlotTimeout::from(0),
+            kind: ChannelKind::Channel,
         }
     }
 }
