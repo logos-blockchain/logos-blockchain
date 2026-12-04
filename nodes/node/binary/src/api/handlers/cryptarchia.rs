@@ -2,7 +2,10 @@ use axum::{
     extract::{Query, State},
     response::Response,
 };
-use lb_api_common::{bodies::chain::ChainForkResponseBody, paths};
+use lb_api_common::{
+    bodies::chain::{ChainEpochResponseBody, ChainForkResponseBody},
+    paths,
+};
 use lb_chain_service::ChainServiceInfo;
 use lb_core::header::HeaderId;
 use serde::Deserialize;
@@ -82,4 +85,16 @@ pub async fn get_limits(
     Query(query): Query<LimitsQuery>,
 ) -> Response {
     make_request_and_return_response!(cryptarchia::limits(&handle, query.slot.map(Into::into)))
+}
+
+#[utoipa::path(
+    get,
+    path = paths::CRYPTARCHIA_EPOCH,
+    responses(
+        (status = 200, description = "The epoch of the node's tip and its total active stake", body = ChainEpochResponseBody),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn cryptarchia_epoch(State(handle): State<Handle>) -> Response {
+    make_request_and_return_response!(cryptarchia::epoch(&handle))
 }

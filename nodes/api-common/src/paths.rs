@@ -11,6 +11,7 @@ pub const MANTLE_LIMITS: &str = "/mantle/limits";
 pub const CHAIN_ID: &str = "/chain/id";
 pub const CHAIN_FORK: &str = "/chain/fork";
 pub const CRYPTARCHIA_INFO: &str = "/cryptarchia/info";
+pub const CRYPTARCHIA_EPOCH: &str = "/cryptarchia/epoch";
 pub const CRYPTARCHIA_HEADERS: &str = "/cryptarchia/headers";
 pub const CRYPTARCHIA_LIB_STREAM: &str = "/cryptarchia/lib-stream";
 pub const TIME_INFO: &str = "/time/info";

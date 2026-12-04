@@ -17,3 +17,11 @@ pub struct ChainIdResponseBody {
 pub struct ChainForkResponseBody {
     pub fork_digest: ForkDigest,
 }
+
+/// The epoch of the node's tip and that epoch's total active stake, the
+/// stake the leader lottery draws against.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ChainEpochResponseBody {
+    pub epoch: u32,
+    pub total_stake: u64,
+}
