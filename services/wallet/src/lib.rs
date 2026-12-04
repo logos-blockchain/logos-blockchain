@@ -91,6 +91,13 @@ pub enum WalletServiceError {
     #[error("Block {0} not found in storage")]
     BlockNotFoundInStorage(HeaderId),
 
+    #[error("Failed to read block {block_id} from storage: {source}")]
+    BlockReadFailed {
+        block_id: HeaderId,
+        #[source]
+        source: DynError,
+    },
+
     #[error(transparent)]
     WalletError(#[from] WalletError),
 
@@ -1794,23 +1801,36 @@ where
         storage: &StorageApi<Tx>,
     ) -> Result<Block<Tx>, WalletServiceError> {
         storage
-            .get_block(&header_id)
+            .try_get_block(&header_id)
             .await
+            .map_err(|source| WalletServiceError::BlockReadFailed {
+                block_id: header_id,
+                source: source.into(),
+            })?
             .ok_or(WalletServiceError::BlockNotFoundInStorage(header_id))
     }
 
     async fn load_block_events(header_id: HeaderId, storage: &StorageApi<Tx>) -> Events {
-        storage
-            .get_block_events(&header_id)
-            .await
-            .unwrap_or_else(|| {
+        match storage.get_block_events(&header_id).await {
+            Ok(Some(events)) => return events,
+            Ok(None) => {
                 warn!(
                     target: LOG_TARGET,
                     block_id = ?header_id,
+                    "Block events not found in storage for wallet"
+                );
+            }
+            Err(error) => {
+                warn!(
+                    target: LOG_TARGET,
+                    block_id = ?header_id,
+                    %error,
                     "Failed to load block events for wallet"
                 );
-                Events::new()
-            })
+            }
+        }
+
+        Events::new()
     }
 
     async fn handle_lib_update(
@@ -1879,7 +1899,14 @@ where
         storage: &StorageApi<Tx>,
     ) -> Vec<VoucherNullifier> {
         let immutable_blocks: Vec<Block<Tx>> = futures::stream::iter(blocks)
-            .filter_map(async |header_id| storage.get_block(header_id).await)
+            .filter_map(async |&header_id| {
+                Self::load_block(header_id, storage)
+                    .await
+                    .inspect_err(|error| {
+                        warn!(target: LOG_TARGET, %error, "Failed to load finalized block for voucher cleanup");
+                    })
+                    .ok()
+            })
             .collect::<Vec<_>>()
             .await;
 
