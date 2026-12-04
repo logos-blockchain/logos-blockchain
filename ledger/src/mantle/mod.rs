@@ -25,6 +25,7 @@ use lb_core::{
                 create::{ZoneCreateExecutionContext, ZoneCreateOp},
                 deposit::{ZoneDepositExecutionContext, ZoneDepositOp},
                 inscribe::{ZoneInscribeExecutionContext, ZoneInscribeOp},
+                prove::{ZoneProveExecutionContext, ZoneProveOp},
             },
         },
         transactions::{GenesisDeclarations, states::Verified},
@@ -300,6 +301,27 @@ impl LedgerState {
             })
             .map_err(|(_signed_operation, error)| error)
             .inspect_err(|err| error!(target: LOG_TARGET, %err, "failed to deposit into a zone"))?;
+        self.channels = result.channels;
+
+        Ok((self, result.note_sets, events))
+    }
+
+    pub fn try_apply_zone_prove(
+        mut self,
+        prove_op: SignedOperation<ZoneProveOp, Verified, StandardMode>,
+        note_sets: NoteSets,
+        tx_notes: &mut TxNoteState,
+        block_slot: Slot,
+    ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let (result, events) = prove_op
+            .execute(ZoneProveExecutionContext {
+                channels: self.channels,
+                note_sets,
+                tx_notes,
+                block_slot,
+            })
+            .map_err(|(_signed_operation, error)| error)
+            .inspect_err(|err| error!(target: LOG_TARGET, %err, "failed to apply a zone step"))?;
         self.channels = result.channels;
 
         Ok((self, result.note_sets, events))

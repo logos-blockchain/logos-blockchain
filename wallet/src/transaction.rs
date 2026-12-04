@@ -188,6 +188,16 @@ fn op_effects<'a>(
             }),
             Vec::new(),
         ),
+        // a step spends zone notes, which no wallet witness covers, and buffers
+        // its payouts in the ledger set
+        Op::ZoneProve(step) => (
+            None,
+            step.transfers
+                .iter()
+                .flat_map(|transfer| transfer.payouts.iter())
+                .map(|commitment| (NoteSetIndex::Ledger, *commitment))
+                .collect(),
+        ),
         // the SDP set has no buffer
         Op::SDPDeclare(declare) => (
             Some(Spend::InSet {

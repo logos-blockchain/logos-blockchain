@@ -1592,6 +1592,17 @@ impl LedgerState {
                 balance = add_excess(balance, excess_value)?;
                 tx_events.extend(events);
             }
+            SignedOp::ZoneProve(signed_operation) => {
+                let (result, note_sets, events) = self.mantle_ledger.try_apply_zone_prove(
+                    signed_operation,
+                    self.cryptarchia_ledger.latest_note_sets().clone(),
+                    tx_notes,
+                    self.cryptarchia_ledger.slot,
+                )?;
+                self.mantle_ledger = result;
+                self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
+                tx_events.extend(events);
+            }
             SignedOp::ZoneInscribe(signed_operation) => {
                 check_op_data_size(signed_operation.operation().inscription.len(), config)?;
                 let (result, events) = self
@@ -1761,7 +1772,12 @@ mod tests {
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},
                 transfer::{TransferError, TransferOp, test_utils::prove_transfer},
-                zone::{create::ZoneCreateOp, deposit::ZoneDepositOp, inscribe::ZoneInscribeOp},
+                zone::{
+                    create::ZoneCreateOp,
+                    deposit::ZoneDepositOp,
+                    inscribe::ZoneInscribeOp,
+                    prove::{ZoneProveOp, ZoneProveProof},
+                },
             },
             traits::Hashable as _,
             transactions::{
@@ -1769,6 +1785,7 @@ mod tests {
                 hash::TxHashView,
                 states::{Preverified, Unverified},
             },
+            zone::{STF_PUBLIC_INPUTS, ZoneVerificationKey},
         },
         proofs::{
             channel_multi_sig_proof::{ChannelMultiSigProof, IndexedSignatures},
@@ -1776,7 +1793,10 @@ mod tests {
         },
         sdp::{ActivityError, ActivityMetadata, DeclarationId, Nonce},
     };
-    use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Field as _};
+    use lb_groth16::{
+        AdditiveGroup as _, CompressedGroth16Proof, Field as _,
+        test_utils::{sum_square_prove, sum_square_setup},
+    };
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey, ZkKey,
         ZkPublicKey,
@@ -3605,6 +3625,105 @@ mod tests {
         assert_eq!(
             (pending.value, pending.intent),
             (deposit.value, deposit.intent)
+        );
+    }
+
+    #[test]
+    fn zone_prove_mints_a_deposit_under_a_valid_stf_proof() {
+        let test_config = config();
+        let eras = single_era(test_config.clone());
+        let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
+        let (signing_key, _) = create_test_keys();
+        let (stf_key, stf_proving_key) = sum_square_setup::<STF_PUBLIC_INPUTS>(3);
+        let mut create = ZoneCreateOp::sample();
+        create.config.keys = signing_key.public_key().into();
+        create.config.verification_key = ZoneVerificationKey::try_from(&stf_key).unwrap();
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zone_create_tx(create.clone()))
+            .unwrap();
+
+        let inscription = ZoneInscribeOp {
+            zone: create.zone,
+            inscription: Inscription::new_unchecked(b"state transition".to_vec()),
+            parent: create.parent,
+            signer: signing_key.public_key(),
+        };
+        let deposit = ZoneDepositOp {
+            zone: create.zone,
+            inputs: [NoteNullifier(Fr::ONE)].into(),
+            commitment_merkle_root: ledger_root(&state),
+            ..ZoneDepositOp::sample()
+        };
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zone_inscribe_tx(inscription.clone(), &signing_key),
+            )
+            .unwrap();
+        let deposit_tx = SignedOps::from_parts(
+            Ops::new(FORK_DIGEST, [Op::ZoneDeposit(deposit.clone())]),
+            OpProofs::from([OpProof::ZkTransfer(zero_proof())]),
+        )
+        .unwrap()
+        .preverify()
+        .unwrap();
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, deposit_tx)
+            .unwrap();
+
+        let slot = state.cryptarchia_ledger.slot;
+        let step = ZoneProveOp {
+            zone: create.zone,
+            inscription_id: inscription.op_id(),
+            deposits: [deposit.op_id()].into(),
+            transfers: [].into(),
+            state_root: Fr::from(99u64),
+            stf_slot: slot,
+            next_config: None,
+        };
+        let ops = Ops::new(FORK_DIGEST, [Op::ZoneProve(step.clone())]);
+        let config_root = create.config.root();
+        let public = [
+            create.state_root,
+            step.state_root,
+            config_root,
+            config_root,
+            step.msg(),
+            Fr::from(slot.into_inner()),
+            Fr::from(slot.into_inner()),
+            ops.hash().to_fr(),
+        ];
+        let stf_proof = sum_square_prove(&stf_proving_key, public, 5);
+        let proof = ZoneProveProof {
+            transfer_proofs: Vec::new(),
+            stf_proof: ZkTransferProof::new(CompressedGroth16Proof::try_from(&stf_proof).unwrap()),
+        };
+        let tx = SignedOps::from_parts(ops, OpProofs::from([OpProof::ZoneProve(proof)]))
+            .unwrap()
+            .preverify()
+            .unwrap();
+
+        let (state, balance, _, _, deferred) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, tx)
+            .unwrap();
+        deferred.verify().unwrap();
+
+        assert_eq!(balance, 0);
+        let (_, zone) = state.mantle_ledger.channels().zone(create.zone).unwrap();
+        assert_eq!(zone.state_root, step.state_root);
+        assert_eq!(zone.deposits.size(), 0);
+        assert_eq!(zone.unproven.peek(), None);
+        let deposit_note = step.deposit_note(deposit.value).unwrap();
+        assert_eq!(
+            state
+                .latest_note_sets()
+                .channel(&create.zone)
+                .unwrap()
+                .commitment_root(),
+            CommitmentMmr::new()
+                .push(deposit_note)
+                .unwrap()
+                .frontier_root()
         );
     }
 

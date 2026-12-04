@@ -6,7 +6,10 @@ use crate::mantle::{
     OpRef,
     channel::ChannelsAndZones,
     gas::{Gas, GasOverflow, GasProfile, NoteSetKey, OpGasContext, ThresholdSource},
-    ops::channel::{ChannelKeyIndex, L2Id, inscribe::Step},
+    ops::{
+        channel::{ChannelKeyIndex, L2Id, inscribe::Step},
+        zone::prove::ZoneTransfer,
+    },
     transactions::tx_list::ops::OpsGasContext,
 };
 
@@ -173,6 +176,22 @@ impl<C: ChannelSource> TxGasState<C> {
                 self.change(NoteSetKey::Sdp);
             }
             OpRef::SDPWithdraw(_) => self.change(NoteSetKey::Sdp),
+            // A step changes the set of its zone when it mints deposits or a
+            // transfer moves zone notes, and buffers its payouts in the ledger
+            // set. Its transfers reference the live zone set, no root.
+            OpRef::ZoneProve(operation) => {
+                if !operation.deposits.is_empty()
+                    || operation
+                        .transfers
+                        .iter()
+                        .any(ZoneTransfer::moves_zone_notes)
+                {
+                    self.change(NoteSetKey::Channel(operation.zone));
+                }
+                for transfer in operation.transfers.iter() {
+                    self.buffer(NoteSetKey::Ledger, transfer.payouts.len());
+                }
+            }
             // A zone deposit spends from the ledger set and adds to no set.
             OpRef::ZoneDeposit(operation) => {
                 self.extend_root_over_buffer(NoteSetKey::Ledger, operation.commitment_merkle_root);

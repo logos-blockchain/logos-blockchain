@@ -1,4 +1,9 @@
+use std::sync::Arc;
+
+use lb_groth16::{CompressedGroth16Proof, Fr};
 use lb_zktransfer::{ZkTransferProof, ZkTransferVerifierInput};
+
+use crate::mantle::zone::{STF_PUBLIC_INPUTS, ZoneKey};
 
 /// A proof that can be handed off to a [`DeferredProofs`] batch.
 pub trait DeferrableProof {
@@ -33,6 +38,36 @@ impl<Proof, Inputs> DeferredProof<Proof, Inputs> {
 }
 
 pub type DeferredZkTransfer = DeferredProof<ZkTransferProof, ZkTransferVerifierInput>;
+pub type DeferredStfProof = DeferredProof<CompressedGroth16Proof, StfProofInput>;
+
+/// What an STF proof is verified against: the key of its zone and its public
+/// inputs.
+#[derive(Clone, Debug)]
+pub struct StfProofInput {
+    pub key: Arc<ZoneKey>,
+    pub public: [Fr; STF_PUBLIC_INPUTS],
+}
+
+impl DeferrableProof for DeferredStfProof {
+    fn defer_into(self, batch: &mut DeferredProofs) {
+        batch.stf_proofs.push(self);
+    }
+}
+
+// The proofs of a step of a zone.
+#[derive(Debug)]
+pub struct ZoneProveDeferredProofs {
+    // The ZkTransfers of the transfers, in order.
+    pub zk_transfers: Vec<DeferredZkTransfer>,
+    pub stf_proof: DeferredStfProof,
+}
+
+impl DeferrableProof for ZoneProveDeferredProofs {
+    fn defer_into(self, batch: &mut DeferredProofs) {
+        batch.zk_transfers.extend(self.zk_transfers);
+        batch.stf_proofs.push(self.stf_proof);
+    }
+}
 
 impl DeferrableProof for DeferredZkTransfer {
     fn defer_into(self, batch: &mut DeferredProofs) {
@@ -58,6 +93,7 @@ impl DeferrableProof for InscriptionDeferredProofs {
 #[must_use]
 pub struct DeferredProofs {
     zk_transfers: Vec<DeferredZkTransfer>,
+    stf_proofs: Vec<DeferredStfProof>,
 }
 
 impl DeferredProofs {
@@ -67,10 +103,24 @@ impl DeferredProofs {
 
     pub fn extend(&mut self, other: Self) {
         self.zk_transfers.extend(other.zk_transfers);
+        self.stf_proofs.extend(other.stf_proofs);
     }
 
     pub fn verify(self) -> Result<(), Error> {
-        Self::verify_zk_transfers(self.zk_transfers)
+        Self::verify_zk_transfers(self.zk_transfers)?;
+        Self::verify_stf_proofs(self.stf_proofs)
+    }
+
+    // Each STF proof is verified alone: zones do not share keys.
+    fn verify_stf_proofs(proofs: Vec<DeferredStfProof>) -> Result<(), Error> {
+        for (proof, input) in proofs.into_iter().map(DeferredStfProof::into_parts) {
+            match input.key.verify(&proof, &input.public) {
+                Ok(true) => {}
+                Ok(false) => return Err(Error::InvalidStfProof),
+                Err(error) => return Err(Error::MalformedStfProof(error.to_string())),
+            }
+        }
+        Ok(())
     }
 
     fn verify_zk_transfers(proofs: Vec<DeferredZkTransfer>) -> Result<(), Error> {
@@ -94,6 +144,12 @@ impl DeferredProofs {
     pub fn zk_transfers(&self) -> &[DeferredZkTransfer] {
         &self.zk_transfers
     }
+
+    #[cfg(any(test, feature = "unsafe-test-functions"))]
+    #[must_use]
+    pub fn stf_proofs(&self) -> &[DeferredStfProof] {
+        &self.stf_proofs
+    }
 }
 
 impl<Proof: DeferrableProof> FromIterator<Proof> for DeferredProofs {
@@ -112,6 +168,10 @@ pub enum Error {
     InvalidZkTransfers,
     #[error("deferred ZkTransfer proof is malformed: {0}")]
     MalformedZkTransfer(String),
+    #[error("a deferred STF proof is invalid")]
+    InvalidStfProof,
+    #[error("a deferred STF proof is malformed: {0}")]
+    MalformedStfProof(String),
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -125,7 +185,7 @@ pub mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    use lb_groth16::{Field as _, Fr};
+    use lb_groth16::Field as _;
 
     use super::*;
 

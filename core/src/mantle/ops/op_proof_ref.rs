@@ -5,7 +5,10 @@ use serde::Serialize;
 use crate::{
     mantle::{
         OpProof,
-        ops::{ChannelInscribeProof, NoOpProof, ZkAndEd25519Proof, ZkTransferProof},
+        ops::{
+            ChannelInscribeProof, NoOpProof, ZkAndEd25519Proof, ZkTransferProof,
+            zone::prove::ZoneProveProof,
+        },
     },
     proofs::channel_multi_sig_proof::ChannelMultiSigProof,
 };
@@ -18,6 +21,7 @@ pub enum OpProofRef<'a> {
     ChannelMultiSigProof(&'a ChannelMultiSigProof),
     None(&'a NoOpProof),
     ChannelInscribe(&'a ChannelInscribeProof),
+    ZoneProve(&'a ZoneProveProof),
 }
 
 impl BinaryEncode for OpProofRef<'_> {
@@ -29,6 +33,7 @@ impl BinaryEncode for OpProofRef<'_> {
             Self::ChannelMultiSigProof(proof) => proof.encoded_length(),
             Self::None(proof) => proof.encoded_length(),
             Self::ChannelInscribe(proof) => proof.encoded_length(),
+            Self::ZoneProve(proof) => proof.encoded_length(),
         }
     }
 
@@ -40,6 +45,7 @@ impl BinaryEncode for OpProofRef<'_> {
             Self::ChannelMultiSigProof(proof) => proof.encode_into(out),
             Self::None(proof) => proof.encode_into(out),
             Self::ChannelInscribe(proof) => proof.encode_into(out),
+            Self::ZoneProve(proof) => proof.encode_into(out),
         }
     }
 }
@@ -67,4 +73,5 @@ impl_owned_ref_conversions! {
         ChannelMultiSigProof => ChannelMultiSigProof,
         NoOpProof => None,
         ChannelInscribeProof => ChannelInscribe,
+        ZoneProveProof => ZoneProve,
 }

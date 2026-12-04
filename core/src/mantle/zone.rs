@@ -7,7 +7,8 @@ use ark_ff::PrimeField as _;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use lb_cryptarchia_engine::Slot;
 use lb_groth16::{
-    CompressedGroth16VerificationKey, Fr, Groth16AlphaBeta, Groth16VerificationKey, serde::serde_fr,
+    CompressedGroth16Proof, CompressedGroth16VerificationKey, Fr, Groth16AlphaBeta, Groth16Proof,
+    Groth16VerificationKey, groth16_verify, serde::serde_fr,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
@@ -176,6 +177,27 @@ impl ZoneKey {
     pub const fn alpha_beta(&self) -> &Groth16AlphaBeta {
         &self.alpha_beta
     }
+
+    /// Verifies an STF proof for its eight public inputs, with the stored
+    /// `alpha_beta`.
+    pub fn verify(
+        &self,
+        proof: &CompressedGroth16Proof,
+        public: &[Fr; STF_PUBLIC_INPUTS],
+    ) -> Result<bool, StfProofError> {
+        let proof = Groth16Proof::try_from(proof).map_err(|_| StfProofError::Expansion)?;
+        let prepared = self.groth16_key.prepare_with_alpha_beta(self.alpha_beta);
+        groth16_verify(&prepared, &proof, public)
+            .map_err(|error| StfProofError::Verification(error.to_string()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum StfProofError {
+    #[error("the STF proof does not decompress")]
+    Expansion,
+    #[error("{0}")]
+    Verification(String),
 }
 
 // Only the points are written: the decompressed key and `alpha_beta` are
@@ -245,7 +267,7 @@ pub struct ZoneState {
     pub deposits: rpds::HashTrieMapSync<Hash, PendingDeposit>,
     /// The `op_id` and the block slot of each unproven inscription, oldest
     /// first.
-    pub unproven: rpds::VectorSync<(Hash, Slot)>,
+    pub unproven: rpds::QueueSync<(Hash, Slot)>,
 }
 
 impl ZoneState {
@@ -257,7 +279,7 @@ impl ZoneState {
             state_root,
             config_root,
             deposits: rpds::HashTrieMapSync::new_sync(),
-            unproven: rpds::VectorSync::new_sync(),
+            unproven: rpds::Queue::new_sync(),
         }
     }
 }

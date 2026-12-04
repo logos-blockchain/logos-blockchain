@@ -1468,7 +1468,8 @@ where
             | OpRef::Transfer(_)
             | OpRef::ClaimPowReward(_)
             | OpRef::ZoneCreate(_)
-            | OpRef::ZoneDeposit(_) => return Ok(None),
+            | OpRef::ZoneDeposit(_)
+            | OpRef::ZoneProve(_) => return Ok(None),
         };
         Self::sign_ed25519(tx_hash, signer, kms).await.map(Some)
     }
