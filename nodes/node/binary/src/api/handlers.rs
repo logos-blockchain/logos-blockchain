@@ -30,7 +30,11 @@ use lb_core::{
         channel::{L2State, channel_note_set},
         ledger::verification_mode::StandardMode,
         notes::NoteNullifier,
-        ops::channel::{L2Id, deposit::DepositOp},
+        ops::{
+            OpId as _,
+            channel::{L2Id, deposit::DepositOp},
+            zone::deposit::ZoneDepositOp,
+        },
         traits::Hashable,
         transactions::{
             MantleTxBuilder, builder::ZkTransferOpening, genesis_tx::ChainId, states::Unverified,
@@ -53,6 +57,7 @@ use lb_http_api_common::{
             balance::WalletBalanceResponseBody,
             transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
+        zone::{ZoneDepositRequestBody, ZonePrepareDepositResponseBody},
     },
     paths,
     queries::BlocksStreamQuery,
@@ -1357,6 +1362,117 @@ where
             hash: transaction.hash(),
             transaction,
             holder_note,
+        })
+    })
+}
+
+/// Prepares a signed deposit of `amount` into a zone, without submitting it.
+///
+/// The wallet splits an exact note of `amount` off its funding notes, spends
+/// it into the zone, and funds the fee. Persist the whole response before
+/// publishing `transaction` through `/mempool/add/tx`.
+#[utoipa::path(
+    post,
+    path = paths::ZONE_PREPARE_DEPOSIT,
+    responses(
+        (status = 200, description = "Signed zone deposit; not submitted"),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn prepare_zone_deposit<WalletService, RuntimeServiceId>(
+    State(handle): State<OverwatchHandle<RuntimeServiceId>>,
+    Json(req): Json<ZoneDepositRequestBody>,
+) -> Response
+where
+    WalletService: WalletServiceData,
+    RuntimeServiceId: Debug
+        + Clone
+        + Display
+        + Send
+        + Sync
+        + 'static
+        + AsServiceId<StorageService<RuntimeServiceId>>
+        + AsServiceId<WalletService>
+        + AsServiceId<Cryptarchia<RuntimeServiceId>>,
+{
+    make_request_and_return_response!(async {
+        let wallet = WalletApi::<WalletService, RuntimeServiceId>::new(
+            handle.relay::<WalletService>().await?,
+        );
+
+        let owner = *req
+            .funding_public_keys
+            .first()
+            .ok_or_else(|| DynError::from("no funding public key"))?;
+        let lb_wallet_service::TipResponse {
+            tip: split_tip,
+            response: (split_builder, exact),
+        } = wallet
+            .prepare_exact_note(
+                req.tip,
+                MantleTxBuilder::new(),
+                req.amount,
+                owner,
+                req.funding_public_keys.clone(),
+            )
+            .await?;
+        // The wallet holds the notes of the split until the transaction spends
+        // them, so a request that fails before funding releases them.
+        let deposit = split_root(&split_builder).and_then(|commitment_merkle_root| {
+            let deposit = ZoneDepositOp {
+                zone: req.zone_id,
+                inputs: [exact.nullifier].into(),
+                commitment_merkle_root,
+                excess_value: 0,
+                value: req.amount,
+                intent: req.intent,
+                inscription: req.inscription,
+            };
+            let tx_builder = split_builder.clone().push_op_with_opening(
+                Op::ZoneDeposit(deposit.clone()),
+                ZkTransferOpening {
+                    inputs: vec![exact.note],
+                    outputs: Vec::new(),
+                },
+            )?;
+            Ok::<_, DynError>((deposit.op_id(), tx_builder))
+        });
+        let (deposit_id, tx_builder) = match deposit {
+            Ok(deposit) => deposit,
+            Err(error) => {
+                let split_notes = split_builder.nullifiers_consumed().collect();
+                wallet.release_pending_notes(split_notes).await;
+                return Err(error);
+            }
+        };
+        // A funding that fails releases the notes of `tx_builder` in the
+        // wallet.
+        let lb_wallet_service::TipResponse {
+            tip,
+            response: funded_tx_builder,
+        } = wallet
+            .fund_tx(
+                // The split names the spend root of this tip.
+                Some(split_tip),
+                tx_builder.clone(),
+                req.change_public_key,
+                req.funding_public_keys,
+                None,
+                Some(req.max_tx_fee),
+            )
+            .await?;
+
+        let reserved = added_nullifiers(&tx_builder, &funded_tx_builder)
+            .into_iter()
+            .chain(split_builder.nullifiers_consumed())
+            .collect();
+        check_funded_tx_fee(&wallet, &funded_tx_builder, req.max_tx_fee, reserved).await?;
+
+        let transaction = wallet.sign_tx(Some(tip), funded_tx_builder).await?.response;
+        Ok::<_, DynError>(ZonePrepareDepositResponseBody {
+            hash: transaction.hash(),
+            transaction,
+            deposit_id,
         })
     })
 }

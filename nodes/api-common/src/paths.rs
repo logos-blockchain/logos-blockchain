@@ -26,6 +26,7 @@ pub const CHANNEL: &str = "/channel/{id}";
 pub const CHANNEL_PREPARE_DEPOSIT: &str = "/channel/prepare-deposit";
 pub const CHANNEL_STEP: &str = "/channel/step";
 pub const CHANNEL_WITHDRAW: &str = "/channel/withdraw";
+pub const ZONE_PREPARE_DEPOSIT: &str = "/zone/prepare-deposit";
 pub const SDP_POST_DECLARATION: &str = "/sdp/declaration";
 pub const SDP_POST_ACTIVITY: &str = "/sdp/activity";
 pub const SDP_POST_WITHDRAWAL: &str = "/sdp/withdrawal";
