@@ -8,7 +8,7 @@ use core::{
 };
 use std::{collections::HashMap, hash::Hash};
 
-use blake2::{Blake2b, Digest as _};
+use blake2::{Blake2b, Digest as _, digest::consts::U32};
 use bytes::Bytes;
 use lb_binary_codec::{
     bincode::{self, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _},
@@ -492,7 +492,7 @@ impl DeclarationId {
     /// canonical encodings of the service type and of the ZK public key.
     #[must_use]
     pub fn derive(service_type: ServiceType, zk_id: ZkPublicKey) -> Self {
-        let mut hasher = Blake2b::new();
+        let mut hasher = Blake2b::<U32>::new();
         hasher.update(b"DECLARATION_ID_V1");
         hasher.update(service_type.encode());
         hasher.update(zk_id.encode());

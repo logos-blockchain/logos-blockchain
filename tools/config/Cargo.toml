@@ -28,6 +28,6 @@ lb-sdp-service                   = { workspace = true }
 lb-tracing                       = { workspace = true }
 lb-utils                         = { workspace = true }
 num-bigint                       = { workspace = true }
-rand                             = { workspace = true }
+rand                             = { features = ["thread_rng"], workspace = true }
 testing-framework-tools          = { workspace = true }
 time                             = { workspace = true }

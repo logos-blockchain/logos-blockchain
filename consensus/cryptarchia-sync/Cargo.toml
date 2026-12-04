@@ -23,7 +23,7 @@ lb-log-targets        = { workspace = true }
 lb-utils              = { features = ["tokio"], workspace = true }
 libp2p                = { workspace = true }
 libp2p-stream         = { workspace = true }
-rand                  = { workspace = true }
+rand                  = { features = ["thread_rng"], workspace = true }
 serde                 = { workspace = true }
 serde_with            = { features = ["macros"], workspace = true }
 strum                 = { features = ["derive"], workspace = true }

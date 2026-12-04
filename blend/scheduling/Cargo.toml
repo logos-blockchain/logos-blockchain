@@ -31,7 +31,7 @@ tracing               = { workspace = true }
 [dev-dependencies]
 lb-blend-message = { features = ["unsafe-test-functions"], workspace = true }
 lb-blend-proofs  = { features = ["unsafe-test-functions"], workspace = true }
-rand             = { features = ["getrandom"], workspace = true }
+rand             = { features = ["sys_rng"], workspace = true }
 rand_chacha      = { workspace = true }
 
 [features]

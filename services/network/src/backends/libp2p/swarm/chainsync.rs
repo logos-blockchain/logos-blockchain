@@ -7,7 +7,7 @@ use lb_libp2p::{
     },
 };
 use lb_log_targets::network_service;
-use rand_010::SeedableRng;
+use rand::SeedableRng;
 use tokio::sync::{broadcast::error::SendError, oneshot};
 
 use crate::{backends::libp2p::swarm::SwarmHandler, message::ChainSyncEvent};
@@ -60,7 +60,7 @@ impl Debug for ChainSyncCommand {
     }
 }
 
-impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
     pub(super) fn handle_chainsync_command(&self, command: ChainSyncCommand) {
         match command {
             ChainSyncCommand::EligiblePeers { reply_sender } => {

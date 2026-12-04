@@ -55,7 +55,7 @@ lb-wallet                        = { workspace = true }
 lb-zksign                        = { workspace = true }
 libp2p                           = { workspace = true }
 num-bigint                       = { workspace = true }
-rand                             = { workspace = true }
+rand                             = { features = ["sys_rng"], workspace = true }
 rand_chacha                      = { workspace = true }
 reqwest                          = { features = ["json"], workspace = true }
 rpds                             = { workspace = true }

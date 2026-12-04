@@ -329,7 +329,7 @@ async fn search_winner_ticket(
             return;
         }
 
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let sk = UnsecuredZkKey::from_rng(&mut rng);
         let pk = sk.to_public_key();
         let claim = ClaimPowRewardOp {
@@ -775,7 +775,7 @@ mod tests {
 
     /// A winning ticket owned by its own freshly generated key.
     fn ticket() -> (UnsecuredZkKey, ClaimPowRewardOp) {
-        let secret_key = UnsecuredZkKey::from_rng(&mut rand::thread_rng());
+        let secret_key = UnsecuredZkKey::from_rng(&mut rand::rng());
         let claim = ClaimPowRewardOp {
             epoch_nonce: zero_fr(),
             block_hash: [0u8; 32],

@@ -34,7 +34,7 @@ lb-node                          = { features = ["testing"], workspace = true }
 lb-sdp-service                   = { workspace = true }
 lb-tx-service                    = { workspace = true }
 lb-utils                         = { workspace = true }
-rand                             = { workspace = true }
+rand                             = { features = ["std_rng", "thread_rng"], workspace = true }
 reqwest                          = { features = ["json"], workspace = true }
 serde                            = { workspace = true }
 serde_json                       = { workspace = true }

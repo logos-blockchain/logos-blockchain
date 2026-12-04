@@ -1,6 +1,10 @@
 use blake2::{
-    Blake2bVar,
-    digest::{Update as _, VariableOutput as _},
+    Blake2bVarCore,
+    digest::{
+        Output,
+        block_api::{Buffer, OutputSizeUser, UpdateCore as _, VariableOutputCore as _},
+        typenum::Unsigned as _,
+    },
 };
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
@@ -69,14 +73,19 @@ impl BlendingToken {
 /// reduced to that maximum.
 /// If `output_size` is zero, an empty vector will be returned.
 fn hash(input: &[u8], output_size: usize) -> Vec<u8> {
-    let output_size = output_size.min(Blake2bVar::MAX_OUTPUT_SIZE);
-    let mut hasher = Blake2bVar::new(output_size).expect("output size should be valid");
-    hasher.update(b"BLENDING_TOKEN_EVALUATION_V1");
-    hasher.update(input);
-    let mut output = vec![0u8; output_size];
-    hasher.finalize_variable(&mut output).unwrap();
-    output
+    let output_size = output_size.min(MAX_OUTPUT_SIZE);
+    let mut core = Blake2bVarCore::new_with_params(&[], &[], 0, output_size);
+    let mut buffer = Buffer::<Blake2bVarCore>::default();
+    for part in [b"BLENDING_TOKEN_EVALUATION_V1".as_slice(), input] {
+        buffer.digest_blocks(part, |blocks| core.update_blocks(blocks));
+    }
+    let mut output = Output::<Blake2bVarCore>::default();
+    core.finalize_variable_core(&mut buffer, &mut output);
+    output[..output_size].to_vec()
 }
+
+/// The output size of BLAKE2b-512, the largest variant, in bytes.
+const MAX_OUTPUT_SIZE: usize = <Blake2bVarCore as OutputSizeUser>::OutputSize::USIZE;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct HammingDistance(u64);
@@ -151,8 +160,8 @@ mod tests {
         assert_eq!(hash(input, 0), b"");
 
         // Output shouldn't be longer than the maximum size.
-        let output = hash(input, Blake2bVar::MAX_OUTPUT_SIZE.checked_add(1).unwrap());
-        assert_eq!(output.len(), Blake2bVar::MAX_OUTPUT_SIZE);
+        let output = hash(input, MAX_OUTPUT_SIZE.checked_add(1).unwrap());
+        assert_eq!(output.len(), MAX_OUTPUT_SIZE);
     }
 
     #[test]

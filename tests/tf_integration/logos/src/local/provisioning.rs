@@ -26,7 +26,7 @@ use lb_node::{
         },
     },
 };
-use rand::Rng as _;
+use rand::RngExt as _;
 use testing_framework_core::scenario::{Application, DynError, PeerSelection, StartNodeOptions};
 use testing_framework_runner_local::{
     BinaryProviderRef, BuildBinaryProvider, BuildCommand, DownloadBinaryProvider, DownloadChecksum,
@@ -619,7 +619,7 @@ fn plan_local_node_config(
 
     let id = {
         let mut id = [0u8; 32];
-        rand::thread_rng().fill(&mut id);
+        rand::rng().fill(&mut id);
         id
     };
 

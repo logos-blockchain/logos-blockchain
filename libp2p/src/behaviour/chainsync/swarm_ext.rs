@@ -2,14 +2,14 @@ use lb_cryptarchia_sync::{
     AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse,
 };
 use libp2p::PeerId;
-use rand_010::SeedableRng;
+use rand::SeedableRng;
 use tokio::sync::oneshot;
 
 use crate::{Swarm, protocol_name::StreamProtocol};
 
 type SerialisedBlockStream = BoxedStream<Result<SerialisedBlock, ChainSyncError>>;
 
-impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     /// Starts a new era of chain sync, over the connections already open: every
     /// request goes over `protocol_name` from now on, and the protocol of the
     /// era before is refused, while the requests already under way on it run

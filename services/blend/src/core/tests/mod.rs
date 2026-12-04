@@ -26,7 +26,6 @@ use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_service::keys::Ed25519Key;
 use lb_poq::{CORE_MERKLE_TREE_HEIGHT, Quota};
 use lb_utils::math::PositiveRatio;
-use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use rayon::ThreadPoolBuilder;
 use tokio::{
@@ -177,7 +176,7 @@ async fn test_handle_incoming_blend_message() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -430,7 +429,7 @@ async fn test_duplicate_decapsulated_replica_handled_gracefully() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -526,7 +525,7 @@ async fn test_handle_incoming_blend_message_with_invalid_poq() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_1),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -582,7 +581,7 @@ async fn test_handle_epoch_transition_expired() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -668,7 +667,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -677,7 +676,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
         Era::genesis(),
         overwatch_handle,
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     drop(backend);
@@ -695,7 +694,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
         .rotate_epoch(),
         EpochMessageScheduler::new(
             scheduler_epoch_info(&public_info),
-            ChaCha20Rng::from_entropy(),
+            rand::make_rng::<ChaCha20Rng>(),
             scheduler_settings(&settings.time, settings.num_blend_layers),
         )
         .rotate_epoch(
@@ -756,7 +755,7 @@ async fn test_handle_epoch_event() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -765,7 +764,7 @@ async fn test_handle_epoch_event() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -913,7 +912,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -922,7 +921,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -1016,7 +1015,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1025,7 +1024,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1130,7 +1129,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1139,7 +1138,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1208,7 +1207,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1217,7 +1216,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1755,7 +1754,7 @@ async fn test_proof_generator_epoch_binding() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler_0 = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_0),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -1786,7 +1785,7 @@ async fn test_proof_generator_epoch_binding() {
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let mut scheduler_0_only = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_0),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -1819,7 +1818,7 @@ async fn test_proof_generator_epoch_binding() {
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let mut scheduler_1 = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_1),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(

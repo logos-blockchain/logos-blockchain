@@ -26,7 +26,7 @@ lb-groth16                    = { workspace = true }
 lb-key-management-system-keys = { workspace = true }
 lb-log-targets                = { workspace = true }
 lb-utils                      = { features = ["tokio"], workspace = true }
-rand                          = { features = ["alloc"], workspace = true }
+rand                          = { features = ["alloc", "sys_rng"], workspace = true }
 rayon                         = { workspace = true }
 tokio                         = { workspace = true }
 tracing                       = { workspace = true }

@@ -32,7 +32,7 @@ pub struct PendingQueryData {
     accumulated_results: Vec<PeerInfo>,
 }
 
-impl<R: rand_010::Rng + rand_010::SeedableRng + Send + 'static> SwarmHandler<R> {
+impl<R: rand::Rng + rand::SeedableRng + Send + 'static> SwarmHandler<R> {
     pub(super) fn bootstrap_kad_from_peers(&mut self, initial_peers: &Vec<Multiaddr>) {
         for peer_addr in initial_peers {
             if let Some(Protocol::P2p(peer_id_bytes)) = peer_addr.iter().last() {

@@ -39,7 +39,7 @@ const LOG_TARGET: &str = lb_log_targets_libp2p::behaviour::nat::INNER;
 
 pub struct InnerNatBehaviour<Rng, Mapper, Detector>
 where
-    Rng: rand_010::Rng + 'static,
+    Rng: rand::Rng + 'static,
 {
     /// `AutoNAT` client behaviour which is used to confirm if addresses of our
     /// node are indeed publicly reachable.
@@ -70,7 +70,7 @@ where
 
 pub type NatBehaviour<Rng> = InnerNatBehaviour<Rng, ProtocolManager, SystemGatewayDetector>;
 
-impl<Rng: rand_010::Rng + 'static> NatBehaviour<Rng> {
+impl<Rng: rand::Rng + 'static> NatBehaviour<Rng> {
     pub fn new(rng: Rng, settings: &TraversalSettings) -> Self {
         let address_mapper_behaviour =
             AddressMapperBehaviour::<ProtocolManager>::new(settings.mapping);
@@ -84,7 +84,7 @@ impl<Rng: rand_010::Rng + 'static> NatBehaviour<Rng> {
 
 impl<Rng, Mapper, Detector> InnerNatBehaviour<Rng, Mapper, Detector>
 where
-    Rng: rand_010::Rng + 'static,
+    Rng: rand::Rng + 'static,
 {
     fn create(
         rng: Rng,
@@ -117,7 +117,7 @@ where
 
 impl<Rng, Mapper, Detector> InnerNatBehaviour<Rng, Mapper, Detector>
 where
-    Rng: rand_010::Rng + 'static,
+    Rng: rand::Rng + 'static,
     Detector: GatewayDetector,
 {
     /// The first listen address on the network interface that holds the
@@ -146,7 +146,7 @@ fn first_address_on<'listen>(
 
 impl<Rng, Mapper, Detector> NetworkBehaviour for InnerNatBehaviour<Rng, Mapper, Detector>
 where
-    Rng: rand_010::Rng + 'static,
+    Rng: rand::Rng + 'static,
     Mapper: NatMapper + 'static,
     Detector: GatewayDetector + 'static,
 {

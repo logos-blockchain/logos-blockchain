@@ -26,7 +26,7 @@ use lb_network_service::{
     message::{BackendNetworkMsg, ChainSyncEvent, NetworkMsg},
 };
 use overwatch::{DynError, services::relay::OutboundRelay};
-use rand::{seq::IteratorRandom as _, thread_rng};
+use rand::seq::IteratorRandom as _;
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::oneshot;
 use tokio_stream::{StreamExt as _, wrappers::errors::BroadcastStreamRecvError};
@@ -471,7 +471,7 @@ where
 
         let sampled: Vec<PeerId> = connected_peers
             .into_iter()
-            .choose_multiple(&mut thread_rng(), max_peers);
+            .sample(&mut rand::rng(), max_peers);
 
         if sampled.is_empty() {
             tracing::debug!(target: LOG_TARGET, "tip poll: no connected peers to sample");
@@ -649,19 +649,19 @@ fn choose_peers_to_request_blocks<PeerId>(
 where
     PeerId: Eq + Hash + Copy,
 {
-    let mut rng = thread_rng();
+    let mut rng = rand::rng();
 
     // select from discovered-but-not-connected peers
     let discovered_selected = discovered_peers
         .difference(connected_peers)
         .copied()
-        .choose_multiple(&mut rng, max_discovered_peers);
+        .sample(&mut rng, max_discovered_peers);
 
     // select from connected peers
     let connected_selected = connected_peers
         .iter()
         .copied()
-        .choose_multiple(&mut rng, max_connected_peers);
+        .sample(&mut rng, max_connected_peers);
 
     discovered_selected.into_iter().chain(connected_selected)
 }

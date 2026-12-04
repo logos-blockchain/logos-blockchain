@@ -36,7 +36,7 @@ use lb_wallet_service::{
 use overwatch::services::{AsServiceId, relay::OutboundRelay};
 #[cfg(test)]
 pub use pol_tests::{single_era, test_config};
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinError,
@@ -195,7 +195,7 @@ pub fn operator_for_private_inputs_arguments_for_winning_utxo_and_slot(
         .path(&utxo.id())
         .ok_or(PrivateInputsError::LatestNoteNotFound)?;
     // Generate a random one-time Ed25519 key for P_LEAD (as per PoL spec)
-    let leader_signing_key = Ed25519Key::generate(&mut OsRng);
+    let leader_signing_key = Ed25519Key::generate(&mut UnwrapErr(SysRng));
     let leader_pk = leader_signing_key.public_key();
 
     Ok((
@@ -960,7 +960,7 @@ mod pol_tests {
                 .ok_or(PrivateInputsError::LatestNoteNotFound)?;
             // Generate a random one-time Ed25519 key for P_LEAD (as per PoL
             // spec)
-            let leader_signing_key = Ed25519Key::generate(&mut OsRng);
+            let leader_signing_key = Ed25519Key::generate(&mut UnwrapErr(SysRng));
             let leader_pk = leader_signing_key.public_key();
             let leader_private = LeaderPrivate::new(
                 public_inputs,

@@ -67,7 +67,7 @@ use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraTiming};
 use lb_time_service::backends::SystemTimeBackend;
 use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
 use overwatch::services::{AsServiceId, relay::OutboundRelay};
-use rand::{RngCore as _, thread_rng};
+use rand::Rng as _;
 use tempfile::TempDir;
 use tokio::{
     sync::{broadcast, mpsc},
@@ -1774,7 +1774,7 @@ pub fn try_build_block_with_transactions(
             continue;
         }
 
-        let signing_key = Ed25519Key::generate(&mut thread_rng());
+        let signing_key = Ed25519Key::generate(&mut rand::rng());
         let private_inputs = LeaderPrivate::new(
             public_inputs,
             utxo,
@@ -1888,7 +1888,7 @@ pub fn signed_header(block: &Block<SignedOps<Preverified, StandardMode>>) -> Sig
 
 pub fn utxo() -> (ZkKey, Utxo) {
     let mut op_id = [0u8; 32];
-    thread_rng().fill_bytes(&mut op_id);
+    rand::rng().fill_bytes(&mut op_id);
     let zk_sk = ZkKey::from(Fr::ZERO);
     let utxo = Utxo {
         op_id,

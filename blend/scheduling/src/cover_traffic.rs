@@ -6,6 +6,7 @@ use core::{
 
 use futures::{Stream, StreamExt as _};
 use lb_log_targets::blend;
+use rand::RngExt as _;
 use tracing::{trace, warn};
 
 use crate::message_scheduler::round_info::Round;
@@ -89,7 +90,7 @@ where
 
         // Decide whether this round is a release round based on the ratio of
         // messages still to emit over the rounds still available.
-        let is_release_round = self.rng.gen_bool(
+        let is_release_round = self.rng.random_bool(
             self.remaining_messages as f64 / non_zero_unconsumed_remaining_rounds.get() as f64,
         );
 
@@ -116,7 +117,7 @@ where
         let should_skip = {
             let threshold = self.unprocessed_data_messages as f64
                 / non_zero_unconsumed_remaining_messages.get() as f64;
-            self.rng.gen_range(0f64..=1f64) <= threshold
+            self.rng.random_range(0f64..=1f64) <= threshold
         };
         if should_skip {
             self.unprocessed_data_messages = self.unprocessed_data_messages.saturating_sub(1);
@@ -206,7 +207,7 @@ mod tests {
     };
 
     use futures::{StreamExt as _, io::empty, task::noop_waker_ref};
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
     use tokio_stream::iter;
 
     use crate::cover_traffic::{EpochCoverTraffic, Settings};
@@ -218,7 +219,7 @@ mod tests {
             remaining_messages: 0,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 0,
-            rng: OsRng,
+            rng: UnwrapErr(SysRng),
         };
         let mut cx = Context::from_waker(noop_waker_ref());
 
@@ -232,7 +233,7 @@ mod tests {
             remaining_messages: 0,
             remaining_rounds: 0.into(),
             unprocessed_data_messages: 0,
-            rng: OsRng,
+            rng: UnwrapErr(SysRng),
         };
         let mut cx = Context::from_waker(noop_waker_ref());
 
@@ -248,7 +249,7 @@ mod tests {
             remaining_messages: 1,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 0,
-            rng: OsRng,
+            rng: UnwrapErr(SysRng),
         };
         let mut cx = Context::from_waker(noop_waker_ref());
 
@@ -268,7 +269,7 @@ mod tests {
             remaining_messages: 1,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 1,
-            rng: OsRng,
+            rng: UnwrapErr(SysRng),
         };
         let mut cx = Context::from_waker(noop_waker_ref());
 
@@ -289,7 +290,7 @@ mod tests {
             remaining_messages: 3,
             remaining_rounds: 3.into(),
             unprocessed_data_messages: 2,
-            rng: OsRng,
+            rng: UnwrapErr(SysRng),
         };
         let mut cx = Context::from_waker(noop_waker_ref());
 
@@ -318,7 +319,7 @@ mod tests {
                 rounds_per_epoch: NonZeroU64::new(3).expect("3 is non-zero"),
                 message_count: 10,
             },
-            OsRng,
+            UnwrapErr(SysRng),
             empty(),
         );
 
@@ -332,7 +333,7 @@ mod tests {
             remaining_messages: 0,
             remaining_rounds: 0.into(),
             unprocessed_data_messages: 0,
-            rng: OsRng,
+            rng: UnwrapErr(SysRng),
         };
         scheduler.notify_new_data_message();
         assert_eq!(scheduler.unprocessed_data_messages, 1);
@@ -345,7 +346,7 @@ mod tests {
             remaining_messages: 1,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 0,
-            rng: OsRng,
+            rng: UnwrapErr(SysRng),
         };
         scheduler.notify_new_data_message();
         assert_eq!(scheduler.unprocessed_data_messages, 1);

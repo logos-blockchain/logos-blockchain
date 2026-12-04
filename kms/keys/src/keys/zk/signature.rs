@@ -111,7 +111,7 @@ mod tests {
     use lb_poseidon2::{Digest as _, Poseidon2Bn254Hasher};
     use lb_zksign::{ZkSignPrivateKeysData, ZkSignProof, ZkSignWitnessInputs, prove, verify};
     use num_bigint::BigUint;
-    use rand_core::RngCore as _;
+    use rand_core::Rng as _;
 
     use crate::keys::zk::Signature;
 
@@ -195,7 +195,7 @@ mod tests {
     }
 
     fn sig_generator() -> Signature {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let sks: [Fr; 32] = std::iter::repeat_with(|| BigUint::from(rng.next_u64()).into())
             .take(32)
             .collect::<Vec<_>>()

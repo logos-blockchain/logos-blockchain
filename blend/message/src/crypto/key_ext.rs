@@ -1,6 +1,6 @@
 use lb_blend_crypto::cipher::Cipher;
 use lb_key_management_system_keys::keys::{SharedKey, UnsecuredEd25519Key};
-use rand::SeedableRng as _;
+use rand::{SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng};
 use rand_chacha::ChaCha20Rng;
 use zeroize::ZeroizeOnDrop;
 
@@ -14,7 +14,7 @@ pub trait Ed25519SecretKeyExt: ZeroizeOnDrop {
 
 impl Ed25519SecretKeyExt for UnsecuredEd25519Key {
     fn generate_with_chacha_rng() -> Self {
-        Self::generate(&mut ChaCha20Rng::from_entropy())
+        Self::generate(&mut ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)))
     }
 }
 
