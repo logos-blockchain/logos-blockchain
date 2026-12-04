@@ -76,7 +76,8 @@ mod mantle_test_vectors {
                 ALL_OPS_COLUMN_HEX, CHANNEL_CONFIG, CHANNEL_WITHDRAW, CLAIM_POW_REWARD, DEPOSIT,
                 FORK_DIGEST, FORK_DIGEST_HEX, INSCRIPTION, SDP_ACTIVE, SDP_DECLARE, SDP_WITHDRAW,
                 SDP_WITHDRAW_PAYLOAD_HEX, TRANSFER, ZK_CHANNEL_CREATE,
-                ZK_CHANNEL_CREATE_PAYLOAD_HEX,
+                ZK_CHANNEL_CREATE_PAYLOAD_HEX, ZK_CHANNEL_INSCRIBE,
+                ZK_CHANNEL_INSCRIBE_PAYLOAD_HEX,
             },
             ledger::ProvableOperation as _,
             traits::Hashable as _,
@@ -332,6 +333,18 @@ mod mantle_test_vectors {
         assert_eq!(
             hex::encode(ZK_CHANNEL_CREATE.op_id()),
             "f78eebd3aceccfda41d1510ebb216932c0cfa0900d39edcdbfcab8092d9f913b"
+        );
+    }
+
+    #[test]
+    fn zk_channel_inscribe_op_id_matches_the_spec_vector() {
+        assert_eq!(
+            hex::encode(ZK_CHANNEL_INSCRIBE.op_bytes()),
+            ZK_CHANNEL_INSCRIBE_PAYLOAD_HEX
+        );
+        assert_eq!(
+            hex::encode(ZK_CHANNEL_INSCRIBE.op_id()),
+            "a782cd66d60e5afdd094fc9ff07b99d389560eebecc4f35185ee6af8492f720b"
         );
     }
 

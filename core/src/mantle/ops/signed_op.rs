@@ -18,7 +18,13 @@ use crate::mantle::{
             SDPWithdrawOp, SDPWithdrawValidationContext, declare::SDPDeclarePreverificationContext,
         },
         transfer::{TransferOp, TransferValidationContext},
-        zk_channel::create::{ZkChannelCreateOp, ZkChannelCreateValidationContext},
+        zk_channel::{
+            create::{ZkChannelCreateOp, ZkChannelCreateValidationContext},
+            inscribe::{
+                ZkChannelInscribeOp, ZkChannelInscribePreverificationContext,
+                ZkChannelInscribeValidationContext,
+            },
+        },
     },
     transactions::{
         OperationVerificationHelper,
@@ -44,6 +50,7 @@ pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     Transfer(SignedOperation<TransferOp, State, Mode>),
     ClaimPowReward(SignedOperation<ClaimPowRewardOp, State, Mode>),
     ZkChannelCreate(SignedOperation<ZkChannelCreateOp, State, Mode>),
+    ZkChannelInscribe(SignedOperation<ZkChannelInscribeOp, State, Mode>),
 }
 
 impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
@@ -60,6 +67,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::Transfer(signed_operation) => signed_operation.operation().into(),
             Self::ClaimPowReward(signed_operation) => signed_operation.operation().into(),
             Self::ZkChannelCreate(signed_operation) => signed_operation.operation().into(),
+            Self::ZkChannelInscribe(signed_operation) => signed_operation.operation().into(),
         }
     }
 
@@ -76,6 +84,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::Transfer(signed_operation) => signed_operation.proof().into(),
             Self::ClaimPowReward(signed_operation) => signed_operation.proof().into(),
             Self::ZkChannelCreate(signed_operation) => signed_operation.proof().into(),
+            Self::ZkChannelInscribe(signed_operation) => signed_operation.proof().into(),
         }
     }
 
@@ -101,6 +110,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::Transfer(signed_operation) => signed_operation.into_state().into(),
             Self::ClaimPowReward(signed_operation) => signed_operation.into_state().into(),
             Self::ZkChannelCreate(signed_operation) => signed_operation.into_state().into(),
+            Self::ZkChannelInscribe(signed_operation) => signed_operation.into_state().into(),
         }
     }
 }
@@ -157,6 +167,12 @@ impl SignedOp<Unverified, StandardMode> {
                 .into_preverified(&())
                 .map(SignedOp::from)
                 .map_err(VerificationError::ChannelVerificationError),
+            Self::ZkChannelInscribe(op) => {
+                let context = ZkChannelInscribePreverificationContext { tx_hash_view };
+                op.into_preverified(&context)
+                    .map(SignedOp::from)
+                    .map_err(VerificationError::ChannelVerificationError)
+            }
         }
     }
 }
@@ -324,6 +340,15 @@ impl SignedOp<Preverified, StandardMode> {
                     .map(Into::into)
                     .map_err(map_verify_failure)
             }
+            Self::ZkChannelInscribe(op) => {
+                let context = ZkChannelInscribeValidationContext {
+                    channels: helper.get_channels(),
+                    block_slot: helper.get_block_slot(),
+                };
+                op.into_verified(&context)
+                    .map(Into::into)
+                    .map_err(map_verify_failure)
+            }
         }
     }
 }
@@ -353,6 +378,7 @@ impl_from_signed_operation! {
     TransferOp => Transfer,
     ClaimPowRewardOp => ClaimPowReward,
     ZkChannelCreateOp => ZkChannelCreate,
+    ZkChannelInscribeOp => ZkChannelInscribe,
 }
 
 macro_rules! impl_try_from_op_and_proof {
@@ -390,6 +416,7 @@ impl_try_from_op_and_proof! {
     Transfer => TransferOp,
     ClaimPowReward => ClaimPowRewardOp,
     ZkChannelCreate => ZkChannelCreateOp,
+    ZkChannelInscribe => ZkChannelInscribeOp,
 }
 
 #[cfg(test)]

@@ -1466,8 +1466,8 @@ where
         Ok(ZkTransferProof::new(proof))
     }
 
-    // The Ed25519 signature of `op`: by the inscription signer, or by the
-    // provider of the declaration.
+    // The Ed25519 signature of `op`: by the inscription signer, channel or
+    // ZK channel, or by the provider of the declaration.
     async fn op_signature(
         tx_hash: TxHash,
         op: &OpRef<'_>,
@@ -1490,10 +1490,11 @@ where
             OpRef::SDPActive(active_op) => {
                 Self::declaration_provider(&active_op.declaration_id, tip_ledger)?
             }
-            OpRef::ChannelConfig(_)
+            OpRef::ZkChannelInscribe(inscribe_op) => inscribe_op.signer,
+            OpRef::Transfer(_)
+            | OpRef::ChannelConfig(_)
             | OpRef::ChannelDeposit(_)
             | OpRef::ChannelWithdraw(_)
-            | OpRef::Transfer(_)
             | OpRef::ClaimPowReward(_)
             | OpRef::ZkChannelCreate(_) => return Ok(None),
         };
@@ -2389,8 +2390,12 @@ const fn op_proof(
         (OpRef::SDPDeclare(_) | OpRef::SDPWithdraw(_), Some(zk_proof), Some(signature)) => Ok(
             OpProof::ZkAndEd25519Sigs(ZkAndEd25519Proof::new(zk_proof, signature)),
         ),
-        (OpRef::SDPActive(_), None, Some(signature)) => Ok(OpProof::Ed25519Sig(signature)),
-        (OpRef::ClaimPowReward(_), None, None) => Ok(OpProof::None(NoOpProof)),
+        (OpRef::SDPActive(_) | OpRef::ZkChannelInscribe(_), None, Some(signature)) => {
+            Ok(OpProof::Ed25519Sig(signature))
+        }
+        (OpRef::ClaimPowReward(_) | OpRef::ZkChannelCreate(_), None, None) => {
+            Ok(OpProof::None(NoOpProof))
+        }
         _ => Err(WalletServiceError::OpProofParts),
     }
 }

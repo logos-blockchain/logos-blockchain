@@ -21,7 +21,10 @@ use lb_core::{
             pow::{ClaimPowRewardError, PowReward},
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferError,
-            zk_channel::create::{ZkChannelCreateExecutionContext, ZkChannelCreateOp},
+            zk_channel::{
+                create::{ZkChannelCreateExecutionContext, ZkChannelCreateOp},
+                inscribe::{ZkChannelInscribeExecutionContext, ZkChannelInscribeOp},
+            },
         },
         transactions::{GenesisDeclarations, states::Verified},
     },
@@ -263,6 +266,25 @@ impl LedgerState {
         self.channels = result.channels;
 
         Ok((self, result.note_sets, events))
+    }
+
+    pub fn try_apply_zk_channel_inscription(
+        mut self,
+        inscribe_op: SignedOperation<ZkChannelInscribeOp, Verified, StandardMode>,
+        block_slot: Slot,
+    ) -> Result<(Self, Vec<TxEvent>), Error> {
+        let (result, events) = inscribe_op
+            .execute(ZkChannelInscribeExecutionContext {
+                channels: self.channels,
+                block_slot,
+            })
+            .map_err(|(_signed_operation, error)| error)
+            .inspect_err(
+                |err| error!(target: LOG_TARGET, %err, "failed to inscribe on a ZK channel"),
+            )?;
+        self.channels = result.channels;
+
+        Ok((self, events))
     }
 
     pub fn try_apply_sdp_declaration(

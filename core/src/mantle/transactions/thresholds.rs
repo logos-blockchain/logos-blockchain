@@ -173,7 +173,7 @@ impl<C: ChannelSource> TxGasState<C> {
                 self.change(NoteSetKey::Sdp);
             }
             OpRef::SDPWithdraw(_) => self.change(NoteSetKey::Sdp),
-            OpRef::SDPActive(_) => {}
+            OpRef::SDPActive(_) | OpRef::ZkChannelInscribe(_) => {}
             OpRef::ZkChannelCreate(operation) => self.create_channel(operation.zk_channel),
         }
     }

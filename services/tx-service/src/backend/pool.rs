@@ -87,27 +87,30 @@ impl AdmissionLimits {
             });
         }
         for op in item.op_refs_iter() {
-            if let OpRef::ChannelInscribe(inscription) = op {
-                let size = inscription.inscriptions_len();
-                if size > self.max_op_data_size {
-                    return Err(MempoolError::InscriptionTooLarge {
-                        size,
-                        max: self.max_op_data_size,
-                    });
+            let (size, too_large): (usize, fn(usize, usize) -> MempoolError) = match op {
+                OpRef::ChannelInscribe(inscription) => {
+                    (inscription.inscriptions_len(), inscription_too_large)
                 }
-            }
-            if let OpRef::ChannelDeposit(deposit) = op {
-                let size = deposit.metadata.len();
-                if size > self.max_op_data_size {
-                    return Err(MempoolError::MetadataTooLarge {
-                        size,
-                        max: self.max_op_data_size,
-                    });
+                OpRef::ZkChannelInscribe(inscription) => {
+                    (inscription.inscription.len(), inscription_too_large)
                 }
+                OpRef::ChannelDeposit(deposit) => (deposit.metadata.len(), metadata_too_large),
+                _ => continue,
+            };
+            if size > self.max_op_data_size {
+                return Err(too_large(size, self.max_op_data_size));
             }
         }
         Ok(())
     }
+}
+
+const fn inscription_too_large(size: usize, max: usize) -> MempoolError {
+    MempoolError::InscriptionTooLarge { size, max }
+}
+
+const fn metadata_too_large(size: usize, max: usize) -> MempoolError {
+    MempoolError::MetadataTooLarge { size, max }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

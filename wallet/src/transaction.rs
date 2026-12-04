@@ -215,11 +215,13 @@ fn op_effects<'a>(
                     .collect(),
             )
         }
-        // a ZK channel is created with an empty note set
+        // a ZK channel is created with an empty note set, and its inscriptions move
+        // no note
         Op::ChannelInscribe(_)
         | Op::ChannelConfig(_)
         | Op::SDPActive(_)
-        | Op::ZkChannelCreate(_) => (None, Vec::new()),
+        | Op::ZkChannelCreate(_)
+        | Op::ZkChannelInscribe(_) => (None, Vec::new()),
     })
 }
 
