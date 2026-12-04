@@ -6,13 +6,13 @@ use lb_cryptarchia_engine::Slot;
 use lb_key_management_system_keys::keys::Ed25519Key;
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelId, MsgId};
+use super::{L2Id, MsgId};
 use crate::{
     crypto::{Digest as _, Hasher},
     events::TxEvent,
     mantle::{
         Value,
-        channel::{Channels, Error, SlotTimeframe, SlotTimeout},
+        channel::{ChannelsAndZones, Error, SlotTimeframe, SlotTimeout},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -41,7 +41,7 @@ use crate::{
 #[serde(try_from = "ChannelConfigFields")]
 #[decode(try_from = "ChannelConfigFields")]
 pub struct ChannelConfigOp {
-    channel: ChannelId,
+    channel: L2Id,
     parent: MsgId,
     // This op is not used in genesis, so we can force channel updates to only use valid (e.g.,
     // non-weak) public keys.
@@ -57,7 +57,7 @@ impl ChannelConfigOp {
     /// Returns [`Error::InvalidChannelConfig`] if the configuration threshold
     /// exceeds the number of accredited keys.
     pub fn new(
-        channel: ChannelId,
+        channel: L2Id,
         parent: MsgId,
         keys: VerifiedChannelKeys,
         posting_timeframe: SlotTimeframe,
@@ -81,7 +81,7 @@ impl ChannelConfigOp {
     }
 
     #[must_use]
-    pub const fn channel(&self) -> ChannelId {
+    pub const fn channel(&self) -> L2Id {
         self.channel
     }
 
@@ -124,7 +124,7 @@ impl ChannelConfigOp {
     #[must_use]
     pub fn sample() -> Self {
         Self {
-            channel: ChannelId::from([7u8; 32]),
+            channel: L2Id::from([7u8; 32]),
             parent: MsgId::root(),
             keys: [
                 Ed25519Key::from_bytes(&[8; 32]).public_key(),
@@ -147,7 +147,7 @@ impl ChannelConfigOp {
 #[derive(Debug, Eq, PartialEq, Deserialize, BinaryDecode)]
 #[serde(rename = "ChannelConfigOp")]
 pub struct ChannelConfigFields {
-    pub(crate) channel: ChannelId,
+    pub(crate) channel: L2Id,
     pub(crate) parent: MsgId,
     pub(crate) keys: VerifiedChannelKeys,
     pub(crate) posting_timeframe: SlotTimeframe,
@@ -180,12 +180,12 @@ impl TryFrom<ChannelConfigFields> for ChannelConfigOp {
 }
 
 pub struct ChannelConfigValidationContext<'a> {
-    pub channels: &'a Channels,
+    pub channels: &'a ChannelsAndZones,
     pub tx_hash_view: &'a TxHashView,
 }
 
 pub struct ChannelConfigExecutionContext {
-    pub channels: Channels,
+    pub channels: ChannelsAndZones,
     pub note_sets: NoteSets,
     pub block_slot: Slot,
 }
@@ -351,7 +351,7 @@ mod tests {
     use super::*;
     use crate::mantle::{
         TxHash,
-        channel::ChannelState,
+        channel::L2State,
         gas::test_utils::{FixedThresholds, GAS_PROFILE},
         note_set::{NoteSet, TypedNoteSet},
         ops::channel::verification::test_utils::create_channel_multi_sig_proof,
@@ -359,14 +359,14 @@ mod tests {
     };
 
     fn channels(
-        channel_id: ChannelId,
+        channel_id: L2Id,
         configuration_threshold: u16,
         keys: UnverifiedChannelKeys,
-    ) -> Channels {
-        let mut channels = Channels::new();
+    ) -> ChannelsAndZones {
+        let mut channels = ChannelsAndZones::new();
         channels.channels.insert_mut(
             channel_id,
-            ChannelState {
+            L2State {
                 configuration_threshold,
                 ..make_channel_state(Some(keys))
             },
@@ -383,7 +383,7 @@ mod tests {
             .expect("preverify accepts a well-formed configuration")
     }
 
-    fn genesis_config_op(channel: ChannelId) -> ChannelConfigOp {
+    fn genesis_config_op(channel: L2Id) -> ChannelConfigOp {
         ChannelConfigOp {
             channel,
             parent: MsgId::root(),
@@ -398,11 +398,11 @@ mod tests {
     // carry two bodies priced differently.
     #[test]
     fn genesis_config_rejects_a_non_empty_proof() {
-        let op = genesis_config_op(ChannelId::from([0u8; 32]));
+        let op = genesis_config_op(L2Id::from([0u8; 32]));
         let tx_hash = TxHash::from([7u8; 32]);
         let tx_hash_view = TxHashView::new(tx_hash);
         let context = ChannelConfigValidationContext {
-            channels: &Channels::new(),
+            channels: &ChannelsAndZones::new(),
             tx_hash_view: &tx_hash_view,
         };
         let signer = Ed25519Key::from_bytes(&[2; 32]);
@@ -423,10 +423,10 @@ mod tests {
 
     #[test]
     fn genesis_config_accepts_an_empty_proof() {
-        let op = genesis_config_op(ChannelId::from([0u8; 32]));
+        let op = genesis_config_op(L2Id::from([0u8; 32]));
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
-            channels: &Channels::new(),
+            channels: &ChannelsAndZones::new(),
             tx_hash_view: &tx_hash_view,
         };
         let proof = ChannelMultiSigProof::empty();
@@ -562,7 +562,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &Channels::new(),
+                    channels: &ChannelsAndZones::new(),
                     tx_hash_view: &TxHashView::from(TxHash::from([9u8; 32])),
                 })
                 .is_ok()
@@ -702,8 +702,8 @@ mod tests {
         );
     }
 
-    fn configured_state(operation: &ChannelConfigOp, block_slot: Slot) -> ChannelState {
-        ChannelState {
+    fn configured_state(operation: &ChannelConfigOp, block_slot: Slot) -> L2State {
+        L2State {
             accredited_keys: Arc::new(UnverifiedChannelKeys::new_unchecked(
                 operation.keys.iter().map(|k| k.into_unverified()).collect(),
             )),
@@ -731,7 +731,7 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(ChannelConfigExecutionContext {
-                channels: Channels::new(),
+                channels: ChannelsAndZones::new(),
                 note_sets: NoteSets::new(),
                 block_slot,
             })
@@ -756,10 +756,10 @@ mod tests {
         let block_slot = Slot::from(7u64);
         let expected = configured_state(&operation, block_slot);
 
-        let mut channels = Channels::new();
+        let mut channels = ChannelsAndZones::new();
         channels.channels.insert_mut(
             channel_id,
-            ChannelState {
+            L2State {
                 tip_sequencer: 5,
                 tip_sequencer_starting_slot: Slot::from(1u64),
                 tip_slot: Slot::from(2u64),

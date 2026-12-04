@@ -20,7 +20,7 @@ use lb_core::{
         ops::{
             ChannelInscribeProof, NoOpProof,
             channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
         },
@@ -75,7 +75,7 @@ pub fn fill_from(variable: Option<&str>) -> usize {
 pub struct Fixture {
     pub config: EraScheduledConfig,
     pub state: LedgerState,
-    pub channel: ChannelId,
+    pub channel: L2Id,
     pub channel_key: Ed25519Key,
     pub channel_set: NoteSetIndex,
 }
@@ -144,7 +144,7 @@ fn apply(
 
 fn build() -> Fixture {
     let config = config();
-    let channel = ChannelId::from([1u8; 32]);
+    let channel = L2Id::from([1u8; 32]);
     let channel_key = Ed25519Key::from_bytes(&[7u8; 32]);
     let genesis_notes = [notes::Note::new(
         1,

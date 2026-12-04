@@ -23,7 +23,7 @@ use logos_blockchain_core::{
         ops::{
             ChannelInscribeProof, Op, OpProof,
             channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
         },
@@ -55,7 +55,7 @@ fn make_inscription_tx(payload_size: usize) -> Ops {
     Ops::new(
         ForkDigest::new([0x11; 32]),
         [Op::ChannelInscribe(InscriptionOp {
-            channel_id: ChannelId::from([0xAA; 32]),
+            channel_id: L2Id::from([0xAA; 32]),
             inscription: Inscription::new_unchecked(vec![0xAB; payload_size]),
             parent: MsgId::from([0xBB; 32]),
             signer: signing_key.public_key().into_unverified(),

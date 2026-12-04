@@ -12,7 +12,7 @@ use lb_core::mantle::{
     ops::{
         ChannelInscribeProof,
         channel::{
-            ChannelId, MsgId,
+            L2Id, MsgId,
             inscribe::{Inscription, InscriptionOp, MiniBlocks},
         },
     },
@@ -435,7 +435,7 @@ async fn step_fund_inscription_transaction(
     // Deterministic sequencer key claiming a fresh channel; every scenario
     // runs on a fresh chain, so the channel cannot pre-exist.
     let signing_key = Ed25519Key::from_bytes(&[7u8; 32]);
-    let channel_id = ChannelId::from(signing_key.public_key().to_bytes());
+    let channel_id = L2Id::from(signing_key.public_key().to_bytes());
     let inscription = Inscription::new_unchecked(b"wallet fund endpoint".to_vec());
     let inscription_op = InscriptionOp {
         channel_id,

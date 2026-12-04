@@ -71,7 +71,7 @@ impl Error {
 /// since we keep a copy of this state for each block.
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LedgerState {
-    channels: channel::Channels,
+    channels: channel::ChannelsAndZones,
     pub sdp: sdp::SdpLedger,
     pub pow: pow::PowState,
 }
@@ -85,7 +85,7 @@ impl LedgerState {
         epoch_slots: &RangeInclusive<Slot>,
     ) -> Self {
         Self {
-            channels: channel::Channels::new(),
+            channels: channel::ChannelsAndZones::new(),
             sdp: sdp::SdpLedger::new(epoch_state.epoch()).with_blend_service(
                 &config.sdp_config.service_rewards_params.blend,
                 epoch_state,
@@ -106,7 +106,8 @@ impl LedgerState {
     ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
         let mut tx_events = Vec::new();
 
-        let (channels, events) = channel::Channels::from_genesis(signed_operation_inscriptions)?;
+        let (channels, events) =
+            channel::ChannelsAndZones::from_genesis(signed_operation_inscriptions)?;
         tx_events.extend(events);
 
         let (sdp, note_sets, events) = sdp::SdpLedger::from_genesis(
@@ -152,12 +153,12 @@ impl LedgerState {
     }
 
     #[must_use]
-    pub const fn channels(&self) -> &channel::Channels {
+    pub const fn channels(&self) -> &channel::ChannelsAndZones {
         &self.channels
     }
 
     #[must_use]
-    pub fn update_channels(self, channels: channel::Channels) -> Self {
+    pub fn update_channels(self, channels: channel::ChannelsAndZones) -> Self {
         Self { channels, ..self }
     }
 

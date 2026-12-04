@@ -39,7 +39,7 @@ use lb_core::{
         ops::{
             ChannelInscribeProof, NoOpProof, ZkAndEd25519Proof, ZkTransferProof,
             channel::{
-                ChannelId, MsgId, VerifiedChannelKeys,
+                L2Id, MsgId, VerifiedChannelKeys,
                 config::ChannelConfigOp,
                 deposit::{DepositOp, Metadata},
                 inscribe::{Inscription, InscriptionOp, MiniBlock, MiniBlocks, Step},
@@ -496,7 +496,7 @@ pub fn user_steps_shape(user_steps: usize) -> OpShape {
 fn config_shape(
     name: &'static str,
     dims: Vec<(&'static str, u64)>,
-    channel: ChannelId,
+    channel: L2Id,
     keys: &[Ed25519Key],
     threshold: u16,
 ) -> OpShape {
@@ -562,7 +562,7 @@ fn configs() -> Vec<OpShape> {
         config_shape(
             "op/config",
             vec![("threshold", u64::from(threshold))],
-            ChannelId::from([0x40 + threshold as u8; 32]),
+            L2Id::from([0x40 + threshold as u8; 32]),
             &keys,
             threshold,
         )
@@ -572,7 +572,7 @@ fn configs() -> Vec<OpShape> {
         config_shape(
             "op/config_keys",
             vec![("keys", u64::from(count)), ("threshold", 1)],
-            ChannelId::from([0x80; 32]),
+            L2Id::from([0x80; 32]),
             &keys,
             1,
         )

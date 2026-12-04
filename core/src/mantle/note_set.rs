@@ -28,7 +28,7 @@ use crate::{
     crypto::{Digest as _, Hasher, ZkHasher},
     mantle::{
         notes::{NoteCommitment, NoteNullifier},
-        ops::channel::ChannelId,
+        ops::channel::L2Id,
     },
 };
 
@@ -41,7 +41,7 @@ use crate::{
 pub enum NoteSetIndex {
     Ledger,
     Sdp,
-    Channel(ChannelId),
+    Channel(L2Id),
 }
 
 const CHANNEL_PREFIX: &str = "channel:";
@@ -72,7 +72,7 @@ impl FromStr for NoteSetIndex {
                 let hex_id = s.strip_prefix(CHANNEL_PREFIX).ok_or_else(error)?;
                 let mut bytes = [0u8; 32];
                 hex::decode_to_slice(hex_id, &mut bytes).map_err(|_| error())?;
-                Ok(Self::Channel(ChannelId::from(bytes)))
+                Ok(Self::Channel(L2Id::from(bytes)))
             }
         }
     }
@@ -716,13 +716,13 @@ pub struct Sdp;
 /// The kind of the note set of a channel, at its leaf of the eligible tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Channel {
-    id: ChannelId,
+    id: L2Id,
     leaf: usize,
 }
 
 impl Channel {
     #[must_use]
-    pub const fn id(&self) -> ChannelId {
+    pub const fn id(&self) -> L2Id {
         self.id
     }
 }
@@ -803,7 +803,7 @@ pub struct NoteSets {
     store: DynKvStore,
     ledger: LedgerNoteSet,
     sdp: SdpNoteSet,
-    channels: HashTrieMapSync<ChannelId, ChannelNoteSet>,
+    channels: HashTrieMapSync<L2Id, ChannelNoteSet>,
     eligible: EligibleTree,
     // sets whose notes moved in the current block
     changed: HashTrieSetSync<NoteSetIndex>,
@@ -923,7 +923,7 @@ impl NoteSets {
 
     /// The note set of the channel, if it holds one.
     #[must_use]
-    pub fn channel(&self, channel_id: &ChannelId) -> Option<&ChannelNoteSet> {
+    pub fn channel(&self, channel_id: &L2Id) -> Option<&ChannelNoteSet> {
         self.channels.get(channel_id)
     }
 
@@ -964,7 +964,7 @@ impl NoteSets {
     /// The sets with an empty note set for the channel, at the next leaf of the
     /// eligible tree, unless the channel already holds one.
     #[must_use]
-    pub fn with_channel(mut self, channel_id: ChannelId) -> Self {
+    pub fn with_channel(mut self, channel_id: L2Id) -> Self {
         if self.channels.contains_key(&channel_id) {
             return self;
         }
@@ -1129,7 +1129,7 @@ impl NoteSets {
     }
 
     // The channel sets in the order of their eligible leaves.
-    fn channels_by_leaf(&self) -> Vec<(&ChannelId, &ChannelNoteSet)> {
+    fn channels_by_leaf(&self) -> Vec<(&L2Id, &ChannelNoteSet)> {
         let mut channels: Vec<_> = self.channels.iter().collect();
         channels.sort_unstable_by_key(|(_, channel)| channel.kind.leaf);
         channels
@@ -1446,14 +1446,14 @@ impl<'de> Deserialize<'de> for NoteSet {
 struct EncodedNoteSetsRef<'a> {
     ledger: &'a NoteSet,
     sdp: &'a NoteSet,
-    channels: Vec<(&'a ChannelId, &'a NoteSet)>,
+    channels: Vec<(&'a L2Id, &'a NoteSet)>,
 }
 
 #[derive(Deserialize)]
 struct EncodedNoteSets {
     ledger: DecodedNoteSet,
     sdp: DecodedNoteSet,
-    channels: Vec<(ChannelId, DecodedNoteSet)>,
+    channels: Vec<(L2Id, DecodedNoteSet)>,
 }
 
 impl Serialize for NoteSets {
@@ -1590,8 +1590,8 @@ mod test {
         NoteNullifier(Fr::from(n))
     }
 
-    fn channel_id(n: u8) -> ChannelId {
-        ChannelId::from([n; 32])
+    fn channel_id(n: u8) -> L2Id {
+        L2Id::from([n; 32])
     }
 
     fn with_channel(sets: NoteSets, n: u8) -> (NoteSets, NoteSetIndex) {

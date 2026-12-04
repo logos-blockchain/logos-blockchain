@@ -13,7 +13,7 @@ use lb_core::{
         ops::{
             ChannelInscribeProof, OpRef,
             channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 deposit::Metadata,
                 inscribe::{Inscription, InscriptionOp, MiniBlock, MiniBlocks},
             },
@@ -703,7 +703,7 @@ async fn channel_note_round_trip() {
 // `appended` commitments.
 async fn channel_user_step(
     node: &NodeHttpClient,
-    channel_id: ChannelId,
+    channel_id: L2Id,
     funding_pk: ZkPublicKey,
     appended: Vec<NoteCommitment>,
     paid: u64,
@@ -720,7 +720,7 @@ async fn channel_user_step(
 }
 
 fn user_step_request(
-    channel_id: ChannelId,
+    channel_id: L2Id,
     funding_pk: ZkPublicKey,
     appended: Vec<NoteCommitment>,
     paid: u64,
@@ -771,9 +771,9 @@ async fn create_channel(
     node: &NodeHttpClient,
     block_stream: &mut (impl futures::Stream<Item = ProcessedBlockEvent> + Unpin),
     funding_pk: ZkPublicKey,
-) -> (ChannelId, MsgId, NoteCommitment) {
+) -> (L2Id, MsgId, NoteCommitment) {
     let signing_key = Ed25519Key::from_bytes(&[7u8; 32]);
-    let channel_id = ChannelId::from(signing_key.public_key().to_bytes());
+    let channel_id = L2Id::from(signing_key.public_key().to_bytes());
     let inscription = InscriptionOp {
         channel_id,
         inscription: Inscription::new_unchecked(b"channel deposit test".to_vec()),

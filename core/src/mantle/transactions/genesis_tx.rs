@@ -18,7 +18,7 @@ use crate::{
         notes::{self, MAX_NOTE_LIST_LEN},
         ops::{
             Op, OpId as _, OpRef, SignedOp, SignedOperation,
-            channel::{ChannelId, MsgId, NULL_CHANNEL_ID, inscribe::InscriptionOp},
+            channel::{L2Id, MsgId, NULL_CHANNEL_ID, inscribe::InscriptionOp},
             sdp::SDPDeclareOp,
         },
         traits::{GenesisTx as GenesisTxTrait, Hashable, MantleTx, genesis::GenesisOps, hashable},
@@ -202,7 +202,7 @@ fn valid_genesis_inscription(inscription: &InscriptionOp) -> Result<GenesisParam
         ))));
     }
 
-    if inscription.channel_id != ChannelId::from([0; 32]) {
+    if inscription.channel_id != L2Id::from([0; 32]) {
         return Err(Error::InvalidInscription(Box::new(Op::ChannelInscribe(
             inscription.clone(),
         ))));
@@ -530,7 +530,7 @@ mod tests {
     };
 
     fn inscription_op(
-        channel_id: ChannelId,
+        channel_id: L2Id,
         genesis_parameters: &GenesisParameters,
         parent: MsgId,
         signer: UnverifiedEd25519PublicKey,
@@ -642,7 +642,7 @@ mod tests {
     fn test_inscription_fields() {
         // check inscription with channel id [1; 32] fails
         let c = inscription_op(
-            ChannelId::from([1; 32]),
+            L2Id::from([1; 32]),
             &genesis_parameters(),
             MsgId::root(),
             UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
@@ -661,7 +661,7 @@ mod tests {
 
         // check inscription with non-root parent fails
         let c = inscription_op(
-            ChannelId::from([0; 32]),
+            L2Id::from([0; 32]),
             &genesis_parameters(),
             MsgId::from([1; 32]),
             UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
@@ -680,7 +680,7 @@ mod tests {
 
         // check inscription with non-zero signer fails
         let c = inscription_op(
-            ChannelId::from([0; 32]),
+            L2Id::from([0; 32]),
             &genesis_parameters(),
             MsgId::root(),
             UnverifiedEd25519PublicKey::from_bytes(&[1; 32]).unwrap(),
@@ -699,7 +699,7 @@ mod tests {
 
         // check valid inscription passes
         let c = inscription_op(
-            ChannelId::from([0; 32]),
+            L2Id::from([0; 32]),
             &genesis_parameters(),
             MsgId::root(),
             UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
@@ -924,7 +924,7 @@ mod tests {
     fn test_genesis_tx_genesis_parameters() {
         let param = genesis_parameters();
         let c = inscription_op(
-            ChannelId::from([0; 32]),
+            L2Id::from([0; 32]),
             &param,
             MsgId::root(),
             UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
@@ -973,7 +973,7 @@ mod tests {
         let utxo = create_test_note(1000, 0);
         let declare_op = sdp_declare_op(utxo, 0, verifying_key);
         let inscribe_op = inscription_op(
-            ChannelId::from([0; 32]),
+            L2Id::from([0; 32]),
             &genesis_parameters(),
             MsgId::root(),
             UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),

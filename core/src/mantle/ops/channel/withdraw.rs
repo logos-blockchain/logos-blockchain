@@ -11,7 +11,7 @@ use crate::{
     events::TxEvent,
     mantle::{
         batch::DeferredZkTransfer,
-        channel::{Channels, Error},
+        channel::{ChannelsAndZones, Error},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -21,7 +21,7 @@ use crate::{
         notes::{InputNullifiers, OutputCommitments},
         ops::{
             OpId, SignedOperation, ZkTransferProof,
-            channel::ChannelId,
+            channel::L2Id,
             zk_transfer::{defer_zk_transfer, preverify_zk_transfer},
         },
         transactions::{
@@ -31,11 +31,11 @@ use crate::{
     },
 };
 
-// ChannelWithdraw = ChannelId InputNullifiers OutputCommitments
+// ChannelWithdraw = L2Id InputNullifiers OutputCommitments
 // CommitmentMerkleRoot, plain field-order concat.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, BinaryEncode, BinaryDecode)]
 pub struct ChannelWithdrawOp {
-    pub channel_id: ChannelId,
+    pub channel_id: L2Id,
     pub inputs: InputNullifiers,
     pub outputs: OutputCommitments,
     #[serde(with = "serde_fr")]
@@ -49,7 +49,7 @@ impl OpId for ChannelWithdrawOp {
 }
 
 pub struct WithdrawValidationContext<'a> {
-    pub channels: &'a Channels,
+    pub channels: &'a ChannelsAndZones,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_number: BlockNumber,
@@ -58,7 +58,7 @@ pub struct WithdrawValidationContext<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct WithdrawExecutionContext<'a> {
-    pub channels: &'a Channels,
+    pub channels: &'a ChannelsAndZones,
     pub pending_withdrawals: PendingWithdrawals,
     pub block_slot: Slot,
     /// The withdrawal delay of the era of `block_slot`.
@@ -287,7 +287,7 @@ impl ChannelWithdrawOp {
     #[must_use]
     pub fn sample() -> Self {
         Self {
-            channel_id: ChannelId::from([18u8; 32]),
+            channel_id: L2Id::from([18u8; 32]),
             inputs: [NoteNullifier(Fr::from(0x13u64))].into(),
             outputs: [NoteCommitment(Fr::from(0x2au64))].into(),
             commitment_merkle_root: Fr::from(0x29u64),
@@ -311,7 +311,7 @@ mod test {
         transactions::hash::TxHash,
     };
 
-    const CHANNEL: ChannelId = ChannelId([1u8; 32]);
+    const CHANNEL: L2Id = L2Id([1u8; 32]);
 
     fn commitment(n: u64) -> NoteCommitment {
         NoteCommitment(Fr::from(n))
@@ -331,9 +331,13 @@ mod test {
 
     // CHANNEL owns note set 2, which holds commitment(5), recorded at the end
     // of block 0; the ledger set holds commitment(1).
-    fn state() -> (Channels, NoteSets) {
-        let (channels, note_sets) =
-            Channels::new().create_channel(CHANNEL, Slot::from(0u64), keys(), NoteSets::new());
+    fn state() -> (ChannelsAndZones, NoteSets) {
+        let (channels, note_sets) = ChannelsAndZones::new().create_channel(
+            CHANNEL,
+            Slot::from(0u64),
+            keys(),
+            NoteSets::new(),
+        );
         let ledger = note_sets
             .ledger()
             .clone()
@@ -377,7 +381,7 @@ mod test {
 
     fn verify(
         operation: ChannelWithdrawOp,
-        channels: &Channels,
+        channels: &ChannelsAndZones,
         note_sets: &NoteSets,
     ) -> Result<DeferredZkTransfer, Error> {
         SignedOperation::<_, Unverified, StandardMode>::new(operation, ZkTransferProof::sample())

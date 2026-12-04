@@ -9,7 +9,7 @@ use lb_core::{
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
         notes::{NoteCommitment, NoteNullifier},
-        ops::channel::ChannelId,
+        ops::channel::L2Id,
         transactions::{
             MantleTxBuilder, Ops, TxBuilderError, hash::TxHash, states::Preverified,
             tx_list::ops::OpsContext,
@@ -314,7 +314,7 @@ where
     pub async fn channel_withdrawal(
         &self,
         tip: Option<HeaderId>,
-        channel_id: ChannelId,
+        channel_id: L2Id,
         notes: Vec<NoteCommitment>,
     ) -> Result<TipResponse<ChannelWithdrawal>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
@@ -522,7 +522,7 @@ mod tests {
     #[tokio::test]
     async fn get_tx_context_round_trips_through_wallet_api() {
         let expected_block_id = HeaderId::from([7u8; 32]);
-        let expected_channel_id = ChannelId::from([9u8; 32]);
+        let expected_channel_id = L2Id::from([9u8; 32]);
         let expected_threshold: ChannelKeyIndex = 2;
         let expected_gas_prices = GasPrices::new(3, 7);
 
@@ -560,7 +560,7 @@ mod tests {
         assert_eq!(
             context
                 .gas_context
-                .configuration_threshold(&ChannelId::from([1u8; 32])),
+                .configuration_threshold(&L2Id::from([1u8; 32])),
             None
         );
     }

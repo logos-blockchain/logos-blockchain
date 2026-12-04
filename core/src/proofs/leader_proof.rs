@@ -826,7 +826,7 @@ mod tests {
         assert_eq!(
             pol_wallet_inputs(
                 &note,
-                NoteSetIndex::Channel(crate::mantle::ops::channel::ChannelId::from([7; 32])),
+                NoteSetIndex::Channel(crate::mantle::ops::channel::L2Id::from([7; 32])),
                 &nullifier,
                 &path,
                 &sets,
@@ -834,7 +834,7 @@ mod tests {
             )
             .unwrap_err(),
             LeaderWitnessError::UnknownNoteSet(NoteSetIndex::Channel(
-                crate::mantle::ops::channel::ChannelId::from([7; 32])
+                crate::mantle::ops::channel::L2Id::from([7; 32])
             ))
         );
     }

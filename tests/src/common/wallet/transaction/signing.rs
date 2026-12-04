@@ -197,7 +197,7 @@ pub(super) fn build_leading_inscription_proofs(
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::ops::channel::{
-        ChannelId, MsgId,
+        L2Id, MsgId,
         inscribe::{Inscription, InscriptionOp, MiniBlocks},
     };
 
@@ -207,7 +207,7 @@ mod tests {
     fn leading_inscription_signature_uses_the_complete_transaction_hash() {
         let signing_key = Ed25519Key::from_bytes(&[0x42; 32]);
         let operation = InscriptionOp {
-            channel_id: ChannelId::from([0x24; 32]),
+            channel_id: L2Id::from([0x24; 32]),
             inscription: Inscription::new_unchecked(1u64.to_le_bytes().to_vec()),
             parent: MsgId::root(),
             signer: signing_key.public_key().into_unverified(),

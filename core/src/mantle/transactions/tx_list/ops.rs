@@ -21,9 +21,9 @@ use crate::{
     era::ForkDigest,
     mantle::{
         Op, OpRef, TxHash,
-        channel::Channels,
+        channel::ChannelsAndZones,
         gas::{Gas, GasCost, GasOverflow, GasProfile, TxGasCalculator},
-        ops::channel::{ChannelId, ChannelKeyIndex},
+        ops::channel::{ChannelKeyIndex, L2Id},
         traits::{Hashable, MantleTx, StorageSize, hashable},
         transactions::{
             GasPrices,
@@ -43,7 +43,7 @@ use crate::{
 /// under.
 #[derive(Debug, Clone)]
 pub struct OpsGasContext {
-    configuration_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
+    configuration_thresholds: HashMap<L2Id, ChannelKeyIndex>,
     gas_prices: GasPrices,
     gas_profile: GasProfile,
 }
@@ -51,7 +51,7 @@ pub struct OpsGasContext {
 impl OpsGasContext {
     #[must_use]
     pub const fn new(
-        configuration_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
+        configuration_thresholds: HashMap<L2Id, ChannelKeyIndex>,
         gas_prices: GasPrices,
         gas_profile: GasProfile,
     ) -> Self {
@@ -63,13 +63,13 @@ impl OpsGasContext {
     }
 
     #[must_use]
-    pub fn configuration_threshold(&self, channel_id: &ChannelId) -> Option<ChannelKeyIndex> {
+    pub fn configuration_threshold(&self, channel_id: &L2Id) -> Option<ChannelKeyIndex> {
         self.configuration_thresholds.get(channel_id).copied()
     }
 
     #[must_use]
     pub fn from_channels(
-        value: &Channels,
+        value: &ChannelsAndZones,
         base_prices: GasPrices,
         gas_profile: GasProfile,
     ) -> Self {

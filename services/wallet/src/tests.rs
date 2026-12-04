@@ -1294,7 +1294,7 @@ async fn handle(
 fn inscription() -> Op {
     let signer = Ed25519Key::from_bytes(&[1; 32]).public_key();
     Op::ChannelInscribe(InscriptionOp {
-        channel_id: ChannelId::from([1; 32]),
+        channel_id: L2Id::from([1; 32]),
         inscription: Inscription::new_unchecked(Vec::new()),
         parent: MsgId::root(),
         signer: UnverifiedEd25519PublicKey::from_bytes(signer.as_bytes()).unwrap(),

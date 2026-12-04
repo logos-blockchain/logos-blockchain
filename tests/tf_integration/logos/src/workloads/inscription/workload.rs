@@ -14,7 +14,7 @@ use lb_core::{
         ops::{
             ChannelInscribeProof, Op, OpProof,
             channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
         },
@@ -123,7 +123,7 @@ struct InscriptionRunner<'a> {
 }
 
 struct ChannelState {
-    channel_id: ChannelId,
+    channel_id: L2Id,
     signing_key: Ed25519Key,
     parent: MsgId,
     next_nonce: u64,
@@ -359,8 +359,8 @@ fn resolve_run_salt() -> [u8; 32] {
     salt
 }
 
-fn channel_id_from_signing_key(signing_key: &Ed25519Key) -> ChannelId {
-    ChannelId::from(signing_key.public_key().to_bytes())
+fn channel_id_from_signing_key(signing_key: &Ed25519Key) -> L2Id {
+    L2Id::from(signing_key.public_key().to_bytes())
 }
 
 fn build_inscription_transaction(

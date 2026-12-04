@@ -9,14 +9,14 @@ use lb_key_management_system_keys::keys::UnverifiedEd25519PublicKey;
 use lb_utils::bounded::{Bounded, NonEmptyBoundedVec, UpperBoundedVec, UpperRuntimeBoundedVec};
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelId, MsgId};
+use super::{L2Id, MsgId};
 use crate::{
     block::BlockNumber,
     crypto::{Digest as _, Hasher},
     events::TxEvent,
     mantle::{
         batch::{DeferredZkTransfer, InscriptionDeferredProofs},
-        channel::{ChannelState, Channels, Error, channel_note_set},
+        channel::{ChannelsAndZones, Error, L2State, channel_note_set},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -100,13 +100,13 @@ impl Step {
 
 // The message the ZkTransfer of a step is bound to.
 #[must_use]
-pub fn step_id(channel_id: &ChannelId, step: &Step) -> Fr {
+pub fn step_id(channel_id: &L2Id, step: &Step) -> Fr {
     super::step_id(b"STEP_V1", channel_id, step)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode)]
 pub struct InscriptionOp {
-    pub channel_id: ChannelId,
+    pub channel_id: L2Id,
     /// Message to be written in the blockchain
     #[serde(with = "serde_inscription")]
     pub inscription: Inscription,
@@ -131,7 +131,7 @@ impl BinaryDecode for InscriptionOp {
         input: &'input [u8],
         max_op_data_size: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
-        let (rest, channel_id) = ChannelId::decode(input, &())?;
+        let (rest, channel_id) = L2Id::decode(input, &())?;
         let (rest, inscription) = Inscription::decode(rest, &(*max_op_data_size, ()))?;
         let (rest, parent) = MsgId::decode(rest, &())?;
         let (rest, signer) = UnverifiedEd25519PublicKey::decode(rest, &())?;
@@ -242,7 +242,7 @@ impl InscriptionOp {
     #[must_use]
     pub fn sample() -> Self {
         Self {
-            channel_id: ChannelId::from([14u8; 32]),
+            channel_id: L2Id::from([14u8; 32]),
             inscription: Inscription::new_unchecked(b"hello logos".to_vec()),
             parent: MsgId::root(),
             signer: Ed25519Key::from_bytes(&[15; 32])
@@ -280,7 +280,7 @@ pub struct InscriptionPreverificationContext<'a> {
 }
 
 pub struct InscriptionValidationContext<'a> {
-    pub channels: &'a Channels,
+    pub channels: &'a ChannelsAndZones,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_slot: Slot,
@@ -288,7 +288,7 @@ pub struct InscriptionValidationContext<'a> {
 }
 
 pub struct InscriptionExecutionContext<'a> {
-    pub channels: Channels,
+    pub channels: ChannelsAndZones,
     pub note_sets: NoteSets,
     pub tx_notes: &'a mut TxNoteState,
     pub block_slot: Slot,
@@ -527,7 +527,7 @@ impl<Mode: VerificationMode> ExecutableOperation
         let (new_sequencer, new_starting_slot) = channel.round_robin(context.block_slot);
         context.channels.channels = context.channels.channels.insert(
             operation.channel_id,
-            ChannelState {
+            L2State {
                 tip_message: operation.id(),
                 accredited_keys: Arc::clone(&channel.accredited_keys),
                 tip_sequencer: new_sequencer,
@@ -578,8 +578,8 @@ mod tests {
             .expect("the sample signer signed this transaction hash")
     }
 
-    fn channels(channel_id: ChannelId, state: ChannelState) -> Channels {
-        let mut channels = Channels::new();
+    fn channels(channel_id: L2Id, state: L2State) -> ChannelsAndZones {
+        let mut channels = ChannelsAndZones::new();
         channels.channels.insert_mut(channel_id, state);
 
         channels
@@ -587,7 +587,7 @@ mod tests {
 
     fn sample() -> InscriptionOp {
         InscriptionOp {
-            channel_id: ChannelId([0u8; 32]),
+            channel_id: L2Id([0u8; 32]),
             inscription: Inscription::new_unchecked(b"genesis".to_vec()),
             parent: MsgId([0u8; 32]),
             signer: UnverifiedEd25519PublicKey::from_bytes(&[0u8; 32]).unwrap(),
@@ -706,7 +706,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &Channels::new(),
+                    channels: &ChannelsAndZones::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &Channels::new(),
+                    channels: &ChannelsAndZones::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -754,7 +754,7 @@ mod tests {
         let tip_message = MsgId([2u8; 32]);
         let channels = channels(
             channel_id,
-            ChannelState {
+            L2State {
                 tip_message,
                 ..make_channel_state(Some(
                     [Ed25519Key::from_bytes(&[15; 32])
@@ -826,7 +826,7 @@ mod tests {
 
         let channels = channels(
             channel_id,
-            ChannelState {
+            L2State {
                 tip_sequencer: 1,
                 ..make_channel_state(Some(
                     [
@@ -871,7 +871,7 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels: Channels::new(),
+                channels: ChannelsAndZones::new(),
                 note_sets: NoteSets::new(),
                 tx_notes: &mut tx_notes,
                 block_slot,
@@ -880,7 +880,7 @@ mod tests {
 
         assert_eq!(
             context.channels.channel_state(&channel_id),
-            Some(&ChannelState {
+            Some(&L2State {
                 accredited_keys: Arc::new(UnverifiedChannelKeys::from(signer)),
                 configuration_threshold: 1,
                 tip_message: message_id,
@@ -919,7 +919,7 @@ mod tests {
 
         let (context, _) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels: Channels::new(),
+                channels: ChannelsAndZones::new(),
                 note_sets: NoteSets::new(),
                 tx_notes: &mut tx_notes,
                 block_slot: Slot::from(7u64),
@@ -946,7 +946,7 @@ mod tests {
 
         let channels = channels(
             channel_id,
-            ChannelState {
+            L2State {
                 configuration_threshold: 2,
                 posting_timeframe: 1.into(),
                 ..make_channel_state(Some(keys.clone()))
@@ -972,7 +972,7 @@ mod tests {
 
         assert_eq!(
             context.channels.channel_state(&channel_id),
-            Some(&ChannelState {
+            Some(&L2State {
                 accredited_keys: Arc::new(keys),
                 configuration_threshold: 2,
                 tip_message: message_id,
@@ -1067,14 +1067,19 @@ mod tests {
 
     // The sample channel, accrediting the sample signer, with an empty note
     // set.
-    fn empty_state() -> (Channels, NoteSets) {
+    fn empty_state() -> (ChannelsAndZones, NoteSets) {
         let keys = UnverifiedChannelKeys::from(signer().public_key().into_unverified());
-        Channels::new().create_channel(sample_channel(), Slot::from(0u64), keys, NoteSets::new())
+        ChannelsAndZones::new().create_channel(
+            sample_channel(),
+            Slot::from(0u64),
+            keys,
+            NoteSets::new(),
+        )
     }
 
     // The sample channel, accrediting the sample signer, owns note set 2, which
     // holds commitment(1), recorded at the end of block 0.
-    fn state() -> (Channels, NoteSets) {
+    fn state() -> (ChannelsAndZones, NoteSets) {
         let channel_id = sample_channel();
         let (channels, note_sets) = empty_state();
         let set = note_sets
@@ -1089,7 +1094,7 @@ mod tests {
         )
     }
 
-    fn sample_channel() -> ChannelId {
+    fn sample_channel() -> L2Id {
         InscriptionOp::sample().channel_id
     }
 
@@ -1118,7 +1123,7 @@ mod tests {
 
     fn verify_steps(
         steps: Vec<Step>,
-        channels: &Channels,
+        channels: &ChannelsAndZones,
         note_sets: &NoteSets,
     ) -> Result<InscriptionDeferredProofs, Error> {
         let proofs = steps.iter().map(|_| ZkTransferProof::sample()).collect();
@@ -1138,7 +1143,7 @@ mod tests {
 
     #[test]
     fn step_id_hashes_the_channel_and_the_encoded_step() {
-        let channel = ChannelId::from([0x22u8; 32]);
+        let channel = L2Id::from([0x22u8; 32]);
         let step = Step {
             inscription: Inscription::new_unchecked(b"step-inscription".to_vec()),
             ..step(&[nullifier(0x23)], &[commitment(0x24)], Fr::from(0x25u64))
@@ -1203,7 +1208,7 @@ mod tests {
         // Neither holds a note: the null channel has no note set, and a channel
         // being created gets its set only when the inscription
         // executes.
-        for channel_id in [NULL_CHANNEL_ID, ChannelId::from([5u8; 32])] {
+        for channel_id in [NULL_CHANNEL_ID, L2Id::from([5u8; 32])] {
             let operation = InscriptionOp {
                 channel_id,
                 ..with_steps(vec![step(&[nullifier(2)], &[commitment(3)], root())])
@@ -1214,7 +1219,7 @@ mod tests {
                 })
                 .unwrap()
                 .verify(&InscriptionValidationContext {
-                    channels: &Channels::new(),
+                    channels: &ChannelsAndZones::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0u64),

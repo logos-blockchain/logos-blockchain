@@ -22,7 +22,7 @@ use crate::mantle::{
     ops::{
         ChannelInscribeProof, NoOpProof, SignedOp, SignedOperation, ZkTransferProof,
         channel::{
-            ChannelId, MsgId,
+            L2Id, MsgId,
             inscribe::{Inscription, InscriptionOp, MiniBlocks},
         },
         transfer::TransferOp,
@@ -89,7 +89,7 @@ fn two_ops<State: VerificationState, Mode: VerificationMode>() -> SignedOps<Stat
     );
     let inscription = SignedOperation::<InscriptionOp, Unverified, Mode>::new(
         InscriptionOp {
-            channel_id: ChannelId::from([0u8; 32]),
+            channel_id: L2Id::from([0u8; 32]),
             inscription: Inscription::default(),
             parent: MsgId::root(),
             signer: UnverifiedEd25519PublicKey::from_bytes(&[1u8; 32]).unwrap(),

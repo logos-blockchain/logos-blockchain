@@ -33,7 +33,7 @@ use lb_core::{
         notes::{NoteCommitment, NoteNullifier},
         ops::{
             ChannelInscribeProof, NoOpProof, OpRef, ZkAndEd25519Proof, ZkTransferProof,
-            channel::{ChannelId, inscribe::Step},
+            channel::{L2Id, inscribe::Step},
         },
         traits::{GenesisTx as _, Hashable as _, MantleTx as _, SignedMantleTx, StorageSize},
         transactions::{
@@ -126,7 +126,7 @@ pub enum WalletServiceError {
     CryptarchiaApi(#[from] lb_chain_service::api::ApiError),
 
     #[error("Channel {0:?} is missing state in ledger")]
-    MissingChannelState(ChannelId),
+    MissingChannelState(L2Id),
 
     #[error("Declaration {0:?} is missing in ledger")]
     MissingDeclaration(DeclarationId),
@@ -144,13 +144,13 @@ pub enum WalletServiceError {
     UnknownKey(ZkPublicKey),
 
     #[error("Channel {0:?} has no note set")]
-    ChannelWithoutNoteSet(ChannelId),
+    ChannelWithoutNoteSet(L2Id),
 
     #[error("The wallet holds no spendable note {0:?} in channel {1:?}")]
-    NoChannelNote(NoteCommitment, ChannelId),
+    NoChannelNote(NoteCommitment, L2Id),
 
     #[error("The note {0:?} of channel {1:?} is spent by a withdrawal or a step in flight")]
-    ChannelNoteInFlight(NoteCommitment, ChannelId),
+    ChannelNoteInFlight(NoteCommitment, L2Id),
 
     #[error("A channel step must pay a note")]
     EmptyChannelStep,
@@ -268,7 +268,7 @@ pub enum WalletMsg {
     },
     ChannelWithdrawal {
         tip: Option<HeaderId>,
-        channel_id: ChannelId,
+        channel_id: L2Id,
         notes: Vec<NoteCommitment>,
         resp_tx: Sender<Result<TipResponse<ChannelWithdrawal>, WalletServiceError>>,
     },
@@ -1720,7 +1720,7 @@ where
     // once the withdrawal is released.
     async fn channel_withdrawal(
         tip: HeaderId,
-        channel_id: ChannelId,
+        channel_id: L2Id,
         notes: &[NoteCommitment],
         state: &mut ServiceState<'_>,
         storage: &StorageApi<Tx>,

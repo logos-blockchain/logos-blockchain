@@ -10,7 +10,7 @@ use crate::{
     events::{TxEvent, TxEventPayload},
     mantle::{
         batch::DeferredZkTransfer,
-        channel::{Channels, Error},
+        channel::{ChannelsAndZones, Error},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, Value,
@@ -21,7 +21,7 @@ use crate::{
         notes::{InputNullifiers, OutputCommitments},
         ops::{
             OpId, SignedOperation, ZkTransferProof,
-            channel::ChannelId,
+            channel::L2Id,
             zk_transfer::{defer_zk_transfer, preverify_zk_transfer},
         },
         transactions::{
@@ -41,7 +41,7 @@ pub type Metadata = UpperRuntimeBoundedVec<u8, u32>;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode)]
 pub struct DepositOp {
-    pub channel_id: ChannelId,
+    pub channel_id: L2Id,
     pub inputs: InputNullifiers,
     pub outputs: OutputCommitments,
     #[serde(with = "serde_fr")]
@@ -60,7 +60,7 @@ impl BinaryDecode for DepositOp {
         input: &'input [u8],
         max_metadata_size: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
-        let (input, channel_id) = ChannelId::decode(input, &())?;
+        let (input, channel_id) = L2Id::decode(input, &())?;
         let (input, inputs) = InputNullifiers::decode(input, &())?;
         let (input, outputs) = OutputCommitments::decode(input, &())?;
         let (input, commitment_merkle_root) = Fr::decode(input, &())?;
@@ -85,7 +85,7 @@ impl DepositOp {
     #[must_use]
     pub fn sample() -> Self {
         Self {
-            channel_id: ChannelId::from([16u8; 32]),
+            channel_id: L2Id::from([16u8; 32]),
             inputs: [NoteNullifier(Fr::from(0x11u64))].into(),
             outputs: [NoteCommitment(Fr::from(0x27u64))].into(),
             commitment_merkle_root: Fr::from(0x26u64),
@@ -102,7 +102,7 @@ impl OpId for DepositOp {
 }
 
 pub struct DepositValidationContext<'a> {
-    pub channels: &'a Channels,
+    pub channels: &'a ChannelsAndZones,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_number: BlockNumber,
@@ -110,7 +110,7 @@ pub struct DepositValidationContext<'a> {
 }
 
 pub struct DepositExecutionContext<'a> {
-    pub channels: &'a Channels,
+    pub channels: &'a ChannelsAndZones,
     pub note_sets: NoteSets,
     pub tx_notes: &'a mut TxNoteState,
     pub tx_hash: TxHash,
@@ -271,7 +271,7 @@ mod test {
         }
     }
 
-    const CHANNEL: ChannelId = ChannelId([1u8; 32]);
+    const CHANNEL: L2Id = L2Id([1u8; 32]);
 
     fn commitment(n: u64) -> NoteCommitment {
         NoteCommitment(Fr::from(n))
@@ -291,9 +291,13 @@ mod test {
 
     // CHANNEL owns note set 2; the ledger set holds commitment(1), recorded at
     // the end of block 0.
-    fn state() -> (Channels, NoteSets) {
-        let (channels, note_sets) =
-            Channels::new().create_channel(CHANNEL, Slot::from(0u64), keys(), NoteSets::new());
+    fn state() -> (ChannelsAndZones, NoteSets) {
+        let (channels, note_sets) = ChannelsAndZones::new().create_channel(
+            CHANNEL,
+            Slot::from(0u64),
+            keys(),
+            NoteSets::new(),
+        );
         let ledger = note_sets
             .ledger()
             .clone()
@@ -330,7 +334,7 @@ mod test {
 
     fn verify(
         operation: DepositOp,
-        channels: &Channels,
+        channels: &ChannelsAndZones,
         note_sets: &NoteSets,
     ) -> Result<DeferredZkTransfer, Error> {
         verify_in_tx(operation, channels, note_sets, &TxNoteState::new())
@@ -338,7 +342,7 @@ mod test {
 
     fn verify_in_tx(
         operation: DepositOp,
-        channels: &Channels,
+        channels: &ChannelsAndZones,
         note_sets: &NoteSets,
         tx_notes: &TxNoteState,
     ) -> Result<DeferredZkTransfer, Error> {
@@ -396,7 +400,7 @@ mod test {
         assert_eq!(
             verify(
                 deposit(&[nullifier(2)], &[commitment(3)], root()),
-                &Channels::new(),
+                &ChannelsAndZones::new(),
                 &note_sets
             )
             .unwrap_err(),

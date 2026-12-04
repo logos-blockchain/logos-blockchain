@@ -8,7 +8,7 @@ use lb_core::{
         ops::{
             ZkTransferProof,
             channel::{
-                ChannelId,
+                L2Id,
                 deposit::Metadata,
                 inscribe::{Inscription, Step, serde_inscription},
             },
@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 pub struct ChannelDepositRequestBody {
     pub tip: Option<HeaderId>,
-    pub channel_id: ChannelId,
+    pub channel_id: L2Id,
     pub amount: Value,
     /// The key the deposited note is paid to in the channel.
     pub holder_public_key: ZkPublicKey,
@@ -52,7 +52,7 @@ pub struct ChannelPrepareDepositResponseBody<Tx = SignedOps<Unverified, Standard
 #[derive(Serialize, Deserialize)]
 pub struct ChannelWithdrawRequestBody {
     pub tip: Option<HeaderId>,
-    pub channel_id: ChannelId,
+    pub channel_id: L2Id,
     /// The channel notes to withdraw.
     pub notes: Vec<NoteCommitment>,
     /// A wallet-owned key included in `funding_public_keys`.
@@ -72,7 +72,7 @@ pub struct ChannelWithdrawResponseBody {
 #[derive(Serialize, Deserialize)]
 pub struct ChannelStepRequestBody {
     pub tip: Option<HeaderId>,
-    pub channel_id: ChannelId,
+    pub channel_id: L2Id,
     /// The commitments the channel's buffer holds when the mini-block of the
     /// step starts, in order: the outputs of the earlier channel operations
     /// of the transaction and of the earlier mini-blocks of the inscription,

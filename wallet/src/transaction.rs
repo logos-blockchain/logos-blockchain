@@ -4,7 +4,7 @@ use lb_core::mantle::{
     Note, Op, Value,
     note_set::{CommitmentMmr, NoteSetIndex},
     notes::{NoteCommitment, NoteNullifier, derive_note_nonce},
-    ops::{OpId as _, channel::ChannelId, transfer::transfer_witness},
+    ops::{OpId as _, channel::L2Id, transfer::transfer_witness},
     transactions::{Ops, builder::ZkTransferOpening},
 };
 use lb_groth16::Fr;
@@ -18,7 +18,7 @@ use crate::{KnownNotes, WalletError, WalletState};
 #[derive(Clone, Debug, Default)]
 pub struct WitnessContext {
     // channels the transaction deposits into, withdraws from or steps in
-    pub channel_note_sets: HashMap<ChannelId, NoteSetIndex>,
+    pub channel_note_sets: HashMap<L2Id, NoteSetIndex>,
     // value of the reward note of every CLAIM_POW_REWARD
     pub pow_epoch_reward: Value,
 }
@@ -301,7 +301,7 @@ fn op_witness(
 
 fn channel_note_set(
     context: &WitnessContext,
-    channel_id: &ChannelId,
+    channel_id: &L2Id,
 ) -> Result<NoteSetIndex, WalletError> {
     context
         .channel_note_sets
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn step_witness_spends_the_channel_notes_against_the_root_of_their_set() {
-        let channel = NoteSetIndex::Channel(ChannelId::from([2; 32]));
+        let channel = NoteSetIndex::Channel(L2Id::from([2; 32]));
         let small = Note::new(300, Fr::from(1u64), pk(1));
         let large = Note::new(700, Fr::from(2u64), pk(1));
         let ledger = Note::new(900, Fr::from(3u64), pk(1));
@@ -640,7 +640,7 @@ mod tests {
     // wallet knows the opening of.
     #[test]
     fn step_witness_covers_the_notes_appended_before_its_mini_block() {
-        let channel = NoteSetIndex::Channel(ChannelId::from([2; 32]));
+        let channel = NoteSetIndex::Channel(L2Id::from([2; 32]));
         let on_chain = Note::new(300, Fr::from(1u64), pk(1));
         // created by an earlier mini-block: one paid to the wallet, one not
         let buffered = Note::new(700, Fr::from(2u64), pk(1));
@@ -745,7 +745,7 @@ mod tests {
     const CAROL: u64 = 3;
 
     fn mini_block_channel() -> NoteSetIndex {
-        NoteSetIndex::Channel(ChannelId::from([3; 32]))
+        NoteSetIndex::Channel(L2Id::from([3; 32]))
     }
 
     fn alice_note() -> Note {

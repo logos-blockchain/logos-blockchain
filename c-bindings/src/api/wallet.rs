@@ -12,7 +12,7 @@ use lb_core::{
         ledger::verification_mode::StandardMode,
         notes::NoteCommitment as CoreNoteCommitment,
         ops::channel::{
-            ChannelId,
+            L2Id,
             deposit::{DepositOp, Metadata},
         },
         traits::Hashable,
@@ -938,7 +938,7 @@ impl ChannelDepositArguments {
 pub(crate) fn channel_deposit_sync(
     node: &LogosBlockchainNode,
     tip: lb_core::header::HeaderId,
-    channel_id: ChannelId,
+    channel_id: L2Id,
     funding_public_key: ZkPublicKey,
     holder_public_key: ZkPublicKey,
     amount: Value,
@@ -1077,7 +1077,7 @@ async fn fund_deposit(
 async fn adopt_holder_note(
     api: &WalletApi<WalletService, RuntimeServiceId>,
     handle: &OverwatchHandle<RuntimeServiceId>,
-    channel_id: ChannelId,
+    channel_id: L2Id,
     holder_note: Note,
 ) -> StatusResult<()> {
     let known_addresses = api.get_known_addresses().await.map_err(|error| {
@@ -1153,7 +1153,7 @@ pub unsafe extern "C" fn channel_deposit(
                 "Invalid channel_id length.",
             ));
         };
-        ChannelId::from(array)
+        L2Id::from(array)
     };
     let funding_public_key =
         unwrap_or_return_error!(unsafe { parse_public_key(arguments.funding_public_key) });

@@ -446,7 +446,7 @@ mod tests {
         fixtures::ops::op_values::FORK_DIGEST,
         gas::test_utils::GAS_PROFILE,
         ops::channel::{
-            ChannelId,
+            L2Id,
             deposit::{DepositOp, Metadata},
             inscribe::{Inscription, InscriptionOp, MiniBlocks},
             withdraw::ChannelWithdrawOp,
@@ -572,7 +572,7 @@ mod tests {
     #[test]
     fn all_ops() {
         // Init a tx builder for sending 30 to the recipient
-        let channel_id = ChannelId::from([0; 32]);
+        let channel_id = L2Id::from([0; 32]);
         let context = OpsContext {
             gas_context: OpsGasContext::new(HashMap::new(), GasPrices::new(0, 0), GAS_PROFILE),
         };

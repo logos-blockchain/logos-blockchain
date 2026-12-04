@@ -8,7 +8,7 @@ use lb_core::{
         ops::{
             ZkTransferProof,
             channel::{
-                ChannelId,
+                L2Id,
                 inscribe::{Inscription, Step, step_id},
                 withdraw::ChannelWithdrawOp,
             },
@@ -27,7 +27,7 @@ use crate::{WalletServiceError, random_nonce, states::ServiceState};
 /// A step a holder asks its wallet to build from its notes of a channel.
 #[derive(Debug)]
 pub struct ChannelStepRequest {
-    pub channel_id: ChannelId,
+    pub channel_id: L2Id,
     /// The commitments the buffer of the channel's note set holds when the
     /// mini-block of the step starts, in order: the outputs of the earlier
     /// channel operations of the transaction and of the earlier mini-blocks
@@ -119,7 +119,7 @@ pub fn build_step(
 // The withdrawal of `notes` from the channel at the spend state of `tip`.
 pub fn build_withdrawal(
     tip: HeaderId,
-    channel_id: ChannelId,
+    channel_id: L2Id,
     notes: &[NoteCommitment],
     state: &ServiceState<'_>,
 ) -> Result<ChannelWithdrawal, WalletServiceError> {
