@@ -173,6 +173,10 @@ impl<C: ChannelSource> TxGasState<C> {
                 self.change(NoteSetKey::Sdp);
             }
             OpRef::SDPWithdraw(_) => self.change(NoteSetKey::Sdp),
+            // A zone deposit spends from the ledger set and adds to no set.
+            OpRef::ZoneDeposit(operation) => {
+                self.extend_root_over_buffer(NoteSetKey::Ledger, operation.commitment_merkle_root);
+            }
             OpRef::SDPActive(_) | OpRef::ZoneInscribe(_) => {}
             OpRef::ZoneCreate(operation) => self.create_channel(operation.zone),
         }

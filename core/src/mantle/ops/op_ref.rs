@@ -14,7 +14,7 @@ use crate::mantle::{
         pow::ClaimPowRewardOp,
         sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
         transfer::TransferOp,
-        zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
+        zone::{create::ZoneCreateOp, deposit::ZoneDepositOp, inscribe::ZoneInscribeOp},
     },
 };
 
@@ -31,6 +31,7 @@ pub enum OpRef<'a> {
     ClaimPowReward(&'a ClaimPowRewardOp),
     ZoneCreate(&'a ZoneCreateOp),
     ZoneInscribe(&'a ZoneInscribeOp),
+    ZoneDeposit(&'a ZoneDepositOp),
 }
 
 const fn code_of<T>(_op: &T) -> u8
@@ -60,6 +61,7 @@ impl OpRef<'_> {
             Self::ClaimPowReward(op) => op.execution_gas(profile, context),
             Self::ZoneCreate(op) => op.execution_gas(profile, context),
             Self::ZoneInscribe(op) => op.execution_gas(profile, context),
+            Self::ZoneDeposit(op) => op.execution_gas(profile, context),
         }
     }
 
@@ -77,6 +79,7 @@ impl OpRef<'_> {
             Self::ClaimPowReward(_) => "ClaimPowReward",
             Self::ZoneCreate(_) => "ZoneCreate",
             Self::ZoneInscribe(_) => "ZoneInscribe",
+            Self::ZoneDeposit(_) => "ZoneDeposit",
         }
     }
 
@@ -93,6 +96,7 @@ impl OpRef<'_> {
             Self::ClaimPowReward(op) => code_of(*op),
             Self::ZoneCreate(op) => code_of(*op),
             Self::ZoneInscribe(op) => code_of(*op),
+            Self::ZoneDeposit(op) => code_of(*op),
         }
     }
 }
@@ -111,6 +115,7 @@ impl BinaryEncode for OpRef<'_> {
             Self::ClaimPowReward(op) => op.encoded_length(),
             Self::ZoneCreate(op) => op.encoded_length(),
             Self::ZoneInscribe(op) => op.encoded_length(),
+            Self::ZoneDeposit(op) => op.encoded_length(),
         };
         self.code().encoded_length().checked_add(payload).unwrap()
     }
@@ -129,6 +134,7 @@ impl BinaryEncode for OpRef<'_> {
             Self::ClaimPowReward(op) => op.encode_into(out),
             Self::ZoneCreate(op) => op.encode_into(out),
             Self::ZoneInscribe(op) => op.encode_into(out),
+            Self::ZoneDeposit(op) => op.encode_into(out),
         }
     }
 }
@@ -161,6 +167,7 @@ impl_owned_ref_conversions! {
         ClaimPowRewardOp => ClaimPowReward,
         ZoneCreateOp => ZoneCreate,
         ZoneInscribeOp => ZoneInscribe,
+        ZoneDepositOp => ZoneDeposit,
 }
 
 impl Serialize for OpRef<'_> {

@@ -109,6 +109,8 @@ pub enum Error {
     StepProofCount { steps: usize, proofs: usize },
     #[error("Note {0:?} is consumed by two steps of the inscription")]
     StepDoubleSpend(NoteNullifier),
+    #[error("The deposited value and the excess value of a deposit overflow a u64")]
+    DepositOverflow,
 }
 
 impl Error {
@@ -130,7 +132,8 @@ impl Error {
             | Self::WrongKind { .. }
             | Self::ZkTransferInputs(_)
             | Self::StepProofCount { .. }
-            | Self::StepDoubleSpend(_) => false,
+            | Self::StepDoubleSpend(_)
+            | Self::DepositOverflow => false,
         }
     }
 }

@@ -44,6 +44,7 @@ impl OpProof {
             Op::ClaimPowReward(op) => decode_proof_for(op, input),
             Op::ZoneCreate(op) => decode_proof_for(op, input),
             Op::ZoneInscribe(op) => decode_proof_for(op, input),
+            Op::ZoneDeposit(op) => decode_proof_for(op, input),
         }
     }
 }

@@ -1467,7 +1467,8 @@ where
             | OpRef::ChannelWithdraw(_)
             | OpRef::Transfer(_)
             | OpRef::ClaimPowReward(_)
-            | OpRef::ZoneCreate(_) => return Ok(None),
+            | OpRef::ZoneCreate(_)
+            | OpRef::ZoneDeposit(_) => return Ok(None),
         };
         Self::sign_ed25519(tx_hash, signer, kms).await.map(Some)
     }
@@ -2352,7 +2353,10 @@ const fn op_proof(
             ChannelInscribeProof::without_steps(signature),
         )),
         (
-            OpRef::Transfer(_) | OpRef::ChannelDeposit(_) | OpRef::ChannelWithdraw(_),
+            OpRef::Transfer(_)
+            | OpRef::ChannelDeposit(_)
+            | OpRef::ChannelWithdraw(_)
+            | OpRef::ZoneDeposit(_),
             Some(zk_proof),
             None,
         ) => Ok(OpProof::ZkTransfer(zk_proof)),

@@ -22,7 +22,7 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
-            zone::{create::ZoneCreateOp, inscribe::ZoneInscribeOp},
+            zone::{create::ZoneCreateOp, deposit::ZoneDepositOp, inscribe::ZoneInscribeOp},
         },
         zone::{ZoneConfig, ZoneVerificationKey},
     },
@@ -214,3 +214,20 @@ pub const ZONE_INSCRIBE_PAYLOAD_HEX: &str = "44444444444444444444444444444444444
 #[cfg(test)]
 pub const ZONE_INSCRIBE_OP_ID_HEX: &str =
     "a782cd66d60e5afdd094fc9ff07b99d389560eebecc4f35185ee6af8492f720b";
+
+/// The `ZONE_DEPOSIT` vector of Mantle.
+pub static ZONE_DEPOSIT: LazyLock<ZoneDepositOp> = LazyLock::new(|| ZoneDepositOp {
+    zone: L2Id::from([0x46u8; 32]),
+    inputs: [NoteNullifier(Fr::from(0x47u64))].into(),
+    commitment_merkle_root: Fr::from(0x48u64),
+    excess_value: 0x49,
+    value: 0x4a,
+    intent: Fr::from(0x4bu64),
+    inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
+});
+
+/// The payload of the `ZONE_DEPOSIT` vector of Mantle, and its `op_id`.
+pub const ZONE_DEPOSIT_PAYLOAD_HEX: &str = "4646464646464646464646464646464646464646464646464646464646464646014700000000000000000000000000000000000000000000000000000000000000480000000000000000000000000000000000000000000000000000000000000049000000000000004a000000000000004b00000000000000000000000000000000000000000000000000000000000000180000007a6f6e652d6465706f7369742d696e736372697074696f6e";
+#[cfg(test)]
+pub const ZONE_DEPOSIT_OP_ID_HEX: &str =
+    "8e42d5b7bf2a6facb47e2ebf990ecc7368b7418c2fc5dc3b6e9dde0a43452a02";

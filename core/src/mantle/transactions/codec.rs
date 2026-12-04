@@ -50,9 +50,10 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
                 OpRef::SDPActive(_) | OpRef::ZoneInscribe(_) => ED25519_SIGNATURE_SIZE,
 
                 // ZkTransferProof = ZkTransfer = Groth16Proof
-                OpRef::Transfer(_) | OpRef::ChannelDeposit(_) | OpRef::ChannelWithdraw(_) => {
-                    COMPRESSED_PROOF_SIZE
-                }
+                OpRef::Transfer(_)
+                | OpRef::ChannelDeposit(_)
+                | OpRef::ChannelWithdraw(_)
+                | OpRef::ZoneDeposit(_) => COMPRESSED_PROOF_SIZE,
 
                 OpRef::ClaimPowReward(_) | OpRef::ZoneCreate(_) => 0, // no proof
             };

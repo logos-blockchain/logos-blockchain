@@ -288,9 +288,38 @@ mod serde_deposits {
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils {
-    use super::ZoneVerificationKey;
-    use crate::mantle::fixtures::ops::op_values::ZONE_KEY;
+    use lb_cryptarchia_engine::Slot;
+    use lb_groth16::Fr;
+
+    use super::{ZoneConfig, ZoneKey, ZoneState, ZoneVerificationKey};
     pub use crate::mantle::fixtures::ops::op_values::ZONE_KEY_HEX as SAMPLE_KEY_HEX;
+    use crate::mantle::{
+        channel::ChannelsAndZones,
+        fixtures::ops::op_values::ZONE_KEY,
+        note_set::NoteSets,
+        ops::channel::{L2Id, MsgId},
+    };
+
+    /// Creates the zone `zone_id` at slot 0, with `config`, the root as its
+    /// tip and a state root of 0.
+    #[must_use]
+    pub fn create_zone(
+        channels: ChannelsAndZones,
+        note_sets: NoteSets,
+        zone_id: L2Id,
+        config: &ZoneConfig,
+    ) -> (ChannelsAndZones, NoteSets) {
+        let key = ZoneKey::new(config.verification_key.clone()).expect("a valid zone key");
+        let zone = ZoneState::new(key, Fr::from(0u64), config.root());
+        channels.create_zone(
+            zone_id,
+            Slot::from(0u64),
+            MsgId::root(),
+            config,
+            zone,
+            note_sets,
+        )
+    }
 
     /// The key of the zone vectors of Mantle.
     #[must_use]
