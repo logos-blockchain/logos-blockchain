@@ -439,7 +439,7 @@ mod tests {
             note_set::{CommitmentMmr, NoteSet, note_set_namespace},
             notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
             ops::channel::{
-                ChannelId,
+                L2Id,
                 withdraw::{PendingWithdrawal, PendingWithdrawals},
             },
         },
@@ -548,8 +548,8 @@ mod tests {
         }
     }
 
-    fn channel(n: u8) -> ChannelId {
-        ChannelId::from([n; 32])
+    fn channel(n: u8) -> L2Id {
+        L2Id::from([n; 32])
     }
 
     // The set of the channel created in the tests.
@@ -558,7 +558,7 @@ mod tests {
     }
 
     // A block creating the set of `channel`.
-    fn create_channel(channel: ChannelId) -> impl FnOnce(LedgerState) -> LedgerState {
+    fn create_channel(channel: L2Id) -> impl FnOnce(LedgerState) -> LedgerState {
         move |mut state| {
             state.cryptarchia_ledger.note_sets = state
                 .cryptarchia_ledger

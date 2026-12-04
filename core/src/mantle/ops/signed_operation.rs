@@ -161,14 +161,14 @@ mod tests {
     use crate::{
         mantle::{
             TxHash,
-            channel::{Channels, Error},
+            channel::{ChannelsAndZones, Error},
             ledger::verification_mode::StandardMode,
             note_set::{NoteSets, TxNoteState},
             notes::{NoteNullifier, OutputCommitments},
             ops::{
                 ChannelInscribeProof, ZkTransferProof,
                 channel::{
-                    ChannelId, MsgId, UnverifiedChannelKeys,
+                    L2Id, MsgId, UnverifiedChannelKeys,
                     config::{ChannelConfigOp, ChannelConfigValidationContext},
                     inscribe::{InscriptionOp, InscriptionPreverificationContext},
                     withdraw::{ChannelWithdrawOp, PendingWithdrawals, WithdrawExecutionContext},
@@ -198,8 +198,8 @@ mod tests {
         )
     }
 
-    fn channel_id() -> ChannelId {
-        ChannelId::from([29u8; 32])
+    fn channel_id() -> L2Id {
+        L2Id::from([29u8; 32])
     }
 
     fn verified_withdraw() -> SignedOperation<ChannelWithdrawOp, Verified, StandardMode> {
@@ -254,7 +254,7 @@ mod tests {
         let signed_operation =
             SignedOperation::<_, Unverified, StandardMode>::new(operation.clone(), proof.clone())
                 .into_state_trusted::<Preverified>();
-        let channels = Channels::new();
+        let channels = ChannelsAndZones::new();
 
         let verified = signed_operation
             .into_verified(&ChannelConfigValidationContext {
@@ -284,7 +284,7 @@ mod tests {
             ChannelMultiSigProof::empty(),
         )
         .into_state_trusted::<Preverified>();
-        let channels = Channels::new();
+        let channels = ChannelsAndZones::new();
 
         let verified_signed_operation =
             signed_operation
@@ -345,8 +345,12 @@ mod tests {
                 .public_key()
                 .into_unverified(),
         );
-        let (channels, _) =
-            Channels::new().create_channel(channel_id(), Slot::default(), keys, NoteSets::new());
+        let (channels, _) = ChannelsAndZones::new().create_channel(
+            channel_id(),
+            Slot::default(),
+            keys,
+            NoteSets::new(),
+        );
 
         let (context, events) = verified_withdraw()
             .execute(WithdrawExecutionContext {
@@ -364,7 +368,7 @@ mod tests {
     #[test]
     fn execute_returns_the_operation_alongside_the_error() {
         let signed_operation = verified_withdraw();
-        let channels = Channels::new();
+        let channels = ChannelsAndZones::new();
 
         let execute_result = signed_operation.clone().execute(WithdrawExecutionContext {
             channels: &channels,

@@ -1,7 +1,7 @@
 use lb_core::{
     header::HeaderId,
     mantle::{
-        gas::GasOverflow, note_set::NoteSetIndex, ops::channel::ChannelId,
+        gas::GasOverflow, note_set::NoteSetIndex, ops::channel::L2Id,
         transactions::builder::TxBuilderError,
     },
 };
@@ -37,7 +37,7 @@ pub enum WalletError {
     #[error("Operation {op_index} names a nullifier its opening does not derive")]
     NullifierMismatch { op_index: usize },
     #[error("Channel {0:?} is not in the witness context")]
-    UnknownChannel(ChannelId),
+    UnknownChannel(L2Id),
     #[error("Channel steps are proven by their holders")]
     UnsupportedSteps { op_index: usize },
 }

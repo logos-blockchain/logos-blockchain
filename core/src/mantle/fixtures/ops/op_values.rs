@@ -12,7 +12,7 @@ use crate::{
         notes::{NoteCommitment, NoteNullifier},
         ops::{
             channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 config::ChannelConfigOp,
                 deposit::{DepositOp, Metadata},
                 inscribe::{Inscription, InscriptionOp, MiniBlock, Step},
@@ -46,7 +46,7 @@ pub static TRANSFER: LazyLock<TransferOp> = LazyLock::new(|| TransferOp {
 
 pub static CHANNEL_CONFIG: LazyLock<ChannelConfigOp> = LazyLock::new(|| {
     ChannelConfigOp::new(
-        ChannelId::from([0x10u8; 32]),
+        L2Id::from([0x10u8; 32]),
         MsgId::root(),
         [
             Ed25519Key::from_bytes(&[0x11u8; 32]).public_key(),
@@ -61,7 +61,7 @@ pub static CHANNEL_CONFIG: LazyLock<ChannelConfigOp> = LazyLock::new(|| {
 });
 
 pub static INSCRIPTION: LazyLock<InscriptionOp> = LazyLock::new(|| InscriptionOp {
-    channel_id: ChannelId::from([14u8; 32]),
+    channel_id: L2Id::from([14u8; 32]),
     inscription: Inscription::new_unchecked(b"hello logos".to_vec()),
     parent: MsgId::root(),
     signer: Ed25519Key::from_bytes(&[15u8; 32])
@@ -77,7 +77,7 @@ pub static INSCRIPTION: LazyLock<InscriptionOp> = LazyLock::new(|| InscriptionOp
 });
 
 pub static DEPOSIT: LazyLock<DepositOp> = LazyLock::new(|| DepositOp {
-    channel_id: ChannelId::from([16u8; 32]),
+    channel_id: L2Id::from([16u8; 32]),
     inputs: [NoteNullifier(Fr::from(0x11u64))].into(),
     outputs: [NoteCommitment(Fr::from(0x27u64))].into(),
     commitment_merkle_root: Fr::from(0x26u64),
@@ -86,7 +86,7 @@ pub static DEPOSIT: LazyLock<DepositOp> = LazyLock::new(|| DepositOp {
 });
 
 pub static CHANNEL_WITHDRAW: LazyLock<ChannelWithdrawOp> = LazyLock::new(|| ChannelWithdrawOp {
-    channel_id: ChannelId::from([18u8; 32]),
+    channel_id: L2Id::from([18u8; 32]),
     inputs: [NoteNullifier(Fr::from(0x13u64))].into(),
     outputs: [NoteCommitment(Fr::from(0x2au64))].into(),
     commitment_merkle_root: Fr::from(0x29u64),

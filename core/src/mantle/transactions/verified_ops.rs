@@ -107,14 +107,14 @@ mod tests {
     use crate::mantle::{
         Op, OpProof,
         batch::DeferredProofs,
-        channel::Channels,
+        channel::ChannelsAndZones,
         fixtures::ops::op_values::FORK_DIGEST,
         ledger::verification_mode::StandardMode,
         note_set::NoteSets,
         notes::{NoteNullifier, OutputCommitments},
         ops::{
             ZkTransferProof,
-            channel::{ChannelId, withdraw::ChannelWithdrawOp},
+            channel::{L2Id, withdraw::ChannelWithdrawOp},
             op_proof::samples::SampleProof as _,
         },
         traits::Hashable as _,
@@ -128,13 +128,17 @@ mod tests {
         SignedOps<Preverified, StandardMode>,
         TestOperationVerificationHelper,
     ) {
-        let channel_id = ChannelId::from([8u8; 32]);
+        let channel_id = L2Id::from([8u8; 32]);
         let keys = [Ed25519Key::from_bytes(&[8; 32])
             .public_key()
             .into_unverified()]
         .into();
-        let (channels, note_sets) =
-            Channels::new().create_channel(channel_id, Slot::from(0u64), keys, NoteSets::new());
+        let (channels, note_sets) = ChannelsAndZones::new().create_channel(
+            channel_id,
+            Slot::from(0u64),
+            keys,
+            NoteSets::new(),
+        );
         let note_sets = note_sets.end_block(0, 1024).unwrap();
         let commitment_merkle_root = note_sets
             .channel(&channel_id)

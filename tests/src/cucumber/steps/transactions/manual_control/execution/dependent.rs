@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use lb_core::mantle::ops::channel::{
-    ChannelId, MsgId,
+    L2Id, MsgId,
     inscribe::{Inscription, InscriptionOp, MiniBlocks},
 };
 use lb_key_management_system_service::keys::Ed25519Key;
@@ -55,7 +55,7 @@ pub struct DependentBurstDiagnostics {
 pub struct DependentTransactionLoadState {
     lineage: Arc<Mutex<InscriptionLineage>>,
     next_shuffle_seed: Arc<AtomicU64>,
-    channel_id: ChannelId,
+    channel_id: L2Id,
     signing_key: Ed25519Key,
     last_burst_diagnostics: Arc<Mutex<Option<DependentBurstDiagnostics>>>,
 }
@@ -67,7 +67,7 @@ impl DependentTransactionLoadState {
         Self {
             lineage: Arc::new(Mutex::new(InscriptionLineage::default())),
             next_shuffle_seed: Arc::new(AtomicU64::new(INITIAL_SHUFFLE_SEED)),
-            channel_id: ChannelId::from(channel_id_bytes),
+            channel_id: L2Id::from(channel_id_bytes),
             signing_key: Ed25519Key::from_bytes(&[0x42; 32]),
             last_burst_diagnostics: Arc::new(Mutex::new(None)),
         }
@@ -88,7 +88,7 @@ impl DependentTransactionLoadState {
     }
 
     #[must_use]
-    pub const fn channel_id(&self) -> ChannelId {
+    pub const fn channel_id(&self) -> L2Id {
         self.channel_id
     }
 

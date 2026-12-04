@@ -91,7 +91,7 @@ mod tests {
             ops::{
                 ZkAndEd25519Proof, ZkTransferProof,
                 channel::{
-                    ChannelId, MsgId,
+                    L2Id, MsgId,
                     config::ChannelConfigOp,
                     inscribe::{self, Inscription, InscriptionOp, MiniBlocks, Step},
                     withdraw::ChannelWithdrawOp,
@@ -144,7 +144,7 @@ mod tests {
         let tx = Ops::new(
             FORK_DIGEST,
             [Op::ChannelInscribe(InscriptionOp {
-                channel_id: ChannelId::from([0xAA; 32]),
+                channel_id: L2Id::from([0xAA; 32]),
                 inscription: Inscription::new_unchecked(b"hello".to_vec()),
                 parent: MsgId::from([0xBB; 32]),
                 signer: signing_key.public_key().into_unverified(),
@@ -196,7 +196,7 @@ mod tests {
             FORK_DIGEST,
             TxList::new_unchecked(vec![
                 Op::ChannelInscribe(InscriptionOp {
-                    channel_id: ChannelId::from([0x11; 32]),
+                    channel_id: L2Id::from([0x11; 32]),
                     inscription: Inscription::new_unchecked(b"first".to_vec()),
                     parent: MsgId::from([0x00; 32]),
                     signer: signing_key.public_key().into_unverified(),
@@ -204,7 +204,7 @@ mod tests {
                 }),
                 Op::ChannelConfig(
                     ChannelConfigOp::new(
-                        ChannelId::from([0x22; 32]),
+                        L2Id::from([0x22; 32]),
                         MsgId::from([0x33; 32]),
                         signing_key.public_key().into(),
                         1.into(),
@@ -254,7 +254,7 @@ mod tests {
                 let large_inscription = Inscription::new_unchecked(vec![0xAB; payload_size]);
 
                 let inscribe_op = InscriptionOp {
-                    channel_id: ChannelId::from([0xAA; 32]),
+                    channel_id: L2Id::from([0xAA; 32]),
                     inscription: large_inscription,
                     parent: MsgId::from([0xBB; 32]),
                     signer: signing_key.public_key().into_unverified(),
@@ -355,7 +355,7 @@ mod tests {
     fn test_minimum_signed_mantle_tx_size_with_inscribe() {
         let signing_key = Ed25519Key::from_bytes(&[1; 32]);
         let inscribe_op = InscriptionOp {
-            channel_id: ChannelId::from([0xAA; 32]),
+            channel_id: L2Id::from([0xAA; 32]),
             inscription: Inscription::new_unchecked(b"hello world".to_vec()),
             parent: MsgId::from([0xBB; 32]),
             signer: signing_key.public_key().into_unverified(),
@@ -424,7 +424,7 @@ mod tests {
         let signing_key3 = Ed25519Key::from_bytes(&[3; 32]);
 
         let config_op = ChannelConfigOp::new(
-            ChannelId::from([0xFF; 32]),
+            L2Id::from([0xFF; 32]),
             MsgId::from([0xAA; 32]),
             [
                 signing_key1.public_key(),
@@ -575,7 +575,7 @@ mod tests {
         let signing_key = Ed25519Key::from_bytes(&[1; 32]);
 
         let inscribe_op = InscriptionOp {
-            channel_id: ChannelId::from([0xAA; 32]),
+            channel_id: L2Id::from([0xAA; 32]),
             inscription: Inscription::new_unchecked(b"test".to_vec()),
             parent: MsgId::from([0xBB; 32]),
             signer: signing_key.public_key().into_unverified(),
@@ -583,7 +583,7 @@ mod tests {
         };
 
         let config_op = ChannelConfigOp::new(
-            ChannelId::from([0xCC; 32]),
+            L2Id::from([0xCC; 32]),
             MsgId::from([0xDD; 32]),
             signing_key.public_key().into(),
             0.into(),
@@ -672,7 +672,7 @@ mod tests {
         let signing_key2 = Ed25519Key::from_bytes(&[2; 32]);
 
         let inscribe_op = InscriptionOp {
-            channel_id: ChannelId::from([0x11; 32]),
+            channel_id: L2Id::from([0x11; 32]),
             inscription: Inscription::new_unchecked(
                 b"complex test inscription with more data".to_vec(),
             ),
@@ -682,7 +682,7 @@ mod tests {
         };
 
         let config_op = ChannelConfigOp::new(
-            ChannelId::from([0x33; 32]),
+            L2Id::from([0x33; 32]),
             MsgId::from([0x44; 32]),
             [signing_key1.public_key(), signing_key2.public_key()].into(),
             0.into(),
@@ -754,7 +754,7 @@ mod tests {
         let mantle_tx = Ops::new(
             FORK_DIGEST,
             TxList::new_unchecked(vec![Op::ChannelWithdraw(ChannelWithdrawOp {
-                channel_id: ChannelId::from([0xAB; 32]),
+                channel_id: L2Id::from([0xAB; 32]),
                 inputs: [NoteNullifier(Fr::ZERO)].into(),
                 commitment_merkle_root: Fr::ZERO,
                 outputs: OutputCommitments::default(),
@@ -786,7 +786,7 @@ mod tests {
         // + 1
         let mut malicious_input = Vec::new();
 
-        // ChannelId (32 bytes)
+        // L2Id (32 bytes)
         malicious_input.extend_from_slice(&[0x42; 32]);
 
         // Inscription length (u32) - exceeds MAX_INSCRIPTION_SIZE
@@ -812,7 +812,7 @@ mod tests {
         let ops = vec![
             Op::ChannelConfig(
                 ChannelConfigOp::new(
-                    ChannelId::from([0x22; 32]),
+                    L2Id::from([0x22; 32]),
                     MsgId::from([0x33; 32]),
                     Ed25519Key::from_bytes(&[1; 32]).public_key().into(),
                     0.into(),
@@ -857,7 +857,7 @@ mod tests {
         // MAX_INSCRIPTION_SIZE
         let mut valid_input = Vec::new();
 
-        // ChannelId (32 bytes)
+        // L2Id (32 bytes)
         valid_input.extend_from_slice(&[0x42; 32]);
 
         // Inscription length (u32) - exactly MAX_INSCRIPTION_SIZE
@@ -908,7 +908,7 @@ mod tests {
         // Test that key_count = MAX_KEY_COUNT is accepted
         let mut valid_input = Vec::new();
 
-        // ChannelId (32 bytes)
+        // L2Id (32 bytes)
         valid_input.extend_from_slice(&[0x42; 32]);
 
         // Parent MsgId (32 bytes)

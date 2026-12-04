@@ -23,7 +23,7 @@ use lb_core::{
         notes::NoteCommitment,
         ops::{
             channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 inscribe::{Inscription, InscriptionOp, MiniBlock, MiniBlocks, Step},
                 withdraw::ChannelWithdrawOp,
             },
@@ -443,8 +443,8 @@ static CHANNELS_STATE: LazyLock<LedgerState> = LazyLock::new(|| {
         .0
 });
 
-fn channel(index: usize) -> ChannelId {
-    ChannelId::from([0x80 + index as u8; 32])
+fn channel(index: usize) -> L2Id {
+    L2Id::from([0x80 + index as u8; 32])
 }
 
 // One transaction per changed channel set, each an inscription with one user

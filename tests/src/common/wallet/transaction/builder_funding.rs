@@ -294,7 +294,7 @@ mod tests {
             note_set::NoteSetIndex,
             notes::NoteNullifier,
             ops::channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
             transactions::{GasPrices, tx_list::ops::OpsGasContext},
@@ -314,7 +314,7 @@ mod tests {
         };
         let tx_builder = MantleTxBuilder::new()
             .push_op(Op::ChannelInscribe(InscriptionOp {
-                channel_id: ChannelId::from([0xAA; 32]),
+                channel_id: L2Id::from([0xAA; 32]),
                 inscription: Inscription::new_unchecked(vec![0xab; 1024]),
                 parent: MsgId::root(),
                 signer: signing_key.public_key().into_unverified(),

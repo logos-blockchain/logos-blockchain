@@ -18,7 +18,7 @@ use lb_core::{
     header::{ContentId, Header, block_id, pol_msg},
     mantle::{
         GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Value,
-        channel::Channels,
+        channel::ChannelsAndZones,
         gas::{Gas, GasProfile, TxGasCalculator as _},
         ledger::verification_mode::StandardMode,
         note_set::{CommitmentMmr, NoteSetError, NoteSetIndex},
@@ -26,7 +26,7 @@ use lb_core::{
         ops::{
             ZkTransferProof,
             channel::{
-                ChannelId, MsgId, NULL_CHANNEL_ID,
+                L2Id, MsgId, NULL_CHANNEL_ID,
                 config::ChannelConfigOp,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
@@ -1178,7 +1178,7 @@ fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
     ];
     let config_op = |parent| {
         ChannelConfigOp::new(
-            ChannelId::from([3; 32]),
+            L2Id::from([3; 32]),
             parent,
             [channel_keys[0].public_key(), channel_keys[1].public_key()].into(),
             0.into(),
@@ -1352,7 +1352,7 @@ fn transfer_tx_with_fake_sig(
 ) -> SignedOps<Preverified, StandardMode> {
     let mut output_note = Note::new(1, Fr::ZERO, fake_key.to_public_key());
     let gas_context = OpsGasContext::from_channels(
-        &Channels::new(),
+        &ChannelsAndZones::new(),
         GasPrices::new(1_000_000_000, 1_000_000_000),
         ledger_config(NonZero::new(1).unwrap()).gas_profile,
     );

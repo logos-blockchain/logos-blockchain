@@ -7,8 +7,8 @@ use lb_core::{
     era::ForkDigest,
     header::{ContentId, HeaderId},
     mantle::{
-        SignedOps, channel::ChannelState, ledger::verification_mode::StandardMode,
-        ops::channel::ChannelId, transactions::states::Unverified,
+        SignedOps, channel::L2State, ledger::verification_mode::StandardMode, ops::channel::L2Id,
+        transactions::states::Unverified,
     },
     proofs::leader_proof::Groth16LeaderProof,
     sdp::{Declaration, DeclarationId, ServiceType},
@@ -540,8 +540,8 @@ impl CommonHttpClient {
     pub async fn channel_state(
         &self,
         base_url: Url,
-        channel_id: ChannelId,
-    ) -> Result<Option<ChannelState>, Error> {
+        channel_id: L2Id,
+    ) -> Result<Option<L2State>, Error> {
         let path = CHANNEL
             .trim_start_matches('/')
             .replace("{id}", &hex::encode(channel_id.as_ref()));
@@ -557,7 +557,7 @@ impl CommonHttpClient {
         let body = response.text().await.map_err(Error::Request)?;
 
         match status {
-            StatusCode::OK => serde_json::from_str::<ChannelState>(&body)
+            StatusCode::OK => serde_json::from_str::<L2State>(&body)
                 .map(Some)
                 .map_err(|e| Error::Server(format!("Failed to parse response: {e}"))),
             StatusCode::NOT_FOUND => Ok(None),

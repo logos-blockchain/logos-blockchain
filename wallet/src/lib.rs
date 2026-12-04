@@ -1236,7 +1236,7 @@ mod tests {
     }
 
     fn channel_set() -> NoteSetIndex {
-        NoteSetIndex::Channel(lb_core::mantle::ops::channel::ChannelId::from([2u8; 32]))
+        NoteSetIndex::Channel(lb_core::mantle::ops::channel::L2Id::from([2u8; 32]))
     }
 
     fn appended(note_set: NoteSetIndex, commitments: Vec<NoteCommitment>) -> NoteSetUpdate {
@@ -1963,7 +1963,7 @@ mod tests {
     // released, so its fee is paid from a note the ledger already holds.
     #[test]
     fn the_fees_of_a_withdrawal_are_not_funded_from_its_output() {
-        use lb_core::mantle::ops::channel::{ChannelId, withdraw::ChannelWithdrawOp};
+        use lb_core::mantle::ops::channel::{L2Id, withdraw::ChannelWithdrawOp};
 
         let alice = pk(1);
         let held = Note::new(100_000, Fr::from(1u64), alice);
@@ -1985,7 +1985,7 @@ mod tests {
         let builder = MantleTxBuilder::new()
             .push_op_with_opening(
                 Op::ChannelWithdraw(ChannelWithdrawOp {
-                    channel_id: ChannelId::from([2u8; 32]),
+                    channel_id: L2Id::from([2u8; 32]),
                     inputs: [nullifier(2)].into(),
                     outputs: [output.commitment()].into(),
                     commitment_merkle_root: Fr::ZERO,

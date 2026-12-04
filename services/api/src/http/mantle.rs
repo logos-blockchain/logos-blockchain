@@ -13,9 +13,9 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         SignedOps,
-        channel::ChannelState,
+        channel::L2State,
         ledger::verification_mode::StandardMode,
-        ops::channel::ChannelId,
+        ops::channel::L2Id,
         traits::{Hashable, StorageSize},
         transactions::{hash::TxHash, states::Preverified},
     },
@@ -69,8 +69,8 @@ pub type MempoolService<StorageAdapter, TimeBackend, RuntimeServiceId> = TxMempo
 
 pub async fn channel_state<RuntimeServiceId>(
     handle: &overwatch::overwatch::handle::OverwatchHandle<RuntimeServiceId>,
-    id: ChannelId,
-) -> Result<Option<ChannelState>, super::DynError>
+    id: L2Id,
+) -> Result<Option<L2State>, super::DynError>
 where
     RuntimeServiceId:
         Debug + Send + Sync + Display + 'static + AsServiceId<Cryptarchia<RuntimeServiceId>>,
@@ -85,8 +85,8 @@ where
 
 pub async fn channel<RuntimeServiceId>(
     handle: &overwatch::overwatch::handle::OverwatchHandle<RuntimeServiceId>,
-    id: ChannelId,
-) -> Result<ChannelState, super::DynError>
+    id: L2Id,
+) -> Result<L2State, super::DynError>
 where
     RuntimeServiceId:
         Debug + Send + Sync + Display + 'static + AsServiceId<Cryptarchia<RuntimeServiceId>>,

@@ -8,7 +8,7 @@ use lb_core::{
         note_set::CommitmentMmr,
         notes::InputNullifiers,
         ops::channel::{
-            ChannelId, MsgId,
+            L2Id, MsgId,
             inscribe::{Inscription, InscriptionOp, MiniBlocks},
         },
         transactions::{Distribution, GenesisAllocation},
@@ -217,7 +217,7 @@ fn inscription_for_current_test(
     let chain_id = unique_test_context(test_context);
     println!("Genesis inscription: {chain_id}, genesis_time: {genesis_time:?}");
     InscriptionOp {
-        channel_id: ChannelId::from(EMPTY_CHANNEL_ID),
+        channel_id: L2Id::from(EMPTY_CHANNEL_ID),
         inscription: Inscription::new_unchecked(
             GenesisParameters {
                 chain_id,

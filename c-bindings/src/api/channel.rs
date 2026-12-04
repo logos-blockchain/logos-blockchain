@@ -1,7 +1,7 @@
 use std::ffi::{CString, c_char};
 
 use lb_c_macros::panic_to_error;
-use lb_core::mantle::ops::channel::ChannelId;
+use lb_core::mantle::ops::channel::L2Id;
 use lb_node::RuntimeServiceId;
 
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
 /// # Arguments
 ///
 /// - `node`: A [`LogosBlockchainNode`] instance.
-/// - `channel_id`: The [`ChannelId`] of the channel to fetch.
+/// - `channel_id`: The [`L2Id`] of the channel to fetch.
 ///
 /// # Returns
 ///
@@ -28,7 +28,7 @@ use crate::{
 /// [`OperationStatusCode::NotFound`] if the channel does not exist.
 pub(crate) fn get_channel_state_sync(
     node: &LogosBlockchainNode,
-    channel_id: ChannelId,
+    channel_id: L2Id,
 ) -> StatusResult<CString> {
     let runtime_handle = node.get_runtime_handle()?;
     let overwatch_handle = node.get_overwatch_handle();
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn get_channel_state(
                 "Invalid channel_id length.",
             ));
         };
-        ChannelId::from(array)
+        L2Id::from(array)
     };
 
     let node = unsafe { &*node };

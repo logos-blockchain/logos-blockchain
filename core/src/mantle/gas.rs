@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mantle::{
     Value,
-    ops::channel::{ChannelId, ChannelKeyIndex},
+    ops::channel::{ChannelKeyIndex, L2Id},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -344,7 +344,7 @@ pub struct GasOverflow;
 pub trait ThresholdSource {
     // A channel that does not exist yet accredits no key, so both thresholds
     // are 0.
-    fn configuration_threshold(&self, channel: &ChannelId) -> ChannelKeyIndex;
+    fn configuration_threshold(&self, channel: &L2Id) -> ChannelKeyIndex;
 }
 
 // A note set a transaction can buffer commitments in or change.
@@ -352,7 +352,7 @@ pub trait ThresholdSource {
 pub enum NoteSetKey {
     Ledger,
     Sdp,
-    Channel(ChannelId),
+    Channel(L2Id),
 }
 
 // The state an Operation is priced against: the thresholds in force.
@@ -372,7 +372,7 @@ pub trait OpGasCalculator {
 pub mod test_utils {
     use crate::mantle::{
         gas::{Gas, GasProfile, OpGasContext, ThresholdSource},
-        ops::channel::{ChannelId, ChannelKeyIndex},
+        ops::channel::{ChannelKeyIndex, L2Id},
     };
 
     /// The costs of the deployments' current gas profile.
@@ -400,7 +400,7 @@ pub mod test_utils {
     pub struct FixedThresholds(pub ChannelKeyIndex);
 
     impl ThresholdSource for FixedThresholds {
-        fn configuration_threshold(&self, _channel: &ChannelId) -> ChannelKeyIndex {
+        fn configuration_threshold(&self, _channel: &L2Id) -> ChannelKeyIndex {
             self.0
         }
     }

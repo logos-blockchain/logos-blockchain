@@ -28,16 +28,16 @@ pub type VerifiedChannelKeys = ChannelKeys<Ed25519PublicKey>;
 pub type UnverifiedChannelKeys = ChannelKeys<UnverifiedEd25519PublicKey>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, BinaryEncode, BinaryDecode)]
-pub struct ChannelId([u8; 32]);
-serde_bytes_newtype!(ChannelId, 32);
+pub struct L2Id([u8; 32]);
+serde_bytes_newtype!(L2Id, 32);
 
-pub const NULL_CHANNEL_ID: ChannelId = ChannelId([0; 32]);
+pub const NULL_CHANNEL_ID: L2Id = L2Id([0; 32]);
 
 /// The identifier a holder binds the `ZkTransfer` of its step to: the
 /// BLAKE2b-256 hash, under `dst`, of the channel and of the encoded step,
 /// reduced modulo `p` as an `op_id` is. No circuit recomputes it, so it need
 /// not be a `zkhash`.
-fn step_id(dst: &[u8], channel_id: &ChannelId, step: &impl BinaryEncode) -> Fr {
+fn step_id(dst: &[u8], channel_id: &L2Id, step: &impl BinaryEncode) -> Fr {
     let mut hasher = Hasher::new();
     hasher.update(dst);
     hasher.update(channel_id.0);
@@ -46,11 +46,11 @@ fn step_id(dst: &[u8], channel_id: &ChannelId, step: &impl BinaryEncode) -> Fr {
     Fr::from_le_bytes_mod_order(&digest)
 }
 
-impl BoundedSerializeOp for ChannelId {
+impl BoundedSerializeOp for L2Id {
     type Bytes = [u8; 32];
 }
 
-impl Display for ChannelId {
+impl Display for L2Id {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let hex_string = hex::encode(self.0);
         write!(f, "{hex_string}")
@@ -98,19 +98,19 @@ impl From<MsgId> for [u8; 32] {
     }
 }
 
-impl From<[u8; 32]> for ChannelId {
+impl From<[u8; 32]> for L2Id {
     fn from(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 }
-impl AsRef<[u8; 32]> for ChannelId {
+impl AsRef<[u8; 32]> for L2Id {
     fn as_ref(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
-impl From<ChannelId> for [u8; 32] {
-    fn from(channel_id: ChannelId) -> Self {
+impl From<L2Id> for [u8; 32] {
+    fn from(channel_id: L2Id) -> Self {
         channel_id.0
     }
 }
@@ -119,11 +119,11 @@ impl From<ChannelId> for [u8; 32] {
 mod tests {
     use lb_binary_codec::bincode::{BoundedSerializeOp as _, SerializeOp as _};
 
-    use super::{ChannelId, MsgId};
+    use super::{L2Id, MsgId};
 
     #[test]
     fn channel_ids_have_exact_bincode_size() {
-        let channel_id = ChannelId::from([0x11; 32]);
+        let channel_id = L2Id::from([0x11; 32]);
         let msg_id = MsgId::from([0x22; 32]);
 
         for (ordinary, bounded) in [

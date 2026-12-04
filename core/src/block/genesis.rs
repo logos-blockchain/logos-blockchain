@@ -1330,7 +1330,7 @@ mod tests {
             notes::InputNullifiers,
             ops::{
                 OpRef,
-                channel::{ChannelId, MsgId},
+                channel::{L2Id, MsgId},
             },
             traits::MantleTx as _,
             transactions::{MAX_OPS_PER_TX, states::Preverified},
@@ -1342,7 +1342,7 @@ mod tests {
 
     fn valid_inscription() -> InscriptionOp {
         InscriptionOp {
-            channel_id: ChannelId::from([0; 32]),
+            channel_id: L2Id::from([0; 32]),
             inscription: Inscription::new_unchecked(
                 GenesisParameters {
                     chain_id: "test-chain".to_owned().try_into().unwrap(),
@@ -1364,7 +1364,7 @@ mod tests {
 
     fn invalid_inscription() -> InscriptionOp {
         InscriptionOp {
-            channel_id: ChannelId::from([1; 32]), // non-zero — invalid
+            channel_id: L2Id::from([1; 32]), // non-zero — invalid
             inscription: Inscription::new_unchecked(
                 GenesisParameters {
                     chain_id: "test-chain".to_owned().try_into().unwrap(),

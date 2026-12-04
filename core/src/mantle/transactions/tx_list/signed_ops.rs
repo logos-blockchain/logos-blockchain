@@ -464,7 +464,7 @@ pub mod test_utils {
 
     use crate::mantle::{
         Op,
-        channel::{ChannelState, SlotTimeframe, SlotTimeout},
+        channel::{L2State, SlotTimeframe, SlotTimeout},
         fixtures::ops::op_values::FORK_DIGEST,
         ops::channel::{
             MsgId, UnverifiedChannelKeys,
@@ -492,14 +492,14 @@ pub mod test_utils {
     // TODO: The generated channels are bare. We should add more realistic
     // channel states for testing.
     #[must_use]
-    pub fn make_channel_state(accredited_keys: Option<UnverifiedChannelKeys>) -> ChannelState {
+    pub fn make_channel_state(accredited_keys: Option<UnverifiedChannelKeys>) -> L2State {
         let keys = accredited_keys.unwrap_or_else(|| {
             [Ed25519Key::from_bytes(&[0; 32])
                 .public_key()
                 .into_unverified()]
             .into()
         });
-        ChannelState {
+        L2State {
             accredited_keys: Arc::new(keys),
             configuration_threshold: 0,
 
@@ -528,7 +528,7 @@ mod tests {
 
     use crate::mantle::{
         Op, OpProof, SignedOps, VerificationError,
-        channel::{Channels, Error as ChannelError},
+        channel::{ChannelsAndZones, Error as ChannelError},
         fixtures::ops::op_values::FORK_DIGEST,
         gas::{TxGasCalculator as _, test_utils::GAS_PROFILE},
         ledger::verification_mode::StandardMode,
@@ -536,7 +536,7 @@ mod tests {
         ops::{
             ChannelInscribeProof,
             channel::{
-                ChannelId, MsgId,
+                L2Id, MsgId,
                 config::ChannelConfigOp,
                 deposit::{DepositOp, Metadata},
                 inscribe::InscriptionOp,
@@ -575,7 +575,7 @@ mod tests {
         })
     }
 
-    fn create_config_op(channel: ChannelId, signing_key: &Ed25519Key) -> ChannelConfigOp {
+    fn create_config_op(channel: L2Id, signing_key: &Ed25519Key) -> ChannelConfigOp {
         ChannelConfigOp::new(
             channel,
             MsgId::root(),
@@ -587,7 +587,7 @@ mod tests {
         .unwrap()
     }
 
-    fn create_deposit_op(channel_id: ChannelId) -> DepositOp {
+    fn create_deposit_op(channel_id: L2Id) -> DepositOp {
         DepositOp {
             channel_id,
             inputs: [NoteNullifier(Fr::ZERO)].into(),
@@ -608,7 +608,7 @@ mod tests {
         )
     }
 
-    fn create_withdraw_op(channel_id: ChannelId) -> ChannelWithdrawOp {
+    fn create_withdraw_op(channel_id: L2Id) -> ChannelWithdrawOp {
         ChannelWithdrawOp {
             channel_id,
             inputs: [NoteNullifier(Fr::ZERO)].into(),
@@ -657,9 +657,9 @@ mod tests {
     fn unsigned_execution_gas_uses_channel_thresholds() {
         let signing_key = Ed25519Key::from_bytes(&[1; 32]);
 
-        let config_channel = ChannelId::from([2; 32]);
-        let deposit_channel = ChannelId::from([3; 32]);
-        let withdraw_channel = ChannelId::from([4; 32]);
+        let config_channel = L2Id::from([2; 32]);
+        let deposit_channel = L2Id::from([3; 32]);
+        let withdraw_channel = L2Id::from([4; 32]);
 
         let mantle_tx = create_test_mantle_tx(vec![
             Op::ChannelConfig(create_config_op(config_channel, &signing_key)),
@@ -704,14 +704,14 @@ mod tests {
     fn execution_gas_uses_channel_state_thresholds() {
         let signing_key = Ed25519Key::from_bytes(&[1; 32]);
 
-        let config_channel = ChannelId::from([6; 32]);
-        let deposit_channel = ChannelId::from([7; 32]);
-        let withdraw_channel = ChannelId::from([8; 32]);
+        let config_channel = L2Id::from([6; 32]);
+        let deposit_channel = L2Id::from([7; 32]);
+        let withdraw_channel = L2Id::from([8; 32]);
 
         let mut config_state = make_channel_state(None);
         config_state.configuration_threshold = 3;
 
-        let mut channels = Channels::new();
+        let mut channels = ChannelsAndZones::new();
         channels.channels = channels
             .channels
             .insert(config_channel, config_state)
@@ -745,11 +745,11 @@ mod tests {
     #[test]
     fn execution_gas_of_a_channel_creating_config_is_its_base_cost() {
         let signing_key = Ed25519Key::from_bytes(&[1; 32]);
-        let config_op = Op::ChannelConfig(create_config_op(ChannelId::from([9; 32]), &signing_key));
+        let config_op = Op::ChannelConfig(create_config_op(L2Id::from([9; 32]), &signing_key));
 
         let gas = config_op
             .by_ref()
-            .execution_gas(&GAS_PROFILE, &TxGasState::new(Channels::new()))
+            .execution_gas(&GAS_PROFILE, &TxGasState::new(ChannelsAndZones::new()))
             .unwrap();
 
         assert_eq!(gas.into_inner(), 24);

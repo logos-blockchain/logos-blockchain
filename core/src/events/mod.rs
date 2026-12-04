@@ -9,7 +9,7 @@ use crate::{
         note_set::{NoteSetIndex, NoteSetUpdate},
         notes::{InputNullifiers, Note, NoteCommitment, OutputCommitments},
         ops::{
-            channel::{ChannelId, deposit::Metadata},
+            channel::{L2Id, deposit::Metadata},
             pow::PowNullifier,
         },
         transactions::hash::TxHash,
@@ -110,7 +110,7 @@ impl TxEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TxEventPayload {
     Deposit {
-        channel_id: ChannelId,
+        channel_id: L2Id,
         metadata: Metadata,
         outputs: OutputCommitments,
     },
@@ -198,7 +198,7 @@ mod tests {
 
         let tx_hash = TxHash([1u8; 32]);
         let op_id: Hash = [2u8; 32];
-        let channel_id = ChannelId::from([7u8; 32]);
+        let channel_id = L2Id::from([7u8; 32]);
         let metadata = Metadata::new_unchecked(vec![9u8, 8, 7]);
 
         let events = Events::from(Event::Tx(TxEvent::new(

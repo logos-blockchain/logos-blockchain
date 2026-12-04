@@ -3,7 +3,7 @@ use lb_utils::bounded::BoundedError;
 use crate::mantle::{
     channel::Error as ChannelError,
     ops::{
-        channel::{ChannelId, ChannelKeyIndex},
+        channel::{ChannelKeyIndex, L2Id},
         sdp::SdpError,
     },
 };
@@ -11,10 +11,10 @@ use crate::mantle::{
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum VerificationError {
     #[error("Channel {channel_id} could not be found")]
-    ChannelNotFound { channel_id: ChannelId },
+    ChannelNotFound { channel_id: L2Id },
     #[error("Key {key_index} could not be found in channel {channel_id}")]
     KeyNotFound {
-        channel_id: ChannelId,
+        channel_id: L2Id,
         key_index: ChannelKeyIndex,
     },
     #[error(

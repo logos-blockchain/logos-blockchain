@@ -4,9 +4,9 @@ use lb_groth16::Fr;
 
 use crate::mantle::{
     OpRef,
-    channel::Channels,
+    channel::ChannelsAndZones,
     gas::{Gas, GasOverflow, GasProfile, NoteSetKey, OpGasContext, ThresholdSource},
-    ops::channel::{ChannelId, ChannelKeyIndex, NULL_CHANNEL_ID, inscribe::Step},
+    ops::channel::{ChannelKeyIndex, L2Id, NULL_CHANNEL_ID, inscribe::Step},
     transactions::tx_list::ops::OpsGasContext,
 };
 
@@ -14,17 +14,17 @@ use crate::mantle::{
 // transaction has moved them: the live channels in the ledger, the ones the
 // wallet knows in the wallet estimate.
 pub trait ChannelSource {
-    fn configuration_threshold(&self, channel: &ChannelId) -> Option<ChannelKeyIndex>;
+    fn configuration_threshold(&self, channel: &L2Id) -> Option<ChannelKeyIndex>;
 }
 
 impl ChannelSource for OpsGasContext {
-    fn configuration_threshold(&self, channel: &ChannelId) -> Option<ChannelKeyIndex> {
+    fn configuration_threshold(&self, channel: &L2Id) -> Option<ChannelKeyIndex> {
         Self::configuration_threshold(self, channel)
     }
 }
 
-impl ChannelSource for Channels {
-    fn configuration_threshold(&self, channel: &ChannelId) -> Option<ChannelKeyIndex> {
+impl ChannelSource for ChannelsAndZones {
+    fn configuration_threshold(&self, channel: &L2Id) -> Option<ChannelKeyIndex> {
         self.channels
             .get(channel)
             .map(|channel| channel.configuration_threshold)
@@ -32,7 +32,7 @@ impl ChannelSource for Channels {
 }
 
 impl<C: ChannelSource> ChannelSource for &C {
-    fn configuration_threshold(&self, channel: &ChannelId) -> Option<ChannelKeyIndex> {
+    fn configuration_threshold(&self, channel: &L2Id) -> Option<ChannelKeyIndex> {
         (**self).configuration_threshold(channel)
     }
 }
@@ -44,7 +44,7 @@ impl<C: ChannelSource> ChannelSource for &C {
 // against, so it predicts it from the Operations before.
 pub struct TxGasState<C: ChannelSource> {
     channels: C,
-    configuration_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
+    configuration_thresholds: HashMap<L2Id, ChannelKeyIndex>,
     buffered: HashMap<NoteSetKey, usize>,
     changed_note_sets: HashSet<NoteSetKey>,
     extended_roots: HashSet<(NoteSetKey, Fr, usize)>,
@@ -91,7 +91,7 @@ impl<C: ChannelSource> TxGasState<C> {
             })
     }
 
-    fn channel_exists(&self, channel: &ChannelId) -> bool {
+    fn channel_exists(&self, channel: &L2Id) -> bool {
         self.configuration_thresholds.contains_key(channel)
             || self.channels.configuration_threshold(channel).is_some()
     }
@@ -107,7 +107,7 @@ impl<C: ChannelSource> TxGasState<C> {
 
     // A channel created by the transaction: its new note set is changed, and
     // the null channel has none.
-    fn create_channel(&mut self, channel: ChannelId) {
+    fn create_channel(&mut self, channel: L2Id) {
         if channel != NULL_CHANNEL_ID {
             self.change(NoteSetKey::Channel(channel));
         }
@@ -191,7 +191,7 @@ const fn moves_notes(step: &Step) -> bool {
 }
 
 impl<C: ChannelSource> ThresholdSource for TxGasState<C> {
-    fn configuration_threshold(&self, channel: &ChannelId) -> ChannelKeyIndex {
+    fn configuration_threshold(&self, channel: &L2Id) -> ChannelKeyIndex {
         self.configuration_thresholds
             .get(channel)
             .copied()
@@ -227,7 +227,7 @@ mod tests {
         OpsGasContext::new(HashMap::new(), GasPrices::new(0, 0), GAS_PROFILE)
     }
 
-    fn existing(channel: ChannelId, threshold: ChannelKeyIndex) -> OpsGasContext {
+    fn existing(channel: L2Id, threshold: ChannelKeyIndex) -> OpsGasContext {
         OpsGasContext::new(
             [(channel, threshold)].into(),
             GasPrices::new(0, 0),

@@ -116,7 +116,7 @@ fn transfer_output_total(tx_builder: &MantleTxBuilder) -> Result<u64, WalletTran
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::ops::channel::{
-        ChannelId, MsgId,
+        L2Id, MsgId,
         inscribe::{Inscription, MiniBlocks},
     };
 
@@ -140,7 +140,7 @@ mod tests {
     fn hybrid_intent_contains_one_leading_inscription_and_the_transfer() {
         let signing_key = Ed25519Key::from_bytes(&[0x42; 32]);
         let inscription = InscriptionOp {
-            channel_id: ChannelId::from([0x24; 32]),
+            channel_id: L2Id::from([0x24; 32]),
             inscription: Inscription::new_unchecked(1u64.to_le_bytes().to_vec()),
             parent: MsgId::root(),
             signer: signing_key.public_key().into_unverified(),

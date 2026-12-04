@@ -15,7 +15,7 @@ use crate::{
         ops::{
             SignedOperation,
             channel::{
-                ChannelId, ChannelKeyIndex, MsgId, NULL_CHANNEL_ID, UnverifiedChannelKeys,
+                ChannelKeyIndex, L2Id, MsgId, NULL_CHANNEL_ID, UnverifiedChannelKeys,
                 inscribe::{InscriptionExecutionContext, InscriptionOp},
             },
         },
@@ -57,15 +57,12 @@ impl From<SlotTimeout> for u32 {
 pub enum Error {
     #[error("Invalid parent {parent:?} for channel {channel_id:?}, expected {actual:?}")]
     InvalidParent {
-        channel_id: ChannelId,
+        channel_id: L2Id,
         parent: [u8; 32],
         actual: [u8; 32],
     },
     #[error("Unauthorized signer {signer:?} for channel {channel_id:?}")]
-    UnauthorizedSigner {
-        channel_id: ChannelId,
-        signer: String,
-    },
+    UnauthorizedSigner { channel_id: L2Id, signer: String },
     #[error("Invalid signer")]
     InvalidSigner,
     #[error("Invalid signature")]
@@ -74,24 +71,24 @@ pub enum Error {
         "Invalid signature index {index:?} for channel {channel_id:?} which has {sequencers:?} sequencers"
     )]
     InvalidSignatureIndex {
-        channel_id: ChannelId,
+        channel_id: L2Id,
         sequencers: usize,
         index: ChannelKeyIndex,
     },
     #[error("Channel {channel_id:?} not found")]
-    ChannelNotFound { channel_id: ChannelId },
+    ChannelNotFound { channel_id: L2Id },
     #[error("The Channel Config isn't well-formed")]
     InvalidChannelConfig,
     #[error(
         "Invalid number of signatures (treshold:?) for channel {channel_id:?}, expected {actual:?}"
     )]
     ThresholdUnmet {
-        channel_id: ChannelId,
+        channel_id: L2Id,
         threshold: u16,
         actual: usize,
     },
     #[error("Channel {channel_id:?} has no note set")]
-    NoNoteSet { channel_id: ChannelId },
+    NoNoteSet { channel_id: L2Id },
     #[error(transparent)]
     NoteSet(#[from] NoteSetError),
     #[error(transparent)]
@@ -124,12 +121,12 @@ impl Error {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Channels {
-    pub channels: rpds::HashTrieMapSync<ChannelId, ChannelState>,
+pub struct ChannelsAndZones {
+    pub channels: rpds::HashTrieMapSync<L2Id, L2State>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelState {
+pub struct L2State {
     // We cannot use verified Ed25519 public keys here because genesis creates a channel with a key
     // of all `0`s, which would otherwise fail to deserialize here.
     // Channel Configuration
@@ -152,14 +149,14 @@ pub struct ChannelState {
     pub posting_timeout: SlotTimeout,     // number of slots (0 = no timeout)
 }
 
-impl Default for Channels {
+impl Default for ChannelsAndZones {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ThresholdSource for Channels {
-    fn configuration_threshold(&self, channel: &ChannelId) -> ChannelKeyIndex {
+impl ThresholdSource for ChannelsAndZones {
+    fn configuration_threshold(&self, channel: &L2Id) -> ChannelKeyIndex {
         self.channels
             .get(channel)
             .map_or(0, |channel| channel.configuration_threshold)
@@ -169,11 +166,11 @@ impl ThresholdSource for Channels {
 /// The note set of the channel: none for the null channel, which only receives
 /// the genesis inscriptions and holds no note.
 #[must_use]
-pub fn channel_note_set(channel_id: ChannelId) -> Option<NoteSetIndex> {
+pub fn channel_note_set(channel_id: L2Id) -> Option<NoteSetIndex> {
     (channel_id != NULL_CHANNEL_ID).then_some(NoteSetIndex::Channel(channel_id))
 }
 
-impl Channels {
+impl ChannelsAndZones {
     pub fn from_genesis(
         signed_operations: [SignedOperation<InscriptionOp, Verified, GenesisMode>; 2],
     ) -> Result<(Self, Vec<TxEvent>), Error> {
@@ -207,13 +204,13 @@ impl Channels {
     }
 
     #[must_use]
-    pub fn channel_state(&self, channel_id: &ChannelId) -> Option<&ChannelState> {
+    pub fn channel_state(&self, channel_id: &L2Id) -> Option<&L2State> {
         self.channels.get(channel_id)
     }
 
     /// The note set the channel holds its notes in, which every channel but
     /// the null one has.
-    pub fn note_set_index(&self, channel_id: ChannelId) -> Result<NoteSetIndex, Error> {
+    pub fn note_set_index(&self, channel_id: L2Id) -> Result<NoteSetIndex, Error> {
         if self.channel_state(&channel_id).is_none() {
             return Err(Error::ChannelNotFound { channel_id });
         }
@@ -225,7 +222,7 @@ impl Channels {
     #[must_use]
     pub fn create_if_not_exists(
         self,
-        channel_id: ChannelId,
+        channel_id: L2Id,
         block_slot: Slot,
         keys: UnverifiedChannelKeys,
         note_sets: NoteSets,
@@ -239,7 +236,7 @@ impl Channels {
     #[must_use]
     pub fn create_channel(
         mut self,
-        channel_id: ChannelId,
+        channel_id: L2Id,
         block_slot: Slot,
         keys: UnverifiedChannelKeys,
         note_sets: NoteSets,
@@ -251,7 +248,7 @@ impl Channels {
         };
         self.channels = self.channels.insert(
             channel_id,
-            ChannelState {
+            L2State {
                 accredited_keys: Arc::new(keys),
                 configuration_threshold: 1,
                 tip_message: MsgId::root(),
@@ -267,7 +264,7 @@ impl Channels {
     }
 }
 
-impl ChannelState {
+impl L2State {
     // Returns the new sequencer index and its starting slot
     #[must_use]
     pub fn round_robin(&self, block_slot: Slot) -> (u16, Slot) {
@@ -363,8 +360,8 @@ mod tests {
         posting_timeframe: u32,
         posting_timeout: u32,
         num_keys: u8,
-    ) -> ChannelState {
-        ChannelState {
+    ) -> L2State {
+        L2State {
             tip_slot: Slot::new(tip_slot),
             tip_sequencer,
             tip_sequencer_starting_slot: Slot::new(tip_sequencer_starting_slot),
@@ -384,35 +381,27 @@ mod tests {
     #[test]
     fn create_channel_gives_the_null_channel_no_note_set_and_others_the_next_set() {
         let keys = UnverifiedChannelKeys::from(test_public_key(1));
-        let (channels, note_sets) = Channels::new().create_channel(
+        let (channels, note_sets) = ChannelsAndZones::new().create_channel(
             NULL_CHANNEL_ID,
             Slot::new(3),
             keys.clone(),
             NoteSets::new(),
         );
         assert_eq!(note_sets, NoteSets::new());
-        let (channels, note_sets) = channels.create_channel(
-            ChannelId::from([1u8; 32]),
-            Slot::new(3),
-            keys.clone(),
-            note_sets,
-        );
-        let (channels, note_sets) = channels.create_channel(
-            ChannelId::from([2u8; 32]),
-            Slot::new(3),
-            keys.clone(),
-            note_sets,
-        );
+        let (channels, note_sets) =
+            channels.create_channel(L2Id::from([1u8; 32]), Slot::new(3), keys.clone(), note_sets);
+        let (channels, note_sets) =
+            channels.create_channel(L2Id::from([2u8; 32]), Slot::new(3), keys.clone(), note_sets);
 
         assert_eq!(note_sets.channel(&NULL_CHANNEL_ID), None);
         assert_eq!(
             note_sets
-                .channel(&ChannelId::from([2u8; 32]))
+                .channel(&L2Id::from([2u8; 32]))
                 .cloned()
                 .map(TypedNoteSet::into_inner),
             Some(NoteSet::empty())
         );
-        assert!(note_sets.channel(&ChannelId::from([3u8; 32])).is_none());
+        assert!(note_sets.channel(&L2Id::from([3u8; 32])).is_none());
         assert_eq!(
             channels.note_set_index(NULL_CHANNEL_ID),
             Err(Error::NoNoteSet {
@@ -420,12 +409,12 @@ mod tests {
             })
         );
         assert_eq!(
-            channels.note_set_index(ChannelId::from([2u8; 32])),
-            Ok(NoteSetIndex::Channel(ChannelId::from([2u8; 32])))
+            channels.note_set_index(L2Id::from([2u8; 32])),
+            Ok(NoteSetIndex::Channel(L2Id::from([2u8; 32])))
         );
         assert_eq!(
-            channels.channel_state(&ChannelId::from([1u8; 32])),
-            Some(&ChannelState {
+            channels.channel_state(&L2Id::from([1u8; 32])),
+            Some(&L2State {
                 accredited_keys: Arc::new(keys),
                 configuration_threshold: 1,
                 tip_message: MsgId::root(),

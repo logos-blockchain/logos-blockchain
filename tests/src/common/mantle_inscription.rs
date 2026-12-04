@@ -9,7 +9,7 @@ use lb_core::mantle::{
     ops::{
         ChannelInscribeProof, Op,
         channel::{
-            ChannelId, MsgId,
+            L2Id, MsgId,
             inscribe::{Inscription, InscriptionOp, MiniBlocks},
         },
     },
@@ -24,7 +24,7 @@ use lb_key_management_system_service::keys::{Ed25519Key, Ed25519Signature};
 pub fn build_inscription_tx_builder(
     inscription: Inscription,
     signing_key: &Ed25519Key,
-    channel_id: ChannelId,
+    channel_id: L2Id,
     parent: Option<MsgId>,
 ) -> (MantleTxBuilder, OpsContext) {
     let tx_context = OpsContext {
@@ -63,11 +63,11 @@ pub fn inscription_signature_proof(tx_hash: TxHash, signing_key: &Ed25519Key) ->
 }
 
 #[must_use]
-pub fn channel_id_for_payload_size(payload_size: usize) -> ChannelId {
+pub fn channel_id_for_payload_size(payload_size: usize) -> L2Id {
     let mut bytes = [0u8; 32];
     bytes[..8].copy_from_slice(&(payload_size as u64).to_le_bytes());
 
-    ChannelId::from(bytes)
+    L2Id::from(bytes)
 }
 
 /// Helper function to create an `Inscription` from a UTF-8 string message.

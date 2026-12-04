@@ -7,11 +7,11 @@ use crate::{
     crypto::Hash,
     mantle::{
         VerificationError,
-        channel::Channels,
+        channel::ChannelsAndZones,
         ledger::{Declarations, ProviderIndex},
         note_set::{NoteSets, TxNoteState},
         ops::{
-            channel::{ChannelId, ChannelKeyIndex},
+            channel::{ChannelKeyIndex, L2Id},
             pow::{PowNullifier, PowReward, PowSlotWindows, PowTarget},
             sdp::SdpError,
         },
@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub trait OperationVerificationHelper {
-    fn get_channels(&self) -> &Channels;
+    fn get_channels(&self) -> &ChannelsAndZones;
 
     fn get_note_sets(&self) -> &NoteSets;
 
@@ -69,7 +69,7 @@ pub trait OperationVerificationHelper {
 
     fn get_key_from_channel_at_index(
         &self,
-        channel_id: &ChannelId,
+        channel_id: &L2Id,
         key_index: &ChannelKeyIndex,
     ) -> Result<UnverifiedEd25519PublicKey, VerificationError>;
 
@@ -114,11 +114,11 @@ pub mod test_utils {
         crypto::Hash,
         mantle::{
             VerificationError,
-            channel::Channels,
+            channel::ChannelsAndZones,
             ledger::{Declarations, ProviderIndex},
             note_set::{NoteSets, TxNoteState},
             ops::{
-                channel::{ChannelId, ChannelKeyIndex},
+                channel::{ChannelKeyIndex, L2Id},
                 pow::{
                     PowNullifier, PowReward, PowSlotWindows, PowTarget, test_utils::slot_windows,
                 },
@@ -130,8 +130,8 @@ pub mod test_utils {
     };
 
     pub struct TestOperationVerificationHelper {
-        channels: Channels,
-        keys: HashMap<(ChannelId, ChannelKeyIndex), UnverifiedEd25519PublicKey>,
+        channels: ChannelsAndZones,
+        keys: HashMap<(L2Id, ChannelKeyIndex), UnverifiedEd25519PublicKey>,
         note_sets: NoteSets,
         tx_notes: TxNoteState,
         block_number: BlockNumber,
@@ -151,8 +151,8 @@ pub mod test_utils {
     impl TestOperationVerificationHelper {
         #[must_use]
         pub fn new(
-            channels: Channels,
-            keys: impl IntoIterator<Item = ((ChannelId, ChannelKeyIndex), UnverifiedEd25519PublicKey)>,
+            channels: ChannelsAndZones,
+            keys: impl IntoIterator<Item = ((L2Id, ChannelKeyIndex), UnverifiedEd25519PublicKey)>,
         ) -> Self {
             Self {
                 channels,
@@ -241,7 +241,7 @@ pub mod test_utils {
     }
 
     impl OperationVerificationHelper for TestOperationVerificationHelper {
-        fn get_channels(&self) -> &Channels {
+        fn get_channels(&self) -> &ChannelsAndZones {
             &self.channels
         }
 
@@ -311,7 +311,7 @@ pub mod test_utils {
 
         fn get_key_from_channel_at_index(
             &self,
-            channel_id: &ChannelId,
+            channel_id: &L2Id,
             key_index: &ChannelKeyIndex,
         ) -> Result<UnverifiedEd25519PublicKey, VerificationError> {
             self.keys.get(&(*channel_id, *key_index)).copied().ok_or(

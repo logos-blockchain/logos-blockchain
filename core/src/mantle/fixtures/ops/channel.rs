@@ -16,7 +16,7 @@ use crate::{
         },
         notes::{InputNullifiers, NoteNullifier, OutputCommitments},
         ops::channel::{
-            ChannelId, MsgId,
+            L2Id, MsgId,
             config::{ChannelConfigFields, ChannelConfigOp},
             deposit::{DepositOp, Metadata},
             inscribe::{Inscription, InscriptionOp, MiniBlocks, Step},
@@ -26,14 +26,14 @@ use crate::{
     proofs::channel_multi_sig_proof::{ChannelMultiSigProof, IndexedSignatures},
 };
 
-codec_fixtures!(ChannelId, Self::from([0u8; 32]) => "0000000000000000000000000000000000000000000000000000000000000000");
+codec_fixtures!(L2Id, Self::from([0u8; 32]) => "0000000000000000000000000000000000000000000000000000000000000000");
 codec_fixtures!(MsgId, Self::from([0u8; 32]) => "0000000000000000000000000000000000000000000000000000000000000000");
 const MINIMAL_CHANNEL_CONFIG_HEX: &str = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100010101010101010101010101010101010101010101010101010101010101010100000000000000000100";
 
 codec_fixtures!(
     ChannelConfigOp,
     Self::new(
-        ChannelId::from([0u8; 32]),
+        L2Id::from([0u8; 32]),
         MsgId::from([0u8; 32]),
         [Ed25519PublicKey::from_bytes(&[1u8; _]).unwrap()].into(),
         SlotTimeframe::from(0u32),
@@ -47,7 +47,7 @@ codec_fixtures!(
     ChannelConfigFields,
     decode_only,
     Self {
-        channel: ChannelId::from([0u8; 32]),
+        channel: L2Id::from([0u8; 32]),
         parent: MsgId::from([0u8; 32]),
         keys: [Ed25519PublicKey::from_bytes(&[1u8; _]).unwrap()].into(),
         posting_timeframe: SlotTimeframe::from(0u32),
@@ -59,7 +59,7 @@ codec_fixtures!(
     DepositOp,
     context = u32::MAX,
     Self {
-        channel_id: ChannelId::from([0u8; 32]),
+        channel_id: L2Id::from([0u8; 32]),
         inputs: InputNullifiers::default(),
         commitment_merkle_root: Fr::ZERO,
         outputs: OutputCommitments::default(),
@@ -72,7 +72,7 @@ codec_fixtures!(
     InscriptionOp,
     context = u32::MAX,
     Self {
-        channel_id: ChannelId::from([0u8; 32]),
+        channel_id: L2Id::from([0u8; 32]),
         inscription: Inscription::new_unchecked(b"genesis".to_vec()),
         parent: MsgId::from([0u8; 32]),
         signer: UnverifiedEd25519PublicKey::from_bytes(&[0u8; _]).unwrap(),
@@ -89,7 +89,7 @@ codec_fixtures!(
 codec_fixtures!(
     ChannelWithdrawOp,
     Self {
-        channel_id: ChannelId::from([0u8; 32]),
+        channel_id: L2Id::from([0u8; 32]),
         inputs: InputNullifiers::default(),
         commitment_merkle_root: Fr::ZERO,
         outputs: OutputCommitments::default(),

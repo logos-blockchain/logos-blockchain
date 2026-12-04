@@ -2,11 +2,11 @@ use lb_core::{
     block::BlockNumber,
     crypto::Hash,
     mantle::{
-        channel::Channels,
+        channel::ChannelsAndZones,
         ledger::{Declarations, ProviderIndex},
         note_set::{NoteSets, TxNoteState},
         ops::{
-            channel::{ChannelId, ChannelKeyIndex},
+            channel::{ChannelKeyIndex, L2Id},
             pow::{PowNullifier, PowReward, PowSlotWindows, PowTarget},
             sdp::SdpError,
         },
@@ -51,7 +51,7 @@ impl<'a> MantleOperationVerificationHelper<'a> {
 }
 
 impl OperationVerificationHelper for MantleOperationVerificationHelper<'_> {
-    fn get_channels(&self) -> &Channels {
+    fn get_channels(&self) -> &ChannelsAndZones {
         self.ledger_state.channels()
     }
 
@@ -138,7 +138,7 @@ impl OperationVerificationHelper for MantleOperationVerificationHelper<'_> {
 
     fn get_key_from_channel_at_index(
         &self,
-        channel_id: &ChannelId,
+        channel_id: &L2Id,
         key_index: &ChannelKeyIndex,
     ) -> Result<UnverifiedEd25519PublicKey, VerificationError> {
         self.ledger_state

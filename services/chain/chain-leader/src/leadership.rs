@@ -538,7 +538,7 @@ mod pol_tests {
             gas::{Gas, GasProfile},
             note_set::{CommitmentMmr, NoteSetIndex},
             notes::derive_note_nullifier,
-            ops::channel::ChannelId,
+            ops::channel::L2Id,
         },
         proofs::leader_proof::{LeaderPrivate, check_winning},
         sdp::{MinStake, ServiceParameters, ServiceType},
@@ -734,7 +734,7 @@ mod pol_tests {
     /// witness fails.
     fn in_unknown_set(aged: &AgedNote) -> AgedNote {
         let mut aged = clone_aged(aged);
-        aged.note.note_set = NoteSetIndex::Channel(ChannelId::from([7; 32]));
+        aged.note.note_set = NoteSetIndex::Channel(L2Id::from([7; 32]));
         aged
     }
 

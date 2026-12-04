@@ -27,10 +27,10 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Op, TxHash,
-        channel::{ChannelState, channel_note_set},
+        channel::{L2State, channel_note_set},
         ledger::verification_mode::StandardMode,
         notes::NoteNullifier,
-        ops::channel::{ChannelId, deposit::DepositOp},
+        ops::channel::{L2Id, deposit::DepositOp},
         traits::Hashable,
         transactions::{
             MantleTxBuilder, builder::ZkTransferOpening, genesis_tx::ChainId, states::Unverified,
@@ -1171,7 +1171,7 @@ where
 )]
 pub async fn channel<RuntimeServiceId>(
     State(handle): State<OverwatchHandle<RuntimeServiceId>>,
-    Path(id): Path<ChannelId>,
+    Path(id): Path<L2Id>,
 ) -> Response
 where
     RuntimeServiceId:
@@ -1180,7 +1180,7 @@ where
     channel_response(mantle::channel_state::<RuntimeServiceId>(&handle, id).await)
 }
 
-fn channel_response(result: Result<Option<ChannelState>, DynError>) -> Response {
+fn channel_response(result: Result<Option<L2State>, DynError>) -> Response {
     match result {
         Ok(Some(channel)) => (StatusCode::OK, Json(channel)).into_response(),
         Ok(None) => ApiError::NotFound("Channel not found".into()).into_response(),
@@ -2538,7 +2538,7 @@ mod tests {
     use lb_core::{
         header::HeaderId,
         mantle::{
-            channel::{ChannelState, SlotTimeframe, SlotTimeout},
+            channel::{L2State, SlotTimeframe, SlotTimeout},
             gas::GasCost,
             ops::channel::{MsgId, UnverifiedChannelKeys},
         },
@@ -2579,13 +2579,13 @@ mod tests {
         }
     }
 
-    fn channel_state() -> ChannelState {
+    fn channel_state() -> L2State {
         let accredited_keys: UnverifiedChannelKeys =
             [UnverifiedEd25519PublicKey::from_bytes(&[0; 32])
                 .expect("test public key should be valid")]
             .into();
 
-        ChannelState {
+        L2State {
             accredited_keys: Arc::new(accredited_keys),
             configuration_threshold: 1,
             tip_message: MsgId::root(),
