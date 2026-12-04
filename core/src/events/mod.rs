@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
+use lb_groth16::{Fr, serde::serde_fr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -9,7 +10,11 @@ use crate::{
         note_set::{NoteSetIndex, NoteSetUpdate},
         notes::{InputNullifiers, Note, NoteCommitment, OutputCommitments},
         ops::{
-            channel::{ChannelId, deposit::Metadata},
+            channel::{
+                ChannelId,
+                deposit::Metadata,
+                inscribe::{Inscription, serde_inscription},
+            },
             pow::PowNullifier,
         },
         transactions::hash::TxHash,
@@ -114,6 +119,16 @@ pub enum TxEventPayload {
         metadata: Metadata,
         outputs: OutputCommitments,
     },
+    /// A `ZK_CHANNEL_DEPOSIT` left a deposit pending in its ZK channel, under
+    /// the `op_id` of the event, for a step of the ZK channel to mint.
+    ZkChannelDeposit {
+        zk_channel: ChannelId,
+        value: Value,
+        #[serde(with = "serde_fr")]
+        intent: Fr,
+        #[serde(with = "serde_inscription")]
+        inscription: Inscription,
+    },
     /// A `PoW` claim operation created a reward note for its beneficiary
     PoWRewardClaimed {
         pow_nullifier: PowNullifier,
@@ -178,11 +193,35 @@ impl TryFrom<Events> for Bytes {
 
 #[cfg(test)]
 mod tests {
-    use lb_groth16::{Field as _, Fr};
+    use lb_groth16::Field as _;
     use lb_key_management_system_keys::keys::ZkPublicKey;
 
     use super::*;
     use crate::mantle::notes::NoteNullifier;
+
+    /// A ZK channel deposit event, with the inscription its sequencers build
+    /// the step from, survives the codec of the stored events.
+    #[test]
+    fn zk_channel_deposit_event_survives_codec_round_trip() {
+        let event = TxEvent::new(
+            TxHash([1u8; 32]),
+            [2u8; 32],
+            TxEventPayload::ZkChannelDeposit {
+                zk_channel: ChannelId::from([7u8; 32]),
+                value: 10,
+                intent: Fr::from(11u64),
+                inscription: Inscription::new_unchecked(vec![9u8, 8, 7]),
+            },
+        );
+
+        let bytes: Bytes = Events::from(Event::Tx(event.clone()))
+            .try_into()
+            .expect("events serialize");
+        let decoded = Events::try_from(bytes).expect("events deserialize");
+
+        let decoded: Vec<_> = decoded.iter().collect();
+        assert!(matches!(decoded.as_slice(), [Event::Tx(decoded)] if *decoded == event));
+    }
 
     /// A `Deposit` payload carrying several notes must survive the events codec
     /// round-trip. The wallet reads these notes off the block-events endpoint,

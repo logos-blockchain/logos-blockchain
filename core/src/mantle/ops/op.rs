@@ -24,7 +24,10 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
-            zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
+            zk_channel::{
+                create::ZkChannelCreateOp, deposit::ZkChannelDepositOp,
+                inscribe::ZkChannelInscribeOp,
+            },
         },
     },
 };
@@ -71,6 +74,7 @@ pub enum Op {
     ClaimPowReward(ClaimPowRewardOp),
     ZkChannelCreate(ZkChannelCreateOp),
     ZkChannelInscribe(ZkChannelInscribeOp),
+    ZkChannelDeposit(ZkChannelDepositOp),
 }
 
 /// Delegates serialization through the [`OpInternal`] representation.
@@ -159,6 +163,8 @@ impl BinaryDecode for Op {
                 .map(|(rest, op)| (rest, Self::ZkChannelCreate(op))),
             ZkChannelInscribeOp::CODE => ZkChannelInscribeOp::decode(input, max_op_data_size)
                 .map(|(rest, op)| (rest, Self::ZkChannelInscribe(op))),
+            ZkChannelDepositOp::CODE => ZkChannelDepositOp::decode(input, max_op_data_size)
+                .map(|(rest, op)| (rest, Self::ZkChannelDeposit(op))),
             other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
@@ -194,6 +200,7 @@ impl Op {
             Self::ClaimPowReward(op) => sample_proof_for(op),
             Self::ZkChannelCreate(op) => sample_proof_for(op),
             Self::ZkChannelInscribe(op) => sample_proof_for(op),
+            Self::ZkChannelDeposit(op) => sample_proof_for(op),
         }
     }
 }
@@ -222,6 +229,7 @@ impl_from_operation! {
     ClaimPowReward => ClaimPowRewardOp,
     ZkChannelCreate => ZkChannelCreateOp,
     ZkChannelInscribe => ZkChannelInscribeOp,
+    ZkChannelDeposit => ZkChannelDepositOp,
 }
 
 #[cfg(test)]
@@ -306,6 +314,7 @@ mod tests {
             Op::ClaimPowReward(_) => matches!(op_proof, OpProof::None(_)),
             Op::ZkChannelCreate(_) => matches!(op_proof, OpProof::None(_)),
             Op::ZkChannelInscribe(_) => matches!(op_proof, OpProof::Ed25519Sig(_)),
+            Op::ZkChannelDeposit(_) => matches!(op_proof, OpProof::ZkTransfer(_)),
         }
     }
 
@@ -379,7 +388,9 @@ mod tests {
     #[test]
     fn execution_gas_follows_the_mantle_gas_table() {
         use crate::mantle::{
-            fixtures::ops::op_values::{ZK_CHANNEL_CREATE, ZK_CHANNEL_INSCRIBE},
+            fixtures::ops::op_values::{
+                ZK_CHANNEL_CREATE, ZK_CHANNEL_DEPOSIT, ZK_CHANNEL_INSCRIBE,
+            },
             gas::{
                 Gas,
                 test_utils::{FixedThresholds, GAS_PROFILE},
@@ -418,6 +429,8 @@ mod tests {
             (Op::ZkChannelCreate(ZK_CHANNEL_CREATE.clone()), 1),
             // 26 + 557, as a channel inscription without steps
             (Op::ZkChannelInscribe(ZK_CHANNEL_INSCRIBE.clone()), 583),
+            // 1 input, no output: 26 + 4177 + 1758, as a channel deposit
+            (Op::ZkChannelDeposit(ZK_CHANNEL_DEPOSIT.clone()), 5_961),
         ] {
             assert_eq!(
                 op.by_ref().execution_gas(&GAS_PROFILE, &FixedThresholds(2)),
@@ -439,7 +452,10 @@ mod tests {
             },
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
-            zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
+            zk_channel::{
+                create::ZkChannelCreateOp, deposit::ZkChannelDepositOp,
+                inscribe::ZkChannelInscribeOp,
+            },
         };
 
         let table = [
@@ -454,11 +470,12 @@ mod tests {
             ClaimPowRewardOp::CODE,
             ZkChannelCreateOp::CODE,
             ZkChannelInscribeOp::CODE,
+            ZkChannelDepositOp::CODE,
         ];
         assert_eq!(
             table,
             [
-                0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41
+                0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41, 0x42
             ]
         );
         for opcode in 0..=u8::MAX {

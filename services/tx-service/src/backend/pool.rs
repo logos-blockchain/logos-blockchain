@@ -94,6 +94,9 @@ impl AdmissionLimits {
                 OpRef::ZkChannelInscribe(inscription) => {
                     (inscription.inscription.len(), inscription_too_large)
                 }
+                OpRef::ZkChannelDeposit(deposit) => {
+                    (deposit.inscription.len(), inscription_too_large)
+                }
                 OpRef::ChannelDeposit(deposit) => (deposit.metadata.len(), metadata_too_large),
                 _ => continue,
             };

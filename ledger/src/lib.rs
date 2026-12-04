@@ -1579,6 +1579,20 @@ impl LedgerState {
                 self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
                 tx_events.extend(events);
             }
+            SignedOp::ZkChannelDeposit(signed_operation) => {
+                check_op_data_size(signed_operation.operation().inscription.len(), config)?;
+                let excess_value = signed_operation.operation().excess_value;
+                let (result, note_sets, events) = self.mantle_ledger.try_apply_zk_channel_deposit(
+                    signed_operation,
+                    self.cryptarchia_ledger.latest_note_sets().clone(),
+                    tx_notes,
+                    *tx_hash,
+                )?;
+                self.mantle_ledger = result;
+                self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
+                balance = add_excess(balance, excess_value)?;
+                tx_events.extend(events);
+            }
             SignedOp::ZkChannelInscribe(signed_operation) => {
                 check_op_data_size(signed_operation.operation().inscription.len(), config)?;
                 let (result, events) = self.mantle_ledger.try_apply_zk_channel_inscription(
@@ -1749,7 +1763,10 @@ mod tests {
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},
                 transfer::{TransferError, TransferOp, test_utils::prove_transfer},
-                zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
+                zk_channel::{
+                    create::ZkChannelCreateOp, deposit::ZkChannelDepositOp,
+                    inscribe::ZkChannelInscribeOp,
+                },
             },
             traits::Hashable as _,
             transactions::{
@@ -3586,6 +3603,90 @@ mod tests {
                 .copied()
                 .collect::<Vec<_>>(),
             [(first.op_id(), slot), (second.op_id(), slot)]
+        );
+    }
+
+    #[test]
+    fn zk_channel_deposit_waits_in_the_zk_channel_and_pays_with_its_excess_only() {
+        let test_config = config();
+        let eras = single_era(test_config.clone());
+        let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
+        let create = zk_channel_create();
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zk_channel_create_tx(create.clone()))
+            .unwrap();
+        let deposit = ZkChannelDepositOp {
+            zk_channel: create.zk_channel,
+            inputs: [NoteNullifier(Fr::ONE)].into(),
+            commitment_merkle_root: ledger_root(&state),
+            excess_value: 0x49,
+            value: 0x4a,
+            intent: Fr::from(0x4bu64),
+            inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
+        };
+        let tx = SignedOps::from_parts(
+            Ops::new(FORK_DIGEST, [Op::ZkChannelDeposit(deposit.clone())]),
+            OpProofs::from([OpProof::ZkTransfer(zero_proof())]),
+        )
+        .unwrap()
+        .preverify()
+        .unwrap();
+
+        // The era of the block holds the inscription to its data limit, as it
+        // does a ZK channel inscription.
+        let small_eras = single_era(Config {
+            max_op_data_size: 4,
+            ..test_config
+        });
+        assert_eq!(
+            state
+                .clone()
+                .try_apply_tx_operations::<_, HeaderId>(&small_eras, tx.clone())
+                .err(),
+            Some(LedgerError::OpDataTooLarge {
+                size: deposit.inscription.len(),
+                max: 4
+            })
+        );
+
+        let (state, balance, _, events, deferred) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, tx)
+            .unwrap();
+
+        // The deposited value leaves the ledger: only the excess pays fees.
+        assert_eq!(balance, i128::from(deposit.excess_value));
+        assert_eq!(deferred.zk_transfers().len(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| (event.op_id, event.payload.clone()))
+                .collect::<Vec<_>>(),
+            [(
+                deposit.op_id(),
+                TxEventPayload::ZkChannelDeposit {
+                    zk_channel: deposit.zk_channel,
+                    value: deposit.value,
+                    intent: deposit.intent,
+                    inscription: deposit.inscription.clone(),
+                }
+            )]
+        );
+        assert!(
+            state
+                .latest_note_sets()
+                .ledger()
+                .contains_nullifier(&NoteNullifier(Fr::ONE))
+                .unwrap()
+        );
+        let channel = state
+            .mantle_ledger
+            .channels()
+            .zk_channel_data(create.zk_channel)
+            .unwrap();
+        let pending = channel.zk_state.deposits.get(&deposit.op_id()).unwrap();
+        assert_eq!(
+            (pending.value, pending.intent),
+            (deposit.value, deposit.intent)
         );
     }
 
