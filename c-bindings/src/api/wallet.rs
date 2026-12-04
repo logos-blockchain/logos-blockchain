@@ -19,7 +19,7 @@ use lb_core::{
 use lb_groth16::{fr_from_bytes, fr_to_bytes};
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_node::api::calls::{
-    channel::{self, Deposit},
+    channel::{self, Deposit, DepositFunding},
     mempool, wallet,
 };
 
@@ -776,14 +776,16 @@ pub(crate) fn channel_deposit_sync(
         channel::prepare_deposit(
             node.get_overwatch_handle(),
             Deposit {
-                tip,
                 channel_id,
                 amount,
                 holder_public_key,
                 metadata,
-                change_public_key: funding_public_key,
-                funding_public_keys: vec![funding_public_key],
-                max_tx_fee: None,
+                funding: DepositFunding {
+                    tip,
+                    change_public_key: funding_public_key,
+                    funding_public_keys: vec![funding_public_key],
+                    max_tx_fee: None,
+                },
             },
         ),
     )?;

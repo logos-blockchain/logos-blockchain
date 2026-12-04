@@ -16,7 +16,7 @@ workspace = true
 [dev-dependencies]
 lb-core     = { features = ["test-utils"], workspace = true }
 lb-faucet   = { workspace = true }
-lb-groth16  = { workspace = true }
+lb-groth16  = { features = ["test-utils"], workspace = true }
 lb-mmr      = { workspace = true }
 serial_test = { workspace = true }
 
@@ -98,6 +98,10 @@ path = "src/tests/mantle/chain_start.rs"
 [[test]]
 name = "test_mantle_channel"
 path = "src/tests/mantle/channel.rs"
+
+[[test]]
+name = "test_mantle_zk_channel"
+path = "src/tests/mantle/zk_channel.rs"
 
 [[test]]
 name = "test_mantle_faucet"

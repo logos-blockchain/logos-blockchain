@@ -6,6 +6,7 @@ pub mod channel;
 pub mod mantle;
 pub mod pow;
 pub mod wallet;
+pub mod zk_channel;
 
 /// A no-operation body for endpoints that do not require a request or response
 /// body.

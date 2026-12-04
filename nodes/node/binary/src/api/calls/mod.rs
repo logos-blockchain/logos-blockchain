@@ -24,6 +24,7 @@ pub mod pow;
 pub mod sdp;
 pub mod time;
 pub mod wallet;
+pub mod zk_channel;
 
 pub use overwatch::DynError;
 
