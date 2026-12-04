@@ -133,11 +133,13 @@ Having issues? Reach out to the Logos Blockchain team on [Discord][testnet-disco
 > **Internal — remove this section before publishing.**
 
 - [ ] Generate the changelog (GitHub feature) using the tag of the previous release.
-    * If this is the first release candidate, then the previous tag is the version of the latest release, e.g. `0.1.3-rc.1` compares against `0.1.2`
-    * If this is a release candidate but not the first one that has a GH release, then the previous tag is the version of previous release candidate for this release, e.g., `0.1.3-rc.2` compares against `0.1.3-rc.1`
-    * If this is an actual release, then the previous tag is the latest release, e.g., `0.1.3` compares against `0.1.2`
+    * If this is the first release candidate of a patch, then the previous tag is the latest release of the same line, e.g. `0.4.2-rc.1` compares against `0.4.1`
+    * If this is the first release candidate of a new line, then the previous tag is the latest release of the line before it, e.g. `0.5.0-rc.1` compares against `0.4.3`
+    * If this is a release candidate but not the first one that has a GH release, then the previous tag is the version of previous release candidate for this release, e.g., `0.4.2-rc.2` compares against `0.4.2-rc.1`
+    * If this is an actual release, then the previous tag is the same as for its first release candidate, e.g., `0.4.2` compares against `0.4.1`, and `0.5.0` against `0.4.3`
 - [ ] Verify binaries are present for **Mac** and **Linux**, with `SHA256SUMS`, and that the commands under **Verify Your Downloads** accept one of them
 - [ ] Replace `MODULE_SHA256_PENDING` with the SHA-256 of `blockchain_module` {{BLOCKCHAIN_MODULE_VERSION}} that the release issue records once the module is published
+- [ ] If this is an actual release of a line older than the newest released one, untick *Set as the latest release*: `releases/latest`, which the release candidate disclaimer links to, must stay on the newest line
 - [ ] Delete this checklist and publish
 
 [release-notion]: https://www.notion.so/nomos-tech/Internal-Devnet-Launch-February-2026-2fe261aa09df8025ad94e380933b4cf9#2ff261aa09df8058935ecb85aa587564
