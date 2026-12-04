@@ -6,13 +6,13 @@ use lb_cryptarchia_engine::Slot;
 use lb_key_management_system_keys::keys::Ed25519Key;
 use serde::{Deserialize, Serialize};
 
-use super::{L2Id, MsgId};
+use super::{L2Id, MsgId, NULL_CHANNEL_ID};
 use crate::{
     crypto::{Digest as _, Hasher},
     events::TxEvent,
     mantle::{
         Value,
-        channel::{ChannelsAndZones, Error, SlotTimeframe, SlotTimeout},
+        channel::{ChannelsAndZones, Error, L2Kind, SlotTimeframe, SlotTimeout},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -240,7 +240,21 @@ impl VerifiableOperation<StandardMode>
         // proof and index. This is enforced by the proof structure that
         // enforces it.
 
+        // The null channel only takes the genesis inscriptions
+        if operation.channel == NULL_CHANNEL_ID {
+            return Err(Error::NullChannel);
+        }
+
         if let Some(channel) = context.channels.channels.get(&operation.channel).cloned() {
+            // A configuration configures a channel, never a zone
+            if channel.kind != L2Kind::Channel {
+                return Err(Error::WrongKind {
+                    channel_id: operation.channel,
+                    expected: L2Kind::Channel,
+                    actual: channel.kind,
+                });
+            }
+
             // Check the configuration extends the last configuration of the
             // channel
             if operation.parent != channel.config_tip_hash {
@@ -398,7 +412,7 @@ mod tests {
     // carry two bodies priced differently.
     #[test]
     fn genesis_config_rejects_a_non_empty_proof() {
-        let op = genesis_config_op(L2Id::from([0u8; 32]));
+        let op = genesis_config_op(L2Id::from([1u8; 32]));
         let tx_hash = TxHash::from([7u8; 32]);
         let tx_hash_view = TxHashView::new(tx_hash);
         let context = ChannelConfigValidationContext {
@@ -423,7 +437,7 @@ mod tests {
 
     #[test]
     fn genesis_config_accepts_an_empty_proof() {
-        let op = genesis_config_op(L2Id::from([0u8; 32]));
+        let op = genesis_config_op(L2Id::from([1u8; 32]));
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
             channels: &ChannelsAndZones::new(),
@@ -435,6 +449,54 @@ mod tests {
             .unwrap();
 
         assert!(signed_operation.verify(&context).is_ok());
+    }
+
+    #[test]
+    fn verify_rejects_the_null_channel() {
+        let op = genesis_config_op(NULL_CHANNEL_ID);
+        let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
+        let context = ChannelConfigValidationContext {
+            channels: &ChannelsAndZones::new(),
+            tx_hash_view: &tx_hash_view,
+        };
+        let signed_operation =
+            SignedOperation::<_, Unverified, StandardMode>::new(op, ChannelMultiSigProof::empty())
+                .into_preverified(&())
+                .unwrap();
+
+        assert_eq!(signed_operation.verify(&context), Err(Error::NullChannel));
+    }
+
+    #[test]
+    fn verify_rejects_a_zone() {
+        let op = genesis_config_op(L2Id::from([1u8; 32]));
+        let mut channels = ChannelsAndZones::new();
+        channels.channels.insert_mut(
+            op.channel,
+            L2State {
+                kind: L2Kind::Zone,
+                ..make_channel_state(None)
+            },
+        );
+        let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
+        let context = ChannelConfigValidationContext {
+            channels: &channels,
+            tx_hash_view: &tx_hash_view,
+        };
+        let channel_id = op.channel;
+        let signed_operation =
+            SignedOperation::<_, Unverified, StandardMode>::new(op, ChannelMultiSigProof::empty())
+                .into_preverified(&())
+                .unwrap();
+
+        assert_eq!(
+            signed_operation.verify(&context),
+            Err(Error::WrongKind {
+                channel_id,
+                expected: L2Kind::Channel,
+                actual: L2Kind::Zone,
+            })
+        );
     }
 
     fn with_keys_and_configuration_threshold(
@@ -715,6 +777,7 @@ mod tests {
             tip_sequencer_starting_slot: block_slot,
             posting_timeframe: operation.posting_timeframe.clone(),
             posting_timeout: operation.posting_timeout.clone(),
+            kind: L2Kind::Channel,
         }
     }
 

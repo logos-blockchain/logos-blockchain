@@ -421,9 +421,7 @@ mod test {
         };
         assert_eq!(
             verify(operation, &channels, &note_sets).unwrap_err(),
-            Error::NoNoteSet {
-                channel_id: NULL_CHANNEL_ID
-            }
+            Error::NullChannel
         );
     }
 

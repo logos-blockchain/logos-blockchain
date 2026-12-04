@@ -2538,7 +2538,7 @@ mod tests {
     use lb_core::{
         header::HeaderId,
         mantle::{
-            channel::{L2State, SlotTimeframe, SlotTimeout},
+            channel::{L2Kind, L2State, SlotTimeframe, SlotTimeout},
             gas::GasCost,
             ops::channel::{MsgId, UnverifiedChannelKeys},
         },
@@ -2595,6 +2595,7 @@ mod tests {
             tip_sequencer_starting_slot: Slot::default(),
             posting_timeframe: SlotTimeframe::from(0),
             posting_timeout: SlotTimeout::from(0),
+            kind: L2Kind::Channel,
         }
     }
 
