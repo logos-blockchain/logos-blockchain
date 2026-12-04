@@ -310,7 +310,7 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
-    assert_eq!(recovery_blocks.blocks, []);
+    assert_eq!(recovery_blocks.block_ids, []);
 }
 
 /// An old checkpoint sets where replay begins. The compact progress still sets
