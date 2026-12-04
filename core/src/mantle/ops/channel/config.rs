@@ -374,7 +374,9 @@ mod tests {
         gas::test_utils::{FixedThresholds, GAS_PROFILE},
         note_set::{NoteSet, TypedNoteSet},
         ops::channel::verification::test_utils::create_channel_multi_sig_proof,
-        transactions::tx_list::signed_ops::test_utils::make_channel_state,
+        transactions::tx_list::signed_ops::test_utils::{
+            make_channel_state, make_zk_channel_state,
+        },
     };
 
     fn channels(
@@ -481,7 +483,7 @@ mod tests {
         let mut channels = Channels::new();
         channels.channels.insert_mut(
             op.channel,
-            ChannelState::ZkChannel(make_channel_state(None)),
+            ChannelState::ZkChannel(make_zk_channel_state(make_channel_state(None))),
         );
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {

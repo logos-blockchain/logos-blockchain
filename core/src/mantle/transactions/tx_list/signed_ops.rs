@@ -460,17 +460,19 @@ pub mod test_utils {
     use std::sync::Arc;
 
     use lb_cryptarchia_engine::Slot;
+    use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::Ed25519Key;
 
     use crate::mantle::{
         Op,
-        channel::{ChannelData, SlotTimeframe, SlotTimeout},
+        channel::{ChannelData, SlotTimeframe, SlotTimeout, ZkChannelData},
         fixtures::ops::op_values::FORK_DIGEST,
         ops::channel::{
             MsgId, UnverifiedChannelKeys,
             inscribe::{Inscription, InscriptionOp, MiniBlocks},
         },
         transactions::{Ops, TxList},
+        zk_channel::{ZkChannelKey, ZkData, test_utils::sample_key},
     };
 
     #[must_use]
@@ -511,6 +513,19 @@ pub mod test_utils {
 
             posting_timeframe: SlotTimeframe::from(0),
             posting_timeout: SlotTimeout::from(0),
+        }
+    }
+
+    /// A ZK channel of the sample key, with `base` as what every channel keeps.
+    #[must_use]
+    pub fn make_zk_channel_state(base: ChannelData) -> ZkChannelData {
+        ZkChannelData {
+            base,
+            zk_state: ZkData::new(
+                ZkChannelKey::new(sample_key()).expect("the sample key is valid"),
+                Fr::ZERO,
+                Fr::ZERO,
+            ),
         }
     }
 }

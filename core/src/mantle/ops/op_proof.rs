@@ -42,6 +42,7 @@ impl OpProof {
             Op::SDPActive(op) => decode_proof_for(op, input),
             Op::Transfer(op) => decode_proof_for(op, input),
             Op::ClaimPowReward(op) => decode_proof_for(op, input),
+            Op::ZkChannelCreate(op) => decode_proof_for(op, input),
         }
     }
 }

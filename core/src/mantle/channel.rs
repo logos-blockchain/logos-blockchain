@@ -21,6 +21,7 @@ use crate::{
             },
         },
         transactions::states::Verified,
+        zk_channel::{ZkChannelConfig, ZkChannelKeyError, ZkData},
     },
 };
 
@@ -93,6 +94,10 @@ pub enum Error {
     },
     #[error("No Operation acts on the genesis channel, whose inscriptions are those of Genesis")]
     GenesisChannel,
+    #[error("A channel already exists under {id:?}")]
+    AlreadyExists { id: ChannelId },
+    #[error(transparent)]
+    ZkChannelKey(#[from] ZkChannelKeyError),
     #[error("{channel_id:?} is a {actual:?}, the Operation acts on a {expected:?}")]
     WrongKind {
         channel_id: ChannelId,
@@ -123,6 +128,8 @@ impl Error {
             | Self::InvalidChannelConfig
             | Self::ThresholdUnmet { .. }
             | Self::GenesisChannel
+            | Self::AlreadyExists { .. }
+            | Self::ZkChannelKey(_)
             | Self::WrongKind { .. }
             | Self::ZkTransferInputs(_)
             | Self::StepProofCount { .. }
@@ -151,8 +158,13 @@ pub enum ChannelState {
     ZkChannel(ZkChannelData),
 }
 
-/// The state of a ZK channel.
-pub type ZkChannelData = ChannelData;
+/// The state of a ZK channel: what every channel keeps, and what only a ZK
+/// channel keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZkChannelData {
+    pub base: ChannelData,
+    pub zk_state: ZkData,
+}
 
 /// The configuration, ordering and sequencing every channel keeps, whatever its
 /// kind. The note set of an entry is the one of its id,
@@ -311,6 +323,43 @@ impl Channels {
         );
         (self, note_sets)
     }
+
+    /// Creates the ZK channel, with a note set of its own, under `config`: the
+    /// accredited keys and rotation parameters of the configuration,
+    /// `zk_channel` as its ZK channel state, and `parent` as its tip, which
+    /// its first inscription names.
+    #[must_use]
+    pub fn create_zk_channel(
+        mut self,
+        zk_channel_id: ChannelId,
+        block_slot: Slot,
+        parent: MsgId,
+        config: &ZkChannelConfig,
+        zk_state: ZkData,
+        note_sets: NoteSets,
+    ) -> (Self, NoteSets) {
+        let note_sets = note_sets.with_channel(zk_channel_id);
+        // Stored unverified, as the keys of every channel are.
+        let keys = config.keys.map_ref(|key| key.into_unverified());
+        self.channels = self.channels.insert(
+            zk_channel_id,
+            ChannelState::ZkChannel(ZkChannelData {
+                base: ChannelData {
+                    accredited_keys: Arc::new(keys),
+                    configuration_threshold: 1,
+                    tip_message: parent,
+                    config_tip_hash: MsgId::root(),
+                    tip_slot: block_slot,
+                    tip_sequencer: 0,
+                    tip_sequencer_starting_slot: block_slot,
+                    posting_timeframe: config.posting_timeframe.clone(),
+                    posting_timeout: config.posting_timeout.clone(),
+                },
+                zk_state,
+            }),
+        );
+        (self, note_sets)
+    }
 }
 
 impl ChannelState {
@@ -327,7 +376,7 @@ impl ChannelState {
     #[must_use]
     pub const fn data(&self) -> &ChannelData {
         match self {
-            Self::Channel(base) | Self::ZkChannel(base) => base,
+            Self::Channel(base) | Self::ZkChannel(ZkChannelData { base, .. }) => base,
         }
     }
 }
@@ -417,10 +466,14 @@ impl ChannelData {
 
 #[cfg(test)]
 mod tests {
+    use lb_groth16::Fr;
     use lb_key_management_system_keys::keys::Ed25519Key;
 
     use super::*;
-    use crate::mantle::note_set::{NoteSet, TypedNoteSet};
+    use crate::mantle::{
+        note_set::{NoteSet, TypedNoteSet},
+        zk_channel::{ZkChannelKey, test_utils::sample_key},
+    };
 
     fn test_public_key(seed: u8) -> UnverifiedEd25519PublicKey {
         Ed25519Key::from_bytes(&[seed; 32])
@@ -507,8 +560,14 @@ mod tests {
             NoteSets::new(),
         );
         let (mut channels, _) = channels.create_channel(channel_id, Slot::new(0), keys, note_sets);
-        let zk_channel =
-            ChannelState::ZkChannel(channels.channel_data(channel_id).cloned().unwrap());
+        let zk_channel = ChannelState::ZkChannel(ZkChannelData {
+            base: channels.channel_data(channel_id).cloned().unwrap(),
+            zk_state: ZkData::new(
+                ZkChannelKey::new(sample_key()).unwrap(),
+                Fr::from(1u64),
+                Fr::from(2u64),
+            ),
+        });
         channels.channels.insert_mut(zk_channel_id, zk_channel);
 
         assert_eq!(

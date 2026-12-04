@@ -215,7 +215,11 @@ fn op_effects<'a>(
                     .collect(),
             )
         }
-        Op::ChannelInscribe(_) | Op::ChannelConfig(_) | Op::SDPActive(_) => (None, Vec::new()),
+        // a ZK channel is created with an empty note set
+        Op::ChannelInscribe(_)
+        | Op::ChannelConfig(_)
+        | Op::SDPActive(_)
+        | Op::ZkChannelCreate(_) => (None, Vec::new()),
     })
 }
 
