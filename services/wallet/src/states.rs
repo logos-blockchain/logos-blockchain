@@ -477,11 +477,17 @@ impl<'u> ServiceState<'u> {
     pub fn claimable_vouchers(
         &self,
         tip: HeaderId,
+        is_claimed: impl Fn(&VoucherNullifier) -> bool,
     ) -> Result<ClaimableVouchers, WalletServiceError> {
         let mut available = Vec::new();
         let mut pending = Vec::new();
 
         for voucher in self.wallet.voucher_commitments_and_nullifiers() {
+            // `advance_lib` misses claims that a sync finalizes at once.
+            if is_claimed(&voucher.nullifier) {
+                continue;
+            }
+
             if self.pending_claims.is_reserved(&voucher.nullifier) {
                 pending.push(voucher);
                 continue;
@@ -931,6 +937,46 @@ mod tests {
         state.add_next_known_voucher(cm, nf, "voucher-master".into());
         assert_eq!(state.next_new_voucher_index(), 6);
         assert_eq!(state.wallet().vouchers().count(), 2);
+    }
+
+    /// A voucher still held by the wallet is not claimable once its nullifier
+    /// is spent at the tip.
+    #[test]
+    fn a_voucher_claimed_at_the_tip_is_not_claimable() {
+        use std::sync::Arc;
+
+        let settings = fresh_settings();
+        let genesis = HeaderId::from([0; 32]);
+        let ledger =
+            LedgerState::from_utxos([], &ledger_config(), 0, &ConsensusExcludedKeys::empty());
+        let (sender, _receiver) = tokio::sync::watch::channel(None);
+        let updater = StateUpdater::new(Arc::new(sender));
+        let recovery =
+            <RecoveryState as overwatch::services::state::ServiceState>::from_settings(&settings)
+                .unwrap();
+        let mut state = ServiceState::new(recovery, &settings, genesis, &ledger, &updater).unwrap();
+
+        let (cm, nf) = voucher(0);
+        state.add_next_known_voucher(cm, nf, "voucher-master".into());
+        let own = block(1, genesis, cm);
+        state.apply_block(&own).unwrap();
+        // The voucher's path is snapshotted, so claimable, from the next epoch.
+        let tip = WalletBlock {
+            epoch: 1.into(),
+            ..block(2, own.id, voucher(VOUCHER_LOOKAHEAD + 7).0)
+        };
+        state.apply_block(&tip).unwrap();
+
+        let unspent = state.claimable_vouchers(tip.id, |_| false).unwrap();
+        assert_eq!(unspent.available.len(), 1);
+        assert_eq!(unspent.available[0].nullifier, nf);
+
+        let spent = state
+            .claimable_vouchers(tip.id, |claimed| *claimed == nf)
+            .unwrap();
+        assert!(spent.available.is_empty());
+        assert!(spent.pending.is_empty());
+        assert_eq!(state.wallet().vouchers().count(), 1);
     }
 
     /// A saved state holds what the wallet tracks of the vouchers and none of
