@@ -211,7 +211,14 @@ pub mod fund {
         pub tip: HeaderId,
         /// The funded transaction, with the fee transfer appended as the last
         /// op. All ops are still unsigned.
+        ///
+        /// If funding took more notes than fit in one transfer, the transfers
+        /// consolidating the rest come right before the fee transfer.
         pub funded_tx: Ops,
+        /// Proofs for the consolidating transfers, in op order. They go right
+        /// before `transfer_proof`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub consolidation_proofs: Vec<OpProof>,
         /// Proof for the appended fee transfer, signed over the funded
         /// transaction hash. `None` if funding required no transfer (zero
         /// fee and no inputs pulled in).

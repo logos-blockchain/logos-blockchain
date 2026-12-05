@@ -337,6 +337,9 @@ impl WalletState {
     /// percentage of the final mandatory fee. Only the unused reserve becomes
     /// the transaction's effective priority tip. `0` funds to the exact
     /// minimum.
+    ///
+    /// Notes that don't fit in one transfer are consolidated by further
+    /// transfers in the same transaction.
     pub fn fund_tx(
         &self,
         tx_builder: &MantleTxBuilder,
@@ -371,10 +374,9 @@ impl WalletState {
         // wallet's UTXOs, for example when it pays no fee or the caller already
         // supplied inputs. In that case we must not pull in an extra input (and
         // the change note it would require).
-        match tx_builder
-            .funding_delta_with_priority_fee(context, priority_fee_percent)?
-            .cmp(&0)
-        {
+        let funding_delta =
+            tx_builder.funding_delta_with_priority_fee(context, priority_fee_percent)?;
+        match funding_delta.cmp(&0) {
             Ordering::Equal => return Ok(tx_builder.clone()),
             Ordering::Greater => {
                 if let Some(tx_with_change) =
@@ -390,13 +392,23 @@ impl WalletState {
             Ordering::Less => {}
         }
 
-        for i in 0..utxos.len() {
-            let funded_tx_builder = tx_builder
-                .clone()
-                .extend_ledger_inputs(utxos[..=i].iter().copied())?;
+        // Pricing the tx means building it, which is slow with thousands of
+        // inputs. An input only ever adds to the fee, so the last fee computed
+        // is a lower bound: there is no need to price the tx again before its
+        // balance reaches it.
+        let mut min_fee = tx_builder.net_balance() - funding_delta;
+        let mut funded_tx_builder = tx_builder.clone();
+        for utxo in &utxos {
+            funded_tx_builder = funded_tx_builder.add_ledger_input(*utxo)?;
+
+            let net_balance = funded_tx_builder.net_balance();
+            if net_balance < min_fee {
+                continue;
+            }
 
             let funding_delta =
                 funded_tx_builder.funding_delta_with_priority_fee(context, priority_fee_percent)?;
+            min_fee = net_balance - funding_delta;
 
             match funding_delta.cmp(&0) {
                 Ordering::Less => {
@@ -413,9 +425,11 @@ impl WalletState {
                     // increase the storage cost of the tx so there is
                     // a chance that we will not be able to fund the tx with the
                     // change note.
-                    if let Some(tx_with_change) =
-                        funded_tx_builder.return_change(context, change_pk, priority_fee_percent)?
-                    {
+                    if let Some(tx_with_change) = funded_tx_builder.clone().return_change(
+                        context,
+                        change_pk,
+                        priority_fee_percent,
+                    )? {
                         // We were able to fund the tx with change note added.
                         return Ok(tx_with_change);
                     }
@@ -952,6 +966,7 @@ mod tests {
         iter::empty,
         num::{NonZero, NonZeroU32, NonZeroU64},
         sync::Arc,
+        time::Duration,
     };
 
     use lb_core::{
@@ -967,6 +982,7 @@ mod tests {
                 deposit::Metadata,
                 inscribe::{Inscription, InscriptionOp},
             },
+            traits::Hashable as _,
             transactions::{GasPrices, OpProofs, Ops, TxList, tx_list::ops::OpsGasContext},
         },
         proofs::leader_proof::{Groth16LeaderProof, LeaderPrivate, LeaderPublic},
@@ -979,14 +995,16 @@ mod tests {
     };
     use lb_ledger::{
         ConsensusExcludedKeys,
-        config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+        config::{BlendPoWConfig, EraScheduledConfig, ModulusShift, PoWConfig, RewardPoWConfig},
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
     use lb_pol::LotteryConstants;
+    use lb_time::era::{EraEntriesAfterGenesis, EraSchedule, EraTiming};
     use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
     use lb_utxotree::UtxoTree;
     use num_bigint::BigUint;
     use rpds::HashTrieSetSync;
+    use time::OffsetDateTime;
 
     use super::*;
 
@@ -1832,6 +1850,67 @@ mod tests {
         );
     }
 
+    /// A payment that takes more notes than fit in one transfer, as a wallet
+    /// holding many small mining rewards needs, is funded by several transfers
+    /// that the ledger accepts as one transaction.
+    #[test]
+    fn test_fund_tx_consolidates_notes_that_do_not_fit_in_one_transfer() {
+        let alice_sk = UnsecuredZkKey::from(BigUint::from(1u8));
+        let alice = alice_sk.to_public_key();
+        let bob = pk(2);
+        let utxos: Vec<_> = (0..300)
+            .map(|i| Utxo::new(tx_hash(0), i, Note::new(1_000, alice)))
+            .collect();
+        let config = ledger_config();
+        let ledger_state =
+            LedgerState::from_utxos(utxos, &config, 0, &ConsensusExcludedKeys::empty());
+        let context = ledger_state.tx_context(GAS_PROFILE);
+        let wallet_state =
+            WalletState::from_ledger(&HashMap::from_iter([(alice, 1)]), &ledger_state);
+
+        let payment = Note::new(260_500, bob);
+        let funded = wallet_state
+            .fund_tx(
+                &MantleTxBuilder::new().add_ledger_output(payment).unwrap(),
+                alice,
+                [alice],
+                &context,
+                &HashSet::new(),
+                0,
+            )
+            .unwrap();
+        assert!(funded.ledger_inputs().len() > 260);
+        assert_eq!(funded.funding_delta(&context).unwrap(), 0);
+
+        // Only the last transfer has outputs: the payment and the change.
+        let tx = funded.clone().build(FORK_DIGEST).unwrap();
+        let transfers: Vec<_> = tx
+            .iter()
+            .map(|op| match op {
+                Op::Transfer(transfer) => transfer,
+                op => panic!("unexpected op {op:?}"),
+            })
+            .collect();
+        let (last, full) = transfers.split_last().unwrap();
+        assert!(full.iter().all(|transfer| transfer.outputs.is_empty()));
+        assert_eq!(last.outputs.iter().next(), Some(&payment));
+        assert_eq!(last.outputs.len(), 2);
+
+        let proofs = funded.ledger_inputs_by_transfer().map(|inputs| {
+            let keys = vec![alice_sk.clone(); inputs.len()];
+            OpProof::ZkSig(UnsecuredZkKey::multi_sign(&keys, &tx.hash().to_fr()).unwrap())
+        });
+        let proofs = OpProofs::try_from_iter(proofs).unwrap();
+        let signed_tx = SignedOps::from_parts(tx, proofs)
+            .unwrap()
+            .preverify()
+            .unwrap();
+        let (_, _, _, deferred_proofs) = ledger_state
+            .try_apply_transaction::<_, HeaderId>(&single_era(&config), &signed_tx)
+            .unwrap();
+        deferred_proofs.verify().unwrap();
+    }
+
     #[test]
     fn test_fund_tx_zero_funds() {
         let alice = pk(1);
@@ -2145,6 +2224,20 @@ mod tests {
             },
             accepted_fork_digests: AcceptedForkDigests::new(vec![ForkDigest::new([0x11; 32])]),
         }
+    }
+
+    fn single_era(config: &lb_ledger::Config) -> EraScheduledConfig {
+        let timing = EraTiming {
+            slot_duration: Duration::from_secs(1),
+            epoch_length: config.epoch_length().try_into().unwrap(),
+        };
+        EraSchedule::new(
+            OffsetDateTime::UNIX_EPOCH,
+            timing,
+            EraEntriesAfterGenesis::empty(),
+        )
+        .unwrap()
+        .map(|_| config.clone())
     }
 
     fn assert_service_notes<KeyId>(

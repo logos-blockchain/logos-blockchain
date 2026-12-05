@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, collections::HashMap};
 
-use lb_key_management_system_keys::keys::ZkPublicKey;
-use lb_utils::bounded::BoundedError;
+use lb_key_management_system_keys::keys::{MAX_ZK_SIGNING_KEYS, ZkPublicKey};
+use lb_utils::bounded::{BoundedError, UpperBoundedVec};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -10,15 +10,22 @@ use crate::{
     mantle::{
         Note, NoteId, Op, Utxo, Value,
         gas::{GasCost, GasOverflow, TxGasCalculator as _},
-        ledger::{BoundedUtxos, Inputs, Outputs},
+        ledger::{BoundedInputs, Inputs, Outputs},
         ops::{OpRef, channel::ChannelId, transfer::TransferOp},
         transactions::{
-            Ops, TxList,
+            MAX_OPS_PER_TX, Ops, TxList,
             tx_list::ops::{OpsContext, unbuilt_tx},
         },
     },
     proofs::channel_multi_sig_proof::ChannelMultiSigProof,
 };
+
+/// The most inputs one transfer can spend: its proof is a single signature,
+/// over one key per input.
+const MAX_INPUTS_PER_TRANSFER: usize = MAX_ZK_SIGNING_KEYS;
+
+/// The funding inputs of a transaction, across all of its transfers.
+type LedgerInputs = UpperBoundedVec<Utxo, { MAX_OPS_PER_TX * MAX_INPUTS_PER_TRANSFER }>;
 
 #[derive(Debug, Error)]
 pub enum TxBuilderError {
@@ -67,7 +74,9 @@ pub struct MantleTxBuilder {
     // The spec's transaction shape, without the fork digest it gets when built.
     #[serde(rename = "mantle_tx", with = "unbuilt_tx")]
     ops: TxList<Op>,
-    ledger_inputs: BoundedUtxos,
+    ledger_inputs: LedgerInputs,
+    // Holds every output, and the last of `ledger_inputs`. The inputs before
+    // those don't fit in it and get transfers of their own when built.
     pending_transfer: TransferOp,
     // Maps a Proof to its Op by the Op Index
     channel_multi_sig_proofs: HashMap<usize, ChannelMultiSigProof>,
@@ -79,13 +88,12 @@ impl Default for MantleTxBuilder {
     }
 }
 
-// TODO: refactor to support more than 32 inputs (more than a single transfer)
 impl MantleTxBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self {
             ops: TxList::empty(),
-            ledger_inputs: BoundedUtxos::default(),
+            ledger_inputs: LedgerInputs::default(),
             pending_transfer: TransferOp::new(Inputs::empty(), Outputs::empty()),
             channel_multi_sig_proofs: HashMap::new(),
         }
@@ -110,12 +118,17 @@ impl MantleTxBuilder {
         self.extend_ledger_inputs([utxo])
     }
 
+    /// Adds inputs to fund the transaction with. Those that don't fit in one
+    /// transfer are spread over several, see
+    /// [`Self::ledger_inputs_by_transfer`].
     pub fn extend_ledger_inputs(
         mut self,
         utxos: impl IntoIterator<Item = Utxo>,
     ) -> Result<Self, TxBuilderError> {
         for utxo in utxos {
-            assert_eq!(self.pending_transfer.inputs.len(), self.ledger_inputs.len());
+            if self.pending_transfer.inputs.len() >= MAX_INPUTS_PER_TRANSFER {
+                self.pending_transfer.inputs = Inputs::empty();
+            }
             self.pending_transfer
                 .inputs
                 .as_mut()
@@ -307,6 +320,24 @@ impl MantleTxBuilder {
         &self.ledger_inputs
     }
 
+    /// The ledger inputs each funding transfer spends, in the order the
+    /// transfers are appended to the transaction. Only the last transfer has
+    /// outputs; the others consolidate their inputs into its balance, which the
+    /// ledger checks over the whole transaction.
+    pub fn ledger_inputs_by_transfer(&self) -> impl Iterator<Item = &[Utxo]> {
+        let (full, pending) = self.split_ledger_inputs();
+        full.chunks(MAX_INPUTS_PER_TRANSFER)
+            .chain((!pending.is_empty()).then_some(pending))
+    }
+
+    /// The ledger inputs of the transfers that are full, and those of the
+    /// pending transfer.
+    fn split_ledger_inputs(&self) -> (&[Utxo], &[Utxo]) {
+        let pending = self.pending_transfer.inputs.len();
+        self.ledger_inputs
+            .split_at(self.ledger_inputs.len().saturating_sub(pending))
+    }
+
     #[must_use]
     pub const fn channel_multi_sig_proofs(&self) -> &HashMap<usize, ChannelMultiSigProof> {
         &self.channel_multi_sig_proofs
@@ -315,8 +346,22 @@ impl MantleTxBuilder {
     // TODO: Change this to a `Result` if genesis tx already contains max number
     // of ops.
     /// The transaction, to be signed under the fork digest `fork_digest`,
-    /// with the pending transfer as its last operation.
+    /// with the funding transfers as its last operations.
     pub fn build(mut self, fork_digest: ForkDigest) -> Result<Ops, TxBuilderError> {
+        let full_transfers = self
+            .split_ledger_inputs()
+            .0
+            .chunks(MAX_INPUTS_PER_TRANSFER)
+            .map(|utxos| {
+                let inputs = BoundedInputs::try_from_iter(utxos.iter().map(Utxo::id))
+                    .map_err(|err| TxBuilderError::from((err, BoundedTag::Inputs)))?;
+                Ok(Op::Transfer(TransferOp::new(
+                    inputs.into(),
+                    Outputs::empty(),
+                )))
+            })
+            .collect::<Result<Vec<_>, TxBuilderError>>()?;
+        self = self.extend_ops(full_transfers)?;
         if !self.pending_transfer.is_empty() {
             self.ops
                 .try_push(Op::Transfer(self.pending_transfer))
@@ -336,7 +381,6 @@ mod tests {
         mantle::{
             fixtures::ops::op_values::FORK_DIGEST,
             gas::test_utils::GAS_PROFILE,
-            ledger::BoundedInputs,
             ops::{
                 channel::{
                     deposit::{DepositOp, Metadata},
@@ -381,6 +425,57 @@ mod tests {
             restored.build(FORK_DIGEST).unwrap(),
             builder.build(FORK_DIGEST).unwrap()
         );
+    }
+
+    #[test]
+    fn ledger_inputs_are_split_into_transfers_one_signature_can_prove() {
+        for (inputs, transfers) in [
+            (1, vec![1]),
+            (32, vec![32]),
+            (33, vec![32, 1]),
+            (64, vec![32, 32]),
+            (65, vec![32, 32, 1]),
+        ] {
+            let utxos: Vec<_> = (0..inputs)
+                .map(|i| Utxo::new([0u8; 32], i, Note::new(1, ZkPublicKey::zero())))
+                .collect();
+            let output = Note::new(1, ZkPublicKey::zero());
+            let builder = MantleTxBuilder::new()
+                .add_ledger_output(output)
+                .unwrap()
+                .extend_ledger_inputs(utxos.clone())
+                .unwrap();
+            // Including when it crossed the HTTP boundary.
+            let json = serde_json::to_string(&builder).unwrap();
+            let builder: MantleTxBuilder = serde_json::from_str(&json).unwrap();
+
+            let by_transfer: Vec<_> = builder.ledger_inputs_by_transfer().collect();
+            assert_eq!(by_transfer.concat(), utxos);
+            assert_eq!(
+                by_transfer.iter().map(|i| i.len()).collect::<Vec<_>>(),
+                transfers
+            );
+
+            let last = transfers.len() - 1;
+            let expected: Vec<_> = by_transfer
+                .iter()
+                .enumerate()
+                .map(|(i, utxos)| {
+                    Op::Transfer(TransferOp::new(
+                        BoundedInputs::try_from_iter(utxos.iter().map(Utxo::id))
+                            .unwrap()
+                            .into(),
+                        if i == last {
+                            Outputs::new([output])
+                        } else {
+                            Outputs::empty()
+                        },
+                    ))
+                })
+                .collect();
+            let tx = builder.clone().build(FORK_DIGEST).unwrap();
+            assert_eq!(tx.iter().cloned().collect::<Vec<_>>(), expected);
+        }
     }
 
     #[test]
