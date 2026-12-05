@@ -8,6 +8,7 @@ use lb_api_common::{
     TimeInfo,
     bodies::{
         blend::JoinBlendRequestBody,
+        chain::ChainEpochResponseBody,
         mantle::{GasPricesResponseBody, LimitsResponseBody},
         wallet::{
             aged_notes::LeaderAgedNotesResponseBody,
@@ -83,6 +84,15 @@ impl NodeHttpClient {
         self.with_timeout(
             "Chain ID request",
             self.http_client.chain_id(self.base_url.clone()),
+        )
+        .await
+    }
+
+    /// The epoch of the node's tip and that epoch's total active stake.
+    pub async fn cryptarchia_epoch(&self) -> Result<ChainEpochResponseBody, Error> {
+        self.with_timeout(
+            "Cryptarchia epoch request",
+            self.http_client.cryptarchia_epoch(self.base_url.clone()),
         )
         .await
     }
