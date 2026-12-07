@@ -551,9 +551,12 @@ fn blending_header_differences_change_at_every_hop() {
 /// blending headers as this crate builds them
 /// (`BlendingHeader::pseudo_random`), which differ from the spec's.
 ///
-/// If this test fails, do not regenerate the hex from this crate's output: that
-/// accepts whatever the key stream code does. Re-derive the positions from the
-/// key stream rule of the Message Encapsulation spec and fix the code instead.
+/// If this fails after a key stream change, fix the code: do not regenerate the
+/// hex from this crate's output, which accepts whatever the key stream code
+/// does. Re-derive the positions from the key stream rule of the Message
+/// Encapsulation spec. If it fails after a deliberate change elsewhere in the
+/// message, the hex is stale rather than the code wrong, and it must be rebuilt
+/// by an implementation independent of this crate.
 const THREE_LAYER_MESSAGE: &str = concat!(
     // Public header
     "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003c7d5f0f92a4776b1fe9e692eb0d7be731fe390527f509cf7eb6eb8390c0a501454c010c1f5348588d5716c4a79b56fb13a331bb821d3fb9e692be863a7f0d0a",
