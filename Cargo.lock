@@ -4373,7 +4373,6 @@ dependencies = [
  "divan",
  "educe 0.8.2",
  "hex",
- "itertools 0.15.0",
  "logos-blockchain-binary-codec",
  "logos-blockchain-blend-crypto",
  "logos-blockchain-blend-proofs",
