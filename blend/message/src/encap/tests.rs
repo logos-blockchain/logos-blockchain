@@ -25,7 +25,10 @@ use crate::{
         },
     },
     input::EncapsulationInput,
-    message::public_header::VerifiedPublicHeader,
+    message::{
+        blending_header::BLENDING_HEADER_ENCODED_SIZE,
+        public_header::{PUBLIC_HEADER_ENCODED_SIZE, VerifiedPublicHeader},
+    },
 };
 
 /// The payload body size of the test messages.
@@ -488,6 +491,51 @@ fn payload_body_round_trips_through_encapsulation() {
         panic!("Expected a completed message");
     };
     assert_eq!(fully_decapsulated_message.payload_body(), BODY);
+}
+
+#[test]
+fn blending_header_differences_change_at_every_hop() {
+    // Decapsulation shifts the blending headers by one position. If two
+    // received blending headers had the same exclusive-or as the two they
+    // become, an observer of both copies of a message would link them.
+    const LAYERS: usize = 4;
+    let verifier = NeverFailingProofsVerifier;
+
+    let (inputs, blend_node_enc_keys) = generate_inputs(LAYERS);
+    let message =
+        try_new_fully_encapsulated(&inputs, PayloadType::BlockProposal, body(b"hello")).unwrap();
+    let received = EncapsulatedMessage::from(message.clone()).encode();
+    let DecapsulationOutput::Incompleted {
+        remaining_encapsulated_message,
+        ..
+    } = message
+        .decapsulate(
+            blend_node_enc_keys.last().unwrap(),
+            &RequiredProofOfSelectionVerificationInputs::default(),
+            &verifier,
+        )
+        .unwrap()
+    else {
+        panic!("Expected an incompleted message");
+    };
+    let released = remaining_encapsulated_message.encode();
+
+    let blocks_xor = |message: &[u8], index: usize| {
+        let start = PUBLIC_HEADER_ENCODED_SIZE + index * BLENDING_HEADER_ENCODED_SIZE;
+        let (first, second) = message[start..start + 2 * BLENDING_HEADER_ENCODED_SIZE]
+            .split_at(BLENDING_HEADER_ENCODED_SIZE);
+        first
+            .iter()
+            .zip(second)
+            .map(|(a, b)| a ^ b)
+            .collect::<Vec<_>>()
+    };
+    for index in 1..LAYERS - 1 {
+        assert_ne!(
+            blocks_xor(&received, index),
+            blocks_xor(&released, index - 1)
+        );
+    }
 }
 
 #[test]
