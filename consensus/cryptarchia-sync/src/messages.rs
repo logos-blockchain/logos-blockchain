@@ -2,12 +2,12 @@ use bytes::Bytes;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Slot;
-use strum::FromRepr;
+use zerocopy::{TryFromBytes, try_transmute};
 
 /// Blocks are serialized using logos-blockchain-core's wire format.
 pub type SerialisedBlock = Bytes;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, BinaryDecode, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromBytes, BinaryDecode, thiserror::Error)]
 #[repr(u8)]
 #[decode(try_from = "u8")]
 pub enum TipResponseFailureReason {
@@ -31,7 +31,7 @@ impl TryFrom<u8> for TipResponseFailureReason {
     type Error = ();
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::from_repr(value).ok_or(())
+        try_transmute!(value).map_err(|_| ())
     }
 }
 
@@ -64,7 +64,7 @@ impl TipResponse {
 }
 
 /// The tag of each [`TipResponse`] variant on the wire.
-#[derive(Clone, Copy, FromRepr)]
+#[derive(Clone, Copy, TryFromBytes)]
 #[repr(u8)]
 enum TipResponseKind {
     Tip = 0,
@@ -103,8 +103,8 @@ impl BinaryDecode for TipResponse {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        let kind = TipResponseKind::from_repr(tag)
-            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        let kind: TipResponseKind = try_transmute!(tag)
+            .map_err(|_| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
         match kind {
             TipResponseKind::Tip => {
                 let (input, tip) = HeaderId::decode(input, &())?;

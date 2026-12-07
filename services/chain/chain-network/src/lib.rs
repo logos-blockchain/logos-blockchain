@@ -55,8 +55,7 @@ use tokio::{
     sync::{broadcast, oneshot},
     task::JoinHandle,
 };
-use tracing::{Level, debug, error, info, instrument, span, trace};
-use tracing_futures::Instrument as _;
+use tracing::{Instrument as _, Level, debug, error, info, instrument, span, trace};
 
 pub use crate::{
     bootstrap::config::{BootstrapConfig, IbdConfig},

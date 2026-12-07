@@ -65,8 +65,7 @@ use tokio::{
     task::JoinError,
 };
 use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
-use tracing::{Level, debug, error, info, instrument, span, trace};
-use tracing_futures::Instrument as _;
+use tracing::{Instrument as _, Level, debug, error, info, instrument, span, trace};
 use tx_selection::{TransactionSelection, block_leader_reward, select_transactions};
 
 pub use crate::wallet::LeaderWalletConfig;

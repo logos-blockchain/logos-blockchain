@@ -96,7 +96,7 @@ pub(super) fn build_cfgsync_container_spec(
 }
 
 pub(super) fn resolve_node_image() -> (String, Option<String>) {
-    let image = resolve_compose_node_image().name;
+    let image = resolve_compose_node_image();
     let platform = image_platform(&image);
 
     debug!(image, platform = ?platform, "resolved compose image");
@@ -105,7 +105,7 @@ pub(super) fn resolve_node_image() -> (String, Option<String>) {
 }
 
 pub(super) fn resolve_bootstrap_image() -> (String, Option<String>) {
-    let image = resolve_compose_bootstrap_image().name;
+    let image = resolve_compose_bootstrap_image();
     let platform = image_platform(&image);
 
     debug!(image, platform = ?platform, "resolved compose bootstrap image");

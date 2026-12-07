@@ -3,8 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::{Result, anyhow, bail};
 use clap::{Parser, ValueEnum, builder::OsStr};
-use color_eyre::eyre::{Result, bail, eyre};
 use lb_core::sdp::{ProviderId, ServiceType};
 use lb_groth16::fr_from_bytes;
 use lb_key_management_system_service::{
@@ -184,9 +184,9 @@ impl UserConfig {
         merge(&mut config, overrides);
         deserialize_from_value(config, OnUnknownKeys::Fail).map_err(|error| {
             if has_keystore {
-                eyre!("{error}")
+                anyhow!("{error}")
             } else {
-                eyre!("{error} (no keystore at {})", keystore_path.display())
+                anyhow!("{error} (no keystore at {})", keystore_path.display())
             }
         })
     }
@@ -545,10 +545,10 @@ pub fn update_tracing(tracing: &mut TracingConfig, tracing_args: LogArgs) -> Res
             LoggerLayerType::Gelf => {
                 tracing.logger.gelf = Some(GelfConfig {
                     addr: addr
-                        .ok_or_else(|| eyre!("Gelf backend requires an address."))?
+                        .ok_or_else(|| anyhow!("Gelf backend requires an address."))?
                         .to_socket_addrs()?
                         .next()
-                        .ok_or_else(|| eyre!("Invalid gelf address"))?,
+                        .ok_or_else(|| anyhow!("Invalid gelf address"))?,
                 });
             }
             LoggerLayerType::File => {
@@ -578,7 +578,7 @@ pub fn update_tracing(tracing: &mut TracingConfig, tracing_args: LogArgs) -> Res
                 };
                 tracing.logger.file = Some(FileConfig {
                     directory: directory
-                        .ok_or_else(|| eyre!("File backend requires a directory."))?,
+                        .ok_or_else(|| anyhow!("File backend requires a directory."))?,
                     prefix,
                     appender_type,
                 });
@@ -611,7 +611,7 @@ pub fn update_tracing_level_and_filter(
     if let Some(level) = level {
         tracing.level = level
             .parse()
-            .map_err(|_| eyre!("Invalid log level provided: {level}"))?;
+            .map_err(|_| anyhow!("Invalid log level provided: {level}"))?;
     }
 
     if let Some(filter) = filter {
@@ -623,7 +623,7 @@ pub fn update_tracing_level_and_filter(
 
 /// Parses CLI/env filter overrides into the typed filter config form.
 fn parse_log_filter_layer(raw: &str) -> Result<Layer> {
-    let filters = parse_filter_directives(raw).map_err(|error| eyre!(error))?;
+    let filters = parse_filter_directives(raw).map_err(|error| anyhow!(error))?;
 
     Ok(Layer::Env(EnvConfig { filters }))
 }
@@ -654,7 +654,7 @@ pub fn update_network(network: &mut NetworkConfig, network_args: NetworkArgs) ->
     if let Some(IpAddr::V4(h)) = host {
         network.backend.swarm.host = h;
     } else if host.is_some() {
-        return Err(eyre!("Unsupported ip version"));
+        return Err(anyhow!("Unsupported ip version"));
     }
 
     if let Some(port) = port {
@@ -733,7 +733,7 @@ pub fn check_leader_funding_key(user_config: &UserConfig) -> Result<()> {
     }
     let funding_pk = serde_yaml::to_string(&funding_pk)?;
     let funding_pk = funding_pk.trim();
-    Err(eyre!(
+    Err(anyhow!(
         "the leader funding key {funding_pk} (`cryptarchia.leader.wallet.funding_pk`, \
          `--cryptarchia-funding-pk` or `CRYPTARCHIA_FUNDING_PK`) is not in `wallet.known_keys`: \
          leader rewards are paid to it, and the node would lose every slot it wins"
@@ -766,7 +766,7 @@ pub fn check_pow_claim_targets(user_config: &UserConfig) -> Result<()> {
     if untracked.is_empty() {
         return Ok(());
     }
-    Err(eyre!(
+    Err(anyhow!(
         "the PoW auto-claim targets {} (`pow.auto_claim.targets`) are not in \
          `wallet.known_keys`: a target must be a wallet key of the config, since the wallet \
          reports no balance for any other key and such a target would absorb every claim",

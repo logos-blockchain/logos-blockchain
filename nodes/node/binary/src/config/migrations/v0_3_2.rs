@@ -28,7 +28,7 @@
 use core::{mem, time::Duration};
 use std::collections::HashMap;
 
-use color_eyre::eyre::{Result, WrapErr as _, eyre};
+use anyhow::{Context as _, Result, anyhow};
 use jiff::fmt::friendly::SpanPrinter;
 use lb_key_management_system_service::{
     backend::preload::KeyId,
@@ -151,7 +151,7 @@ pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
             Value::Number(units) => {
                 let units = units
                     .as_u64()
-                    .ok_or_else(|| eyre!("`{old}`: {units} is not a whole, positive duration"))?;
+                    .ok_or_else(|| anyhow!("`{old}`: {units} is not a whole, positive duration"))?;
                 duration_string(Duration::from_millis(units * unit_ms))
             }
             value => value,
@@ -161,7 +161,7 @@ pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
     if let Some(kademlia) = mapping_at(config, KADEMLIA)
         && let Some(caching) = kademlia.remove("caching")
     {
-        let cache_size = match Caching::deserialize(caching).wrap_err("reading `caching`")? {
+        let cache_size = match Caching::deserialize(caching).context("reading `caching`")? {
             Caching::Disabled => Value::Null,
             Caching::Enabled { max_peers } => max_peers.into(),
         };
@@ -209,7 +209,7 @@ fn rederive_note_public_keys(config: &mut Value, keystore: Option<&Keystore>) ->
         .cloned()
         .map(serde_yaml::from_value)
         .transpose()
-        .wrap_err("reading `kms.backend.keys`")?
+        .context("reading `kms.backend.keys`")?
         .unwrap_or_default();
     let rederived = config_keys
         .values()

@@ -16,7 +16,7 @@ futures      = { workspace = true }
 hex          = { workspace = true }
 rand         = { features = ["sys_rng"], workspace = true }
 serde        = { features = ["derive"], workspace = true }
-strum_macros = { workspace = true }
+strum        = { features = ["derive"], workspace = true }
 thiserror    = { workspace = true }
 tokio        = { features = ["sync", "time"], workspace = true }
 tokio-stream = { features = ["sync"], workspace = true }

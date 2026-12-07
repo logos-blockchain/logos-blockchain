@@ -1,6 +1,6 @@
 use std::{net::Ipv4Addr, num::NonZeroU16};
 
-use color_eyre::eyre::{Result, bail, eyre};
+use anyhow::{Result, anyhow, bail};
 use lb_core::sdp::{DeclarationId, Locator, Locators, ProviderId, ServiceType};
 use lb_key_management_system_service::keys::{Ed25519PublicKey, ZkPublicKey, kdf_public_key};
 use lb_libp2p::{Multiaddr, Protocol};
@@ -100,7 +100,7 @@ fn build_blend_data(
     let nat_config = &user_config.network.backend.swarm.nat;
     let locator_addr = resolve_locator_addr(listen_addr, nat_config, external_address)
         .and_then(|resolved_ip_addr| resolve_locator_port(resolved_ip_addr, external_port))?;
-    let locators = Locators::from(Locator::try_from(locator_addr).map_err(|e| eyre!("{e}"))?);
+    let locators = Locators::from(Locator::try_from(locator_addr).map_err(|e| anyhow!("{e}"))?);
     let (_, blend_key) = keystore.get_zk(KeyTitle::BLEND_ZK)?;
     // The zk_id is derived from the quota secret key itself, which the Proof of
     // Quota proves, and the service note is under the public key of the notes

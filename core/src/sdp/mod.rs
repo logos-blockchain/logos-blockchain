@@ -9,6 +9,7 @@ use std::{collections::HashMap, hash::Hash};
 
 use blake2::{Blake2b, Digest as _, digest::consts::U32};
 use bytes::Bytes;
+use enum_ordinalize::Ordinalize;
 use lb_binary_codec::{
     bincode::{self, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _},
     canonical::{BinaryDecode, BinaryEncode, DecodeError},
@@ -26,7 +27,6 @@ use lb_key_management_system_keys::keys::{Ed25519PublicKey, Ed25519Signature, Zk
 use lb_utils::bounded::{BoundedVec, NonEmptyBoundedOrderedSet};
 use multiaddr::{Multiaddr, Protocol};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use strum::{EnumCount, EnumIter, FromRepr};
 
 use crate::{
     mantle::{
@@ -279,13 +279,14 @@ impl BinaryEncode for Locator {
     Hash,
     Serialize,
     Deserialize,
-    EnumIter,
-    EnumCount,
-    FromRepr,
+    Ordinalize,
     BinaryDecode,
 )]
 #[repr(u8)]
 #[decode(try_from = "u8")]
+#[ordinalize(impl_trait = false)]
+#[ordinalize(variants(pub const VARIANTS))]
+#[ordinalize(from_ordinal(const fn from_ordinal))]
 pub enum ServiceType {
     #[serde(rename = "BN")]
     BlendNetwork,
@@ -314,7 +315,7 @@ impl TryFrom<u8> for ServiceType {
     type Error = ();
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::from_repr(value).ok_or(())
+        Self::from_ordinal(value).ok_or(())
     }
 }
 
