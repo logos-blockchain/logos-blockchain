@@ -178,14 +178,20 @@ codec_fixtures!(
 // All three message types encode to the same bytes: a genuine, deterministi
 // single-layer encapsulation built by [`wire_fixture_message`].
 
-fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
-    let recipient_signing_key = UnsecuredEd25519Key::from_bytes(&[1u8; 32]);
-    let inputs = [EncapsulationInput::new(
-        UnsecuredEd25519Key::from_bytes(&[2u8; 32]),
-        &recipient_signing_key.public_key(),
-        VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
-        VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
-    )];
+/// A message encapsulated `num_layers` times, with `num_layers` blending
+/// headers. Layer `i` (from `0`) has the recipient key `[1 + 3i; 32]` and the
+/// ephemeral key `[2 + 3i; 32]`.
+fn wire_fixture_message(num_layers: u8) -> EncapsulatedMessageWithVerifiedPublicHeader {
+    let inputs = (0..num_layers)
+        .map(|i| {
+            EncapsulationInput::new(
+                UnsecuredEd25519Key::from_bytes(&[2 + 3 * i; 32]),
+                &UnsecuredEd25519Key::from_bytes(&[1 + 3 * i; 32]).public_key(),
+                VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
+                VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
+            )
+        })
+        .collect::<Vec<_>>();
 
     let payload_body = full_length_body(b"well-known blend message payload");
 
@@ -231,14 +237,14 @@ codec_fixtures!(
     EncapsulatedMessage,
     decode_only,
     context = FIXTURE_LAYOUT,
-    EncapsulatedMessage::from(wire_fixture_message())
+    EncapsulatedMessage::from(wire_fixture_message(1))
         => include_str!("encapsulated_message.hex")
 );
 
 codec_fixtures!(
     EncapsulatedPart,
     context = FIXTURE_LAYOUT,
-    EncapsulatedMessage::from(wire_fixture_message())
+    EncapsulatedMessage::from(wire_fixture_message(1))
         .into_components()
         .1 => include_str!("encapsulated_part.hex")
 );
@@ -246,14 +252,14 @@ codec_fixtures!(
 codec_fixtures!(
     EncapsulatedMessageWithVerifiedSignature,
     encode_only,
-    EncapsulatedMessageWithVerifiedSignature::from(wire_fixture_message())
+    EncapsulatedMessageWithVerifiedSignature::from(wire_fixture_message(1))
         => include_str!("encapsulated_message.hex")
 );
 
 codec_fixtures!(
     EncapsulatedMessageWithVerifiedPublicHeader,
     encode_only,
-    wire_fixture_message() => include_str!("encapsulated_message.hex")
+    wire_fixture_message(1) => include_str!("encapsulated_message.hex")
 );
 
 // -- Rewards ---------------------------------------------------------------
@@ -275,3 +281,22 @@ codec_fixtures!(
     Self::from(Fr::from(0x0102_0304_0506_0708u64))
         => "0807060504030201000000000000000000000000000000000000000000000000"
 );
+
+#[cfg(test)]
+mod tests {
+    use lb_binary_codec::canonical::BinaryEncode as _;
+
+    use super::wire_fixture_message;
+    use crate::encap::encapsulated::EncapsulatedMessage;
+
+    /// The golden messages above have one blending header, which fixes only the
+    /// key streams of positions `1` and `2`. Three blending headers fix every
+    /// position a blending header takes.
+    #[test]
+    fn message_with_three_blending_headers() {
+        assert_eq!(
+            hex::encode(EncapsulatedMessage::from(wire_fixture_message(3)).encode()),
+            include_str!("encapsulated_message_three_layers.hex")
+        );
+    }
+}

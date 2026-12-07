@@ -501,25 +501,6 @@ fn blending_header_differences_change_at_every_hop() {
     const LAYERS: usize = 4;
     let verifier = NeverFailingProofsVerifier;
 
-    let (inputs, blend_node_enc_keys) = generate_inputs(LAYERS);
-    let message =
-        try_new_fully_encapsulated(&inputs, PayloadType::BlockProposal, body(b"hello")).unwrap();
-    let received = EncapsulatedMessage::from(message.clone()).encode();
-    let DecapsulationOutput::Incompleted {
-        remaining_encapsulated_message,
-        ..
-    } = message
-        .decapsulate(
-            blend_node_enc_keys.last().unwrap(),
-            &RequiredProofOfSelectionVerificationInputs::default(),
-            &verifier,
-        )
-        .unwrap()
-    else {
-        panic!("Expected an incompleted message");
-    };
-    let released = remaining_encapsulated_message.encode();
-
     let blocks_xor = |message: &[u8], index: usize| {
         let start = PUBLIC_HEADER_ENCODED_SIZE + index * BLENDING_HEADER_ENCODED_SIZE;
         let (first, second) = message[start..start + 2 * BLENDING_HEADER_ENCODED_SIZE]
@@ -530,11 +511,37 @@ fn blending_header_differences_change_at_every_hop() {
             .map(|(a, b)| a ^ b)
             .collect::<Vec<_>>()
     };
-    for index in 1..LAYERS - 1 {
-        assert_ne!(
-            blocks_xor(&received, index),
-            blocks_xor(&released, index - 1)
-        );
+
+    let (inputs, blend_node_enc_keys) = generate_inputs(LAYERS);
+    let mut received = EncapsulatedMessage::from(
+        try_new_fully_encapsulated(&inputs, PayloadType::BlockProposal, body(b"hello")).unwrap(),
+    );
+    // Every hop but the last releases a message.
+    for key in blend_node_enc_keys[1..].iter().rev() {
+        let DecapsulationOutput::Incompleted {
+            remaining_encapsulated_message,
+            ..
+        } = received
+            .clone()
+            .verify_public_header(&verifier)
+            .unwrap()
+            .decapsulate(
+                key,
+                &RequiredProofOfSelectionVerificationInputs::default(),
+                &verifier,
+            )
+            .unwrap()
+        else {
+            panic!("Expected an incompleted message");
+        };
+        let released = remaining_encapsulated_message.encode();
+        for index in 1..LAYERS - 1 {
+            assert_ne!(
+                blocks_xor(&received.encode(), index),
+                blocks_xor(&released, index - 1)
+            );
+        }
+        received = *remaining_encapsulated_message;
     }
 }
 
