@@ -292,6 +292,11 @@ mod tests {
     /// The golden messages above have one blending header, which fixes only the
     /// key streams of positions `1` and `2`. Three blending headers fix every
     /// position a blending header takes.
+    ///
+    /// The hex was built from the spec by an implementation independent of this
+    /// crate. If this fails after a change to the body size or to the proposal
+    /// encoding, regenerate the hex the same way, never from this crate's own
+    /// output, or the test passes whatever the key stream code does.
     #[test]
     fn message_with_three_blending_headers() {
         assert_eq!(
