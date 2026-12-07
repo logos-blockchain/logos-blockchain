@@ -13,9 +13,6 @@ version     = { workspace = true }
 [lints]
 workspace = true
 
-[features]
-testing = ["lb-node/testing"]
-
 [dependencies]
 hex                              = { workspace = true }
 lb-binary-codec                  = { workspace = true }
