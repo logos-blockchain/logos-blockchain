@@ -39,6 +39,6 @@ RUN cargo build --locked --release -p logos-blockchain-circuits-signature-sys
 # Everything cargo needs is fetched. From here on it must not try to reach a registry.
 ENV CARGO_NET_OFFLINE=true
 
-# Build node in release mode with `testing` feature and set e2e env variable
-RUN cargo build --locked --release -p logos-blockchain-node --features testing
+# Build node in release mode and set e2e env variable
+RUN cargo build --locked --release -p logos-blockchain-node
 ENV LOGOS_BLOCKCHAIN_NODE_BIN=/src/target/release/logos-blockchain-node

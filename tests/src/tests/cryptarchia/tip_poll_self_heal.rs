@@ -19,7 +19,7 @@
 //! ```text
 //! cargo build -p logos-blockchain-node --release
 //! LOGOS_BLOCKCHAIN_NODE_BIN=$(pwd)/target/release/logos-blockchain-node \
-//!   cargo test -p logos-blockchain-tests --features tip-poll-self-heal \
+//!   cargo test -p logos-blockchain-tests \
 //!   --test test_cryptarchia_tip_poll_self_heal -- --nocapture
 //! ```
 

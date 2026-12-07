@@ -29,7 +29,6 @@ RUN apt-get update && apt-get install -yq \
 
 RUN cargo build --locked --release \
     -p logos-blockchain-node \
-    --features testing \
     --bin logos-blockchain-node
 
 # Debian 12.15 (debian:bookworm-20261104-slim).

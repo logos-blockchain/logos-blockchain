@@ -45,7 +45,7 @@ lb-key-management-system-service = { workspace = true }
 lb-libp2p                        = { workspace = true }
 lb-log-targets                   = { workspace = true }
 lb-mmr                           = { workspace = true }
-lb-node                          = { features = ["testing"], workspace = true }
+lb-node                          = { workspace = true }
 lb-pow-service                   = { workspace = true }
 lb-storage-service               = { workspace = true }
 lb-testing-framework             = { workspace = true }
@@ -75,11 +75,8 @@ tracing                          = { workspace = true }
 tracing-subscriber               = { features = ["env-filter", "fmt"], workspace = true }
 
 [features]
-cucumber             = []
-cucumber-stand-alone = []
-mantle-sdp           = []
-testing-framework    = []
-tip-poll-self-heal   = []
+cucumber          = []
+testing-framework = []
 
 [[test]]
 name = "test_cli_restart"
@@ -90,9 +87,8 @@ name = "test_cryptarchia_blocks_streaming"
 path = "src/tests/cryptarchia/blocks_streaming.rs"
 
 [[test]]
-name              = "test_cryptarchia_tip_poll_self_heal"
-path              = "src/tests/cryptarchia/tip_poll_self_heal.rs"
-required-features = ["tip-poll-self-heal"]
+name = "test_cryptarchia_tip_poll_self_heal"
+path = "src/tests/cryptarchia/tip_poll_self_heal.rs"
 
 [[test]]
 name = "test_mantle_chain_start"
@@ -107,14 +103,12 @@ name = "test_mantle_faucet"
 path = "src/tests/mantle/faucet.rs"
 
 [[test]]
-name              = "test_mantle_sdp_ops"
-path              = "src/tests/mantle/sdp/ops.rs"
-required-features = ["mantle-sdp"]
+name = "test_mantle_sdp_ops"
+path = "src/tests/mantle/sdp/ops.rs"
 
 [[test]]
-name              = "test_mantle_sdp_blend"
-path              = "src/tests/mantle/sdp/activity.rs"
-required-features = ["mantle-sdp"]
+name = "test_mantle_sdp_blend"
+path = "src/tests/mantle/sdp/activity.rs"
 
 [[test]]
 name = "test_mantle_leader"
@@ -143,12 +137,12 @@ required-features = ["testing-framework"]
 [[test]]
 name              = "test_testing_framework_cucumber_smoke_local"
 path              = "cucumber_tests/stand_alone_tests/cucumber_smoke_local.rs"
-required-features = ["cucumber-stand-alone"]
+required-features = ["cucumber"]
 
 [[test]]
 name              = "test_testing_framework_cucumber_smoke_k8s"
 path              = "cucumber_tests/stand_alone_tests/cucumber_smoke_k8s.rs"
-required-features = ["cucumber-stand-alone"]
+required-features = ["cucumber"]
 
 [[test]]
 harness           = false                        # Cucumber will have its own main() function to run tests.

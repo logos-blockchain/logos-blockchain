@@ -165,7 +165,7 @@ Zone SDK and SQL are maintained in [logos-zone-sdk](https://github.com/logos-blo
 cargo test --workspace --exclude logos-blockchain-tests
 
 # Integration tests
-cargo build -p logos-blockchain-node --all-targets --features testing
+cargo build -p logos-blockchain-node --all-targets
 cargo test -p logos-blockchain-tests
 ```
 
