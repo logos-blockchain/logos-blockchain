@@ -102,9 +102,8 @@ dhat-heap = ["dep:dhat"]
 jemalloc  = ["dep:tikv-jemallocator"]
 # Existing broad profiling feature. Keep this as an umbrella feature for
 # backwards compatibility: HTTP pprof + tokio-console support.
-profiling                        = ["dep:pprof", "tokio-console"]
-testing                          = ["lb-key-management-system-service/unsafe"]
-testing-disable-proposal-publish = ["lb-chain-leader-service/testing-disable-proposal-publish"]
+profiling = ["dep:pprof", "tokio-console"]
+testing   = ["lb-key-management-system-service/unsafe"]
 
 # Tokio task/resource profiling via tokio-console.
 #

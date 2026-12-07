@@ -45,7 +45,4 @@ lb-time = { workspace = true }
 time    = { workspace = true }
 
 [features]
-# Suppresses publishing of locally-proposed blocks over the blend network.
-# The block is still self-applied to this node's chain. Test-only build flag.
-testing-disable-proposal-publish = []
-tokio-task-names                 = ["lb-utils/tokio-task-names"]
+tokio-task-names = ["lb-utils/tokio-task-names"]

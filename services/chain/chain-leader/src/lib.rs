@@ -760,11 +760,7 @@ where
             return;
         }
 
-        if cfg!(feature = "testing-disable-proposal-publish") {
-            tracing::warn!(target: LOG_TARGET, "proposal publishing is disabled by the `testing-disable-proposal-publish` feature");
-        } else {
-            blend_adapter.publish_proposal(block.to_proposal()).await;
-        }
+        blend_adapter.publish_proposal(block.to_proposal()).await;
 
         metrics::consensus_proposals_created_local();
     }
