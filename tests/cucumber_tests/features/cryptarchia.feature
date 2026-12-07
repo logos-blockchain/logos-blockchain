@@ -137,3 +137,11 @@ Feature: Cryptarchia
     And I start peer node "NODE_JOIN" connected to node "NODE_A3" and node "NODE_B3"
     Then all nodes have at least 3 blocks and converged to within 1 blocks in 300 seconds
     Then I stop all nodes
+
+  @cryptarchia_ci
+  Scenario: PoW and Blend read endpoints answer while a node is bootstrapping
+    Given I have a cluster with capacity of 1 nodes
+    And I have user config override "cryptarchia.service.bootstrap.prolonged_bootstrap_period" as "seconds(3600)"
+    And I immediate start node "NODE_1"
+    Then node "NODE_1" answers the PoW and Blend read endpoints within 5 seconds while bootstrapping
+    Then I stop all nodes

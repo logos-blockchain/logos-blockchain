@@ -1,6 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use cucumber::{gherkin::Step, then, when};
+use lb_chain_service::PhaseTag;
 use lb_core::mantle::{OpRef, traits::Hashable as _, transactions::hash::TxHash};
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_testing_framework::NodeHttpClient;
@@ -503,4 +504,68 @@ async fn step_wallet_balance_increased_by_claim_reward(
 
         sleep(BALANCE_POLL_INTERVAL).await;
     }
+}
+
+/// Waits at most `limit` for `label` to answer, whatever the answer is: what
+/// matters is that the request is not held while the node bootstraps.
+async fn answers_within<T, E>(
+    label: &str,
+    limit: Duration,
+    request: impl Future<Output = Result<T, E>>,
+) -> StepResult {
+    tokio::time::timeout(limit, request)
+        .await
+        .map(|_| ())
+        .map_err(|_| StepError::Timeout {
+            message: format!("{label} gave no response within {limit:?}"),
+        })
+}
+
+#[then(
+    expr = "node {string} answers the PoW and Blend read endpoints within {int} seconds while bootstrapping"
+)]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "Cucumber step functions require the world as the first `&mut` argument"
+)]
+async fn step_read_endpoints_answer_while_bootstrapping(
+    world: &mut CucumberWorld,
+    step: &Step,
+    node_name: String,
+    seconds: u64,
+) -> StepResult {
+    let node = world
+        .resolve_node_http_client(&node_name)
+        .inspect_err(|e| {
+            warn!(target: TARGET, "Step `{}` error: {e}", step.value);
+        })?;
+
+    // `I immediate start node` returns once the network is ready, which can
+    // be before the HTTP API accepts connections.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let phase = loop {
+        match node.consensus_info().await {
+            Ok(info) => break info.phase,
+            Err(_) if Instant::now() < deadline => sleep(BALANCE_POLL_INTERVAL).await,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    if matches!(phase, PhaseTag::Following) {
+        return Err(StepError::LogicalError {
+            message: format!("node `{node_name}` is already online; it must be bootstrapping"),
+        });
+    }
+
+    let limit = Duration::from_secs(seconds);
+    answers_within("/pow/status", limit, node.pow_status()).await?;
+    answers_within(
+        "/pow/rewards/claimable",
+        limit,
+        node.pow_claimable_tickets(),
+    )
+    .await?;
+    answers_within("/blend/info", limit, node.blend_info()).await?;
+
+    info!(target: TARGET, "Node `{node_name}` answered its read endpoints while bootstrapping");
+    Ok(())
 }

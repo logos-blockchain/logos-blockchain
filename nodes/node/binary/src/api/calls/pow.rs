@@ -4,7 +4,7 @@ use lb_pow_service::{
     api::{ApiError as PoWApiError, PoWServiceApi},
 };
 
-use super::{Error, Handle};
+use super::{Error, Handle, ensure_ready};
 use crate::{PoWService, RuntimeServiceId};
 
 impl From<PoWApiError> for Error {
@@ -46,10 +46,14 @@ pub async fn claim(
 }
 
 pub async fn claimable_rewards(handle: &Handle) -> Result<ClaimableRewardsInfo, Error> {
+    // The service only starts answering once the chain is online; until then
+    // fail fast instead of leaving the request queued.
+    ensure_ready::<PoWService>(handle).await?;
     Ok(pow_api(handle).await?.claimable_rewards().await?)
 }
 
 pub async fn status(handle: &Handle) -> Result<PoWStatus, Error> {
+    ensure_ready::<PoWService>(handle).await?;
     Ok(pow_api(handle).await?.status().await?)
 }
 
