@@ -124,7 +124,7 @@ mod filled_ledger {
     fn the_channel_exists() {
         let fixture = filled_state();
         let mantle = fixture.state.mantle_ledger();
-        assert!(mantle.channels().channel_state(&fixture.channel).is_some());
+        assert!(mantle.channels().channel_data(fixture.channel).is_ok());
     }
 }
 

@@ -456,7 +456,7 @@ fn note_sets_shape(changed: usize) -> BlockShape {
     let txs = (0..changed)
         .map(|index| {
             let channel_state = channels
-                .channel_state(&channel(index))
+                .channel_data(channel(index))
                 .expect("the channel exists");
             let set = channels
                 .note_set_index(channel(index))

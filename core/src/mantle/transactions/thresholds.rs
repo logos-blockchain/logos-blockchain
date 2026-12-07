@@ -27,7 +27,7 @@ impl ChannelSource for Channels {
     fn configuration_threshold(&self, channel: &ChannelId) -> Option<ChannelKeyIndex> {
         self.channels
             .get(channel)
-            .map(|channel| channel.configuration_threshold)
+            .map(|state| state.data().configuration_threshold)
     }
 }
 

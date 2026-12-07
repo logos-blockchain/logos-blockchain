@@ -15,7 +15,7 @@ use crate::{
     events::TxEvent,
     mantle::{
         batch::{DeferredZkTransfer, InscriptionDeferredProofs},
-        channel::{ChannelState, Channels, Error},
+        channel::{ChannelData, ChannelKind, ChannelState, Channels, Error},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -193,9 +193,9 @@ impl InscriptionOp {
     }
 
     // The note set of the channel the inscription extends, after checking the
-    // inscription may extend it: the channel exists, is not the null one, is of
-    // kind `CHANNEL`, and the inscription follows its tip from the sequencer on
-    // duty.
+    // inscription may extend it: the channel exists, is not the genesis one, is
+    // of kind `CHANNEL`, and the inscription follows its tip from the
+    // sequencer on duty.
     fn verify_channel(
         &self,
         context: &InscriptionValidationContext<'_>,
@@ -212,9 +212,7 @@ impl InscriptionOp {
         }
 
         // Check that the signer is the authorized one
-        if self.signer
-            != channel.accredited_keys[channel.round_robin(context.block_slot).0 as usize]
-        {
+        if self.signer != *channel.accredited_key(context.block_slot) {
             return Err(Error::UnauthorizedSigner {
                 channel_id: self.channel_id,
                 signer: format!("{signer:?}", signer = self.signer),
@@ -470,15 +468,23 @@ impl<Mode: VerificationMode> ExecutableOperation
     ) -> Result<(Self::Context<'a>, Vec<TxEvent>), Self::Error> {
         let operation = self.operation();
 
-        // Only a `CHANNEL_CONFIG` creates a channel, and the null channel
+        // Only a `CHANNEL_CONFIG` creates a channel, and the genesis channel
         // exists before Genesis.
-        let channel = context
-            .channels
-            .channel_state(&operation.channel_id)
-            .cloned()
-            .ok_or(Error::ChannelNotFound {
-                channel_id: operation.channel_id,
-            })?;
+        let channel = match context.channels.channel_state(&operation.channel_id) {
+            Some(ChannelState::Channel(channel)) => channel.clone(),
+            Some(state) => {
+                return Err(Error::WrongKind {
+                    channel_id: operation.channel_id,
+                    expected: ChannelKind::Channel,
+                    actual: state.kind(),
+                });
+            }
+            None => {
+                return Err(Error::ChannelNotFound {
+                    channel_id: operation.channel_id,
+                });
+            }
+        };
 
         // Apply the steps to the channel note set, in order
         if !operation.mini_blocks.is_empty() {
@@ -505,14 +511,14 @@ impl<Mode: VerificationMode> ExecutableOperation
         let (new_sequencer, new_starting_slot) = channel.round_robin(context.block_slot);
         context.channels.channels = context.channels.channels.insert(
             operation.channel_id,
-            ChannelState {
+            ChannelState::Channel(ChannelData {
                 tip_message: operation.id(),
                 accredited_keys: Arc::clone(&channel.accredited_keys),
                 tip_sequencer: new_sequencer,
                 tip_sequencer_starting_slot: new_starting_slot,
                 tip_slot: context.block_slot,
                 ..channel
-            },
+            }),
         );
         Ok((context, Vec::new()))
     }
@@ -530,12 +536,11 @@ mod tests {
         crypto::{Digest as _, Hash, Hasher},
         mantle::{
             TxHash,
-            channel::ChannelKind,
             gas::test_utils::{FixedThresholds, GAS_PROFILE},
             note_set::{CommitmentMmr, NoteSetError},
             notes::{self, derive_note_nullifier},
             ops::{
-                channel::{NULL_CHANNEL_ID, UnverifiedChannelKeys},
+                channel::{GENESIS_CHANNEL_ID, UnverifiedChannelKeys},
                 op_proof::samples::SampleProof as _,
                 transfer::test_utils::prove_transfer,
             },
@@ -558,9 +563,11 @@ mod tests {
             .expect("the sample signer signed this transaction hash")
     }
 
-    fn channels(channel_id: ChannelId, state: ChannelState) -> Channels {
+    fn channels(channel_id: ChannelId, state: ChannelData) -> Channels {
         let mut channels = Channels::new();
-        channels.channels.insert_mut(channel_id, state);
+        channels
+            .channels
+            .insert_mut(channel_id, ChannelState::Channel(state));
 
         channels
     }
@@ -711,7 +718,7 @@ mod tests {
         let tip_message = MsgId([2u8; 32]);
         let channels = channels(
             channel_id,
-            ChannelState {
+            ChannelData {
                 tip_message,
                 ..make_channel_state(Some(
                     [Ed25519Key::from_bytes(&[15; 32])
@@ -783,7 +790,7 @@ mod tests {
 
         let channels = channels(
             channel_id,
-            ChannelState {
+            ChannelData {
                 tip_sequencer: 1,
                 ..make_channel_state(Some(
                     [
@@ -848,7 +855,7 @@ mod tests {
 
         let channels = channels(
             channel_id,
-            ChannelState {
+            ChannelData {
                 configuration_threshold: 2,
                 posting_timeframe: 1.into(),
                 ..make_channel_state(Some(keys.clone()))
@@ -874,7 +881,7 @@ mod tests {
 
         assert_eq!(
             context.channels.channel_state(&channel_id),
-            Some(&ChannelState {
+            Some(&ChannelState::Channel(ChannelData {
                 accredited_keys: Arc::new(keys),
                 configuration_threshold: 2,
                 tip_message: message_id,
@@ -884,8 +891,7 @@ mod tests {
                 tip_sequencer_starting_slot: Slot::from(1u64),
                 posting_timeframe: 1.into(),
                 posting_timeout: 0.into(),
-                kind: ChannelKind::Channel,
-            })
+            }))
         );
         assert_eq!(events, []);
     }
@@ -1102,16 +1108,17 @@ mod tests {
     }
 
     #[test]
-    fn verify_rejects_the_null_channel_and_a_missing_channel() {
-        // The null channel exists, but only the genesis inscriptions extend it
+    fn verify_rejects_the_genesis_channel_and_a_missing_channel() {
+        // The genesis channel exists, but only the genesis inscriptions extend
+        // it
         let (channels, note_sets) = Channels::new().create_channel(
-            NULL_CHANNEL_ID,
+            GENESIS_CHANNEL_ID,
             Slot::from(0u64),
             UnverifiedChannelKeys::from(signer().public_key().into_unverified()),
             NoteSets::new(),
         );
         for (channel_id, error) in [
-            (NULL_CHANNEL_ID, Error::NullChannel),
+            (GENESIS_CHANNEL_ID, Error::GenesisChannel),
             (
                 ChannelId::from([5u8; 32]),
                 Error::ChannelNotFound {

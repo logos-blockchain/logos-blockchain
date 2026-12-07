@@ -91,7 +91,7 @@ pub fn inscription_signature_proof(tx_hash: TxHash, signing_key: &Ed25519Key) ->
 
 #[must_use]
 pub fn channel_id_for_payload_size(payload_size: usize) -> ChannelId {
-    // The last byte keeps an empty payload off the null channel, which takes
+    // The last byte keeps an empty payload off the genesis channel, which takes
     // no inscription.
     let mut bytes = [0u8; 32];
     bytes[..8].copy_from_slice(&(payload_size as u64).to_le_bytes());

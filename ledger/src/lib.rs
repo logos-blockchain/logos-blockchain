@@ -1720,7 +1720,7 @@ mod tests {
                 ChannelInscribeProof, OpId as _, SignedOperation, ZkAndEd25519Proof,
                 ZkTransferProof,
                 channel::{
-                    ChannelId, MsgId, NULL_CHANNEL_ID,
+                    ChannelId, GENESIS_CHANNEL_ID, MsgId,
                     config::ChannelConfigOp,
                     deposit::{DepositOp, Metadata},
                     inscribe::{Inscription, InscriptionOp, MiniBlock, MiniBlocks, Step, step_id},
@@ -2651,7 +2651,7 @@ mod tests {
 
     fn cryptarchia_inscription() -> InscriptionOp {
         InscriptionOp {
-            channel_id: NULL_CHANNEL_ID,
+            channel_id: GENESIS_CHANNEL_ID,
             inscription: Inscription::new_unchecked(
                 GenesisParameters {
                     chain_id: "test-chain".to_owned().try_into().unwrap(),
@@ -2745,12 +2745,12 @@ mod tests {
                 .get_declaration(&declaration.id())
                 .is_some()
         );
-        // The null channel exists before Genesis with the first channel note
+        // The genesis channel exists before Genesis with the first channel note
         // set, which the genesis inscriptions leave empty.
         assert_eq!(
             state
                 .latest_note_sets()
-                .channel(&NULL_CHANNEL_ID)
+                .channel(&GENESIS_CHANNEL_ID)
                 .cloned()
                 .map(TypedNoteSet::into_inner),
             Some(NoteSet::empty())
@@ -3282,7 +3282,7 @@ mod tests {
                 .mantle_ledger
                 .channels()
                 .channel_state(&channel_id)
-                .map(|channel| channel.tip_message),
+                .map(|state| state.data().tip_message),
             Some(inscribe_op.id())
         );
         assert_eq!(
@@ -3429,8 +3429,7 @@ mod tests {
             *new_state
                 .mantle_ledger
                 .channels()
-                .channels
-                .get(&channel_id)
+                .channel_data(channel_id)
                 .unwrap()
                 .accredited_keys,
             verifying_key.into_unverified().into()
@@ -3483,8 +3482,7 @@ mod tests {
         let channel = new_state
             .mantle_ledger
             .channels()
-            .channels
-            .get(&channel_id)
+            .channel_data(channel_id)
             .unwrap();
         assert_eq!(channel.config_tip_hash, rooted_config.id());
         assert_eq!(channel.tip_message, MsgId::root());
@@ -3560,8 +3558,7 @@ mod tests {
         let channel = new_state
             .mantle_ledger
             .channels()
-            .channels
-            .get(&channel_id)
+            .channel_data(channel_id)
             .unwrap();
         assert_eq!(channel.config_tip_hash, config_op.id());
         assert_eq!(channel.tip_message, tip);
@@ -3691,8 +3688,7 @@ mod tests {
         let channel = new_state
             .mantle_ledger
             .channels()
-            .channels
-            .get(&channel_id)
+            .channel_data(channel_id)
             .unwrap();
         assert_eq!(channel.tip_message, second_inscribe.id());
         assert_eq!(channel.config_tip_hash, config_op.id());
@@ -4000,8 +3996,7 @@ mod tests {
         let channel_parent = state
             .mantle_ledger
             .channels()
-            .channels
-            .get(&channel_id)
+            .channel_data(channel_id)
             .unwrap()
             .tip_message;
 
@@ -5388,7 +5383,7 @@ mod tests {
         let channel = state
             .mantle_ledger()
             .channels()
-            .channel_state(&channel_id)
+            .channel_data(channel_id)
             .unwrap()
             .clone();
         let channel_root = state
@@ -5455,7 +5450,7 @@ mod tests {
         let channel = state
             .mantle_ledger()
             .channels()
-            .channel_state(&channel_id)
+            .channel_data(channel_id)
             .unwrap()
             .clone();
         let channel_root = state
@@ -6066,8 +6061,8 @@ mod tests {
             .0;
 
         let channels = result.mantle_ledger.channels();
-        let channel1 = channels.channel_state(&channel1).unwrap();
-        assert!(channels.channel_state(&channel2).is_some());
+        let channel1 = channels.channel_data(channel1).unwrap();
+        assert!(channels.channel_data(channel2).is_ok());
         assert_eq!(channel1.tip_message, inscribe_op3.id());
         assert_eq!(channel1.config_tip_hash, config_op.id());
     }

@@ -76,7 +76,7 @@ impl OpsGasContext {
         let configuration_thresholds = value
             .channels
             .iter()
-            .map(|(channel_id, channel)| (*channel_id, channel.configuration_threshold))
+            .map(|(channel_id, state)| (*channel_id, state.data().configuration_threshold))
             .collect();
         Self::new(configuration_thresholds, base_prices, gas_profile)
     }

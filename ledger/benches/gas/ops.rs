@@ -389,7 +389,7 @@ pub fn channel_tip() -> MsgId {
         .state
         .mantle_ledger()
         .channels()
-        .channel_state(&fixture.channel)
+        .channel_data(fixture.channel)
         .expect("the fixture channel exists")
         .tip_message
 }

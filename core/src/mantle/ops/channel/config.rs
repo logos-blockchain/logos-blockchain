@@ -6,12 +6,12 @@ use lb_cryptarchia_engine::Slot;
 use lb_key_management_system_keys::keys::Ed25519Key;
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelId, MsgId, NULL_CHANNEL_ID};
+use super::{ChannelId, GENESIS_CHANNEL_ID, MsgId};
 use crate::{
     events::TxEvent,
     mantle::{
         Value,
-        channel::{ChannelKind, Channels, Error, SlotTimeframe, SlotTimeout},
+        channel::{ChannelKind, ChannelState, Channels, Error, SlotTimeframe, SlotTimeout},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -243,20 +243,20 @@ impl VerifiableOperation<StandardMode>
         // proof and index. This is enforced by the proof structure that
         // enforces it.
 
-        // The null channel only takes the genesis inscriptions
-        if operation.channel == NULL_CHANNEL_ID {
-            return Err(Error::NullChannel);
+        // The genesis channel only takes the genesis inscriptions
+        if operation.channel == GENESIS_CHANNEL_ID {
+            return Err(Error::GenesisChannel);
         }
 
-        if let Some(channel) = context.channels.channels.get(&operation.channel).cloned() {
+        if let Some(state) = context.channels.channel_state(&operation.channel) {
             // A configuration configures a channel, never a ZK channel
-            if channel.kind != ChannelKind::Channel {
+            let ChannelState::Channel(channel) = state else {
                 return Err(Error::WrongKind {
                     channel_id: operation.channel,
                     expected: ChannelKind::Channel,
-                    actual: channel.kind,
+                    actual: state.kind(),
                 });
-            }
+            };
 
             // Check the configuration extends the last configuration of the
             // channel
@@ -343,8 +343,10 @@ impl<Mode: VerificationMode> ExecutableOperation
             keys.clone(),
             context.note_sets,
         );
-        let Some(channel) = context.channels.channels.get_mut(&operation.channel) else {
-            unreachable!("the channel exists once created");
+        let Some(ChannelState::Channel(channel)) =
+            context.channels.channels.get_mut(&operation.channel)
+        else {
+            unreachable!("the channel exists once created, and verification rejects a ZK channel");
         };
         channel.accredited_keys = Arc::new(keys);
         channel.configuration_threshold = operation.configuration_threshold.get();
@@ -368,7 +370,7 @@ mod tests {
     use super::*;
     use crate::mantle::{
         TxHash,
-        channel::ChannelState,
+        channel::ChannelData,
         gas::test_utils::{FixedThresholds, GAS_PROFILE},
         note_set::{NoteSet, TypedNoteSet},
         ops::channel::verification::test_utils::create_channel_multi_sig_proof,
@@ -383,10 +385,10 @@ mod tests {
         let mut channels = Channels::new();
         channels.channels.insert_mut(
             channel_id,
-            ChannelState {
+            ChannelState::Channel(ChannelData {
                 configuration_threshold,
                 ..make_channel_state(Some(keys))
-            },
+            }),
         );
         channels
     }
@@ -455,8 +457,8 @@ mod tests {
     }
 
     #[test]
-    fn verify_rejects_the_null_channel() {
-        let op = genesis_config_op(NULL_CHANNEL_ID);
+    fn verify_rejects_the_genesis_channel() {
+        let op = genesis_config_op(GENESIS_CHANNEL_ID);
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
             channels: &Channels::new(),
@@ -467,7 +469,10 @@ mod tests {
                 .into_preverified(&())
                 .unwrap();
 
-        assert_eq!(signed_operation.verify(&context), Err(Error::NullChannel));
+        assert_eq!(
+            signed_operation.verify(&context),
+            Err(Error::GenesisChannel)
+        );
     }
 
     #[test]
@@ -476,10 +481,7 @@ mod tests {
         let mut channels = Channels::new();
         channels.channels.insert_mut(
             op.channel,
-            ChannelState {
-                kind: ChannelKind::ZkChannel,
-                ..make_channel_state(None)
-            },
+            ChannelState::ZkChannel(make_channel_state(None)),
         );
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
@@ -768,7 +770,7 @@ mod tests {
     }
 
     fn configured_state(operation: &ChannelConfigOp, block_slot: Slot) -> ChannelState {
-        ChannelState {
+        ChannelState::Channel(ChannelData {
             accredited_keys: Arc::new(UnverifiedChannelKeys::new_unchecked(
                 operation.keys.iter().map(|k| k.into_unverified()).collect(),
             )),
@@ -780,8 +782,7 @@ mod tests {
             tip_sequencer_starting_slot: block_slot,
             posting_timeframe: operation.posting_timeframe.clone(),
             posting_timeout: operation.posting_timeout.clone(),
-            kind: ChannelKind::Channel,
-        }
+        })
     }
 
     #[test]
@@ -825,7 +826,7 @@ mod tests {
         let mut channels = Channels::new();
         channels.channels.insert_mut(
             channel_id,
-            ChannelState {
+            ChannelState::Channel(ChannelData {
                 tip_sequencer: 5,
                 tip_sequencer_starting_slot: Slot::from(1u64),
                 tip_slot: Slot::from(2u64),
@@ -835,7 +836,7 @@ mod tests {
                         .public_key()
                         .into_unverified(),
                 ])))
-            },
+            }),
         );
 
         let signed_operation: SignedOperation<_, _, StandardMode> =

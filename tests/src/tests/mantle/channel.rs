@@ -116,7 +116,7 @@ async fn channel_deposit() {
     // inscription and deposit txs and then query their events via the HTTP API.
     let mut block_stream = validator.client.blocks_stream().await.unwrap();
 
-    // The null channel of the genesis inscription has no note set, so the
+    // The genesis channel of the genesis inscription has no note set, so the
     // deposit goes to a channel this test creates.
     let (channel_id, _, inscription_change) =
         create_channel(&validator.client, &mut block_stream, funding_pk).await;
