@@ -166,8 +166,6 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       # allows `sccache` to cache the workspace crates.
       CARGO_INCREMENTAL: 0
-      # line tables are enough for backtraces.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Disable rustup override
         run: rustup override unset || true

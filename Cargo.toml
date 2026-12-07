@@ -8,6 +8,15 @@ readme      = "README.md"
 repository  = "https://github.com/logos-blockchain/logos-blockchain"
 version     = "0.0.0"
 
+[profile.dev]
+# Line tables keep file and line numbers in backtraces, and compile and link faster than full debug info. A debugger
+# needs `CARGO_PROFILE_DEV_DEBUG=true` to show the workspace's local variables.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Backtraces through crates outside the workspace show function names only.
+debug = false
+
 [profile.release]
 codegen-units = 1     # (Much) slower build time, much better performances
 lto           = "fat" # Same as above
