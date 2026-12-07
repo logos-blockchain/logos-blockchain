@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 anyhow                           = { workspace = true }
 async-trait                      = { workspace = true }
-clap                             = { features = ["derive", "env", "help", "std", "string"], workspace = true }
+clap                             = { features = ["default", "derive", "env", "string", "wrap_help"], workspace = true }
 dhat                             = { optional = true, workspace = true }
 futures                          = { workspace = true }
 hex                              = { workspace = true }

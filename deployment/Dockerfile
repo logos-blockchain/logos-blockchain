@@ -16,10 +16,10 @@ COPY . .
 RUN apt-get update && apt-get install -yq \
     build-essential git clang libssl-dev pkg-config ca-certificates curl unzip
 
-# Build Rust Binaries, with their dependency list embedded so that image scanners and `cargo audit bin`
-# can check them for vulnerable crates.
+# Build the binaries the image ships, with their dependency list embedded so that image scanners and
+# `cargo audit bin` can check them for vulnerable crates.
 RUN cargo install cargo-auditable --locked --version 0.7.7
-RUN cargo auditable build --locked --release
+RUN cargo auditable build --locked --release -p logos-blockchain-node -p logos-blockchain-faucet
 
 # ===========================
 # NODE IMAGE
