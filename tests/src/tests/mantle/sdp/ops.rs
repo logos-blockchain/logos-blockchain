@@ -470,7 +470,7 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
             service_params.inactivity_period = 10.try_into().unwrap();
 
             parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
-            parameters.blend.common.minimum_network_size = MinimumNetworkSize::try_new(2).unwrap();
+            parameters.blend.common.minimum_network_size = MinimumNetworkSize::try_from(2).unwrap();
             parameters
                 .blend
                 .core

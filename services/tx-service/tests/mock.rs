@@ -65,10 +65,10 @@ use logos_blockchain_tx_service::{
     tx::{service::GenericTxMempoolService, state::TxMempoolState},
 };
 use overwatch::{
+    derive_services,
     overwatch::{OverwatchRunner, Shutdown},
     services::{ServiceData, relay::OutboundRelay},
 };
-use overwatch_derive::*;
 use tempfile::TempDir;
 use time::OffsetDateTime;
 

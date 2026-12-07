@@ -367,7 +367,7 @@ pub enum PushWithPathsError {
 #[cfg(test)]
 mod test {
     use ark_ff::PrimeField as _;
-    use proptest_macro::property_test;
+    use quickcheck_macros::quickcheck;
     use serde::{Deserialize, Serialize};
 
     use super::*;
@@ -432,7 +432,7 @@ mod test {
         nodes[0]
     }
 
-    #[property_test]
+    #[quickcheck]
     fn test_frontier_root_8(elems: Vec<[u8; 32]>) {
         let mut mmr = <MerkleMountainRange<TestFr, ZkHasher, 8>>::new();
         for elem in &elems {
@@ -442,7 +442,7 @@ mod test {
     }
 
     #[ignore = "very slow"]
-    #[property_test]
+    #[quickcheck]
     fn test_frontier_root_16(elems: Vec<[u8; 32]>) {
         let mut mmr = <MerkleMountainRange<TestFr, ZkHasher, 16>>::new();
         for elem in &elems {

@@ -2,25 +2,13 @@
 
 use core::num::{NonZeroU32, NonZeroU64, NonZeroU128};
 
-use lb_binary_codec::canonical::{BinaryEncode, codec_fixtures};
+use lb_binary_codec::canonical::codec_fixtures;
 use lb_utils::math::PositiveRatio;
 
 use super::{
     CommonSettings, CoreSettings, CoverReplicationFactor, CoverTrafficSettings,
     MessageDelayerSettings, MinimumNetworkSize, SchedulerSettings, Settings,
 };
-
-// A minimum network size: the size it wraps. Hand-written because `#[nutype]`
-// refuses a `#[derive]` on its type.
-impl BinaryEncode for MinimumNetworkSize {
-    fn encoded_length(&self) -> usize {
-        self.into_inner().encoded_length()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        self.into_inner().encode_into(out);
-    }
-}
 
 pub fn fixture_settings() -> Settings {
     Settings {
@@ -39,7 +27,7 @@ fn fixture_common_settings() -> CommonSettings {
 }
 
 fn fixture_minimum_network_size() -> MinimumNetworkSize {
-    MinimumNetworkSize::try_new(2).unwrap()
+    MinimumNetworkSize::try_from(2).unwrap()
 }
 
 const fn fixture_core_settings() -> CoreSettings {

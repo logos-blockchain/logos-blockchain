@@ -64,8 +64,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_with::serde_as;
 use thiserror::Error;
 use tokio::sync::{broadcast, oneshot, watch};
-use tracing::{Level, debug, error, info, span, trace, warn};
-use tracing_futures::Instrument as _;
+use tracing::{Instrument as _, Level, debug, error, info, span, trace, warn};
 
 pub use crate::{
     bootstrap::config::{BootstrapConfig, OfflineGracePeriodConfig},

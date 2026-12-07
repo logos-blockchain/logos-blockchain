@@ -56,8 +56,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
-use tracing::{Level, debug, error, info, instrument, span, trace};
-use tracing_futures::Instrument as _;
+use tracing::{Instrument as _, Level, debug, error, info, instrument, span, trace};
 use tx_selection::{TransactionSelection, select_transactions};
 
 pub use crate::wallet::LeaderWalletConfig;

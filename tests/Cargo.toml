@@ -21,6 +21,7 @@ lb-groth16  = { workspace = true }
 lb-mmr      = { workspace = true }
 lb-utxotree = { workspace = true }
 serial_test = { workspace = true }
+strum       = { features = ["derive"], workspace = true }
 
 [dependencies]
 async-trait                      = { workspace = true }
@@ -62,8 +63,6 @@ rpds                             = { workspace = true }
 serde                            = { features = ["derive"], workspace = true }
 serde_json                       = { workspace = true }
 serde_yaml                       = { workspace = true }
-strum                            = { features = ["derive", "std"], workspace = true }
-strum_macros                     = { workspace = true }
 tempfile                         = { workspace = true }
 testing-framework-app            = { workspace = true }
 testing-framework-core           = { workspace = true }
@@ -76,6 +75,7 @@ tracing-subscriber               = { features = ["env-filter", "fmt"], workspace
 
 [features]
 cucumber          = []
+k8s               = ["lb-testing-framework/k8s"]
 testing-framework = []
 
 [[test]]
@@ -132,7 +132,7 @@ required-features = ["testing-framework"]
 [[test]]
 name              = "test_testing_framework_k8s_smoke"
 path              = "src/tests/testing_framework/k8s_smoke.rs"
-required-features = ["testing-framework"]
+required-features = ["k8s", "testing-framework"]
 
 [[test]]
 name              = "test_testing_framework_cucumber_smoke_local"
@@ -142,7 +142,7 @@ required-features = ["cucumber"]
 [[test]]
 name              = "test_testing_framework_cucumber_smoke_k8s"
 path              = "cucumber_tests/stand_alone_tests/cucumber_smoke_k8s.rs"
-required-features = ["cucumber"]
+required-features = ["cucumber", "k8s"]
 
 [[test]]
 harness           = false                        # Cucumber will have its own main() function to run tests.

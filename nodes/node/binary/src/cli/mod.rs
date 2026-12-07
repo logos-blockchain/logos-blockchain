@@ -9,8 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::Result;
 use clap::{Parser, Subcommand};
-use color_eyre::eyre::Result;
 use lb_utils::yaml::{OnUnknownKeys, deserialize_value_at_path};
 use libp2p::Multiaddr;
 

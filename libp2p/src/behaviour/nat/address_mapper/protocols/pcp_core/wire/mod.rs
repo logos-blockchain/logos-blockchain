@@ -19,10 +19,9 @@ pub(super) use announce::{
 pub(super) use map::{
     MapPayload, MapResponsePayload, OPCODE_MAP, PCP_MAP_SIZE, PcpMapRequest, PcpMapResponse,
 };
-use num_enum::{IntoPrimitive, TryFromPrimitive};
 use zerocopy::{
-    FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, Unaligned,
-    byteorder::network_endian::U32 as U32NE,
+    FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned,
+    ValidityError, byteorder::network_endian::U32 as U32NE, try_transmute,
 };
 
 use crate::behaviour::nat::address_mapper::protocols::pcp_core::client::PcpError;
@@ -68,7 +67,7 @@ impl TryFrom<Ipv4MappedIpv6> for Ipv4Addr {
 }
 
 /// Transport protocol for port mappings (IANA protocol numbers)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive, IntoPrimitive)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Protocol {
     /// TCP protocol (IANA 6)
@@ -77,7 +76,7 @@ pub enum Protocol {
     Udp = 17,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive, IntoPrimitive)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromBytes)]
 #[repr(u8)]
 pub enum ResultCode {
     Success = 0,
@@ -94,6 +93,15 @@ pub enum ResultCode {
     CannotProvideExternalAddress = 11,
     AddressMismatch = 12,
     ExcessiveRemotePeers = 13,
+}
+
+impl TryFrom<u8> for ResultCode {
+    /// The unknown code.
+    type Error = u8;
+
+    fn try_from(code: u8) -> Result<Self, Self::Error> {
+        try_transmute!(code).map_err(ValidityError::into_src)
+    }
 }
 
 #[derive(Debug, FromBytes, IntoBytes, Unaligned, Immutable, KnownLayout)]

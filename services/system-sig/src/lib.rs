@@ -9,6 +9,7 @@ use overwatch::{
         state::{NoOperator, NoState},
     },
 };
+use tokio::signal::unix::{SignalKind, signal};
 
 const LOG_TARGET: &str = system_sig::ROOT;
 
@@ -52,7 +53,7 @@ where
         let Self {
             service_resources_handle,
         } = self;
-        let ctrl_c = async_ctrlc::CtrlC::new()?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
 
         service_resources_handle.status_updater.notify_ready();
         tracing::info!(
@@ -62,7 +63,7 @@ where
         );
 
         // Wait for the Ctrl-C signal
-        ctrl_c.await;
+        interrupt.recv().await;
         Self::ctrl_c_signal_received(&service_resources_handle.overwatch_handle).await;
 
         Ok(())

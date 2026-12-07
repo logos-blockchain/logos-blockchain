@@ -21,7 +21,7 @@ mod v0_3_2;
 use core::{fmt, str::FromStr};
 use std::sync::LazyLock;
 
-use color_eyre::eyre::{Result, WrapErr as _, eyre};
+use anyhow::{Context as _, Result, anyhow};
 use regex::Regex;
 use serde_yaml::Value;
 
@@ -69,7 +69,7 @@ impl fmt::Display for ConfigVersion {
 }
 
 impl FromStr for ConfigVersion {
-    type Err = color_eyre::Report;
+    type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
         /// A release tag as the release workflow accepts them, with the
@@ -86,7 +86,7 @@ impl FromStr for ConfigVersion {
         let (_, [major, minor, patch]) = RELEASE
             .captures(s)
             .ok_or_else(|| {
-                eyre!("`{s}` is not a version, expected `<major>.<minor>.<patch>` or `master`")
+                anyhow!("`{s}` is not a version, expected `<major>.<minor>.<patch>` or `master`")
             })?
             .extract();
         Ok(Self::Release(
@@ -119,18 +119,18 @@ pub fn upgrade(config: &mut Value) -> Result<Option<ConfigVersion>> {
         None => UNVERSIONED,
         Some(version) => version
             .as_str()
-            .ok_or_else(|| eyre!("the config `{VERSION_KEY}` is not a string"))?
+            .ok_or_else(|| anyhow!("the config `{VERSION_KEY}` is not a string"))?
             .parse()?,
     };
     if from > current {
-        return Err(eyre!(
+        return Err(anyhow!(
             "the config was written by a newer node, {from}; this one is {current}"
         ));
     }
     let original = config.clone();
     for migration in pending(MIGRATIONS, from, current) {
         (migration.migrate)(config)
-            .wrap_err_with(|| format!("upgrading the config from {from} to {}", migration.to))?;
+            .with_context(|| format!("upgrading the config from {from} to {}", migration.to))?;
     }
     Ok((*config != original).then_some(from))
 }

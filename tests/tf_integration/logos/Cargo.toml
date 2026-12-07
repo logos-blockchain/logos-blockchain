@@ -45,10 +45,13 @@ tempfile                         = { workspace = true }
 testing-framework-app            = { workspace = true }
 testing-framework-core           = { workspace = true }
 testing-framework-runner-compose = { workspace = true }
-testing-framework-runner-k8s     = { workspace = true }
+testing-framework-runner-k8s     = { optional = true, workspace = true }
 testing-framework-runner-local   = { workspace = true }
 thiserror                        = { workspace = true }
 time                             = { workspace = true }
 tokio                            = { features = ["macros", "process", "rt-multi-thread", "time"], workspace = true }
 tracing                          = { workspace = true }
 uuid                             = { workspace = true }
+
+[features]
+k8s = ["dep:testing-framework-runner-k8s"]
