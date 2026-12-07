@@ -11,7 +11,7 @@ version.workspace     = true
 
 [dependencies]
 axum                          = { features = ["http1", "http2", "json", "tokio"], workspace = true }
-clap                          = { features = ["derive", "env", "std"], workspace = true }
+clap                          = { features = ["default", "derive", "env", "wrap_help"], workspace = true }
 hex                           = { features = ["alloc"], workspace = true }
 lb-api-common                 = { workspace = true }
 lb-common-http-client         = { workspace = true }
