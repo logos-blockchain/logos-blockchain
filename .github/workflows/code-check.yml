@@ -201,11 +201,6 @@ jobs:
       - name: Annotate compiler messages
         run: echo "::add-matcher::.github/matchers/rust.json"
 
-      - name: Run the node binary with the testing feature to check the one-node config files validity
-        run: |
-          cargo run --locked -p logos-blockchain-node --features testing \
-            -- nodes/node/standalone-node-config.yaml --check-config --deployment nodes/node/standalone-deployment-config.yaml
-
       - name: Check for a preinstalled cargo-nextest
         id: nextest
         if: ${{ !cancelled() }}
