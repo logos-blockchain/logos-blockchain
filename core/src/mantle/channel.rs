@@ -121,7 +121,7 @@ impl Error {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelsAndZones {
+pub struct L2s {
     pub channels: rpds::HashTrieMapSync<L2Id, L2State>,
 }
 
@@ -149,13 +149,13 @@ pub struct L2State {
     pub posting_timeout: SlotTimeout,     // number of slots (0 = no timeout)
 }
 
-impl Default for ChannelsAndZones {
+impl Default for L2s {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl ThresholdSource for ChannelsAndZones {
+impl ThresholdSource for L2s {
     fn configuration_threshold(&self, channel: &L2Id) -> ChannelKeyIndex {
         self.channels
             .get(channel)
@@ -170,7 +170,7 @@ pub fn channel_note_set(channel_id: L2Id) -> Option<NoteSetIndex> {
     (channel_id != NULL_CHANNEL_ID).then_some(NoteSetIndex::Channel(channel_id))
 }
 
-impl ChannelsAndZones {
+impl L2s {
     pub fn from_genesis(
         signed_operations: [SignedOperation<InscriptionOp, Verified, GenesisMode>; 2],
     ) -> Result<(Self, Vec<TxEvent>), Error> {
@@ -381,12 +381,8 @@ mod tests {
     #[test]
     fn create_channel_gives_the_null_channel_no_note_set_and_others_the_next_set() {
         let keys = UnverifiedChannelKeys::from(test_public_key(1));
-        let (channels, note_sets) = ChannelsAndZones::new().create_channel(
-            NULL_CHANNEL_ID,
-            Slot::new(3),
-            keys.clone(),
-            NoteSets::new(),
-        );
+        let (channels, note_sets) =
+            L2s::new().create_channel(NULL_CHANNEL_ID, Slot::new(3), keys.clone(), NoteSets::new());
         assert_eq!(note_sets, NoteSets::new());
         let (channels, note_sets) =
             channels.create_channel(L2Id::from([1u8; 32]), Slot::new(3), keys.clone(), note_sets);

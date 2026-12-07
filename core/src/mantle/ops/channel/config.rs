@@ -12,7 +12,7 @@ use crate::{
     events::TxEvent,
     mantle::{
         Value,
-        channel::{ChannelsAndZones, Error, SlotTimeframe, SlotTimeout},
+        channel::{Error, L2s, SlotTimeframe, SlotTimeout},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -180,12 +180,12 @@ impl TryFrom<ChannelConfigFields> for ChannelConfigOp {
 }
 
 pub struct ChannelConfigValidationContext<'a> {
-    pub channels: &'a ChannelsAndZones,
+    pub channels: &'a L2s,
     pub tx_hash_view: &'a TxHashView,
 }
 
 pub struct ChannelConfigExecutionContext {
-    pub channels: ChannelsAndZones,
+    pub channels: L2s,
     pub note_sets: NoteSets,
     pub block_slot: Slot,
 }
@@ -362,8 +362,8 @@ mod tests {
         channel_id: L2Id,
         configuration_threshold: u16,
         keys: UnverifiedChannelKeys,
-    ) -> ChannelsAndZones {
-        let mut channels = ChannelsAndZones::new();
+    ) -> L2s {
+        let mut channels = L2s::new();
         channels.channels.insert_mut(
             channel_id,
             L2State {
@@ -402,7 +402,7 @@ mod tests {
         let tx_hash = TxHash::from([7u8; 32]);
         let tx_hash_view = TxHashView::new(tx_hash);
         let context = ChannelConfigValidationContext {
-            channels: &ChannelsAndZones::new(),
+            channels: &L2s::new(),
             tx_hash_view: &tx_hash_view,
         };
         let signer = Ed25519Key::from_bytes(&[2; 32]);
@@ -426,7 +426,7 @@ mod tests {
         let op = genesis_config_op(L2Id::from([0u8; 32]));
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
-            channels: &ChannelsAndZones::new(),
+            channels: &L2s::new(),
             tx_hash_view: &tx_hash_view,
         };
         let proof = ChannelMultiSigProof::empty();
@@ -562,7 +562,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &ChannelsAndZones::new(),
+                    channels: &L2s::new(),
                     tx_hash_view: &TxHashView::from(TxHash::from([9u8; 32])),
                 })
                 .is_ok()
@@ -731,7 +731,7 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(ChannelConfigExecutionContext {
-                channels: ChannelsAndZones::new(),
+                channels: L2s::new(),
                 note_sets: NoteSets::new(),
                 block_slot,
             })
@@ -756,7 +756,7 @@ mod tests {
         let block_slot = Slot::from(7u64);
         let expected = configured_state(&operation, block_slot);
 
-        let mut channels = ChannelsAndZones::new();
+        let mut channels = L2s::new();
         channels.channels.insert_mut(
             channel_id,
             L2State {

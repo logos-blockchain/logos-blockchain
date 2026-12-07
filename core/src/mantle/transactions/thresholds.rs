@@ -4,7 +4,7 @@ use lb_groth16::Fr;
 
 use crate::mantle::{
     OpRef,
-    channel::ChannelsAndZones,
+    channel::L2s,
     gas::{Gas, GasOverflow, GasProfile, NoteSetKey, OpGasContext, ThresholdSource},
     ops::channel::{ChannelKeyIndex, L2Id, NULL_CHANNEL_ID, inscribe::Step},
     transactions::tx_list::ops::OpsGasContext,
@@ -23,7 +23,7 @@ impl ChannelSource for OpsGasContext {
     }
 }
 
-impl ChannelSource for ChannelsAndZones {
+impl ChannelSource for L2s {
     fn configuration_threshold(&self, channel: &L2Id) -> Option<ChannelKeyIndex> {
         self.channels
             .get(channel)

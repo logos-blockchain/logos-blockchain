@@ -29,7 +29,7 @@ use lb_core::{
     mantle::{
         GenesisParameters, Value, VerificationError,
         batch::DeferredProofs,
-        channel::ChannelsAndZones,
+        channel::L2s,
         gas::{Gas, GasCost, GasOverflow, GasProfile},
         ledger::verification_mode::StandardMode,
         note_set::{NoteSetError, NoteSets, TxNoteState},
@@ -102,13 +102,13 @@ struct OperationsGas {
     // The gas of the Operations admitted, without their root extensions.
     operations: Gas,
     // The state the Operations are priced against, moved by those admitted.
-    state: TxGasState<ChannelsAndZones>,
+    state: TxGasState<L2s>,
 }
 
 impl OperationsGas {
     // The Operations are priced against the channels as the transaction found
     // them.
-    fn new(profile: GasProfile, limit: Gas, channels: ChannelsAndZones) -> Self {
+    fn new(profile: GasProfile, limit: Gas, channels: L2s) -> Self {
         Self {
             profile,
             limit,
@@ -2307,11 +2307,8 @@ mod tests {
         let mut state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
         update_ledger_prices(&mut state, 1, 1);
         let root = ledger_root(&state);
-        let gas_context = OpsGasContext::from_channels(
-            &ChannelsAndZones::new(),
-            state.get_gas_prices(),
-            GAS_PROFILE,
-        );
+        let gas_context =
+            OpsGasContext::from_channels(&L2s::new(), state.get_gas_prices(), GAS_PROFILE);
         let fees = transfer_tx(vec![spend(1, 10, root, 0)])
             .op_refs()
             .total_gas_cost(&gas_context)
@@ -3148,11 +3145,8 @@ mod tests {
                 0,
             ))],
         );
-        let gas_context = OpsGasContext::from_channels(
-            &ChannelsAndZones::new(),
-            GasPrices::new(1, 1),
-            GAS_PROFILE,
-        );
+        let gas_context =
+            OpsGasContext::from_channels(&L2s::new(), GasPrices::new(1, 1), GAS_PROFILE);
         let fees = draft
             .by_ref()
             .total_gas_cost(&gas_context)
@@ -6253,11 +6247,8 @@ mod tests {
             root,
             0,
         );
-        let gas_context = OpsGasContext::from_channels(
-            &ChannelsAndZones::new(),
-            ledger.get_gas_prices(),
-            GAS_PROFILE,
-        );
+        let gas_context =
+            OpsGasContext::from_channels(&L2s::new(), ledger.get_gas_prices(), GAS_PROFILE);
         let fees = tx.op_refs().total_gas_cost(&gas_context).unwrap();
         let tx = create_tx(
             vec![NoteNullifier(Fr::ONE)],
@@ -6325,11 +6316,8 @@ mod tests {
         update_ledger_prices(&mut ledger, 1, 1);
         let ledger_set_before = ledger.latest_note_sets().ledger().clone();
         let reward_commitment = NoteCommitment(Fr::from(0x4444u64));
-        let gas_context = OpsGasContext::from_channels(
-            &ChannelsAndZones::new(),
-            ledger.get_gas_prices(),
-            GAS_PROFILE,
-        );
+        let gas_context =
+            OpsGasContext::from_channels(&L2s::new(), ledger.get_gas_prices(), GAS_PROFILE);
         let fees = tx.op_refs().total_gas_cost(&gas_context).unwrap();
         let tx = create_tx(
             vec![NoteNullifier(Fr::ONE)],

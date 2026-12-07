@@ -21,7 +21,7 @@ use crate::{
     era::ForkDigest,
     mantle::{
         Op, OpRef, TxHash,
-        channel::ChannelsAndZones,
+        channel::L2s,
         gas::{Gas, GasCost, GasOverflow, GasProfile, TxGasCalculator},
         ops::channel::{ChannelKeyIndex, L2Id},
         traits::{Hashable, MantleTx, StorageSize, hashable},
@@ -68,11 +68,7 @@ impl OpsGasContext {
     }
 
     #[must_use]
-    pub fn from_channels(
-        value: &ChannelsAndZones,
-        base_prices: GasPrices,
-        gas_profile: GasProfile,
-    ) -> Self {
+    pub fn from_channels(value: &L2s, base_prices: GasPrices, gas_profile: GasProfile) -> Self {
         let configuration_thresholds = value
             .channels
             .iter()

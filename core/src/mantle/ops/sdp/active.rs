@@ -146,7 +146,7 @@ mod tests {
     use crate::{
         mantle::{
             TxHash,
-            channel::ChannelsAndZones,
+            channel::L2s,
             gas::{
                 Gas, OpGasCalculator as _,
                 test_utils::{FixedThresholds, GAS_PROFILE},
@@ -171,7 +171,7 @@ mod tests {
 
     // Accepts every reported activity.
     fn helper() -> TestOperationVerificationHelper {
-        TestOperationVerificationHelper::new(ChannelsAndZones::new(), [])
+        TestOperationVerificationHelper::new(L2s::new(), [])
     }
 
     fn declaration_key() -> ZkKey {

@@ -528,7 +528,7 @@ mod tests {
 
     use crate::mantle::{
         Op, OpProof, SignedOps, VerificationError,
-        channel::{ChannelsAndZones, Error as ChannelError},
+        channel::{Error as ChannelError, L2s},
         fixtures::ops::op_values::FORK_DIGEST,
         gas::{TxGasCalculator as _, test_utils::GAS_PROFILE},
         ledger::verification_mode::StandardMode,
@@ -711,7 +711,7 @@ mod tests {
         let mut config_state = make_channel_state(None);
         config_state.configuration_threshold = 3;
 
-        let mut channels = ChannelsAndZones::new();
+        let mut channels = L2s::new();
         channels.channels = channels
             .channels
             .insert(config_channel, config_state)
@@ -749,7 +749,7 @@ mod tests {
 
         let gas = config_op
             .by_ref()
-            .execution_gas(&GAS_PROFILE, &TxGasState::new(ChannelsAndZones::new()))
+            .execution_gas(&GAS_PROFILE, &TxGasState::new(L2s::new()))
             .unwrap();
 
         assert_eq!(gas.into_inner(), 24);

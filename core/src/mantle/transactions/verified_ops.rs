@@ -107,7 +107,7 @@ mod tests {
     use crate::mantle::{
         Op, OpProof,
         batch::DeferredProofs,
-        channel::ChannelsAndZones,
+        channel::L2s,
         fixtures::ops::op_values::FORK_DIGEST,
         ledger::verification_mode::StandardMode,
         note_set::NoteSets,
@@ -133,12 +133,8 @@ mod tests {
             .public_key()
             .into_unverified()]
         .into();
-        let (channels, note_sets) = ChannelsAndZones::new().create_channel(
-            channel_id,
-            Slot::from(0u64),
-            keys,
-            NoteSets::new(),
-        );
+        let (channels, note_sets) =
+            L2s::new().create_channel(channel_id, Slot::from(0u64), keys, NoteSets::new());
         let note_sets = note_sets.end_block(0, 1024).unwrap();
         let commitment_merkle_root = note_sets
             .channel(&channel_id)

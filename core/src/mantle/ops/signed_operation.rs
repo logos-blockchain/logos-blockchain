@@ -161,7 +161,7 @@ mod tests {
     use crate::{
         mantle::{
             TxHash,
-            channel::{ChannelsAndZones, Error},
+            channel::{Error, L2s},
             ledger::verification_mode::StandardMode,
             note_set::{NoteSets, TxNoteState},
             notes::{NoteNullifier, OutputCommitments},
@@ -254,7 +254,7 @@ mod tests {
         let signed_operation =
             SignedOperation::<_, Unverified, StandardMode>::new(operation.clone(), proof.clone())
                 .into_state_trusted::<Preverified>();
-        let channels = ChannelsAndZones::new();
+        let channels = L2s::new();
 
         let verified = signed_operation
             .into_verified(&ChannelConfigValidationContext {
@@ -284,7 +284,7 @@ mod tests {
             ChannelMultiSigProof::empty(),
         )
         .into_state_trusted::<Preverified>();
-        let channels = ChannelsAndZones::new();
+        let channels = L2s::new();
 
         let verified_signed_operation =
             signed_operation
@@ -345,12 +345,8 @@ mod tests {
                 .public_key()
                 .into_unverified(),
         );
-        let (channels, _) = ChannelsAndZones::new().create_channel(
-            channel_id(),
-            Slot::default(),
-            keys,
-            NoteSets::new(),
-        );
+        let (channels, _) =
+            L2s::new().create_channel(channel_id(), Slot::default(), keys, NoteSets::new());
 
         let (context, events) = verified_withdraw()
             .execute(WithdrawExecutionContext {
@@ -368,7 +364,7 @@ mod tests {
     #[test]
     fn execute_returns_the_operation_alongside_the_error() {
         let signed_operation = verified_withdraw();
-        let channels = ChannelsAndZones::new();
+        let channels = L2s::new();
 
         let execute_result = signed_operation.clone().execute(WithdrawExecutionContext {
             channels: &channels,

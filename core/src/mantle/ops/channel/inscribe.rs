@@ -16,7 +16,7 @@ use crate::{
     events::TxEvent,
     mantle::{
         batch::{DeferredZkTransfer, InscriptionDeferredProofs},
-        channel::{ChannelsAndZones, Error, L2State, channel_note_set},
+        channel::{Error, L2State, L2s, channel_note_set},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -280,7 +280,7 @@ pub struct InscriptionPreverificationContext<'a> {
 }
 
 pub struct InscriptionValidationContext<'a> {
-    pub channels: &'a ChannelsAndZones,
+    pub channels: &'a L2s,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_slot: Slot,
@@ -288,7 +288,7 @@ pub struct InscriptionValidationContext<'a> {
 }
 
 pub struct InscriptionExecutionContext<'a> {
-    pub channels: ChannelsAndZones,
+    pub channels: L2s,
     pub note_sets: NoteSets,
     pub tx_notes: &'a mut TxNoteState,
     pub block_slot: Slot,
@@ -578,8 +578,8 @@ mod tests {
             .expect("the sample signer signed this transaction hash")
     }
 
-    fn channels(channel_id: L2Id, state: L2State) -> ChannelsAndZones {
-        let mut channels = ChannelsAndZones::new();
+    fn channels(channel_id: L2Id, state: L2State) -> L2s {
+        let mut channels = L2s::new();
         channels.channels.insert_mut(channel_id, state);
 
         channels
@@ -706,7 +706,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &ChannelsAndZones::new(),
+                    channels: &L2s::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &ChannelsAndZones::new(),
+                    channels: &L2s::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -871,7 +871,7 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels: ChannelsAndZones::new(),
+                channels: L2s::new(),
                 note_sets: NoteSets::new(),
                 tx_notes: &mut tx_notes,
                 block_slot,
@@ -919,7 +919,7 @@ mod tests {
 
         let (context, _) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels: ChannelsAndZones::new(),
+                channels: L2s::new(),
                 note_sets: NoteSets::new(),
                 tx_notes: &mut tx_notes,
                 block_slot: Slot::from(7u64),
@@ -1067,19 +1067,14 @@ mod tests {
 
     // The sample channel, accrediting the sample signer, with an empty note
     // set.
-    fn empty_state() -> (ChannelsAndZones, NoteSets) {
+    fn empty_state() -> (L2s, NoteSets) {
         let keys = UnverifiedChannelKeys::from(signer().public_key().into_unverified());
-        ChannelsAndZones::new().create_channel(
-            sample_channel(),
-            Slot::from(0u64),
-            keys,
-            NoteSets::new(),
-        )
+        L2s::new().create_channel(sample_channel(), Slot::from(0u64), keys, NoteSets::new())
     }
 
     // The sample channel, accrediting the sample signer, owns note set 2, which
     // holds commitment(1), recorded at the end of block 0.
-    fn state() -> (ChannelsAndZones, NoteSets) {
+    fn state() -> (L2s, NoteSets) {
         let channel_id = sample_channel();
         let (channels, note_sets) = empty_state();
         let set = note_sets
@@ -1123,7 +1118,7 @@ mod tests {
 
     fn verify_steps(
         steps: Vec<Step>,
-        channels: &ChannelsAndZones,
+        channels: &L2s,
         note_sets: &NoteSets,
     ) -> Result<InscriptionDeferredProofs, Error> {
         let proofs = steps.iter().map(|_| ZkTransferProof::sample()).collect();
@@ -1219,7 +1214,7 @@ mod tests {
                 })
                 .unwrap()
                 .verify(&InscriptionValidationContext {
-                    channels: &ChannelsAndZones::new(),
+                    channels: &L2s::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0u64),

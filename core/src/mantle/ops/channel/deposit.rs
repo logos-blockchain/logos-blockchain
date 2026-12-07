@@ -10,7 +10,7 @@ use crate::{
     events::{TxEvent, TxEventPayload},
     mantle::{
         batch::DeferredZkTransfer,
-        channel::{ChannelsAndZones, Error},
+        channel::{Error, L2s},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, Value,
@@ -102,7 +102,7 @@ impl OpId for DepositOp {
 }
 
 pub struct DepositValidationContext<'a> {
-    pub channels: &'a ChannelsAndZones,
+    pub channels: &'a L2s,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_number: BlockNumber,
@@ -110,7 +110,7 @@ pub struct DepositValidationContext<'a> {
 }
 
 pub struct DepositExecutionContext<'a> {
-    pub channels: &'a ChannelsAndZones,
+    pub channels: &'a L2s,
     pub note_sets: NoteSets,
     pub tx_notes: &'a mut TxNoteState,
     pub tx_hash: TxHash,
@@ -291,13 +291,9 @@ mod test {
 
     // CHANNEL owns note set 2; the ledger set holds commitment(1), recorded at
     // the end of block 0.
-    fn state() -> (ChannelsAndZones, NoteSets) {
-        let (channels, note_sets) = ChannelsAndZones::new().create_channel(
-            CHANNEL,
-            Slot::from(0u64),
-            keys(),
-            NoteSets::new(),
-        );
+    fn state() -> (L2s, NoteSets) {
+        let (channels, note_sets) =
+            L2s::new().create_channel(CHANNEL, Slot::from(0u64), keys(), NoteSets::new());
         let ledger = note_sets
             .ledger()
             .clone()
@@ -334,7 +330,7 @@ mod test {
 
     fn verify(
         operation: DepositOp,
-        channels: &ChannelsAndZones,
+        channels: &L2s,
         note_sets: &NoteSets,
     ) -> Result<DeferredZkTransfer, Error> {
         verify_in_tx(operation, channels, note_sets, &TxNoteState::new())
@@ -342,7 +338,7 @@ mod test {
 
     fn verify_in_tx(
         operation: DepositOp,
-        channels: &ChannelsAndZones,
+        channels: &L2s,
         note_sets: &NoteSets,
         tx_notes: &TxNoteState,
     ) -> Result<DeferredZkTransfer, Error> {
@@ -400,7 +396,7 @@ mod test {
         assert_eq!(
             verify(
                 deposit(&[nullifier(2)], &[commitment(3)], root()),
-                &ChannelsAndZones::new(),
+                &L2s::new(),
                 &note_sets
             )
             .unwrap_err(),

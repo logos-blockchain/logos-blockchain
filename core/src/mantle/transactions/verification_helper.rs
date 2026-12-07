@@ -7,7 +7,7 @@ use crate::{
     crypto::Hash,
     mantle::{
         VerificationError,
-        channel::ChannelsAndZones,
+        channel::L2s,
         ledger::{Declarations, ProviderIndex},
         note_set::{NoteSets, TxNoteState},
         ops::{
@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub trait OperationVerificationHelper {
-    fn get_channels(&self) -> &ChannelsAndZones;
+    fn get_channels(&self) -> &L2s;
 
     fn get_note_sets(&self) -> &NoteSets;
 
@@ -114,7 +114,7 @@ pub mod test_utils {
         crypto::Hash,
         mantle::{
             VerificationError,
-            channel::ChannelsAndZones,
+            channel::L2s,
             ledger::{Declarations, ProviderIndex},
             note_set::{NoteSets, TxNoteState},
             ops::{
@@ -130,7 +130,7 @@ pub mod test_utils {
     };
 
     pub struct TestOperationVerificationHelper {
-        channels: ChannelsAndZones,
+        channels: L2s,
         keys: HashMap<(L2Id, ChannelKeyIndex), UnverifiedEd25519PublicKey>,
         note_sets: NoteSets,
         tx_notes: TxNoteState,
@@ -151,7 +151,7 @@ pub mod test_utils {
     impl TestOperationVerificationHelper {
         #[must_use]
         pub fn new(
-            channels: ChannelsAndZones,
+            channels: L2s,
             keys: impl IntoIterator<Item = ((L2Id, ChannelKeyIndex), UnverifiedEd25519PublicKey)>,
         ) -> Self {
             Self {
@@ -241,7 +241,7 @@ pub mod test_utils {
     }
 
     impl OperationVerificationHelper for TestOperationVerificationHelper {
-        fn get_channels(&self) -> &ChannelsAndZones {
+        fn get_channels(&self) -> &L2s {
             &self.channels
         }
 

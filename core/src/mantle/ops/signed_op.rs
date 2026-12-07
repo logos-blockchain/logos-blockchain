@@ -382,7 +382,7 @@ mod tests {
     use crate::{
         mantle::{
             Op, OpProof, TxHash, VerificationError,
-            channel::ChannelsAndZones,
+            channel::L2s,
             ledger::{ProvableOperation, verification_mode::StandardMode},
             ops::{
                 NoOpProof, SignedOperation,
@@ -403,7 +403,7 @@ mod tests {
         let preverified = operation
             .into_preverified(&tx_hash_view)
             .expect("SDP preverification accepts these operations");
-        let helper = TestOperationVerificationHelper::new(ChannelsAndZones::new(), []);
+        let helper = TestOperationVerificationHelper::new(L2s::new(), []);
         let mut deferred_proofs = DeferredProofs::new();
 
         preverified

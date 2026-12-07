@@ -2,7 +2,7 @@ use lb_core::{
     block::BlockNumber,
     crypto::Hash,
     mantle::{
-        channel::ChannelsAndZones,
+        channel::L2s,
         ledger::{Declarations, ProviderIndex},
         note_set::{NoteSets, TxNoteState},
         ops::{
@@ -51,7 +51,7 @@ impl<'a> MantleOperationVerificationHelper<'a> {
 }
 
 impl OperationVerificationHelper for MantleOperationVerificationHelper<'_> {
-    fn get_channels(&self) -> &ChannelsAndZones {
+    fn get_channels(&self) -> &L2s {
         self.ledger_state.channels()
     }
 

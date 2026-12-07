@@ -18,7 +18,7 @@ use lb_core::{
     header::{ContentId, Header, block_id, pol_msg},
     mantle::{
         GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Value,
-        channel::ChannelsAndZones,
+        channel::L2s,
         gas::{Gas, GasProfile, TxGasCalculator as _},
         ledger::verification_mode::StandardMode,
         note_set::{CommitmentMmr, NoteSetError, NoteSetIndex},
@@ -1352,7 +1352,7 @@ fn transfer_tx_with_fake_sig(
 ) -> SignedOps<Preverified, StandardMode> {
     let mut output_note = Note::new(1, Fr::ZERO, fake_key.to_public_key());
     let gas_context = OpsGasContext::from_channels(
-        &ChannelsAndZones::new(),
+        &L2s::new(),
         GasPrices::new(1_000_000_000, 1_000_000_000),
         ledger_config(NonZero::new(1).unwrap()).gas_profile,
     );
