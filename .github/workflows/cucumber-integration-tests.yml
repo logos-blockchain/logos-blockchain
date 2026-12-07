@@ -187,6 +187,7 @@ jobs:
         uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@era_boundaries"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: era-boundaries
           artifact_subdir: "Happy-path era boundaries"
           max_concurrent_scenarios: "1"
