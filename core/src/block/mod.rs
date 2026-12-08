@@ -599,6 +599,76 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn historical_block_decodes_with_its_original_operation_data_limit() {
+        use crate::mantle::{
+            Op, OpProof,
+            fixtures::proofs::proof_values::ZK_SIG,
+            ledger::verification_mode::StandardMode,
+            ops::channel::{
+                deposit::{DepositOp, Metadata},
+                inscribe::{Inscription, InscriptionOp},
+            },
+            transactions::{OpProofs, SignedOps, states::Unverified},
+        };
+
+        let key = Ed25519Key::from_bytes(&[4; 32]);
+        let ops = Ops::new(
+            FORK_DIGEST,
+            [
+                Op::ChannelInscribe(InscriptionOp {
+                    inscription: Inscription::new_unchecked(vec![1; 5]),
+                    ..InscriptionOp::sample()
+                }),
+                Op::ChannelDeposit(DepositOp {
+                    metadata: Metadata::new_unchecked(vec![2; 5]),
+                    ..DepositOp::sample()
+                }),
+            ],
+        );
+        let signature = key.sign_payload(ops.hash().as_signing_bytes());
+        let tx = SignedOps::<Unverified, StandardMode>::from_parts(
+            ops,
+            OpProofs::from([
+                OpProof::Ed25519Sig(signature),
+                OpProof::ZkSig(ZK_SIG.clone()),
+            ]),
+        )
+        .unwrap();
+        let proof = Groth16LeaderProof::from_parts(
+            lb_pol::PoLProof::from_bytes(&[0x22; _]),
+            Fr::from(1u64),
+            key.public_key(),
+            VoucherCm::default(),
+        );
+        let block = Block::create(
+            [0; 32].into(),
+            Slot::from(42u64),
+            UncleHeaders::empty(),
+            proof,
+            BlockTransactions::try_new(vec![tx], TEST_MAX_TRANSACTIONS).unwrap(),
+            TEST_MAX_TRANSACTIONS_SIZE,
+            &key,
+        )
+        .unwrap();
+        let encoded = block.encode_to_vec();
+        let context = |limit| {
+            (
+                TEST_MAX_UNCLES,
+                TEST_MAX_TRANSACTIONS_SIZE,
+                (TEST_MAX_TRANSACTIONS, limit),
+            )
+        };
+        assert!(matches!(
+            Block::<SignedOps<Unverified, StandardMode>>::decode(&encoded, &context(4)),
+            Err(DecodeError::LengthOutOfBounds { .. })
+        ));
+        let (rest, restored) =
+            Block::<SignedOps<Unverified, StandardMode>>::decode(&encoded, &context(8)).unwrap();
+        assert_eq!(rest, b"");
+        assert_eq!(restored.header().id(), block.header().id());
+    }
+
     #[derive(Clone, Copy, Debug)]
     struct IndexedTestMantleTx {
         index: u8,

@@ -281,6 +281,51 @@ mod tests {
         assert_eq!(oversized.invalid_tx_hashes, [transaction.hash()]);
     }
 
+    #[test]
+    fn proposal_selection_rejects_inscriptions_above_the_block_era_limit() {
+        use lb_core::mantle::ops::channel::{
+            ChannelId, MsgId,
+            inscribe::{Inscription, InscriptionOp},
+        };
+        use lb_key_management_system_service::keys::Ed25519Key;
+
+        let signing_key = Ed25519Key::from_bytes(&[4; 32]);
+        let operation = InscriptionOp {
+            channel_id: ChannelId::from([5; 32]),
+            inscription: Inscription::new_unchecked(vec![1; 5]),
+            parent: MsgId::root(),
+            signer: signing_key.public_key().into_unverified(),
+        };
+        let ops = Ops::new(
+            ForkDigest::new([0x11; 32]),
+            [Op::ChannelInscribe(operation)],
+        );
+        let signature = signing_key.sign_payload(ops.hash().as_signing_bytes());
+        let tx = SignedOps::<Unverified, StandardMode>::from_parts(
+            ops,
+            OpProofs::from([OpProof::Ed25519Sig(signature)]),
+        )
+        .unwrap()
+        .preverify()
+        .unwrap();
+        let config = lb_ledger::Config {
+            max_op_data_size: 4,
+            ..leadership::test_config()
+        };
+        let state = LedgerState::from_utxos([], &config, 0, &ConsensusExcludedKeys::empty());
+        let eras = leadership::single_era(config);
+
+        assert!(matches!(
+            BlockBuilder::new(state.clone()).try_add_transaction(&tx, &eras),
+            Err(AddTransactionError::Ledger(
+                lb_ledger::LedgerError::OpDataTooLarge { size: 5, max: 4 }
+            ))
+        ));
+        let selection = select_transactions(state, vec![tx.clone()], &eras);
+        assert_eq!(selection.selected_txs, []);
+        assert_eq!(selection.invalid_tx_hashes, [tx.hash()]);
+    }
+
     #[tokio::test]
     async fn gas_limited_selection_returns_canonically_applicable_prefix() {
         const CANDIDATE_COUNT: usize = 22;

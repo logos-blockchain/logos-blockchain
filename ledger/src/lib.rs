@@ -1525,6 +1525,83 @@ mod tests {
     }
 
     #[test]
+    fn block_operation_data_limits_follow_the_block_slot_across_eras() {
+        use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
+
+        let large = Config {
+            max_op_data_size: 8,
+            ..config()
+        };
+        let small = Config {
+            max_op_data_size: 4,
+            ..large.clone()
+        };
+        let eras = schedule(large.clone(), [(1, small), (2, large.clone())]);
+        let (sk, utxo) = utxo_with_sk();
+        let mut state = LedgerState::from_utxos(
+            [utxo],
+            &large,
+            GENESIS_POW_REWARD_POOL,
+            &ConsensusExcludedKeys::empty(),
+        );
+        update_ledger_prices(&mut state, 0, 0);
+        let (signing_key, verifying_key) = create_test_keys();
+        let channel_id = ChannelId::from([4; 32]);
+        let state = create_channel(
+            state,
+            &eras,
+            channel_id,
+            &signing_key,
+            verifying_key.into_unverified(),
+        );
+        let inscription = create_signed_tx(
+            Op::ChannelInscribe(InscriptionOp {
+                channel_id: ChannelId::from([5; 32]),
+                inscription: Inscription::new_unchecked(vec![1; 5]),
+                parent: MsgId::root(),
+                signer: verifying_key.into_unverified(),
+            }),
+            &Key::Ed25519(signing_key),
+        );
+        let deposit = create_multi_signed_tx(
+            vec![Op::ChannelDeposit(DepositOp {
+                channel_id,
+                inputs: BoundedInputs::from(utxo.id()).into(),
+                metadata: Metadata::new_unchecked(vec![5; 5]),
+            })],
+            vec![&Key::Zk(sk)],
+        );
+        for (tx, expected_zk_proofs) in [(inscription, 0), (deposit, 1)] {
+            let encoded = tx.encode_to_vec();
+            assert!(SignedOps::<Preverified, StandardMode>::decode(&encoded, &4).is_err());
+            let (remaining, tx) =
+                SignedOps::<Preverified, StandardMode>::decode(&encoded, &8).unwrap();
+            assert_eq!(remaining, b"");
+            for (era, accepted) in [(0, true), (1, false), (2, true), (0, true)] {
+                let mut at_slot = state.clone();
+                at_slot.cryptarchia_ledger.slot =
+                    eras.get(lb_time::Era::new(era)).unwrap().first_slot;
+                let result = at_slot
+                    .try_apply_block_contents::<_, HeaderId>(&eras, std::iter::once(tx.clone()));
+                if accepted {
+                    let (_, _, deferred_proofs) = result.unwrap_or_else(|error| {
+                        panic!("transaction should apply in era {era}: {error:?}")
+                    });
+                    assert_eq!(deferred_proofs.zk_sigs().len(), expected_zk_proofs);
+                    deferred_proofs.verify().unwrap_or_else(|error| {
+                        panic!("proofs should verify in era {era}: {error:?}")
+                    });
+                } else {
+                    assert_eq!(
+                        result.err(),
+                        Some(LedgerError::OpDataTooLarge { size: 5, max: 4 })
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_channel_config_operation() {
         let test_config = config();
         let eras = single_era(test_config.clone());

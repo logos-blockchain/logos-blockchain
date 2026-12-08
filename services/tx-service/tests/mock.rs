@@ -745,6 +745,61 @@ async fn the_pool_admits_under_the_era_it_is_in() {
 }
 
 #[tokio::test]
+async fn channel_payload_admission_follows_increasing_and_decreasing_era_limits() {
+    let eras = EraSchedule::new(
+        OffsetDateTime::UNIX_EPOCH,
+        ERA_TIMING,
+        EraEntriesAfterGenesis::try_from_iter([
+            (NonZero::new(1).unwrap(), ERA_TIMING),
+            (NonZero::new(2).unwrap(), ERA_TIMING),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    let settings = MempoolSettings {
+        ttl: eras.map(|_| TtlSettings {
+            tx_ttl: TEST_TX_TTL,
+            retirement_grace: TEST_RETIREMENT_GRACE,
+        }),
+        pow_claim: None,
+        accepted_fork_digests: eras.map(|_| AcceptedForkDigests::new(vec![FORK_DIGEST])),
+        era_timing: None,
+        admission: eras.map(|era| AdmissionLimits {
+            max_transaction_size: ADMISSION_LIMITS.max_transaction_size,
+            max_op_data_size: if era.era == Era::new(1) { 4 } else { 8 },
+        }),
+    };
+    let mut pool = InMemoryPool::new(settings, Era::genesis(), InMemoryStorageAdapter::default());
+    let inscription = inscribing(b"12345");
+    let deposit = Ops::new(
+        FORK_DIGEST,
+        [Op::ChannelDeposit(DepositOp {
+            metadata: Metadata::new_unchecked(vec![1; 5]),
+            ..DepositOp::sample()
+        })],
+    );
+    for item in [&inscription, &deposit] {
+        pool.add_item(item.hash(), item.clone()).await.unwrap();
+    }
+    pool.rotate_era(Era::new(1)).await;
+    assert!(matches!(
+        pool.add_item(inscription.hash(), inscription.clone()).await,
+        Err(MempoolError::InscriptionTooLarge { size: 5, max: 4 })
+    ));
+    assert!(matches!(
+        pool.add_item(deposit.hash(), deposit.clone()).await,
+        Err(MempoolError::MetadataTooLarge { size: 5, max: 4 })
+    ));
+
+    // Retire the pending copies so admission can be tested again.
+    pool.remove(&[inscription.hash(), deposit.hash()]).await;
+    pool.rotate_era(Era::new(2)).await;
+    for item in [inscription, deposit] {
+        pool.add_item(item.hash(), item).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn storage_failure_does_not_mark_tx_pending() {
     let mut pool = Mempool::<HeaderId, Ops, FailingStorageAdapter, RuntimeServiceId>::new(
         default_settings(),

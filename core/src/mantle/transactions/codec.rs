@@ -88,7 +88,7 @@ mod tests {
     use crate::{
         mantle::{
             Note, NoteId, Op, OpProof, Utxo,
-            fixtures::ops::op_values::FORK_DIGEST,
+            fixtures::{ops::op_values::FORK_DIGEST, proofs::proof_values::ZK_SIG},
             gas::test_utils::GAS_PROFILE,
             ledger::{
                 BoundedInputs, BoundedOutputs, Inputs, Outputs, verification_mode::StandardMode,
@@ -98,6 +98,7 @@ mod tests {
                 channel::{
                     ChannelId, MsgId,
                     config::ChannelConfigOp,
+                    deposit::{DepositOp, Metadata},
                     inscribe::{Inscription, InscriptionOp},
                     withdraw::ChannelWithdrawOp,
                 },
@@ -865,6 +866,119 @@ mod tests {
 
     /// The most bytes the era the tests decode under allows an inscription.
     const MAX_INSCRIPTION_SIZE: u32 = 1_024;
+
+    #[test]
+    fn channel_payload_limits_propagate_through_signed_transaction_decoding() {
+        const LIMIT: u32 = 1_835_008;
+        let signer = Ed25519Key::from_bytes(&[4; 32]);
+        for size in [0, 1, LIMIT as usize - 1, LIMIT as usize, LIMIT as usize + 1] {
+            let inscription = InscriptionOp {
+                inscription: Inscription::new_unchecked(vec![0x42; size]),
+                ..InscriptionOp::sample()
+            };
+            let deposit = DepositOp {
+                metadata: Metadata::new_unchecked(vec![0x42; size]),
+                ..DepositOp::sample()
+            };
+            for (op, proof) in [
+                (
+                    Op::ChannelInscribe(inscription),
+                    OpProof::Ed25519Sig(signer.sign_payload(&[0; 32])),
+                ),
+                (Op::ChannelDeposit(deposit), OpProof::ZkSig(ZK_SIG.clone())),
+            ] {
+                let tx = SignedOps::<_, StandardMode>::from_parts(
+                    Ops::new(FORK_DIGEST, [op]),
+                    OpProofs::from([proof]),
+                )
+                .unwrap();
+                let encoded = tx.encode();
+                let decoded = SignedOps::<_, StandardMode>::decode(&encoded, &LIMIT);
+                if size <= LIMIT as usize {
+                    let (remaining, decoded) = decoded.unwrap();
+                    assert_eq!(remaining, b"");
+                    assert_eq!(decoded, tx);
+                } else {
+                    assert!(matches!(
+                        decoded,
+                        Err(DecodeError::LengthOutOfBounds { .. })
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn channel_payload_prefixes_are_checked_before_reading_payloads() {
+        const LIMIT: u32 = 1_835_008;
+        let deposit = DepositOp::sample();
+        let inputs = deposit.inputs.encode_to_vec();
+        for length in [LIMIT + 1, u32::MAX] {
+            let mut inscription = vec![0; 32];
+            inscription.extend_from_slice(&length.to_le_bytes());
+            assert!(matches!(
+                InscriptionOp::decode(&inscription, &LIMIT),
+                Err(DecodeError::LengthOutOfBounds { .. })
+            ));
+
+            let mut metadata = vec![0; 32];
+            metadata.extend_from_slice(&inputs);
+            metadata.extend_from_slice(&length.to_le_bytes());
+            assert!(matches!(
+                DepositOp::decode(&metadata, &LIMIT),
+                Err(DecodeError::LengthOutOfBounds { .. })
+            ));
+        }
+        let mut inscription = vec![0; 32];
+        inscription.extend_from_slice(&4u32.to_le_bytes());
+        inscription.extend_from_slice(&[1, 2]);
+        assert!(matches!(
+            InscriptionOp::decode(&inscription, &LIMIT),
+            Err(DecodeError::UnexpectedEnd { .. })
+        ));
+        let mut metadata = vec![0; 32];
+        metadata.extend_from_slice(&inputs);
+        metadata.extend_from_slice(&4u32.to_le_bytes());
+        metadata.extend_from_slice(&[1, 2]);
+        assert!(matches!(
+            DepositOp::decode(&metadata, &LIMIT),
+            Err(DecodeError::UnexpectedEnd { .. })
+        ));
+    }
+
+    #[test]
+    fn activity_metadata_is_tagged_and_independent_of_channel_limit() {
+        use crate::mantle::fixtures::ops::op_values::SDP_ACTIVE;
+
+        let metadata = &SDP_ACTIVE.metadata;
+        let encoded = metadata.encode_to_vec();
+        assert_eq!(encoded.len(), 229);
+        assert_eq!(encoded[0], 1);
+        let ActivityMetadata::Blend(proof) = metadata;
+        assert_eq!(&encoded[1..5], &proof.epoch.encode_to_vec());
+        assert_eq!(&encoded[5..37], &proof.signing_key.encode_to_vec());
+        assert_eq!(&encoded[37..197], &proof.proof_of_quota.encode_to_vec());
+        assert_eq!(
+            &encoded[197..229],
+            &proof.proof_of_selection.encode_to_vec()
+        );
+        for end in 0..encoded.len() {
+            assert!(ActivityMetadata::decode(&encoded[..end], &()).is_err());
+        }
+        let mut unknown = encoded.clone();
+        unknown[0] = 2;
+        assert!(ActivityMetadata::decode(&unknown, &()).is_err());
+        let mut weak_key = encoded;
+        weak_key[5..37].fill(0);
+        weak_key[5] = 1;
+        assert!(ActivityMetadata::decode(&weak_key, &()).is_err());
+
+        let op = Op::SDPActive(SDP_ACTIVE.clone());
+        let bytes = op.encode_to_vec();
+        let (remaining, decoded) = Op::decode(&bytes, &0).unwrap();
+        assert_eq!(remaining, b"");
+        assert_eq!(decoded, op);
+    }
 
     #[test]
     fn test_decode_reject_oversized_inscription() {

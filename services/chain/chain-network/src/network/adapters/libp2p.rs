@@ -696,9 +696,134 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{num::NonZero, time::Duration};
+
+    use lb_binary_codec::canonical::{BinaryEncode as _, CodecExamples as _};
+    use lb_core::{
+        block::{BlockTransactions, UncleHeaders, verify_header_signature},
+        era::ForkDigest,
+        mantle::{
+            Op, OpProof, OpProofRef,
+            ops::channel::{
+                deposit::{DepositOp, Metadata},
+                inscribe::{Inscription, InscriptionOp},
+            },
+            transactions::{OpProofs, Ops, SignedOps, states::Unverified},
+        },
+    };
     use lb_cryptarchia_sync::{BlocksUnavailableReason, ChainSyncError, ChainSyncErrorKind};
+    use lb_key_management_system_keys::keys::Ed25519Key;
+    use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
+    use time::OffsetDateTime;
 
     use super::*;
+
+    /// The same payload is tested on either side of a decreasing limit. The
+    /// current era is the last one in the schedule, so using its limit for a
+    /// historical block would reject the first case.
+    fn check_historical_block_payload_limit(inscription: bool) {
+        type Tx = SignedOps<Preverified, StandardMode>;
+        type UnverifiedTx = SignedOps<Unverified, StandardMode>;
+
+        let timing = EraTiming {
+            slot_duration: Duration::from_secs(1),
+            epoch_length: NonZero::new(10).unwrap(),
+        };
+        let timings = EraSchedule::new(
+            OffsetDateTime::UNIX_EPOCH,
+            timing,
+            EraEntriesAfterGenesis::try_from_iter([(NonZero::new(1).unwrap(), timing)]).unwrap(),
+        )
+        .unwrap();
+        let schedule = timings.map(|era| LibP2pAdapterEraSettings {
+            topic: format!("era-{}", era.era.into_inner()),
+            block_limits: BlockLimits {
+                max_uncles: 4,
+                max_transactions: 10,
+                max_transactions_size: 4096,
+            },
+            max_op_data_size: if era.era == Era::genesis() { 8 } else { 4 },
+        });
+        let key = Ed25519Key::from_bytes(&[0x44; 32]);
+        let proof = Block::<UnverifiedTx>::fixtures()
+            .first()
+            .unwrap()
+            .value
+            .header()
+            .leader_proof()
+            .clone();
+        let fixture = UnverifiedTx::fixtures();
+        let zk_proof = match fixture[1].value.op_proof_refs_iter().next().unwrap() {
+            OpProofRef::ZkSig(proof) => proof.clone(),
+            _ => panic!("the transfer fixture has a ZK proof"),
+        };
+
+        for size in [4, 5] {
+            let operation = if inscription {
+                let mut op = InscriptionOp::fixtures()[1].value.clone();
+                op.inscription = Inscription::new_unchecked(vec![0x42; size]);
+                op.signer = key.public_key().into_unverified();
+                Op::ChannelInscribe(op)
+            } else {
+                let mut op = DepositOp::fixtures()[1].value.clone();
+                op.metadata = Metadata::new_unchecked(vec![0x42; size]);
+                Op::ChannelDeposit(op)
+            };
+            let ops = Ops::new(ForkDigest::new([0x11; 32]), [operation]);
+            let op_proof = if inscription {
+                OpProof::Ed25519Sig(key.sign_payload(ops.hash().as_signing_bytes()))
+            } else {
+                OpProof::ZkSig(zk_proof.clone())
+            };
+            let tx = UnverifiedTx::from_parts(ops, OpProofs::from([op_proof]))
+                .unwrap()
+                .preverify()
+                .unwrap();
+            for slot in [9u64, 10] {
+                let block = Block::create(
+                    [0; 32].into(),
+                    slot.into(),
+                    UncleHeaders::empty(),
+                    proof.clone(),
+                    BlockTransactions::try_new(vec![tx.clone()], 10).unwrap(),
+                    4096,
+                    &key,
+                )
+                .unwrap();
+                verify_header_signature(block.header(), block.signature()).unwrap();
+                Block::validate_body_root(
+                    block.header(),
+                    block.uncle_headers(),
+                    block.transactions(),
+                )
+                .unwrap();
+                let decoded = decode_block::<Tx>(&block.encode_to_vec(), &schedule);
+                if slot == 10 && size == 5 {
+                    assert!(matches!(
+                        decoded,
+                        Err(DecodeError::LengthOutOfBounds { len: 5, max: 4, .. })
+                    ));
+                } else {
+                    let decoded = decoded.unwrap();
+                    assert_eq!(decoded.header().id(), block.header().id());
+                    assert_eq!(
+                        decoded.transactions().as_slice(),
+                        block.transactions().as_slice()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn historical_block_decoding_selects_inscription_limit_from_slot() {
+        check_historical_block_payload_limit(true);
+    }
+
+    #[test]
+    fn historical_block_decoding_selects_deposit_limit_from_slot() {
+        check_historical_block_payload_limit(false);
+    }
 
     #[test]
     fn validate_first_block_response_rejects_block_not_found() {
