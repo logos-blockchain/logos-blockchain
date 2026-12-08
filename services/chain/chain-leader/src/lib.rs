@@ -31,15 +31,18 @@ use lb_core::{
     proofs::leader_proof::{Groth16LeaderProof, LeaderPrivate, LeaderProof as _},
     sdp::blend::PolEpochState,
 };
-use lb_cryptarchia_engine::Slot;
+use lb_cryptarchia_engine::{EraSchedule, Slot};
 use lb_key_management_system_service::{api::KmsServiceApi, keys::Ed25519Key};
 use lb_ledger::{
     ConsensusExcludedKeys, LedgerState,
     config::{EraScheduledConfig, config_for_slot},
 };
 use lb_log_targets::{chain, diagnostic::BLEND_REACHABILITY};
-use lb_services_utils::wait_until_services_are_ready;
-use lb_storage_service::StorageService;
+use lb_services_utils::{
+    overwatch::{RecoveryData, RecoveryOperator, StorageRecoverySettings},
+    wait_until_services_are_ready,
+};
+use lb_storage_service::{StorageService, recovery::StorageRecoveryBackend};
 use lb_time_service::{SlotTick, TimeService, TimeServiceMessage, api::TimeServiceApi};
 use lb_tx_service::{
     TxMempoolService,
@@ -51,9 +54,9 @@ use lb_utils::tokio::task::spawn;
 use lb_wallet_service::api::{WalletApi, WalletApiError};
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
-    services::{AsServiceId, ServiceCore, ServiceData, relay::OutboundRelay},
+    services::{AsServiceId, ServiceCore, ServiceData, relay::OutboundRelay, state::ServiceState},
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
@@ -191,11 +194,36 @@ impl Debug for LeaderMsg {
 
 #[derive(Debug, Clone)]
 pub struct LeaderSettings {
-    /// The ledger config of every era.
-    pub era_schedule: Arc<EraScheduledConfig>,
-    pub schedule_fingerprint: ForkFingerprint,
+    /// The ledger config and the fork fingerprint of every era.
+    pub era_schedule: Arc<EraSchedule<(lb_ledger::Config, ForkFingerprint)>>,
     pub consensus_excluded_keys: ConsensusExcludedKeys,
     pub wallet_config: LeaderWalletConfig,
+    pub recovery_data: RecoveryData,
+}
+
+impl StorageRecoverySettings for LeaderSettings {
+    const RECOVERY_KEY_SUFFIX: &'static [u8] = b"chain-leader";
+
+    fn recovery_data(&self) -> &RecoveryData {
+        &self.recovery_data
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaderState {
+    /// The schedule fingerprint the leader last reported: on its first start
+    /// that of the era in progress, and from the first slot of the epoch after
+    /// the one it starts in that of the last era of the schedule.
+    pub last_reported_fingerprint: Option<ForkFingerprint>,
+}
+
+impl ServiceState for LeaderState {
+    type Settings = LeaderSettings;
+    type Error = core::convert::Infallible;
+
+    fn from_settings(_settings: &Self::Settings) -> Result<Self, Self::Error> {
+        Ok(Self::default())
+    }
 }
 
 #[expect(clippy::allow_attributes_without_reason)]
@@ -226,6 +254,7 @@ pub struct CryptarchiaLeader<
     Wallet: lb_wallet_service::api::WalletServiceData,
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
+    state: LeaderState,
 }
 
 impl<
@@ -265,8 +294,9 @@ where
     Wallet: lb_wallet_service::api::WalletServiceData,
 {
     type Settings = LeaderSettings;
-    type State = overwatch::services::state::NoState<Self::Settings>;
-    type StateOperator = overwatch::services::state::NoOperator<Self::State>;
+    type State = LeaderState;
+    type StateOperator =
+        RecoveryOperator<StorageRecoveryBackend<Self::State, Self::Settings, RuntimeServiceId>>;
     type Message = LeaderMsg;
 }
 
@@ -354,10 +384,11 @@ where
 {
     fn init(
         service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
-        _initial_state: Self::State,
+        initial_state: Self::State,
     ) -> Result<Self, DynError> {
         Ok(Self {
             service_resources_handle,
+            state: initial_state,
         })
     }
 
@@ -411,9 +442,9 @@ where
 
         let LeaderSettings {
             era_schedule,
-            schedule_fingerprint,
             consensus_excluded_keys,
             wallet_config,
+            ..
         } = self
             .service_resources_handle
             .settings_handle
@@ -437,7 +468,7 @@ where
 
         let blend_adapter = BlendAdapter::<BlendService>::new(relays.blend_relay().clone());
 
-        let (mut current_era, mut slot_timer, mut era_transition_ends) = {
+        let (current_slot_tick, mut slot_timer, mut era_transition_ends) = {
             let time_service_api =
                 TimeServiceApi::<TimeService<TimeBackend, RuntimeServiceId>>::new(
                     &self.service_resources_handle.overwatch_handle,
@@ -446,8 +477,34 @@ where
             let (current_slot_tick, slot_timer) =
                 time_service_api.subscribe_to_epoch_slots().await?;
             let era_transition_ends = time_service_api.subscribe_to_era_transition_ends().await?;
-            (current_slot_tick.era, slot_timer, era_transition_ends)
+            (current_slot_tick, slot_timer, era_transition_ends)
         };
+        let (mut current_era, starting_epoch) = (current_slot_tick.era, current_slot_tick.epoch);
+
+        let schedule_fingerprint = era_schedule
+            .iter()
+            .next_back()
+            .expect("A schedule has at least its genesis era.")
+            .parameters
+            .1;
+        let state_updater = self.service_resources_handle.state_updater.clone();
+        let mut current_fork_or_schedule_fingerprint =
+            self.state.last_reported_fingerprint.unwrap_or_else(|| {
+                let in_progress = era_schedule.at_slot(current_slot_tick.slot).parameters.1;
+                state_updater.update(Some(LeaderState {
+                    last_reported_fingerprint: Some(in_progress),
+                }));
+                in_progress
+            });
+        if current_fork_or_schedule_fingerprint != schedule_fingerprint {
+            info!(
+                target: LOG_TARGET,
+                %current_fork_or_schedule_fingerprint,
+                %schedule_fingerprint,
+                "Reporting the node's schedule fingerprint when the next epoch begins"
+            );
+        }
+        let era_schedule = Arc::new(era_schedule.map(|era| era.parameters.0.clone()));
 
         self.service_resources_handle.status_updater.notify_ready();
         info!(
@@ -464,6 +521,17 @@ where
                         if era > current_era {
                             relays.mempool_adapter_mut().rotate_era(era).await;
                             current_era = era;
+                        }
+                        if epoch > starting_epoch && current_fork_or_schedule_fingerprint != schedule_fingerprint {
+                            current_fork_or_schedule_fingerprint = schedule_fingerprint;
+                            state_updater.update(Some(LeaderState {
+                                last_reported_fingerprint: Some(schedule_fingerprint),
+                            }));
+                            info!(
+                                target: LOG_TARGET,
+                                %schedule_fingerprint,
+                                "Reporting the node's schedule fingerprint"
+                            );
                         }
                         let Some(SlotContext { wallet_tip, epoch_state, eligible_aged, .. }) =
                             fetch_slot_context(&cryptarchia_api, &wallet_api, &consensus_excluded_keys, slot).await
@@ -527,7 +595,7 @@ where
                             match Self::propose_block(
                                 wallet_tip,
                                 slot,
-                                schedule_fingerprint,
+                                current_fork_or_schedule_fingerprint,
                                 proof,
                                 &signing_key,
                                 &cryptarchia_api,

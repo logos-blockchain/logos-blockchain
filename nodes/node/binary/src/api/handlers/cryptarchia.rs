@@ -31,7 +31,7 @@ pub async fn cryptarchia_info(State(handle): State<Handle>) -> Response {
     get,
     path = paths::CHAIN_FORK,
     responses(
-        (status = 200, description = "The fork digest a transaction signed now carries, and the schedule fingerprint the node's blocks carry", body = ChainForkResponseBody),
+        (status = 200, description = "The fork digest a transaction signed now carries, and the node's schedule fingerprint, which the blocks it proposes carry from the next epoch after its schedule changes", body = ChainForkResponseBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
