@@ -102,7 +102,7 @@ impl OpId for DepositOp {
 }
 
 pub struct DepositValidationContext<'a> {
-    pub channels: &'a L2s,
+    pub l2s: &'a L2s,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_number: BlockNumber,
@@ -110,7 +110,7 @@ pub struct DepositValidationContext<'a> {
 }
 
 pub struct DepositExecutionContext<'a> {
-    pub channels: &'a L2s,
+    pub l2s: &'a L2s,
     pub note_sets: NoteSets,
     pub tx_notes: &'a mut TxNoteState,
     pub tx_hash: TxHash,
@@ -153,7 +153,7 @@ impl VerifiableOperation<StandardMode> for SignedOperation<DepositOp, Preverifie
         let operation = self.operation();
 
         // Check that the channel exists and holds a note set
-        context.channels.note_set_index(operation.channel_id)?;
+        context.l2s.note_set_index(operation.channel_id)?;
 
         // Validate the inputs against the ledger note set
         let tx_commitment_root = context.tx_notes.spendable_root(
@@ -186,7 +186,7 @@ impl<Mode: VerificationMode> ExecutableOperation for SignedOperation<DepositOp, 
         let operation = self.operation();
 
         // Resolved again here since the genesis mode executes unverified
-        let channel_set = context.channels.note_set_index(operation.channel_id)?;
+        let channel_set = context.l2s.note_set_index(operation.channel_id)?;
 
         // Spend the inputs in the ledger note set and add the outputs to the
         // channel note set, step 5 of the Validate of CHANNEL_DEPOSIT
@@ -346,7 +346,7 @@ mod test {
             .into_preverified(&())
             .expect("preverify accepts the deposit")
             .verify(&DepositValidationContext {
-                channels,
+                l2s: channels,
                 note_sets,
                 tx_notes,
                 block_number: 1,
@@ -494,7 +494,7 @@ mod test {
         let mut tx_notes = TxNoteState::new();
         let (context, events) = signed_operation
             .execute(DepositExecutionContext {
-                channels: &channels,
+                l2s: &channels,
                 note_sets,
                 tx_notes: &mut tx_notes,
                 tx_hash,

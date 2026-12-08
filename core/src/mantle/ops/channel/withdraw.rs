@@ -49,7 +49,7 @@ impl OpId for ChannelWithdrawOp {
 }
 
 pub struct WithdrawValidationContext<'a> {
-    pub channels: &'a L2s,
+    pub l2s: &'a L2s,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_number: BlockNumber,
@@ -58,7 +58,7 @@ pub struct WithdrawValidationContext<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct WithdrawExecutionContext<'a> {
-    pub channels: &'a L2s,
+    pub l2s: &'a L2s,
     pub pending_withdrawals: PendingWithdrawals,
     pub block_slot: Slot,
     /// The withdrawal delay of the era of `block_slot`.
@@ -227,7 +227,7 @@ impl VerifiableOperation<StandardMode>
         let operation = self.operation();
 
         // Check that the channel exists and holds a note set
-        context.channels.note_set_index(operation.channel_id)?;
+        context.l2s.note_set_index(operation.channel_id)?;
 
         // Validate the inputs against the channel note set
         let tx_commitment_root = context.tx_notes.spendable_root(
@@ -266,7 +266,7 @@ impl<Mode: VerificationMode> ExecutableOperation
         let operation = self.operation();
 
         // Resolved again here since the genesis mode executes unverified
-        let note_set_index = context.channels.note_set_index(operation.channel_id)?;
+        let note_set_index = context.l2s.note_set_index(operation.channel_id)?;
 
         // The inputs are spent and the outputs created when the withdrawal is
         // released.
@@ -384,7 +384,7 @@ mod test {
             .into_preverified(&())
             .expect("preverify accepts the withdrawal")
             .verify(&WithdrawValidationContext {
-                channels,
+                l2s: channels,
                 note_sets,
                 tx_notes: &TxNoteState::new(),
                 block_number: 1,
@@ -456,7 +456,7 @@ mod test {
 
         let (context, events) = signed_operation
             .execute(WithdrawExecutionContext {
-                channels: &channels,
+                l2s: &channels,
                 pending_withdrawals: PendingWithdrawals::new(),
                 block_slot: Slot::from(10u64),
                 withdraw_delay: Slot::from(86_400u64),

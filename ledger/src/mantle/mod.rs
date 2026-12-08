@@ -209,7 +209,7 @@ impl LedgerState {
     ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
         let (result, events) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels: self.channels,
+                l2s: self.channels,
                 note_sets,
                 tx_notes,
                 block_slot,
@@ -218,7 +218,7 @@ impl LedgerState {
             .inspect_err(
                 |err| error!(target: LOG_TARGET, %err, "failed to apply channel inscribe message"),
             )?;
-        self.channels = result.channels;
+        self.channels = result.l2s;
 
         Ok((self, result.note_sets, events))
     }
@@ -231,7 +231,7 @@ impl LedgerState {
     ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
         let (result, events) = config_op
             .execute(ChannelConfigExecutionContext {
-                channels: self.channels,
+                l2s: self.channels,
                 note_sets,
                 block_slot,
             })
@@ -239,7 +239,7 @@ impl LedgerState {
             .inspect_err(
                 |err| error!(target: LOG_TARGET, %err, "failed to apply channel set-keys message"),
             )?;
-        self.channels = result.channels;
+        self.channels = result.l2s;
 
         Ok((self, result.note_sets, events))
     }

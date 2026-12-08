@@ -258,7 +258,7 @@ mod tests {
 
         let verified = signed_operation
             .into_verified(&ChannelConfigValidationContext {
-                channels: &channels,
+                l2s: &channels,
                 tx_hash_view: &tx_hash_view(),
             })
             .expect("a configuration rooted at the genesis message opens a new channel");
@@ -290,7 +290,7 @@ mod tests {
             signed_operation
                 .clone()
                 .into_verified(&ChannelConfigValidationContext {
-                    channels: &channels,
+                    l2s: &channels,
                     tx_hash_view: &tx_hash_view(),
                 });
 
@@ -350,7 +350,7 @@ mod tests {
 
         let (context, events) = verified_withdraw()
             .execute(WithdrawExecutionContext {
-                channels: &channels,
+                l2s: &channels,
                 pending_withdrawals: PendingWithdrawals::new(),
                 block_slot: Slot::default(),
                 withdraw_delay: Slot::from(86_400u64),
@@ -367,7 +367,7 @@ mod tests {
         let channels = L2s::new();
 
         let execute_result = signed_operation.clone().execute(WithdrawExecutionContext {
-            channels: &channels,
+            l2s: &channels,
             pending_withdrawals: PendingWithdrawals::new(),
             block_slot: Slot::default(),
             withdraw_delay: Slot::from(86_400u64),

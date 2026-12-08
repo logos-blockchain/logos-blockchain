@@ -203,7 +203,7 @@ impl InscriptionOp {
         &self,
         context: &InscriptionValidationContext<'_>,
     ) -> Result<Option<NoteSetIndex>, Error> {
-        if let Some(channel) = context.channels.channels.get(&self.channel_id) {
+        if let Some(channel) = context.l2s.channels.get(&self.channel_id) {
             // Check the parent corresponds to the payload
             if self.parent != channel.tip_message {
                 return Err(Error::InvalidParent {
@@ -280,7 +280,7 @@ pub struct InscriptionPreverificationContext<'a> {
 }
 
 pub struct InscriptionValidationContext<'a> {
-    pub channels: &'a L2s,
+    pub l2s: &'a L2s,
     pub note_sets: &'a NoteSets,
     pub tx_notes: &'a TxNoteState,
     pub block_slot: Slot,
@@ -288,7 +288,7 @@ pub struct InscriptionValidationContext<'a> {
 }
 
 pub struct InscriptionExecutionContext<'a> {
-    pub channels: L2s,
+    pub l2s: L2s,
     pub note_sets: NoteSets,
     pub tx_notes: &'a mut TxNoteState,
     pub block_slot: Slot,
@@ -488,14 +488,14 @@ impl<Mode: VerificationMode> ExecutableOperation
         let operation = self.operation();
 
         // if the channel doesn't exist, create it
-        (context.channels, context.note_sets) = context.channels.create_if_not_exists(
+        (context.l2s, context.note_sets) = context.l2s.create_if_not_exists(
             operation.channel_id,
             context.block_slot,
             UnverifiedChannelKeys::from(operation.signer),
             context.note_sets,
         );
         let channel = context
-            .channels
+            .l2s
             .channel_state(&operation.channel_id)
             .cloned()
             .expect("the channel exists once created");
@@ -525,7 +525,7 @@ impl<Mode: VerificationMode> ExecutableOperation
         // Update the channel sequencer, its starting slot, the tip message and
         // the tip slot
         let (new_sequencer, new_starting_slot) = channel.round_robin(context.block_slot);
-        context.channels.channels = context.channels.channels.insert(
+        context.l2s.channels = context.l2s.channels.insert(
             operation.channel_id,
             L2State {
                 tip_message: operation.id(),
@@ -706,7 +706,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &L2s::new(),
+                    l2s: &L2s::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -729,7 +729,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &L2s::new(),
+                    l2s: &L2s::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -768,7 +768,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &channels,
+                    l2s: &channels,
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &channels,
+                    l2s: &channels,
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -843,7 +843,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&InscriptionValidationContext {
-                    channels: &channels,
+                    l2s: &channels,
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0),
@@ -871,7 +871,7 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels: L2s::new(),
+                l2s: L2s::new(),
                 note_sets: NoteSets::new(),
                 tx_notes: &mut tx_notes,
                 block_slot,
@@ -879,7 +879,7 @@ mod tests {
             .expect("inscribing never fails");
 
         assert_eq!(
-            context.channels.channel_state(&channel_id),
+            context.l2s.channel_state(&channel_id),
             Some(&L2State {
                 accredited_keys: Arc::new(UnverifiedChannelKeys::from(signer)),
                 configuration_threshold: 1,
@@ -919,14 +919,14 @@ mod tests {
 
         let (context, _) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels: L2s::new(),
+                l2s: L2s::new(),
                 note_sets: NoteSets::new(),
                 tx_notes: &mut tx_notes,
                 block_slot: Slot::from(7u64),
             })
             .expect("inscribing never fails");
 
-        assert!(context.channels.channel_state(&NULL_CHANNEL_ID).is_some());
+        assert!(context.l2s.channel_state(&NULL_CHANNEL_ID).is_some());
         assert_eq!(context.note_sets.channel(&NULL_CHANNEL_ID), None);
         assert_eq!(context.note_sets, NoteSets::new());
     }
@@ -963,7 +963,7 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels,
+                l2s: channels,
                 note_sets: NoteSets::new(),
                 tx_notes: &mut tx_notes,
                 block_slot: Slot::from(1u64),
@@ -971,7 +971,7 @@ mod tests {
             .expect("inscribing never fails");
 
         assert_eq!(
-            context.channels.channel_state(&channel_id),
+            context.l2s.channel_state(&channel_id),
             Some(&L2State {
                 accredited_keys: Arc::new(keys),
                 configuration_threshold: 2,
@@ -1128,7 +1128,7 @@ mod tests {
             })
             .expect("the sample signer signed the transaction hash")
             .verify(&InscriptionValidationContext {
-                channels,
+                l2s: channels,
                 note_sets,
                 tx_notes: &TxNoteState::new(),
                 block_slot: Slot::from(0u64),
@@ -1214,7 +1214,7 @@ mod tests {
                 })
                 .unwrap()
                 .verify(&InscriptionValidationContext {
-                    channels: &L2s::new(),
+                    l2s: &L2s::new(),
                     note_sets: &NoteSets::new(),
                     tx_notes: &TxNoteState::new(),
                     block_slot: Slot::from(0u64),
@@ -1384,7 +1384,7 @@ mod tests {
 
         let (context, _) = signed_operation
             .execute(InscriptionExecutionContext {
-                channels,
+                l2s: channels,
                 note_sets,
                 tx_notes: &mut tx_notes,
                 block_slot: Slot::from(1u64),
@@ -1452,7 +1452,7 @@ mod tests {
             })
             .unwrap()
             .verify(&InscriptionValidationContext {
-                channels: &channels,
+                l2s: &channels,
                 note_sets: &note_sets,
                 tx_notes: &TxNoteState::new(),
                 block_slot: Slot::from(0u64),
@@ -1482,7 +1482,7 @@ mod tests {
             })
             .expect("preverify accepts the inscription")
             .verify(&InscriptionValidationContext {
-                channels: &channels,
+                l2s: &channels,
                 note_sets,
                 tx_notes,
                 block_slot: Slot::from(0u64),

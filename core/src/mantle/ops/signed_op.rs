@@ -183,7 +183,7 @@ impl SignedOp<Preverified, StandardMode> {
         match self {
             Self::ChannelInscribe(op) => {
                 let channel_inscribe_context = InscriptionValidationContext {
-                    channels: helper.get_channels(),
+                    l2s: helper.get_channels(),
                     note_sets: helper.get_note_sets(),
                     tx_notes: helper.get_tx_notes(),
                     block_slot: helper.get_block_slot(),
@@ -195,7 +195,7 @@ impl SignedOp<Preverified, StandardMode> {
             }
             Self::ChannelConfig(op) => {
                 let channel_config_context = ChannelConfigValidationContext {
-                    channels: helper.get_channels(),
+                    l2s: helper.get_channels(),
                     tx_hash_view,
                 };
                 op.into_verified(&channel_config_context)
@@ -204,7 +204,7 @@ impl SignedOp<Preverified, StandardMode> {
             }
             Self::ChannelDeposit(op) => {
                 let channel_deposit_context = DepositValidationContext {
-                    channels: helper.get_channels(),
+                    l2s: helper.get_channels(),
                     note_sets: helper.get_note_sets(),
                     tx_notes: helper.get_tx_notes(),
                     block_number: helper.get_block_number(),
@@ -216,7 +216,7 @@ impl SignedOp<Preverified, StandardMode> {
             }
             Self::ChannelWithdraw(op) => {
                 let channel_withdraw_context = WithdrawValidationContext {
-                    channels: helper.get_channels(),
+                    l2s: helper.get_channels(),
                     note_sets: helper.get_note_sets(),
                     tx_notes: helper.get_tx_notes(),
                     block_number: helper.get_block_number(),

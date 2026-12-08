@@ -180,7 +180,7 @@ impl L2s {
         // of steps. The null channel gets no note set.
         let mut tx_notes = TxNoteState::new();
         let mut context = InscriptionExecutionContext {
-            channels: Self::default(),
+            l2s: Self::default(),
             note_sets: NoteSets::new(),
             tx_notes: &mut tx_notes,
             block_slot: Slot::default(),
@@ -193,7 +193,7 @@ impl L2s {
             context = result;
             all_events.extend(events);
         }
-        Ok((context.channels, all_events))
+        Ok((context.l2s, all_events))
     }
 
     #[must_use]

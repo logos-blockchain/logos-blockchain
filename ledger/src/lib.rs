@@ -1456,7 +1456,7 @@ impl LedgerState {
                 let excess_value = signed_operation.operation().excess_value;
                 let (result, events) = signed_operation
                     .execute(DepositExecutionContext {
-                        channels: self.mantle_ledger.channels(),
+                        l2s: self.mantle_ledger.channels(),
                         note_sets: self.cryptarchia_ledger.latest_note_sets().clone(),
                         tx_notes,
                         tx_hash: *tx_hash,
@@ -1470,7 +1470,7 @@ impl LedgerState {
             SignedOp::ChannelWithdraw(signed_operation) => {
                 let (result, events) = signed_operation
                     .execute(WithdrawExecutionContext {
-                        channels: self.mantle_ledger.channels(),
+                        l2s: self.mantle_ledger.channels(),
                         pending_withdrawals: self.cryptarchia_ledger.pending_withdrawals.clone(),
                         block_slot: self.cryptarchia_ledger.slot,
                         withdraw_delay: config.channel_withdraw_delay,

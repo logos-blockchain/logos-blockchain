@@ -180,12 +180,12 @@ impl TryFrom<ChannelConfigFields> for ChannelConfigOp {
 }
 
 pub struct ChannelConfigValidationContext<'a> {
-    pub channels: &'a L2s,
+    pub l2s: &'a L2s,
     pub tx_hash_view: &'a TxHashView,
 }
 
 pub struct ChannelConfigExecutionContext {
-    pub channels: L2s,
+    pub l2s: L2s,
     pub note_sets: NoteSets,
     pub block_slot: Slot,
 }
@@ -240,7 +240,7 @@ impl VerifiableOperation<StandardMode>
         // proof and index. This is enforced by the proof structure that
         // enforces it.
 
-        if let Some(channel) = context.channels.channels.get(&operation.channel).cloned() {
+        if let Some(channel) = context.l2s.channels.get(&operation.channel).cloned() {
             // Check the configuration extends the last configuration of the
             // channel
             if operation.parent != channel.config_tip_hash {
@@ -320,13 +320,13 @@ impl<Mode: VerificationMode> ExecutableOperation
         let keys = UnverifiedChannelKeys::new_unchecked(
             operation.keys.iter().map(|k| k.into_unverified()).collect(),
         );
-        (context.channels, context.note_sets) = context.channels.create_if_not_exists(
+        (context.l2s, context.note_sets) = context.l2s.create_if_not_exists(
             operation.channel,
             context.block_slot,
             keys.clone(),
             context.note_sets,
         );
-        let Some(channel) = context.channels.channels.get_mut(&operation.channel) else {
+        let Some(channel) = context.l2s.channels.get_mut(&operation.channel) else {
             unreachable!("the channel exists once created");
         };
         channel.accredited_keys = Arc::new(keys);
@@ -402,7 +402,7 @@ mod tests {
         let tx_hash = TxHash::from([7u8; 32]);
         let tx_hash_view = TxHashView::new(tx_hash);
         let context = ChannelConfigValidationContext {
-            channels: &L2s::new(),
+            l2s: &L2s::new(),
             tx_hash_view: &tx_hash_view,
         };
         let signer = Ed25519Key::from_bytes(&[2; 32]);
@@ -426,7 +426,7 @@ mod tests {
         let op = genesis_config_op(L2Id::from([0u8; 32]));
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
-            channels: &L2s::new(),
+            l2s: &L2s::new(),
             tx_hash_view: &tx_hash_view,
         };
         let proof = ChannelMultiSigProof::empty();
@@ -562,7 +562,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &L2s::new(),
+                    l2s: &L2s::new(),
                     tx_hash_view: &TxHashView::from(TxHash::from([9u8; 32])),
                 })
                 .is_ok()
@@ -582,7 +582,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &channels(
+                    l2s: &channels(
                         channel_id,
                         2,
                         UnverifiedChannelKeys::new_unchecked(vec![
@@ -616,7 +616,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &channels(
+                    l2s: &channels(
                         channel_id,
                         2,
                         UnverifiedChannelKeys::new_unchecked(vec![
@@ -657,7 +657,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &channels,
+                    l2s: &channels,
                     tx_hash_view: &TxHashView::from(signed_hash),
                 })
                 .unwrap_err(),
@@ -686,7 +686,7 @@ mod tests {
         assert!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &channels,
+                    l2s: &channels,
                     tx_hash_view: &TxHashView::from(signed_hash),
                 })
                 .is_ok()
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(
             signed_operation
                 .verify(&ChannelConfigValidationContext {
-                    channels: &channels,
+                    l2s: &channels,
                     tx_hash_view: &TxHashView::from(other_hash),
                 })
                 .unwrap_err(),
@@ -731,13 +731,13 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(ChannelConfigExecutionContext {
-                channels: L2s::new(),
+                l2s: L2s::new(),
                 note_sets: NoteSets::new(),
                 block_slot,
             })
             .expect("configuring a channel never fails");
 
-        assert_eq!(context.channels.channel_state(&channel_id), Some(&expected));
+        assert_eq!(context.l2s.channel_state(&channel_id), Some(&expected));
         assert_eq!(
             context
                 .note_sets
@@ -778,13 +778,13 @@ mod tests {
 
         let (context, events) = signed_operation
             .execute(ChannelConfigExecutionContext {
-                channels,
+                l2s: channels,
                 note_sets: NoteSets::new(),
                 block_slot,
             })
             .expect("configuring a channel never fails");
 
-        assert_eq!(context.channels.channel_state(&channel_id), Some(&expected));
+        assert_eq!(context.l2s.channel_state(&channel_id), Some(&expected));
         assert_eq!(events, []);
     }
 
