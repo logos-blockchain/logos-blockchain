@@ -128,8 +128,11 @@ display_hex_bytes_newtype!(ForkDigest);
 serde_bytes_newtype!(ForkDigest, 32);
 codec_fixtures!(ForkDigest, Self([0x22u8; 32]) => "2222222222222222222222222222222222222222222222222222222222222222");
 
-/// The fingerprint of a fork: the first two bytes of its digest. A block
-/// header carries the fingerprint of the last fork in its proposer's schedule.
+/// The fingerprint of a fork: the first two bytes of its digest.
+///
+/// A block header carries the fingerprint of the last fork in its proposer's
+/// schedule, or, until the next epoch begins after that schedule changed, that
+/// of the proposer's previous schedule.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, BinaryEncode, BinaryDecode)]
 pub struct ForkFingerprint([u8; 2]);
 

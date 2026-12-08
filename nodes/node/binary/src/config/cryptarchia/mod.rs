@@ -89,10 +89,11 @@ impl ServiceConfig {
     }
 
     /// The settings of the chain service and the leader: the user's, the
-    /// ledger config of every era of `eras`, which both share, and for the
-    /// leader the schedule fingerprint of `eras`, whose last era need not have
-    /// begun. The chain service keeps its nullifier store in the state folder
-    /// of `state`.
+    /// ledger config of every era of `eras`, which both share, the state each
+    /// kept before the node stopped, in `recovery_data`, and for the leader
+    /// the schedule fingerprint of `eras`, whose last era need not have begun,
+    /// and the fingerprint of the fork of each of its eras. The chain service
+    /// keeps its nullifier store in the state folder of `state`.
     #[must_use]
     pub fn into_cryptarchia_services_settings(
         self,
@@ -140,9 +141,11 @@ impl ServiceConfig {
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
             era_schedule,
             schedule_fingerprint: eras.fingerprint(),
+            fork_fingerprints: eras.map(|era| era.parameters.fork_digest.fingerprint()),
             wallet_config: lb_chain_leader_service::LeaderWalletConfig {
                 funding_pk: user.leader.wallet.funding_pk,
             },
+            recovery_data: recovery_data.clone(),
         };
         (chain_service_settings, chain_leader_settings)
     }

@@ -18,8 +18,12 @@ pub async fn fork_digest_in_force(handle: &Handle) -> Result<ForkDigest, Error> 
         .ok_or_else(|| Error::internal(format!("The deployment has no era {}", era.into_inner())))
 }
 
-/// The fingerprint of the last fork of the deployment, whether or not its era
-/// has begun, which the blocks the node proposes carry.
+/// The node's schedule fingerprint: that of the last fork of the deployment,
+/// whether or not its era has begun.
+///
+/// The blocks the node proposes carry it from the first slot of the epoch
+/// after the one its leader starts in, and until then the one they carried
+/// before, if it differs.
 pub fn schedule_fingerprint(handle: &Handle) -> Result<ForkFingerprint, Error> {
     handle
         .fork_digests

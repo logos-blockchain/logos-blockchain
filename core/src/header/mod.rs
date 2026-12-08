@@ -202,9 +202,10 @@ impl Header {
         self.slot
     }
 
-    /// The schedule fingerprint of the block's proposer: the fingerprint of
-    /// the last fork in its schedule, which shows which schedule it runs. No
-    /// rule reads it.
+    /// The schedule fingerprint the block's proposer reports: the fingerprint
+    /// of the last fork in its schedule, which shows which schedule it runs,
+    /// or, until the next epoch begins after its schedule changed, that of its
+    /// previous schedule. No rule reads it.
     #[must_use]
     pub const fn schedule_fingerprint(&self) -> ForkFingerprint {
         self.schedule_fingerprint
