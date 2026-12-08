@@ -279,7 +279,6 @@ pub struct CommonSettings {
     pub data_replication_factor: u64,
 }
 
-/// The minimum network size, which is at least 2.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
 #[serde(try_from = "u64", into = "u64")]
 pub struct MinimumNetworkSize(u64);
