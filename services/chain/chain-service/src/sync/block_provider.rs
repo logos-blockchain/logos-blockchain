@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::{StreamExt as _, TryStreamExt as _, future, stream, stream::BoxStream};
+use futures::{stream, stream::BoxStream};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_core::{
     block::Block,
@@ -171,26 +171,22 @@ where
         &self,
         path: Vec<HeaderId>,
     ) -> BoxStream<'static, Result<Bytes, DynError>> {
-        let storage = self.storage.clone();
-
         // Skip a block already known to the requester.
         let path = path.into_iter().skip(1);
 
-        let stream = stream::iter(path)
-            .then(move |id| {
-                let storage = storage.clone();
+        Box::pin(stream::try_unfold(
+            (path, self.storage.clone()),
+            async |(mut path, storage)| {
+                let Some(id) = path.next() else {
+                    return Ok::<_, DynError>(None);
+                };
+                let bytes = Self::load_block_bytes(id, &storage)
+                    .await?
+                    .ok_or(GetBlocksError::BlockNotFound(id))?;
 
-                async move {
-                    Self::load_block_bytes(id, &storage)
-                        .await
-                        .map_err(DynError::from)?
-                        .ok_or_else(|| DynError::from(GetBlocksError::BlockNotFound(id)))
-                }
-            })
-            .map_err(DynError::from)
-            .take_while(|result| future::ready(result.is_ok()));
-
-        Box::pin(stream)
+                Ok(Some((bytes, (path, storage))))
+            },
+        ))
     }
 
     /// Finds the path from one of the known blocks to the target block
@@ -201,6 +197,17 @@ where
         known_blocks: &HashSet<HeaderId>,
     ) -> Result<Vec<HeaderId>, GetBlocksError> {
         let target_info = self.find_target_block(cryptarchia, target_block).await?;
+
+        // Every block in the engine descends from the LIB, so it also has
+        // every immutable block below the LIB as an ancestor.
+        if target_info.location == BlockLocation::Storage
+            && target_info.slot < cryptarchia.lib_branch().slot()
+            && known_blocks
+                .iter()
+                .any(|id| cryptarchia.branches().get(id).is_some())
+        {
+            return Ok(vec![target_info.id]);
+        }
 
         let start_info = self
             .find_optimal_start_block(cryptarchia, known_blocks, &target_info)
@@ -340,6 +347,15 @@ where
         start_info: BlockInfo,
         target_info: BlockInfo,
     ) -> Result<Vec<HeaderId>, GetBlocksError> {
+        // A later immutable known block has the immutable target as an ancestor.
+        // The target is the common starting block and will be skipped in the stream.
+        if start_info.location == BlockLocation::Storage
+            && target_info.location == BlockLocation::Storage
+            && start_info.slot > target_info.slot
+        {
+            return Ok(vec![target_info.id]);
+        }
+
         // Add 1 because we remove first(known block) from the path
         let limit = self
             .config
@@ -564,6 +580,7 @@ where
 mod tests {
     use std::{collections::BTreeMap, num::NonZero};
 
+    use futures::StreamExt as _;
     use lb_core::{
         block::{BlockTransactions, UncleHeaders},
         crypto::ZkHasher,
@@ -622,6 +639,78 @@ mod tests {
 
         env.retrieve_and_validate_blocks(target_block, &known_blocks, &expected)
             .await;
+    }
+
+    #[tokio::test]
+    async fn test_immutable_target_with_known_immutable_descendant() {
+        let env = TestEnv::new().await;
+        let ids = env.create_storage_only_blocks(3).await;
+
+        for known_blocks in [HashSet::from([ids[2]]), HashSet::from([ids[0], ids[2]])] {
+            let mut stream = env
+                .provider
+                .block_stream(ids[1], &known_blocks, &env.cryptarchia)
+                .await
+                .expect("A known immutable descendant should yield an available stream");
+
+            assert!(stream.next().await.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_immutable_target_with_known_in_memory_descendant() {
+        let mut env = TestEnv::new().await;
+        let ids = env.setup_chain_with_blocks(4).await;
+        env.cryptarchia = env.cryptarchia.online().0;
+
+        let parent = ids[3];
+        let slot = Slot::from(5);
+        let descendant = env
+            .build_block_with_parent(parent, slot)
+            .expect("The descendant block should be valid");
+        let descendant_id = descendant.header().id();
+        env.cryptarchia
+            .receive_block(descendant_id, parent, slot, UncleSlots::default())
+            .expect("The descendant should be in the engine");
+        env.store_block_only(&descendant, descendant_id).await;
+
+        let mut stream = env
+            .provider
+            .block_stream(ids[0], &HashSet::from([descendant_id]), &env.cryptarchia)
+            .await
+            .expect("A known descendant of the LIB should yield an available stream");
+
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_storage_stream_reports_missing_block() {
+        let env = TestEnv::new().await;
+        let ids = env.create_storage_only_blocks(4).await;
+        let mut stream = env
+            .provider
+            .block_stream(ids[3], &HashSet::from([ids[0]]), &env.cryptarchia)
+            .await
+            .expect("The immutable index should provide the block path");
+
+        env.provider
+            .storage
+            .remove_block(ids[2])
+            .await
+            .expect("Removing the block should succeed")
+            .expect("The block should exist before removal");
+
+        assert!(matches!(stream.next().await, Some(Ok(_))));
+        let error = stream
+            .next()
+            .await
+            .expect("The missing block should yield a stream item")
+            .expect_err("The missing block should produce an error");
+        assert!(matches!(
+            error.downcast_ref::<GetBlocksError>(),
+            Some(GetBlocksError::BlockNotFound(id)) if *id == ids[2]
+        ));
+        assert!(stream.next().await.is_none());
     }
 
     #[tokio::test]
