@@ -27,6 +27,7 @@ use crate::{backends::TimeBackend, era_events::EraTransitionsTracker};
 pub mod api;
 pub mod backends;
 mod era_events;
+pub use era_events::EraClock;
 mod metrics;
 
 const LOG_TARGET: &str = log_targets_time::ROOT;
@@ -100,6 +101,9 @@ pub enum TimeServiceMessage {
     SubscribeToEraTransitionEnds {
         sender: oneshot::Sender<EraTransitionEndStream>,
     },
+    SubscribeToEraClock {
+        sender: oneshot::Sender<EraClock>,
+    },
     CurrentSlot {
         sender: oneshot::Sender<SlotTick>,
     },
@@ -114,6 +118,7 @@ impl Debug for TimeServiceMessage {
             Self::SubscribeToEraTransitionEnds { .. } => {
                 f.write_str("SubscribeToEraTransitionEnds")
             }
+            Self::SubscribeToEraClock { .. } => f.write_str("SubscribeToEraClock"),
             Self::CurrentSlot { .. } => f.write_str("CurrentSlot"),
         }
     }
@@ -311,6 +316,9 @@ fn handle_service_message(
                     "Couldn't send back a SubscribeToEraTransitionEnds response"
                 );
             }
+        }
+        TimeServiceMessage::SubscribeToEraClock { sender } => {
+            drop(sender.send(EraClock::new(watch_receiver.clone(), era_schedule.clone())));
         }
         TimeServiceMessage::CurrentSlot { sender } => {
             if sender.send(*current_slot_tick).is_err() {

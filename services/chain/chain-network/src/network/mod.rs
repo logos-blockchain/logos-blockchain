@@ -9,8 +9,15 @@ use lb_network_service::{
     message::{BackendNetworkMsg, ChainSyncEvent},
 };
 use overwatch::{DynError, services::relay::OutboundRelay};
+use tokio::sync::watch;
 
 pub(crate) type BoxedStream<T> = Box<dyn Stream<Item = T> + Send + Unpin>;
+
+pub struct BlockDownload<Block> {
+    pub requested_era: Era,
+    pub chain_sync_era: watch::Receiver<Era>,
+    pub blocks: BoxedStream<Result<(HeaderId, Block), DynError>>,
+}
 
 #[async_trait::async_trait]
 pub trait NetworkAdapter<RuntimeServiceId> {
@@ -50,7 +57,7 @@ pub trait NetworkAdapter<RuntimeServiceId> {
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
+    ) -> Result<BlockDownload<Self::Block>, DynError>;
 
     async fn request_blocks_from_peers(
         &self,
@@ -58,5 +65,5 @@ pub trait NetworkAdapter<RuntimeServiceId> {
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
+    ) -> Result<BlockDownload<Self::Block>, DynError>;
 }

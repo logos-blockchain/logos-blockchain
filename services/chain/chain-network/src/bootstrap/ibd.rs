@@ -204,11 +204,12 @@ where
         while downloader.should_poll() {
             match tokio::time::timeout(Duration::from_secs(1), downloader.next()).await {
                 Ok(Some(block)) => match self.block_processor.process_block(block).await {
-                    Ok(()) => {}
+                    Ok(()) => downloader.mark_last_block_applied(),
                     Err(Error::BlockProcessing(ChainError::Cryptarchia(
                         lb_chain_service::api::ApiError::AlreadyApplied(header_id),
                     ))) => {
                         debug!(target: LOG_TARGET, ?header_id, "block already applied; continuing");
+                        downloader.mark_last_block_applied();
                     }
                     Err(err) => {
                         warn!(target: LOG_TARGET, ?err, "failed to process block; cancelling the download");
@@ -877,7 +878,7 @@ mod tests {
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
             _additional_blocks: AdditionalBlocks,
-        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+        ) -> Result<crate::network::BlockDownload<Self::Block>, DynError> {
             unimplemented!()
         }
 
@@ -887,7 +888,7 @@ mod tests {
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
             additional_blocks: AdditionalBlocks,
-        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+        ) -> Result<crate::network::BlockDownload<Self::Block>, DynError> {
             let mut known_blocks: HashSet<HeaderId> = additional_blocks.iter().copied().collect();
             known_blocks.insert(local_tip);
             known_blocks.insert(latest_immutable_block);
@@ -902,7 +903,11 @@ mod tests {
                 .into_iter()
                 .map(|b| Ok((b.id, b)))
                 .collect::<Vec<_>>();
-            Ok(Box::new(tokio_stream::iter(items)))
+            Ok(crate::network::BlockDownload {
+                requested_era: Era::genesis(),
+                chain_sync_era: tokio::sync::watch::channel(Era::genesis()).1,
+                blocks: Box::new(tokio_stream::iter(items)),
+            })
         }
     }
 

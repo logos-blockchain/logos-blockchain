@@ -37,7 +37,7 @@ use lb_log_targets::network_service;
 use lb_time::Era;
 use lb_utils::tokio::task::spawn;
 use rand::SeedableRng;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_stream::StreamExt as _;
 
 use super::{
@@ -53,7 +53,7 @@ mod gossipsub;
 mod identify;
 mod kademlia;
 
-pub use chainsync::ChainSyncCommand;
+pub use chainsync::{ChainSyncCommand, ChainSyncDownload};
 pub use gossipsub::PubSubCommand;
 pub use kademlia::DiscoveryCommand;
 
@@ -101,6 +101,7 @@ pub struct SwarmHandler<Rng: rand::Rng + SeedableRng + Send + 'static> {
     era_schedule: Libp2pEraSchedule,
     /// The era whose settings the swarm runs with.
     current_era: Era,
+    chain_sync_era: watch::Sender<Era>,
     protocol_contract: ProtocolContract,
     peer_advertised_protocols: HashMap<PeerId, AdvertisedProtocols>,
 }
@@ -182,6 +183,7 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
             pending_queries: HashMap::new(),
             era_schedule,
             current_era,
+            chain_sync_era: watch::Sender::new(current_era),
             protocol_contract,
             peer_advertised_protocols: HashMap::new(),
         }
@@ -388,6 +390,7 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
             new_era_chain_sync_protocol_name.clone().into_inner();
         self.swarm
             .start_new_chain_sync_era(new_era_chain_sync_protocol_name);
+        self.chain_sync_era.send_replace(era);
     }
 
     /// Drops the chain sync requests still under way over the protocol of the

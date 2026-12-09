@@ -10,7 +10,7 @@ use overwatch::{
 use tokio::sync::oneshot;
 
 use crate::{
-    EpochSlotTickStream, EraEvent, EraEventStream, EraTransitionEndStream, SlotTick,
+    EpochSlotTickStream, EraClock, EraEvent, EraEventStream, EraTransitionEndStream, SlotTick,
     TimeServiceMessage,
 };
 
@@ -80,6 +80,12 @@ where
             .request(|sender| TimeServiceMessage::CurrentSlot { sender })
             .await?;
         Ok((current_slot_tick, slot_ticks))
+    }
+
+    /// Read the latest slot without waiting for local era event handlers.
+    pub async fn subscribe_to_era_clock(&self) -> Result<EraClock, DynError> {
+        self.request(|sender| TimeServiceMessage::SubscribeToEraClock { sender })
+            .await
     }
 
     async fn request<Reply>(

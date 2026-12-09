@@ -33,13 +33,12 @@ use tokio_stream::{StreamExt as _, wrappers::errors::BroadcastStreamRecvError};
 
 use crate::{
     metrics,
-    network::{BoxedStream, NetworkAdapter},
+    network::{BlockDownload, BoxedStream, NetworkAdapter},
 };
 
 type Relay<T, RuntimeServiceId> = OutboundRelay<BackendNetworkMsg<T, RuntimeServiceId>>;
 type BlockStreamItem<Tx> = Result<(HeaderId, Block<Tx>), DynError>;
 type FirstBlockResponse<Tx> = Result<Option<BlockStreamItem<Tx>>, DynError>;
-type BlockDownloadStream<Tx> = BoxedStream<BlockStreamItem<Tx>>;
 
 const LOG_TARGET: &str = chain::network::LIBP2P;
 
@@ -153,7 +152,7 @@ where
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BlockDownloadStream<Tx>, DynError>
+    ) -> Result<BlockDownload<Block<Tx>>, DynError>
     where
         Tx: SignedMantleTx<Preverified, StandardMode>
             + BinaryDecode<Context = u32>
@@ -166,7 +165,7 @@ where
             + Sync
             + 'static,
     {
-        let mut stream = self
+        let mut download = self
             .request_blocks_from_peer(
                 peer,
                 target_block,
@@ -176,12 +175,12 @@ where
             )
             .await?;
 
-        match Self::check_first_block_response_ready(stream.next().await)? {
+        match Self::check_first_block_response_ready(download.blocks.next().await)? {
             Some(first_item) => {
-                let rebuilt = tokio_stream::iter([first_item]).chain(stream);
-                Ok(Box::new(rebuilt))
+                download.blocks = Box::new(tokio_stream::iter([first_item]).chain(download.blocks));
+                Ok(download)
             }
-            None => Ok(stream),
+            None => Ok(download),
         }
     }
 
@@ -518,7 +517,7 @@ where
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+    ) -> Result<BlockDownload<Self::Block>, DynError> {
         let additional_blocks_len = additional_blocks.len();
         tracing::debug!(
             target: LOG_TARGET,
@@ -543,8 +542,10 @@ where
         }
 
         let era_schedule = self.settings.era_schedule.clone();
-        let stream = receiver.await?;
-        let stream = stream
+        let download = receiver.await?;
+        let stream = download
+            .response
+            .await?
             .map_err(|e| Box::new(e) as DynError)
             .map(move |result| {
                 let bytes = result?;
@@ -553,7 +554,11 @@ where
                 Ok((block.header().id(), block))
             });
 
-        Ok(Box::new(stream))
+        Ok(BlockDownload {
+            requested_era: download.requested_era,
+            chain_sync_era: download.chain_sync_era,
+            blocks: Box::new(stream),
+        })
     }
 
     /// Attempts to open a stream of blocks from a locally known block to the
@@ -564,7 +569,7 @@ where
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+    ) -> Result<BlockDownload<Self::Block>, DynError> {
         let connected_peers = Self::get_connected_peers(&self.network_relay).await?;
 
         let chainsync_peers = Self::get_chainsync_eligible_peers(&self.network_relay).await?;

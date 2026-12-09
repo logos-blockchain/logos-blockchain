@@ -411,8 +411,10 @@ where
         let mut incoming_proposals = network_adapter.proposals_stream().await?;
         let mut chainsync_events = network_adapter.chainsync_events_stream().await?;
 
-        let mut orphan_downloader = Box::pin(OrphanBlocksDownloader::new(
+        let era_clock = time_service_api.subscribe_to_era_clock().await?;
+        let mut orphan_downloader = Box::pin(OrphanBlocksDownloader::new_for_runtime_orphans(
             network_adapter.clone(),
+            era_clock,
             sync_config.orphan.max_orphan_cache_size,
             sync_config.orphan.max_rejected_cache_size,
         ));
@@ -493,13 +495,17 @@ where
                                 orphan_downloader.insert_rejected_block(header_id);
                                 continue;
                             }
-                            Err(DoNotProcessBlock::AlreadyApplied) => continue,
+                            Err(DoNotProcessBlock::AlreadyApplied) => {
+                                orphan_downloader.mark_last_block_applied();
+                                continue;
+                            }
                         }
 
                         Self::log_received_block(block.transactions_iter().len());
 
                         match Self::apply_block(block, &relays).await {
                             Ok(()) => {
+                                orphan_downloader.mark_last_block_applied();
                                 trace!(target: LOG_TARGET, {
                                     counter.consensus_processed_blocks = 1
                                 }, "Processed consensus block");
@@ -518,7 +524,6 @@ where
                         if tick.era > current_era {
                             current_era = tick.era;
                             network_adapter.rotate_era(current_era).await;
-                            orphan_downloader.as_mut().get_mut().rotate_era(current_era).await;
                             relays.mempool_adapter_mut().rotate_era(current_era).await;
                         }
 
@@ -555,7 +560,6 @@ where
 
                     Some(transition_end) = era_transition_ends.next() => {
                         network_adapter.complete_era_transition(transition_end.era()).await;
-                        orphan_downloader.as_mut().get_mut().complete_era_transition(transition_end.era()).await;
                         relays.mempool_adapter_mut().complete_era_transition(transition_end.era()).await;
                     }
 
