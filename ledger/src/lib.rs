@@ -1023,6 +1023,7 @@ mod tests {
     use std::num::NonZero;
 
     use cryptarchia::tests::{GENESIS_POW_REWARD_POOL, config, generate_proof, utxo};
+    use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
     use lb_core::{
         events::DepositNote,
         mantle::{
@@ -1526,8 +1527,6 @@ mod tests {
 
     #[test]
     fn block_operation_data_limits_follow_the_block_slot_across_eras() {
-        use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
-
         let large = Config {
             max_op_data_size: 8,
             ..config()
@@ -1573,10 +1572,8 @@ mod tests {
         );
         for (tx, expected_zk_proofs) in [(inscription, 0), (deposit, 1)] {
             let encoded = tx.encode_to_vec();
-            assert!(SignedOps::<Preverified, StandardMode>::decode(&encoded, &4).is_err());
-            let (remaining, tx) =
-                SignedOps::<Preverified, StandardMode>::decode(&encoded, &8).unwrap();
-            assert_eq!(remaining, b"");
+            assert!(SignedOps::<Preverified, StandardMode>::decode_all(&encoded, &4).is_err());
+            let tx = SignedOps::<Preverified, StandardMode>::decode_all(&encoded, &8).unwrap();
             for (era, accepted) in [(0, true), (1, false), (2, true), (0, true)] {
                 let mut at_slot = state.clone();
                 at_slot.cryptarchia_ledger.slot =

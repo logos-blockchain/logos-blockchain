@@ -718,10 +718,16 @@ mod tests {
 
     use super::*;
 
+    #[derive(Clone, Copy)]
+    enum ChannelOperation {
+        Inscription,
+        Deposit,
+    }
+
     /// The same payload is tested on either side of a decreasing limit. The
     /// current era is the last one in the schedule, so using its limit for a
     /// historical block would reject the first case.
-    fn check_historical_block_payload_limit(inscription: bool) {
+    fn check_historical_block_payload_limit(operation_kind: ChannelOperation) {
         type Tx = SignedOps<Preverified, StandardMode>;
         type UnverifiedTx = SignedOps<Unverified, StandardMode>;
 
@@ -759,21 +765,25 @@ mod tests {
         };
 
         for size in [4, 5] {
-            let operation = if inscription {
-                let mut op = InscriptionOp::fixtures()[1].value.clone();
-                op.inscription = Inscription::new_unchecked(vec![0x42; size]);
-                op.signer = key.public_key().into_unverified();
-                Op::ChannelInscribe(op)
-            } else {
-                let mut op = DepositOp::fixtures()[1].value.clone();
-                op.metadata = Metadata::new_unchecked(vec![0x42; size]);
-                Op::ChannelDeposit(op)
+            let operation = match operation_kind {
+                ChannelOperation::Inscription => {
+                    let mut op = InscriptionOp::fixtures()[1].value.clone();
+                    op.inscription = Inscription::new_unchecked(vec![0x42; size]);
+                    op.signer = key.public_key().into_unverified();
+                    Op::ChannelInscribe(op)
+                }
+                ChannelOperation::Deposit => {
+                    let mut op = DepositOp::fixtures()[1].value.clone();
+                    op.metadata = Metadata::new_unchecked(vec![0x42; size]);
+                    Op::ChannelDeposit(op)
+                }
             };
             let ops = Ops::new(ForkDigest::new([0x11; 32]), [operation]);
-            let op_proof = if inscription {
-                OpProof::Ed25519Sig(key.sign_payload(ops.hash().as_signing_bytes()))
-            } else {
-                OpProof::ZkSig(zk_proof.clone())
+            let op_proof = match operation_kind {
+                ChannelOperation::Inscription => {
+                    OpProof::Ed25519Sig(key.sign_payload(ops.hash().as_signing_bytes()))
+                }
+                ChannelOperation::Deposit => OpProof::ZkSig(zk_proof.clone()),
             };
             let tx = UnverifiedTx::from_parts(ops, OpProofs::from([op_proof]))
                 .unwrap()
@@ -817,12 +827,12 @@ mod tests {
 
     #[test]
     fn historical_block_decoding_selects_inscription_limit_from_slot() {
-        check_historical_block_payload_limit(true);
+        check_historical_block_payload_limit(ChannelOperation::Inscription);
     }
 
     #[test]
     fn historical_block_decoding_selects_deposit_limit_from_slot() {
-        check_historical_block_payload_limit(false);
+        check_historical_block_payload_limit(ChannelOperation::Deposit);
     }
 
     #[test]

@@ -88,7 +88,10 @@ mod tests {
     use crate::{
         mantle::{
             Note, NoteId, Op, OpProof, Utxo,
-            fixtures::{ops::op_values::FORK_DIGEST, proofs::proof_values::ZK_SIG},
+            fixtures::{
+                ops::op_values::{FORK_DIGEST, SDP_ACTIVE},
+                proofs::proof_values::ZK_SIG,
+            },
             gas::test_utils::GAS_PROFILE,
             ledger::{
                 BoundedInputs, BoundedOutputs, Inputs, Outputs, verification_mode::StandardMode,
@@ -893,11 +896,9 @@ mod tests {
                 )
                 .unwrap();
                 let encoded = tx.encode();
-                let decoded = SignedOps::<_, StandardMode>::decode(&encoded, &LIMIT);
+                let decoded = SignedOps::<_, StandardMode>::decode_all(&encoded, &LIMIT);
                 if size <= LIMIT as usize {
-                    let (remaining, decoded) = decoded.unwrap();
-                    assert_eq!(remaining, b"");
-                    assert_eq!(decoded, tx);
+                    assert_eq!(decoded.unwrap(), tx);
                 } else {
                     assert!(matches!(
                         decoded,
@@ -948,8 +949,6 @@ mod tests {
 
     #[test]
     fn activity_metadata_is_tagged_and_independent_of_channel_limit() {
-        use crate::mantle::fixtures::ops::op_values::SDP_ACTIVE;
-
         let metadata = &SDP_ACTIVE.metadata;
         let encoded = metadata.encode_to_vec();
         assert_eq!(encoded.len(), 229);
@@ -967,16 +966,15 @@ mod tests {
         }
         let mut unknown = encoded.clone();
         unknown[0] = 2;
-        assert!(ActivityMetadata::decode(&unknown, &()).is_err());
+        assert!(ActivityMetadata::decode_all(&unknown, &()).is_err());
         let mut weak_key = encoded;
         weak_key[5..37].fill(0);
         weak_key[5] = 1;
-        assert!(ActivityMetadata::decode(&weak_key, &()).is_err());
+        assert!(ActivityMetadata::decode_all(&weak_key, &()).is_err());
 
         let op = Op::SDPActive(SDP_ACTIVE.clone());
         let bytes = op.encode_to_vec();
-        let (remaining, decoded) = Op::decode(&bytes, &0).unwrap();
-        assert_eq!(remaining, b"");
+        let decoded = Op::decode_all(&bytes, &0).unwrap();
         assert_eq!(decoded, op);
     }
 

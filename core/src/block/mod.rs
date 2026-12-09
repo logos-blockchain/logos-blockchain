@@ -518,11 +518,18 @@ mod tests {
     use crate::{
         crypto::ZkHasher,
         mantle::{
-            fixtures::ops::op_values::FORK_DIGEST,
-            ledger::{Note, Utxo},
-            ops::leader_claim::VoucherCm,
+            Op, OpProof,
+            fixtures::{ops::op_values::FORK_DIGEST, proofs::proof_values::ZK_SIG},
+            ledger::{Note, Utxo, verification_mode::StandardMode},
+            ops::{
+                channel::{
+                    deposit::{DepositOp, Metadata},
+                    inscribe::{Inscription, InscriptionOp},
+                },
+                leader_claim::VoucherCm,
+            },
             traits::hashable,
-            transactions::{Ops, TxList},
+            transactions::{OpProofs, Ops, SignedOps, TxList, states::Unverified},
         },
         proofs::leader_proof::{LeaderPrivate, LeaderPublic},
     };
@@ -601,17 +608,6 @@ mod tests {
 
     #[test]
     fn historical_block_decodes_with_its_original_operation_data_limit() {
-        use crate::mantle::{
-            Op, OpProof,
-            fixtures::proofs::proof_values::ZK_SIG,
-            ledger::verification_mode::StandardMode,
-            ops::channel::{
-                deposit::{DepositOp, Metadata},
-                inscribe::{Inscription, InscriptionOp},
-            },
-            transactions::{OpProofs, SignedOps, states::Unverified},
-        };
-
         let key = Ed25519Key::from_bytes(&[4; 32]);
         let ops = Ops::new(
             FORK_DIGEST,
@@ -652,20 +648,20 @@ mod tests {
         )
         .unwrap();
         let encoded = block.encode_to_vec();
-        let context = |limit| {
+        let context = |max_op_data_size| {
             (
                 TEST_MAX_UNCLES,
                 TEST_MAX_TRANSACTIONS_SIZE,
-                (TEST_MAX_TRANSACTIONS, limit),
+                (TEST_MAX_TRANSACTIONS, max_op_data_size),
             )
         };
         assert!(matches!(
-            Block::<SignedOps<Unverified, StandardMode>>::decode(&encoded, &context(4)),
+            Block::<SignedOps<Unverified, StandardMode>>::decode_all(&encoded, &context(4)),
             Err(DecodeError::LengthOutOfBounds { .. })
         ));
-        let (rest, restored) =
-            Block::<SignedOps<Unverified, StandardMode>>::decode(&encoded, &context(8)).unwrap();
-        assert_eq!(rest, b"");
+        let restored =
+            Block::<SignedOps<Unverified, StandardMode>>::decode_all(&encoded, &context(8))
+                .unwrap();
         assert_eq!(restored.header().id(), block.header().id());
     }
 

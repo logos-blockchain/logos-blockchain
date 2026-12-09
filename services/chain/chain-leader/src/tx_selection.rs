@@ -200,13 +200,19 @@ mod tests {
             Note, Op, OpProof, Utxo,
             gas::TxGasCalculator as _,
             ledger::{Inputs, Outputs},
-            ops::transfer::TransferOp,
+            ops::{
+                channel::{
+                    ChannelId, MsgId,
+                    inscribe::{Inscription, InscriptionOp},
+                },
+                transfer::TransferOp,
+            },
             traits::StorageSize,
             transactions::{OpProofs, Ops, TxList, states::Unverified},
         },
     };
     use lb_groth16::Fr;
-    use lb_key_management_system_service::keys::ZkKey;
+    use lb_key_management_system_service::keys::{Ed25519Key, ZkKey};
     use lb_ledger::ConsensusExcludedKeys;
 
     use super::*;
@@ -283,12 +289,6 @@ mod tests {
 
     #[test]
     fn proposal_selection_rejects_inscriptions_above_the_block_era_limit() {
-        use lb_core::mantle::ops::channel::{
-            ChannelId, MsgId,
-            inscribe::{Inscription, InscriptionOp},
-        };
-        use lb_key_management_system_service::keys::Ed25519Key;
-
         let signing_key = Ed25519Key::from_bytes(&[4; 32]);
         let operation = InscriptionOp {
             channel_id: ChannelId::from([5; 32]),
