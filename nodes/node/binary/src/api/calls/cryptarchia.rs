@@ -1,4 +1,7 @@
-use lb_api_common::bodies::mantle::{GasPricesResponseBody, LimitsResponseBody};
+use lb_api_common::bodies::{
+    chain::ChainEpochResponseBody,
+    mantle::{GasPricesResponseBody, LimitsResponseBody},
+};
 use lb_chain_service::{
     ChainServiceInfo, CryptarchiaInfo, Slot, State,
     api::{ApiError as ChainApiError, CryptarchiaServiceApi},
@@ -86,5 +89,16 @@ pub async fn limits(handle: &Handle, slot: Option<Slot>) -> Result<LimitsRespons
         max_transactions: config.max_transactions,
         max_transactions_size: config.max_transactions_size,
         max_op_data_size: config.max_op_data_size,
+    })
+}
+
+/// The epoch of the node's current tip and that epoch's total active stake.
+pub async fn epoch(handle: &Handle) -> Result<ChainEpochResponseBody, Error> {
+    online_info(handle).await?;
+    let state = ledger_state(handle).await?;
+    let epoch_state = state.epoch_state();
+    Ok(ChainEpochResponseBody {
+        epoch: epoch_state.epoch().into_inner(),
+        total_stake: epoch_state.total_stake(),
     })
 }

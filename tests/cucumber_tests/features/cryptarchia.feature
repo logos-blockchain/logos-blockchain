@@ -137,3 +137,11 @@ Feature: Cryptarchia
     And I start peer node "NODE_JOIN" connected to node "NODE_A3" and node "NODE_B3"
     Then all nodes have at least 3 blocks and converged to within 1 blocks in 300 seconds
     Then I stop all nodes
+
+  @cryptarchia_ci
+  Scenario: Nodes report the epoch of their tip and its total stake
+    Given I have a cluster with capacity of 1 nodes
+    And I start node "NODE_1"
+    Then all nodes have at least 5 blocks and converged to within 1 blocks in 300 seconds
+    And all nodes report a nonzero total stake for the epoch of their tip
+    Then I stop all nodes

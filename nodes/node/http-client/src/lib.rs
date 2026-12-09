@@ -6,7 +6,7 @@ use lb_api_common::{
     MAX_BLOCKS_STREAM_BLOCKS, MAX_BLOCKS_STREAM_CHUNK_SIZE,
     bodies::{
         blend::JoinBlendRequestBody,
-        chain::{ChainForkResponseBody, ChainIdResponseBody},
+        chain::{ChainEpochResponseBody, ChainForkResponseBody, ChainIdResponseBody},
         mantle::{GasPricesResponseBody, LimitsResponseBody},
         wallet::{
             aged_notes::LeaderAgedNotesResponseBody,
@@ -20,8 +20,8 @@ use lb_api_common::{
     paths::{
         BLEND_DISPERSE_TRANSACTION, BLEND_JOIN_NETWORK, BLEND_PENDING_TRANSACTIONS, BLOCK_EVENTS,
         BLOCKS, BLOCKS_DETAIL, BLOCKS_RANGE_STREAM, BLOCKS_STREAM, CHAIN_FORK, CHAIN_ID, CHANNEL,
-        CRYPTARCHIA_INFO, CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES, LEADER_CLAIM_VOUCHERS,
-        MANTLE_GAS_PRICES, MANTLE_LIMITS, MANTLE_SDP_FINALIZED_DECLARATION,
+        CRYPTARCHIA_EPOCH, CRYPTARCHIA_INFO, CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES,
+        LEADER_CLAIM_VOUCHERS, MANTLE_GAS_PRICES, MANTLE_LIMITS, MANTLE_SDP_FINALIZED_DECLARATION,
         MANTLE_SDP_FINALIZED_DECLARATIONS, MEMPOOL_ADD_TX, NODE_VERSION, SDP_POST_DECLARATION,
         TIME_INFO,
         wallet::{BALANCE, FUND, TRANSACTIONS_TRANSFER_FUNDS},
@@ -462,6 +462,15 @@ impl CommonHttpClient {
         self.get::<(), ChainForkResponseBody>(request_url, None)
             .await
             .map(|body| body.fork_digest)
+    }
+
+    /// Get the epoch of the node's tip and that epoch's total active stake.
+    pub async fn cryptarchia_epoch(&self, base_url: Url) -> Result<ChainEpochResponseBody, Error> {
+        let request_url = base_url
+            .join(CRYPTARCHIA_EPOCH.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+        self.get::<(), ChainEpochResponseBody>(request_url, None)
+            .await
     }
 
     /// Get consensus info (tip, height, etc.)
