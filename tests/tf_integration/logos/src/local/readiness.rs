@@ -31,7 +31,7 @@ pub(super) async fn wait_readiness_stable(nodes: &[Node<LbcEnv>]) -> Result<(), 
         Ok::<_, DynError>(collect_readiness_failures(nodes, &expected_peer_counts).await)
     })
     .await
-    .map_err(|error| Box::new(error) as DynError)
+    .map_err(DynError::from)
 }
 
 fn expected_peer_counts(nodes: &[Node<LbcEnv>]) -> Vec<usize> {

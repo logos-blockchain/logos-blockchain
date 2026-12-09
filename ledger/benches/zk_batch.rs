@@ -251,7 +251,8 @@ fn apply_sequential(
     for deferred_proof in deferred.zk_transfers() {
         assert!(
             lb_zktransfer::verify(deferred_proof.proof(), deferred_proof.inputs())
-                .expect("proof should verify")
+                .expect("proof should verify"),
+            "proof should be valid"
         );
     }
     state

@@ -36,6 +36,5 @@ pub fn create_sdp_configs(genesis_tx: &GenesisTx, count: usize) -> Vec<GeneralSd
         GeneralSdpConfig { declaration: None },
         count - configs.len(),
     ));
-    assert_eq!(configs.len(), count);
     configs
 }

@@ -131,7 +131,9 @@ mod schema_conformance_tests {
             .expect("0x-prefixed hex deserializes");
         assert_eq!(
             serde_json::to_value(&prefixed).expect("value serializes"),
-            emitted
+            emitted,
+            "0x-prefixed hex deserializes to a different value for {}",
+            std::any::type_name::<T>()
         );
     }
 
