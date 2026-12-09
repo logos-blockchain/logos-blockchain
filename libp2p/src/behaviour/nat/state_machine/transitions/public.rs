@@ -15,7 +15,11 @@ const LOG_TARGET: &str = lb_log_targets_libp2p::behaviour::nat::state_machine::P
 /// node's listen addresses, the swarm stops advertising the address as well,
 /// and the state machine transitions to the `TryMapAddress` state to map that
 /// listen address. The address stays if it is that listen address itself, as
-/// then no NAT stands between the node and the gateway.
+/// then no NAT stands between the node and the gateway. The node still maps
+/// that address, as the new gateway may block incoming connections until asked
+/// to open the port, and stays in this state whatever the outcome: a failed
+/// mapping shows that the gateway does not open ports on request, not that the
+/// address is unreachable.
 impl OnEvent for State<Public> {
     fn on_event(self: Box<Self>, event: Event, command_tx: &CommandTx) -> Box<dyn OnEvent> {
         match event {
@@ -27,9 +31,6 @@ impl OnEvent for State<Public> {
                 command_tx.force_send(Command::ExternalAddrExpired(addr));
                 self.boxed(Public::into_test_if_public)
             }
-            Event::AddressMappingFailed(addr) if self.state.address() == &addr => {
-                self.boxed(|state| state.into_private(addr))
-            }
             Event::DefaultGatewayChanged {
                 local_address: Some(addr),
                 ..
@@ -37,6 +38,13 @@ impl OnEvent for State<Public> {
                 command_tx.force_send(Command::ExternalAddrExpired(self.state.address().clone()));
                 command_tx.force_send(Command::MapAddress(addr));
                 self.boxed(Public::into_try_map_address)
+            }
+            Event::DefaultGatewayChanged {
+                local_address: Some(addr),
+                ..
+            } => {
+                command_tx.force_send(Command::MapAddress(addr));
+                self
             }
             Event::AutonatClientTestOk(addr) => {
                 tracing::warn!(
@@ -68,10 +76,10 @@ mod tests {
     use super::Command;
     use crate::behaviour::nat::state_machine::{
         StateMachine,
-        states::{Private, Public, TestIfPublic, TryMapAddress},
+        states::{Public, TestIfPublic, TryMapAddress},
         transitions::fixtures::{
             ADDR, ADDR_1, all_events, autonat_failed, autonat_failed_address_mismatch, autonat_ok,
-            autonat_ok_address_mismatch, default_gateway_changed, mapping_failed,
+            autonat_ok_address_mismatch, default_gateway_changed,
         },
     };
 
@@ -108,19 +116,6 @@ mod tests {
             rx.try_recv(),
             Ok(Command::ExternalAddrExpired(ADDR.clone()))
         );
-    }
-
-    #[test]
-    fn address_mapping_failed_causes_transition_to_private() {
-        let (tx, mut rx) = unbounded_channel();
-        let mut state_machine = StateMachine::new(tx);
-        state_machine.inner = Some(Public::for_test(ADDR.clone()));
-        state_machine.on_test_event(mapping_failed());
-        assert_eq!(
-            state_machine.inner.as_ref().unwrap(),
-            &Private::for_test(ADDR.clone())
-        );
-        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]
@@ -168,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn default_gateway_changed_event_facing_confirmed_address_is_ignored() {
+    fn default_gateway_changed_event_facing_confirmed_address_maps_it_without_expiring_it() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
         // The new gateway faces ADDR, which is the confirmed address itself.
@@ -178,6 +173,7 @@ mod tests {
             state_machine.inner.as_ref().unwrap(),
             &Public::for_test(ADDR.clone())
         );
+        assert_eq!(rx.try_recv(), Ok(Command::MapAddress(ADDR.clone())));
         assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     }
 
@@ -192,7 +188,6 @@ mod tests {
         other_events.remove(&autonat_ok_address_mismatch());
         other_events.remove(&autonat_failed());
         other_events.remove(&autonat_failed_address_mismatch());
-        other_events.remove(&mapping_failed());
         other_events.remove(&default_gateway_changed());
 
         for event in other_events {

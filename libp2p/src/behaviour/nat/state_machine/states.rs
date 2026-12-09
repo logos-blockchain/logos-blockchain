@@ -179,14 +179,6 @@ impl Public {
         TestIfPublic { local_address }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "The aim of the pattern is to consume self."
-    )]
-    pub fn into_private(self, local_address: Multiaddr) -> Private {
-        Private { local_address }
-    }
-
     pub fn into_try_map_address(self) -> TryMapAddress {
         let Self { local_address, .. } = self;
         TryMapAddress {
