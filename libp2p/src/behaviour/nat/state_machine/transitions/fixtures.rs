@@ -39,6 +39,7 @@ pub fn all_events<'a>() -> HashSet<TestEvent<'a>> {
         mapping_failed_address_mismatch(),
         mapping_ok(),
         mapping_ok_address_mismatch(),
+        mapping_ok_new_external_address(),
         new_listen_address(),
         external_address_confirmed(),
         default_gateway_changed(),
@@ -252,6 +253,13 @@ pub fn mapping_ok_address_mismatch<'a>() -> TestEvent<'a> {
     TestEvent::AddressMapping(address_mapper::Event::NewExternalMappedAddress {
         local_address: ADDR_1.clone(),
         external_address: ADDR.clone(),
+    })
+}
+
+pub fn mapping_ok_new_external_address<'a>() -> TestEvent<'a> {
+    TestEvent::AddressMapping(address_mapper::Event::NewExternalMappedAddress {
+        local_address: ADDR.clone(),
+        external_address: ADDR_1.clone(),
     })
 }
 

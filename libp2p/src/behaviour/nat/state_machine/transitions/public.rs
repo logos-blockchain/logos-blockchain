@@ -17,9 +17,9 @@ const LOG_TARGET: &str = lb_log_targets_libp2p::behaviour::nat::state_machine::P
 /// listen address. The address stays if it is that listen address itself, as
 /// then no NAT stands between the node and the gateway. The node still maps
 /// that address, as the new gateway may block incoming connections until asked
-/// to open the port, and stays in this state whatever the outcome: a failed
-/// mapping shows that the gateway does not open ports on request, not that the
-/// address is unreachable.
+/// to open the port. A failed mapping leaves the state as it is: it shows that
+/// the gateway does not open ports on request, not that the address is
+/// unreachable.
 impl OnEvent for State<Public> {
     fn on_event(self: Box<Self>, event: Event, command_tx: &CommandTx) -> Box<dyn OnEvent> {
         match event {
@@ -45,6 +45,16 @@ impl OnEvent for State<Public> {
             } => {
                 command_tx.force_send(Command::MapAddress(addr));
                 self
+            }
+            Event::NewExternalMappedAddress {
+                local_address,
+                external_address,
+            } if self.state.address() == &local_address
+                && self.state.address() != &external_address =>
+            {
+                command_tx.force_send(Command::ExternalAddrExpired(self.state.address().clone()));
+                command_tx.force_send(Command::NewExternalAddrCandidate(external_address.clone()));
+                self.boxed(|state| state.into_test_if_mapped_public(external_address))
             }
             Event::AutonatClientTestOk(addr) => {
                 tracing::warn!(
@@ -76,10 +86,10 @@ mod tests {
     use super::Command;
     use crate::behaviour::nat::state_machine::{
         StateMachine,
-        states::{Public, TestIfPublic, TryMapAddress},
+        states::{Public, TestIfMappedPublic, TestIfPublic, TryMapAddress},
         transitions::fixtures::{
             ADDR, ADDR_1, all_events, autonat_failed, autonat_failed_address_mismatch, autonat_ok,
-            autonat_ok_address_mismatch, default_gateway_changed,
+            autonat_ok_address_mismatch, default_gateway_changed, mapping_ok_new_external_address,
         },
     };
 
@@ -178,6 +188,28 @@ mod tests {
     }
 
     #[test]
+    fn mapping_to_new_address_expires_address_and_causes_transition_to_test_if_mapped_public() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut state_machine = StateMachine::new(tx);
+        // The new gateway maps the confirmed address ADDR to ADDR_1.
+        state_machine.inner = Some(Public::for_test(ADDR.clone()));
+        state_machine.on_test_event(mapping_ok_new_external_address());
+        assert_eq!(
+            state_machine.inner.as_ref().unwrap(),
+            &TestIfMappedPublic::for_test(ADDR.clone(), ADDR_1.clone())
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Command::ExternalAddrExpired(ADDR.clone()))
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Command::NewExternalAddrCandidate(ADDR_1.clone()))
+        );
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
     fn other_events_are_ignored() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
@@ -189,6 +221,7 @@ mod tests {
         other_events.remove(&autonat_failed());
         other_events.remove(&autonat_failed_address_mismatch());
         other_events.remove(&default_gateway_changed());
+        other_events.remove(&mapping_ok_new_external_address());
 
         for event in other_events {
             state_machine.on_test_event(event);

@@ -186,6 +186,16 @@ impl Public {
         }
     }
 
+    /// Tests `addr_to_test`, the address that the gateway mapped the confirmed
+    /// address to.
+    pub fn into_test_if_mapped_public(self, addr_to_test: Multiaddr) -> TestIfMappedPublic {
+        let Self { address, .. } = self;
+        TestIfMappedPublic {
+            local_address: address,
+            addr_to_test,
+        }
+    }
+
     pub const fn address(&self) -> &Multiaddr {
         &self.address
     }
