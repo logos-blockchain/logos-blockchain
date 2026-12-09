@@ -15,11 +15,11 @@ Most of the template content is the same or very similar to what is in `release.
 
 **READ THIS BEFORE STARTING WITH THE RELEASE**
 
-* Choose the [release path](#release-path) first: it decides where the release branch comes from, how fixes reach it, and which steps below apply.
-* If any changes other than release-specific ones are needed, e.g. a bugfix or some ceremony-related fix that is useful also for future releases, they should be merged with a PR against `master` and not pushed to the release branch. How they then reach the release branch depends on the path:
-    * **New line**: either the release continues from the same branch, in which case the fix is cherry-picked from `master` into the release branch and the branching/reset step of the branch setup is skipped, or a new release candidate is restarted from the latest `master`: the existing `release/X.Y.Z` branch is hard-reset back onto `master` and force-pushed, discarding the previous rc's commits from the branch tip (the tags remain)
-    * **Patch**: the fix is cherry-picked from `master` with `git cherry-pick -x`. The branch is never reset onto `master`, which would turn the release into a new line. If a pick needs changes to apply, explain them in its commit message
-    * If the fix is to code that `master` does not have, e.g. code that only exists on this line, open the PR against the release branch instead and link it in this issue
+* Choose the [release path](#release-path) first: it decides which steps below apply.
+* Every release candidate and release of the `X.Y` line is tagged on the line's branch, `release/X.Y`. The line's first candidate cuts it from `master`; from then on, it only takes fixes. [RELEASING.md][releasing] describes the branches, what a patch may change, and where a fix goes.
+* A fix the candidate needs reaches `release/X.Y` through a pull request against it, as [RELEASING.md][releasing-fixes] describes: a cherry-pick (`git cherry-pick -x`) of the fix merged into `master`; a fix of its own, with a counterpart on `master`, when the change made on `master` does not apply; or a fix only the line needs. Link each one in this issue. Only the version bump of this checklist is pushed to `release/X.Y` directly
+* From the first candidate of `X.Y.Z` until `X.Y.Z` is released, merge into `release/X.Y` only the fixes meant for `X.Y.Z`: each one needs a new candidate
+* The steps name the paths and workflow inputs of `master`, but the workflows run from the candidate's tag, with the files of `release/X.Y`: where the line's differ, follow the line's
 * Progress on the checklist must be provided as comments to the issue.
 * Release tags must be signed and annotated (`git tag -s`), with a key registered on your GitHub account: the bundling workflow refuses a tag whose signature GitHub doesn't verify.
 
@@ -29,10 +29,12 @@ Most of the template content is the same or very similar to what is in `release.
 
 Tick one option in each list, then delete the steps and sections of the options not taken. Steps and sections that name no option apply to all of them.
 
-**Where the release comes from**
+**Where the candidate comes from**
 
-- [ ] **New line**: the first release of the `X.Y` line, cut from `master`
-- [ ] **Patch**: a later release of the `X.Y` line, cut from the tag of the line's latest release. Use it when the release needs nothing that only `master` has
+- [ ] **New line**: a candidate of `X.Y.0`, the first release of the line. The line's first candidate cuts `release/X.Y` from `master`: it is the way to release what only `master` has
+- [ ] **Patch**: a candidate of a later release of the line, `X.Y.Z`, cut from `release/X.Y`. Use it when everything the release needs is on `release/X.Y`, or can be backported to it, and the release is [compatible][releasing-patch] with the line's previous release
+
+Below, `<previous release>` is, for a patch, the line's latest release, and for a new line, the latest release of the line before it.
 
 **What the candidate does to the devnet chain**
 
@@ -45,18 +47,33 @@ Pick it for the devnet alone. It usually matches what the release does to the ch
 ## Branch Setup
 
 - [ ] Edit the name of this issue to use the actual version being released
-- [ ] **New line**: branch out from the latest `master` commit with a release branch named `release/X.Y.Z`. If this is not the first release candidate for this version and the release restarts from `master`, HARD reset the branch on top of `master` and force-push the new tip
-- [ ] **Patch**: for the first release candidate of this version, branch out from the tag of the line's latest release with a release branch named `release/X.Y.Z`, cherry-pick the fixes the release ships from `master` with `git cherry-pick -x`, and push. For later ones, keep the branch. Post that tag, its checklist, and the list of picked PRs
+- [ ] Post `<previous release>`, and the version the devnet runs now (`NODE_IMAGE_LABEL` in `deployment/.env.devnet` on the `devnet` branch). The devnet runs one line at a time: if that version is of another line, deploying this candidate ends that line's testing on the devnet
 - [ ] If this is not the first release candidate for this version, post the link of the previous release candidate GH release and the previous release candidate checklist. E.g., for the `X.Y.Z-rc.2` candidate, post the checklist and GH release for `X.Y.Z-rc.1`
+
+### New line
+
+- [ ] **First candidate**: cut `release/X.Y` from the `master` commit the line starts from, one whose [post-merge checks][post-merge-checks] passed, and push it: `git switch -c release/X.Y <commit> && git push -u origin release/X.Y`. Post the commit
+- [ ] **First candidate**: create the `backport/X.Y` label, e.g., `gh label create backport/X.Y --description "On the master PR of a fix release/X.Y needs too"`
+- [ ] **Later candidates**: check that every fix the release needs from `master` is merged into `release/X.Y`. Such fixes carry the `backport/X.Y` label on their `master` pull request: each one (`is:pr is:merged base:master label:backport/X.Y`) has its backport or counterpart merged, or waits for a later release. Post the ones that wait
+- [ ] **Later candidates**: check that no pull request against `release/X.Y` meant for this release is still open (`is:pr is:open base:release/X.Y`)
+- [ ] **Later candidates**: post the pull requests merged into `release/X.Y` since the previous candidate. Each one says whether it is a backport, has a counterpart on `master`, or is release only
+- [ ] **Later candidates that need more of `master` than a few backports**: re-cut the line, which is only allowed until `X.Y.0` is released. Hard reset `release/X.Y` onto the new `master` commit, cherry-pick onto it with `git cherry-pick -x` the line's commits that `master` does not have, version bumps aside, and force-push it, which the branch protection must allow. Post the commit the line now starts from, and the commits re-applied. Once `X.Y.0` is released, release a new line instead
+
+### Patch
+
+- [ ] Check that every fix the release needs from `master` is merged into `release/X.Y`. Such fixes carry the `backport/X.Y` label on their `master` pull request: each one (`is:pr is:merged base:master label:backport/X.Y`) has its backport or counterpart merged, or waits for a later release. Post the ones that wait
+- [ ] Check that no pull request against `release/X.Y` meant for this release is still open (`is:pr is:open base:release/X.Y`)
+- [ ] Post the pull requests merged into `release/X.Y` since `<previous release>`. Each one says whether it is a backport, has a counterpart on `master`, or is release only. Every other commit since then (`git log --oneline <previous release>..origin/release/X.Y`) is a version bump
+- [ ] Check that none of them breaks the [compatibility][releasing-patch] of the release with `<previous release>`. One that does waits for the next line
 
 ## Release candidate preparation
 
-- [ ] Checkout and pull the release branch
+- [ ] Checkout and pull `release/X.Y`
 - [ ] Bump the Cargo workspace version to match the new release version `X.Y.Z-rc.N`
 - [ ] Re-generate the workspace `Cargo.lock` file with `cargo update -w`
 - [ ] Verify the `Cargo.lock` is now up to date with `cargo update -w --locked`
-- [ ] Verify the `HEAD` of the release branch has green CI ✅
-- [ ] Check that `scripts/logosctl.sha256` pins the `x86_64-linux` and `aarch64-linux` archives of the latest Logos Core release (A.B.C), which the node image will use. If not, add them: the release page shows the SHA-256 digest of each asset
+- [ ] Verify the `HEAD` of `release/X.Y` has green CI ✅
+- [ ] Check that `scripts/logosctl.sha256` pins the `x86_64-linux` and `aarch64-linux` archives of the Logos Core release (A.B.C) the node image will use: the latest one, or for a patch, the one `<previous release>` used if the latest does not work with the line's module. If not, add them: the release page shows the SHA-256 digest of each asset
 - [ ] Commit the changes, and tag them with a signed annotated tag: `git tag -s X.Y.Z-rc.N -m X.Y.Z-rc.N`
 - [ ] Push the commit and the tag
 - [ ] Manually trigger the [Logos Blockchain tools build workflow][build-logos-tools-docker-workflow] from the `X.Y.Z-rc.N` tag on GitHub specifying the `devnet` image tag. Leave "Optional version tag" empty.
@@ -72,8 +89,8 @@ Pick it for the devnet alone. It usually matches what the release does to the ch
 ## Release candidate module
 
 - [ ] Enter the [logos-blockchain-module] repository locally.
-- [ ] **New line**: branch out from the latest `master` commit with a release branch named `release/X.Y.Z`. If this is not the first release candidate for this version and the release restarts from `master`, HARD reset the branch on top of `master` and force-push the new tip
-- [ ] **Patch**: for the first release candidate of this version, branch out from the module's tag for the line's latest release with a release branch named `release/X.Y.Z`, and cherry-pick with `git cherry-pick -x` the module fixes the release needs from the module's `master`. For later ones, keep the branch
+- [ ] **New line**, first candidate: cut the module's `release/X.Y` from its latest `master` commit, and push it
+- [ ] Otherwise, check out the module's `release/X.Y`, with the module fixes the release needs merged into it the way fixes reach `release/X.Y` here. If `release/X.Y` was re-cut from `master` here, re-cut the module's from its own `master` too
 - [ ] Bump the `logos-blockchain.url` input in the `flake.nix` file: `logos-blockchain.url = "github:logos-blockchain/logos-blockchain?ref=X.Y.Z-rc.N";`
 - [ ] Set the version to `X.Y.Z-rc.N` inside the `metadata.json` file
 - [ ] Re-generate the `flake.lock` file using the command `nix flake lock`
@@ -86,7 +103,7 @@ Pick it for the devnet alone. It usually matches what the release does to the ch
 - [ ] Manually trigger the [logos-blockchain-module-workflow] workflow with the `Force build` option selected from the `blockchain-module-X.Y.Z-rc.N` branch
 - [ ] Post the link to the workflow run to this issue for easier review
 - [ ] Wait for the workflow to complete before moving on to the next step
-- [ ] Manually trigger the [node Docker image build workflow][node-docker-build-workflow] from the `X.Y.Z-rc.N` tag. Use latest (A.B.C) Logos Core release for `LC Core Version`, `X.Y.Z-rc.N` for `LB Node Version`, and for `LB Module SHA256` the `sha256` that the [module index][module-index] lists for `blockchain_module` `X.Y.Z-rc.N`. Post that SHA-256 to this issue too.
+- [ ] Manually trigger the [node Docker image build workflow][node-docker-build-workflow] from the `X.Y.Z-rc.N` tag. Use the Logos Core release (A.B.C) pinned above for `LC Core Version`, `X.Y.Z-rc.N` for `LB Node Version`, and for `LB Module SHA256` the `sha256` that the [module index][module-index] lists for `blockchain_module` `X.Y.Z-rc.N`. Post that SHA-256 to this issue too.
 - [ ] Post the link to the workflow run to this issue for easier review
 - [ ] Address the checklist of the generated GitHub release draft on the [releases page][github-releases]
 - [ ] Post the link to the published release to this issue for easier review
@@ -98,7 +115,7 @@ The fleet's nodes start from the devnet chain's deployment, in `deployment/devne
 
 ### Variant A: New chain
 
-- [ ] Checkout and hard reset the `devnet` branch to point to the latest commit of the current release branch
+- [ ] Checkout and hard reset the `devnet` branch to the `X.Y.Z-rc.N` tag
 - [ ] Symlink the environment file to the repo root with `ln -sf deployment/.env.devnet .env.devnet`
 - [ ] Create a new symlink `compose.static.yml` -> `compose.setup.yml` with `ln -sf deployment/compose.setup.yml compose.static.yml`
 - [ ] Update the inscription file at `deployment/ceremony/genesis/devnet/inscribe.yaml` by setting the `chain_id` field to `X.Y.Z-rc.N` and the `genesis_time` field to be approximately 10 mins in the future, following the existing [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601) datetime format. No need to change the `entropy_sources`
@@ -114,9 +131,9 @@ The fleet's nodes start from the devnet chain's deployment, in `deployment/devne
 The fleet keeps its state and its keys. Do NOT run the cleanup above.
 
 - [ ] Record the tip height and the last immutable block of a fleet node before the deployment
-- [ ] Checkout and hard reset the `devnet` branch to point to the latest commit of the current release branch, and restore what the branch keeps on top of it with `git checkout origin/devnet -- .env.devnet compose.static.yml deployment/devnet`
+- [ ] Checkout and hard reset the `devnet` branch to the `X.Y.Z-rc.N` tag, and restore what the branch keeps on top of it with `git checkout origin/devnet -- .env.devnet compose.static.yml deployment/devnet`
 - [ ] **B**: pick the epoch the new era starts at, a few epochs ahead of the devnet chain's current one, to leave time to deploy the candidate
-- [ ] **B**: add the era to the devnet chain's deployment: copy the file of the devnet chain's current era in `deployment/devnet/era/schedule/` to a file named after that epoch, change in it the ruleset and the parameters the release changes, and list it under `eras` in `deployment/devnet/settings.yaml`, keyed by that epoch
+- [ ] **B**: add the era to the devnet chain's deployment: copy the file of the devnet chain's current era in `deployment/devnet/era/schedule/` to a file named after the new era's number, the next one in the schedule (`1.yaml` after `0.yaml`), change in it the ruleset and the parameters the release changes, and list it under `eras` in `deployment/devnet/settings.yaml`, keyed by the epoch it starts at
 - [ ] **B**: verify the genesis block and every earlier era are untouched: `git diff origin/devnet -- deployment/devnet` shows only the new era's file and the line that includes it. A changed byte in the genesis block or in an earlier era changes the fork digest: the node no longer talks to the nodes it is upgrading from, and refuses to start on the state it has already executed
 - [ ] **B**: post the epoch the new era starts at, its first slot, and the UTC time of that slot (`genesis_time + first_slot × slot_duration`)
 - [ ] **B**: commit, but do not push yet: the push in [Released version deployment](#released-version-deployment) deploys the era together with the candidate. A release that does not know the era's ruleset refuses to start from it
@@ -140,10 +157,14 @@ The fleet keeps its state and its keys. Do NOT run the cleanup above.
 # Post-Release
 
 - [ ] If this release candidate is ready to be "promoted" to a full release, open a new ticket using the release template and follow the checklist in there
-- [ ] Update the release checklist template (this file and also `release.md`) or the GitHub release template with anything that was missing or that was fixed during the release process
+- [ ] Update the release checklist template (this file and also `release.md`), [RELEASING.md][releasing], or the GitHub release template with anything that was missing or that was fixed during the release process. Backport to the maintained lines the fixes to the release tooling they carry
 
 ---
 
+[releasing]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md
+[releasing-fixes]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md#where-a-fix-goes
+[releasing-patch]: https://github.com/logos-blockchain/logos-blockchain/blob/master/RELEASING.md#versions
+[post-merge-checks]: https://github.com/logos-blockchain/logos-blockchain/actions/workflows/post-merge-checks.yml
 [logos-tools-image-container-registry]: https://github.com/logos-blockchain/logos-blockchain/pkgs/container/logos-blockchain
 [ceremony-workflow]: https://github.com/logos-blockchain/logos-blockchain/actions/workflows/genesis-ceremony.yml
 [devnet-web-ui]: https://devnet.blockchain.logos.co/web

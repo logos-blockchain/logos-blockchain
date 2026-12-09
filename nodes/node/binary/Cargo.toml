@@ -20,7 +20,8 @@ dhat                             = { optional = true, workspace = true }
 futures                          = { workspace = true }
 hex                              = { workspace = true }
 http                             = { workspace = true }
-humantime                        = { workspace = true }
+jiff                             = { features = ["alloc"], workspace = true }
+lb-api-common                    = { workspace = true }
 lb-api-service                   = { workspace = true }
 lb-binary-codec                  = { workspace = true }
 lb-blend                         = { workspace = true }
@@ -32,13 +33,12 @@ lb-chain-service                 = { features = ["openapi"], workspace = true }
 lb-core                          = { features = ["openapi"], workspace = true }
 lb-cryptarchia-engine            = { features = ["openapi"], workspace = true }
 lb-groth16                       = { workspace = true }
-lb-http-api-common               = { workspace = true }
 lb-key-management-system-service = { features = ["unsafe"], workspace = true }
 lb-kv-store                      = { features = ["rocksdb"], workspace = true }
 lb-ledger                        = { workspace = true }
 lb-libp2p                        = { workspace = true }
 lb-log-targets                   = { workspace = true }
-lb-network-service               = { workspace = true }
+lb-network-service               = { features = ["openapi"], workspace = true }
 lb-pol                           = { workspace = true }
 lb-pow-service                   = { workspace = true }
 lb-sdp-service                   = { features = ["openapi"], workspace = true }
@@ -49,7 +49,7 @@ lb-time                          = { workspace = true }
 lb-time-service                  = { features = ["ntp"], workspace = true }
 lb-tracing                       = { workspace = true }
 lb-tracing-service               = { workspace = true }
-lb-tx-service                    = { workspace = true }
+lb-tx-service                    = { features = ["openapi"], workspace = true }
 lb-utils                         = { features = ["time"], workspace = true }
 lb-version                       = { workspace = true }
 lb-wallet                        = { workspace = true }
@@ -58,7 +58,7 @@ libp2p                           = { features = ["autonat", "gossipsub", "identi
 num-bigint                       = { workspace = true }
 nutype                           = { features = ["serde"], workspace = true }
 overwatch                        = { workspace = true }
-rand                             = { workspace = true }
+rand                             = { features = ["sys_rng"], workspace = true }
 regex                            = { features = ["std"], workspace = true }
 rustix                           = { features = ["fs", "std"], workspace = true }
 serde                            = { workspace = true }
@@ -78,7 +78,7 @@ utoipa = { features = ["macros"], workspace = true }
 utoipa-swagger-ui = { features = ["axum", "vendored"], workspace = true }
 
 # axum related dependencies
-axum       = { features = ["http1", "http2", "json", "query", "tokio"], workspace = true }
+axum       = { features = ["http1", "http2", "json", "matched-path", "query", "tokio"], workspace = true }
 time       = { workspace = true }
 tower      = { features = ["limit"], workspace = true }
 tower-http = { features = ["cors", "limit", "timeout", "trace"], workspace = true }
@@ -97,12 +97,15 @@ serde_urlencoded = { workspace = true }
 serial_test      = { workspace = true }
 tempfile         = { workspace = true }
 
+[target.'cfg(not(windows))'.dependencies]
+pprof = { features = ["criterion", "flamegraph", "protobuf-codec"], optional = true, workspace = true }
+
 [features]
 dhat-heap = ["dep:dhat"]
 jemalloc  = ["dep:tikv-jemallocator"]
 # Existing broad profiling feature. Keep this as an umbrella feature for
 # backwards compatibility: HTTP pprof + tokio-console support.
-profiling                        = ["lb-http-api-common/profiling", "tokio-console"]
+profiling                        = ["dep:pprof", "tokio-console"]
 testing                          = ["lb-key-management-system-service/unsafe"]
 testing-disable-proposal-publish = ["lb-chain-leader-service/testing-disable-proposal-publish"]
 

@@ -17,7 +17,6 @@ use lb_log_targets::{blend, diagnostic::BLEND_REACHABILITY};
 use lb_utils::tokio::task::spawn_on;
 use libp2p::PeerId;
 use overwatch::overwatch::handle::OverwatchHandle;
-use rand::RngCore;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
 
@@ -84,7 +83,7 @@ impl<Rng, ProofsVerifier, RuntimeServiceId>
     BlendBackend<PeerId, Rng, ProofsVerifier, RuntimeServiceId>
     for Libp2pBlendBackend<ProofsVerifier>
 where
-    Rng: RngCore + Clone + Send + 'static,
+    Rng: rand::Rng + Clone + Send + 'static,
     ProofsVerifier: ProofsVerifierTrait + Clone + Send + Sync + 'static,
 {
     type Settings = Libp2pBlendBackendSettings;

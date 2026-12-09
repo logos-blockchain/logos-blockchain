@@ -8,6 +8,7 @@ use std::{
 use futures::{StreamExt as _, stream::FuturesUnordered};
 use lb_utils::bounded_duration::{MinimalBoundedDuration, NANO};
 use sntpc::{NtpContext, NtpResult, StdTimestampGen, get_time};
+use sntpc_net_tokio::UdpSocketWrapper;
 use tokio::{
     net::{ToSocketAddrs, UdpSocket, lookup_host},
     time::sleep,
@@ -69,7 +70,7 @@ impl AsyncNTPClient {
         let socket = UdpSocket::bind(SocketAddr::new(self.settings.listening_interface, 0))
             .await
             .map_err(|_| sntpc::Error::Network)?; // same error that get_time returns for io
-        get_time(host, &socket, self.ntp_context).await
+        get_time(host, &UdpSocketWrapper::new(socket), self.ntp_context).await
     }
 
     /// How far ahead of the system clock the time of the NTP servers at `pool`

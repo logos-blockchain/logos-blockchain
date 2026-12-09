@@ -100,46 +100,25 @@ For testnet, you can check the [Logos testnet dashboard][testnet-dashboard].
 
 ---
 
-## 💰 Getting Funds
+## ⛏️ Proof of Work
 
-**1. 🔑 Find your wallet key**
+Logos Blockchain reaches consensus through Proof of Stake. Proof of Work is not the consensus mechanism: it is the Sybil-resistance mechanism that lets a new node earn its first stake by solving puzzles instead of being handed funds. The rewards are paid to a key in your node's keystore, and the stake they build is what lets your node propose blocks.
 
-The node keeps its keys in `keystore.yaml`, written next to `user_config.yaml`. List their public keys:
-
-```bash
-grep -A8 public_keys keystore.yaml
-```
-
-Copy the `LeaderFunding` key. For example:
-
-```yaml
-public_keys:
-  BlendSigning: ...
-  LeaderFunding: af391a0d7b29e5f7ca28281eca974146689f8f1c9b712380c07089dabcb60a8c
-  ...
-```
-
-**2. 🚰 Request funds from the faucet**
-
-Visit the [devnet faucet][devnet-faucet] or [testnet faucet][testnet-faucet], paste your wallet key into the **Destination Public Key (Hex)** field, and click **Request Funds**. (Questions? Reach the Logos Blockchain team on [Discord][testnet-discord-public].)
-
-A word of caution - do not _powerclick_ your way through as a key can request funds only once per cooldown period! So if you want to receive funds more than once, wait for the cooldown period to end before requesting new funds.
-
-**3. 💸 Confirm your balance**
-
-Wait 1-2 minutes for the transaction to land in a block, then:
+Mining is off by default and runs only while your node is `Online`, so wait until bootstrapping is complete, then start it:
 
 ```bash
-curl -w "\n" http://localhost:8080/wallet/<my_key>/balance
+logosctl call blockchain_module pow_start_mining
 ```
 
-Replace `<my_key>` with the key you funded.
+Check that it runs and watch the rewards arrive:
 
----
+```bash
+logosctl call blockchain_module pow_status --json | jq -r .result.value | jq .
+```
 
-## 🧱 Proposing Blocks
+`is_mining` should be `true`. The rewards are claimed for you: the generated configuration lists a key of your node under `pow.auto_claim.targets`, the claim transaction pays its own fee out of the reward, and `balance` under `auto_claim.targets` shows what that key holds. Mining stops by itself once the key reaches its `threshold`.
 
-Approximately 3.5h (two epochs) after you receive funds from the faucet, your node will automatically start producing blocks. 🎉
+Mining is a runtime toggle the node does not persist: start it again after a restart.
 
 ---
 
@@ -154,16 +133,16 @@ Having issues? Reach out to the Logos Blockchain team on [Discord][testnet-disco
 > **Internal — remove this section before publishing.**
 
 - [ ] Generate the changelog (GitHub feature) using the tag of the previous release.
-    * If this is the first release candidate, then the previous tag is the version of the latest release, e.g. `0.1.3-rc.1` compares against `0.1.2`
-    * If this is a release candidate but not the first one that has a GH release, then the previous tag is the version of previous release candidate for this release, e.g., `0.1.3-rc.2` compares against `0.1.3-rc.1`
-    * If this is an actual release, then the previous tag is the latest release, e.g., `0.1.3` compares against `0.1.2`
+    * If this is the first release candidate of a patch, then the previous tag is the latest release of the same line, e.g. `0.4.2-rc.1` compares against `0.4.1`
+    * If this is the first release candidate of a new line, then the previous tag is the latest release of the line before it, e.g. `0.5.0-rc.1` compares against `0.4.3`
+    * If this is a release candidate but not the first one that has a GH release, then the previous tag is the version of previous release candidate for this release, e.g., `0.4.2-rc.2` compares against `0.4.2-rc.1`
+    * If this is an actual release, then the previous tag is the same as for its first release candidate, e.g., `0.4.2` compares against `0.4.1`, and `0.5.0` against `0.4.3`
 - [ ] Verify binaries are present for **Mac** and **Linux**, with `SHA256SUMS`, and that the commands under **Verify Your Downloads** accept one of them
 - [ ] Replace `MODULE_SHA256_PENDING` with the SHA-256 of `blockchain_module` {{BLOCKCHAIN_MODULE_VERSION}} that the release issue records once the module is published
+- [ ] If this is an actual release of a line older than the newest released one, untick *Set as the latest release*: `releases/latest`, which the release candidate disclaimer links to, must stay on the newest line
 - [ ] Delete this checklist and publish
 
 [release-notion]: https://www.notion.so/nomos-tech/Internal-Devnet-Launch-February-2026-2fe261aa09df8025ad94e380933b4cf9#2ff261aa09df8058935ecb85aa587564
-[testnet-faucet]: https://testnet.blockchain.logos.co/web/faucet/
-[devnet-faucet]: https://devnet.blockchain.logos.co/web/faucet/
 [testnet-dashboard]: https://testnet.blockchain.logos.co/web/
 [devnet-dashboard]: https://devnet.blockchain.logos.co/web/
 [testnet-discord-public]: https://discord.com/channels/973324189794697286/1468535289604735038

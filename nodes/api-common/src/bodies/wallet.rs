@@ -1,20 +1,12 @@
 pub mod balance {
     use std::collections::{HashMap, HashSet};
 
-    use axum::{
-        http::StatusCode,
-        response::{IntoResponse, Response},
-    };
     use lb_core::{
         header::HeaderId,
         mantle::{Value, notes::NoteCommitment},
     };
     use lb_key_management_system_keys::keys::ZkPublicKey;
-    use lb_log_targets::api;
     use serde::{Deserialize, Serialize};
-    use tracing::error;
-
-    const LOG_TARGET: &str = api::http::wallet::BALANCE;
 
     #[derive(Serialize, Deserialize)]
     pub struct WalletBalanceResponseBody {
@@ -27,41 +19,15 @@ pub mod balance {
         pub pending_notes: HashSet<NoteCommitment>,
         pub address: ZkPublicKey,
     }
-
-    impl IntoResponse for WalletBalanceResponseBody {
-        fn into_response(self) -> Response {
-            let json = serde_json::to_string(&self).unwrap_or_else(|e| {
-                error!(
-                    target: LOG_TARGET,
-                    "WalletBalanceResponseBody serialization error: {e}"
-                );
-                // We panic here because this should never happen, and if it
-                // does, it's a critical error that we want to
-                // be immediately visible during development and
-                // testing.
-                panic!("WalletBalanceResponseBody serialization failed: {e}")
-            });
-
-            (StatusCode::OK, json).into_response()
-        }
-    }
 }
 
 pub mod aged_notes {
-    use axum::{
-        http::StatusCode,
-        response::{IntoResponse, Response},
-    };
     use lb_core::{
         header::HeaderId,
         mantle::{Value, note_set::NoteSetIndex, notes::NoteCommitment},
     };
     use lb_key_management_system_keys::keys::ZkPublicKey;
-    use lb_log_targets::api;
     use serde::{Deserialize, Serialize};
-    use tracing::error;
-
-    const LOG_TARGET: &str = api::http::wallet::AGED_NOTES;
 
     /// One wallet-owned note old enough to take part in the leadership
     /// lottery.
@@ -92,24 +58,6 @@ pub mod aged_notes {
         pub count: usize,
         /// Total value staked across `notes`, saturating.
         pub total_value: Value,
-    }
-
-    impl IntoResponse for LeaderAgedNotesResponseBody {
-        fn into_response(self) -> Response {
-            let json = serde_json::to_string(&self).unwrap_or_else(|e| {
-                error!(
-                    target: LOG_TARGET,
-                    "LeaderAgedNotesResponseBody serialization failed: {e}"
-                );
-                // We panic here because this should never happen, and if it
-                // does, it's a critical error that we want to
-                // be immediately visible during development and
-                // testing.
-                panic!("LeaderAgedNotesResponseBody serialization failed: {e}")
-            });
-
-            (StatusCode::OK, json).into_response()
-        }
     }
 }
 

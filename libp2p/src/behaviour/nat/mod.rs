@@ -23,7 +23,7 @@ use crate::{
 
 /// This behaviour is responsible for confirming that the addresses of the node
 /// are publicly reachable.
-pub struct Behaviour<Rng: rand_010::Rng + 'static> {
+pub struct Behaviour<Rng: rand::Rng + 'static> {
     /// The static public listen address is passed through this variable to
     /// the `poll()` method. Unused if the node is not configured with a static
     /// public IP address.
@@ -34,7 +34,7 @@ pub struct Behaviour<Rng: rand_010::Rng + 'static> {
     inner_behaviour: Toggle<NatBehaviour<Rng>>,
 }
 
-impl<Rng: rand_010::Rng + 'static> Behaviour<Rng> {
+impl<Rng: rand::Rng + 'static> Behaviour<Rng> {
     pub fn new(rng: Rng, nat_config: &NatSettings) -> Self {
         match nat_config {
             NatSettings::Static { external_address } => Self {
@@ -52,7 +52,7 @@ impl<Rng: rand_010::Rng + 'static> Behaviour<Rng> {
     }
 }
 
-impl<Rng: rand_010::Rng + 'static> NetworkBehaviour for Behaviour<Rng> {
+impl<Rng: rand::Rng + 'static> NetworkBehaviour for Behaviour<Rng> {
     type ConnectionHandler = ToggleConnectionHandler<
         <autonat::v2::client::Behaviour<Rng> as NetworkBehaviour>::ConnectionHandler,
     >;
@@ -122,7 +122,7 @@ impl<Rng: rand_010::Rng + 'static> NetworkBehaviour for Behaviour<Rng> {
         )
     }
 
-    fn on_swarm_event(&mut self, event: FromSwarm) {
+    fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
         if let Some(inner_behaviour) = self.inner_behaviour.as_mut() {
             inner_behaviour.on_swarm_event(event);
         } else if let FromSwarm::NewListenAddr(NewListenAddr { addr, .. }) = event {
@@ -162,7 +162,7 @@ mod tests {
 
     use libp2p::{Swarm, identify, identity, swarm::SwarmEvent};
     use libp2p_swarm_test::SwarmExt as _;
-    use rand_010::{SeedableRng as _, rngs::StdRng};
+    use rand::{SeedableRng as _, rngs::StdRng};
     use tokio::time::timeout;
     use tracing_subscriber::{EnvFilter, fmt::TestWriter};
 
@@ -252,15 +252,6 @@ mod tests {
         let client_addr_clone = client_addr.clone();
 
         let client_task = timeout(TIMEOUT, async move {
-            let confirmed = client
-                .wait(|e| match e {
-                    SwarmEvent::ExternalAddrConfirmed { address } => Some(address),
-                    _ => None,
-                })
-                .await;
-
-            assert_eq!(confirmed, client_addr);
-
             let autonat::v2::client::Event {
                 tested_addr,
                 result,
@@ -272,8 +263,18 @@ mod tests {
                 })
                 .await;
 
-            assert_eq!(tested_addr, confirmed);
+            assert_eq!(tested_addr, client_addr);
             assert!(result.is_ok());
+
+            // The state machine confirms the address on the test result.
+            let confirmed = client
+                .wait(|e| match e {
+                    SwarmEvent::ExternalAddrConfirmed { address } => Some(address),
+                    _ => None,
+                })
+                .await;
+
+            assert_eq!(confirmed, tested_addr);
         });
 
         let server_task = timeout(TIMEOUT, async move {

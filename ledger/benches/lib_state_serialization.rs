@@ -57,14 +57,14 @@ fn main() {
 }
 
 #[divan::bench(args = BACKLOG_SIZES, sample_count = SAMPLE_COUNT)]
-fn serialize_lib_snapshot(bencher: Bencher, backlog_size: usize) {
+fn serialize_lib_snapshot(bencher: Bencher<'_, '_>, backlog_size: usize) {
     bencher
         .with_inputs(|| snapshot(backlog_size))
         .bench_values(|snapshot| serialize(&snapshot));
 }
 
 #[divan::bench(args = BACKLOG_SIZES, sample_count = SAMPLE_COUNT)]
-fn serialize_repeated_lib_advancements(bencher: Bencher, backlog_size: usize) {
+fn serialize_repeated_lib_advancements(bencher: Bencher<'_, '_>, backlog_size: usize) {
     bencher
         .with_inputs(|| repeated_snapshots(backlog_size))
         .bench_values(|snapshots| snapshots.iter().map(serialize).collect::<Vec<Bytes>>());

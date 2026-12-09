@@ -2,9 +2,9 @@ use std::ptr;
 
 use lb_core::mantle::note_set::NoteSetIndex;
 
-use crate::api::{
-    cryptarchia::{HeaderId, NoteCommitment},
-    types::value::Value,
+use crate::api::types::{
+    hash::{HeaderId, NoteCommitment},
+    value::Value,
 };
 
 /// The kind of a note set.

@@ -29,7 +29,7 @@ use lb_core::{
 use lb_groth16::Fr;
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_mmr::MerklePath;
-use rand::{seq::SliceRandom as _, thread_rng};
+use rand::seq::SliceRandom as _;
 use testing_framework_app::AppHostEnv;
 use testing_framework_core::scenario::{
     DynError, Expectation, RunContext, Workload as ScenarioWorkload,
@@ -255,7 +255,7 @@ async fn submit_transaction_via_cluster(
         return Err(cluster_client_exhausted_error());
     }
 
-    clients.shuffle(&mut thread_rng());
+    clients.shuffle(&mut rand::rng());
 
     for attempt in 0..SUBMIT_RETRIES {
         match submit_to_clients(&mut clients, tx.as_ref(), attempt).await {
@@ -278,7 +278,7 @@ async fn submit_to_clients(
     attempt: usize,
 ) -> Result<(), DynError> {
     let tx_hash = tx.hash();
-    clients.shuffle(&mut thread_rng());
+    clients.shuffle(&mut rand::rng());
     let mut last_error = None;
 
     for client in clients {

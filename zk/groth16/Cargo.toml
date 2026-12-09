@@ -16,23 +16,21 @@ ark-ff        = { workspace = true }
 ark-groth16   = { workspace = true }
 ark-relations = { workspace = true }
 ark-serialize = { workspace = true }
+ark-std       = { features = ["getrandom"], workspace = true }
 generic-array = { features = ["serde"], workspace = true }
 hex           = { features = ["alloc"], workspace = true }
 lb-utils      = { workspace = true }
 num-bigint    = { workspace = true }
-rand          = { features = ["std"], workspace = true }
-rand_chacha   = { optional = true, workspace = true }
 rayon         = { workspace = true }
 serde         = { features = ["derive"], workspace = true }
 serde_json    = { features = ["alloc"], workspace = true }
 thiserror     = { workspace = true }
 
 [features]
-test-utils = ["dep:rand_chacha"]
+test-utils = []
 
 [dev-dependencies]
-bincode     = { workspace = true }
-rand_chacha = { workspace = true }
+bincode = { workspace = true }
 
 [lints]
 workspace = true

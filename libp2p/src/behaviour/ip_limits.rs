@@ -109,7 +109,7 @@ impl NetworkBehaviour for Behaviour {
         Ok(dummy::ConnectionHandler)
     }
 
-    fn on_swarm_event(&mut self, event: FromSwarm) {
+    fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
         // A connection the swarm refused or failed to establish ends in a
         // listen failure, and an established one in its closing.
         if let FromSwarm::ListenFailure(ListenFailure { connection_id, .. })

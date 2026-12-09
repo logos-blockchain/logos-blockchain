@@ -36,7 +36,7 @@ use lb_libp2p::{
 use lb_log_targets::network_service;
 use lb_time::Era;
 use lb_utils::tokio::task::spawn;
-use rand_010::SeedableRng;
+use rand::SeedableRng;
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt as _;
 
@@ -88,7 +88,7 @@ struct AdvertisedProtocols {
     protocols: HashSet<Libp2pStreamProtocol>,
 }
 
-pub struct SwarmHandler<Rng: rand_010::Rng + SeedableRng + Send + 'static> {
+pub struct SwarmHandler<Rng: rand::Rng + SeedableRng + Send + 'static> {
     pub swarm: Swarm<Rng>,
     pub pending_dials: HashMap<ConnectionId, Dial>,
     pub commands_tx: mpsc::Sender<Command>,
@@ -126,7 +126,7 @@ const BACKOFF: u64 = 5;
 // TODO: make this configurable
 const MAX_RETRY: usize = 3;
 
-impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
     pub fn new(
         config: Libp2pConfig,
         current_era: Era,
@@ -313,17 +313,8 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
                     }
                 }
             }
-            SwarmEvent::ExternalAddrConfirmed { address } => {
-                self.handle_external_addr_confirmed(&address);
-            }
             _ => {}
         }
-    }
-
-    fn handle_external_addr_confirmed(&mut self, address: &Multiaddr) {
-        let local_peer_id = *self.swarm.swarm().local_peer_id();
-        self.swarm.kademlia_add_address(local_peer_id, address);
-        tracing::debug!(target: LOG_TARGET, %address, "added confirmed external address to Kademlia");
     }
 
     fn remove_kademlia_address_for_dial(&mut self, peer_id: Option<PeerId>, dial_addr: &Multiaddr) {
@@ -607,7 +598,7 @@ mod tests {
     use lb_core::header::HeaderId;
     use lb_cryptarchia_sync::{ProviderResponse, TipResponseFailureReason};
     use lb_time::era::{EraEntriesAfterGenesis, EraSchedule, EraTiming};
-    use rand_010::rngs::StdRng;
+    use rand::rngs::StdRng;
     use testing_framework_tools::net::get_available_udp_port;
     use time::OffsetDateTime;
     use tokio::sync::broadcast;

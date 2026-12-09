@@ -5,11 +5,11 @@ use std::{
     time::Duration,
 };
 
-use lb_common_http_client::{CommonHttpClient, Error as HttpError};
-use lb_http_api_common::bodies::wallet::{
+use lb_api_common::bodies::wallet::{
     balance::WalletBalanceResponseBody,
     transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
 };
+use lb_common_http_client::{CommonHttpClient, Error as HttpError};
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_wallet::SPEND_ROOT_DEPTH;
 use reqwest::Url;

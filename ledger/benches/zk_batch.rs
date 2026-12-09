@@ -76,7 +76,7 @@ mod single_block {
 
     /// Processes a block with batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn batched_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn batched_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(txs_per_block))
@@ -86,7 +86,7 @@ mod single_block {
 
     /// Processes a block without batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn sequential_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn sequential_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(txs_per_block))
@@ -97,7 +97,7 @@ mod single_block {
     /// Verify/execute txs in a block, without verifying proofs.
     /// This is the baseline for the other two benchmarks in this module.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn no_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn no_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(txs_per_block))
@@ -123,7 +123,7 @@ mod multi_block_with_per_block_batching {
 
     /// Processes multiple blocks with per-block batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn batched_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn batched_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(N_BLOCKS))
@@ -145,7 +145,7 @@ mod multi_block_with_per_block_batching {
 
     /// Processes multiple blocks without batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn sequential_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn sequential_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(N_BLOCKS))

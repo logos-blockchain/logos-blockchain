@@ -35,7 +35,7 @@ use lb_groth16::fr_from_mod_bytes;
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_ledger::LedgerState;
 use lb_log_targets::pow;
-use rand::Rng as _;
+use rand::RngExt as _;
 use rayon::ThreadPool;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
@@ -338,7 +338,7 @@ async fn search_winner_ticket(
             return;
         }
 
-        let nonce = fr_from_mod_bytes(&rand::thread_rng().r#gen::<[u8; 32]>());
+        let nonce = fr_from_mod_bytes(&rand::rng().random::<[u8; 32]>());
         let claim = ClaimPowRewardOp {
             block_hash: block_header.into(),
             public_key: reward_key,

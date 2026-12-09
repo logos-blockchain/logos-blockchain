@@ -1,90 +1,49 @@
 use core::ptr;
 use std::ffi::{CStr, CString, c_char};
 
-use lb_api_service::http::mempool;
+use lb_api_common::bodies::wallet::{
+    aged_notes::LeaderAgedNotesResponseBody,
+    balance::WalletBalanceResponseBody,
+    fund::{WalletFundRequestBody, WalletFundResponseBody},
+    transfer_funds::WalletTransferFundsRequestBody,
+};
 use lb_c_macros::panic_to_error;
 use lb_core::{
     header::HeaderId as CoreHeaderId,
     mantle::{
-        Note, Op, SignedOps,
-        channel::channel_note_set,
-        gas::GasCost,
-        ledger::verification_mode::StandardMode,
-        notes::NoteCommitment as CoreNoteCommitment,
-        ops::channel::{
-            ChannelId,
-            deposit::{DepositOp, Metadata},
-        },
-        traits::Hashable,
-        transactions::{
-            MantleTxBuilder,
-            builder::ZkTransferOpening,
-            states::{Preverified, Unverified},
-        },
+        Note, TxHash,
+        ops::channel::{ChannelId, deposit::Metadata},
+        traits::Hashable as _,
     },
 };
-use lb_groth16::{fr_from_bytes, fr_from_mod_bytes, fr_to_bytes};
-use lb_http_api_common::bodies::wallet::fund::{WalletFundRequestBody, WalletFundResponseBody};
+use lb_groth16::{fr_from_bytes, fr_to_bytes};
 use lb_key_management_system_keys::keys::ZkPublicKey;
-use lb_node::{
-    RuntimeServiceId,
-    generic_services::{
-        CryptarchiaService, WalletService as NodeWalletService, sdp::wallet::split_root,
-    },
+use lb_node::api::calls::{
+    channel::{self, Deposit},
+    mempool, wallet,
 };
-use lb_wallet_service::{
-    LeaderAgedNotesInfo, TipResponse,
-    api::{WalletApi, added_nullifiers},
-};
-use overwatch::overwatch::OverwatchHandle;
-use rand::{RngCore as _, rngs::OsRng};
 
 use crate::{
     LogosBlockchainNode,
-    api::{
-        cryptarchia::{Hash, HeaderId, get_cryptarchia_info_sync},
-        types::{
-            known_addresses::KnownAddresses,
-            leader_aged_notes::{LeaderAgedNote, LeaderAgedNotes},
-            value::Value,
-            wallet_notes::{WalletNote, WalletNotes},
-        },
+    api::types::{
+        hash::{Hash, HeaderId},
+        known_addresses::KnownAddresses,
+        leader_aged_notes::{LeaderAgedNote, LeaderAgedNotes},
+        value::Value,
+        wallet_notes::{WalletNote, WalletNotes},
     },
     errors::{OperationStatus, OperationStatusCode},
     result::{FfiStatusResult, StatusResult},
     return_error_if_null_pointer, unwrap_or_return_error,
 };
 
-type WalletService = NodeWalletService<CryptarchiaService<RuntimeServiceId>, RuntimeServiceId>;
-
-/// Resolved tip plus the `(note commitment, value)` pairs for a wallet address.
-type WalletNotesData = (lb_core::header::HeaderId, Vec<(CoreNoteCommitment, Value)>);
-
-/// Gets the known wallet addresses from the wallet service.
-///
-/// This is a synchronous wrapper around [`WalletApi::get_known_addresses`].
-///
-/// # Arguments
-///
-/// - `node`: A [`LogosBlockchainNode`] instance.
-///
-/// # Returns
-///
-/// A [`Result`] containing a vector of [`ZkPublicKey`] on success, or an
-/// [`OperationStatus`] error on failure.
 pub(crate) fn get_known_addresses_sync(
     node: &LogosBlockchainNode,
 ) -> StatusResult<Vec<ZkPublicKey>> {
-    let runtime_handle = node.get_runtime_handle()?;
-    runtime_handle.block_on(async {
-        let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(
-            node.get_overwatch_handle(),
-        )
-        .await;
-        api.get_known_addresses()
-            .await
-            .map_err(|e| OperationStatus::error(OperationStatusCode::NotFound, format!("{e:?}")))
-    })
+    node.call(
+        "Failed to get known addresses",
+        wallet::known_addresses(node.get_overwatch_handle()),
+    )
 }
 
 pub type FfiKnownAddressesResult = FfiStatusResult<KnownAddresses>;
@@ -275,26 +234,13 @@ pub unsafe extern "C" fn free_known_addresses(addresses: KnownAddresses) -> Oper
 /// [`OperationStatus`] error on failure.
 pub(crate) fn get_balance_sync(
     node: &LogosBlockchainNode,
-    tip: lb_core::header::HeaderId,
+    tip: Option<CoreHeaderId>,
     wallet_address: ZkPublicKey,
-) -> StatusResult<Option<Value>> {
-    let runtime_handle = node.get_runtime_handle()?;
-    runtime_handle
-        .block_on(async {
-            let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(
-                node.get_overwatch_handle(),
-            )
-            .await;
-            api.get_balance(Some(tip), wallet_address)
-                .await
-                .map(|tip_response| tip_response.response.map(|balance| balance.balance))
-        })
-        .map_err(|error| {
-            OperationStatus::error(
-                OperationStatusCode::DynError,
-                format!("Failed to get balance: {error}"),
-            )
-        })
+) -> StatusResult<WalletBalanceResponseBody> {
+    node.call(
+        "Failed to get balance",
+        wallet::balance(node.get_overwatch_handle(), tip, wallet_address),
+    )
 }
 
 pub type FfiBalanceResult = FfiStatusResult<Value>;
@@ -328,13 +274,7 @@ pub unsafe extern "C" fn get_balance(
     return_error_if_null_pointer!(node);
     return_error_if_null_pointer!(wallet_address);
     let node = unsafe { &*node };
-    let tip = if optional_tip.is_null() {
-        unwrap_or_return_error!(get_cryptarchia_info_sync(node))
-            .cryptarchia_info
-            .tip
-    } else {
-        lb_core::header::HeaderId::from(unsafe { *optional_tip })
-    };
+    let tip = (!optional_tip.is_null()).then(|| CoreHeaderId::from(unsafe { *optional_tip }));
     let wallet_address_bytes = unsafe { std::slice::from_raw_parts(wallet_address, 32) };
     let wallet_address = unwrap_or_return_error!(
         fr_from_bytes(wallet_address_bytes)
@@ -347,60 +287,8 @@ pub unsafe extern "C" fn get_balance(
             })
     );
 
-    match get_balance_sync(node, tip, wallet_address) {
-        Ok(Some(balance)) => FfiBalanceResult::ok(balance),
-        Ok(None) => FfiBalanceResult::err(OperationStatus::error(
-            OperationStatusCode::NotFound,
-            "Unknown wallet address.",
-        )),
-        Err(status) => FfiBalanceResult::err(status),
-    }
-}
-
-/// Gets the spendable notes (UTXOs) of a wallet address.
-///
-/// This is a synchronous wrapper around [`WalletApi::get_balance`] that, unlike
-/// [`get_balance_sync`], preserves the individual notes rather than collapsing
-/// them into a single total.
-///
-/// # Arguments
-///
-/// - `node`: A [`LogosBlockchainNode`] instance.
-/// - `tip`: The header ID to query the notes at.
-/// - `wallet_address`: The public key of the wallet address to query.
-///
-/// # Returns
-///
-/// A [`Result`] containing the resolved tip and the `(note commitment, value)`
-/// pairs on success (or `None` if the address is unknown), or an
-/// [`OperationStatus`] error on failure.
-pub(crate) fn get_wallet_notes_sync(
-    node: &LogosBlockchainNode,
-    tip: lb_core::header::HeaderId,
-    wallet_address: ZkPublicKey,
-) -> StatusResult<Option<WalletNotesData>> {
-    let runtime_handle = node.get_runtime_handle()?;
-    runtime_handle
-        .block_on(async {
-            let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(
-                node.get_overwatch_handle(),
-            )
-            .await;
-            api.get_balance(Some(tip), wallet_address)
-                .await
-                .map(|tip_response| {
-                    let resolved_tip = tip_response.tip;
-                    tip_response
-                        .response
-                        .map(|balance| (resolved_tip, balance.notes.into_iter().collect()))
-                })
-        })
-        .map_err(|error| {
-            OperationStatus::error(
-                OperationStatusCode::DynError,
-                format!("Failed to get balance: {error}"),
-            )
-        })
+    let balance = unwrap_or_return_error!(get_balance_sync(node, tip, wallet_address));
+    FfiBalanceResult::ok(balance.balance)
 }
 
 pub type FfiWalletNotesResult = FfiStatusResult<WalletNotes>;
@@ -436,13 +324,7 @@ pub unsafe extern "C" fn get_wallet_notes(
     return_error_if_null_pointer!(node);
     return_error_if_null_pointer!(wallet_address);
     let node = unsafe { &*node };
-    let tip = if optional_tip.is_null() {
-        unwrap_or_return_error!(get_cryptarchia_info_sync(node))
-            .cryptarchia_info
-            .tip
-    } else {
-        lb_core::header::HeaderId::from(unsafe { *optional_tip })
-    };
+    let tip = (!optional_tip.is_null()).then(|| CoreHeaderId::from(unsafe { *optional_tip }));
     let wallet_address_bytes = unsafe { std::slice::from_raw_parts(wallet_address, 32) };
     let wallet_address = unwrap_or_return_error!(
         fr_from_bytes(wallet_address_bytes)
@@ -455,29 +337,22 @@ pub unsafe extern "C" fn get_wallet_notes(
             })
     );
 
-    match get_wallet_notes_sync(node, tip, wallet_address) {
-        Ok(Some((resolved_tip, notes))) => {
-            let notes: Vec<WalletNote> = notes
-                .into_iter()
-                .map(|(commitment, value)| WalletNote {
-                    commitment: fr_to_bytes(&commitment.0),
-                    value,
-                })
-                .collect();
-            let len = notes.len();
-            let notes_ptr = Box::leak(notes.into_boxed_slice()).as_mut_ptr();
-            FfiWalletNotesResult::ok(WalletNotes {
-                tip: resolved_tip.into(),
-                notes: notes_ptr,
-                len,
-            })
-        }
-        Ok(None) => FfiWalletNotesResult::err(OperationStatus::error(
-            OperationStatusCode::NotFound,
-            "Unknown wallet address.",
-        )),
-        Err(status) => FfiWalletNotesResult::err(status),
-    }
+    let balance = unwrap_or_return_error!(get_balance_sync(node, tip, wallet_address));
+    let notes: Vec<WalletNote> = balance
+        .notes
+        .into_iter()
+        .map(|(commitment, value)| WalletNote {
+            commitment: fr_to_bytes(&commitment.0),
+            value,
+        })
+        .collect();
+    let len = notes.len();
+    let notes_ptr = Box::leak(notes.into_boxed_slice()).as_mut_ptr();
+    FfiWalletNotesResult::ok(WalletNotes {
+        tip: balance.tip.into(),
+        notes: notes_ptr,
+        len,
+    })
 }
 
 /// Gets the wallet notes that are aged enough to take part in the leadership
@@ -498,19 +373,11 @@ pub unsafe extern "C" fn get_wallet_notes(
 pub(crate) fn get_leader_aged_notes_sync(
     node: &LogosBlockchainNode,
     tip: Option<CoreHeaderId>,
-) -> StatusResult<TipResponse<LeaderAgedNotesInfo>> {
-    node.get_runtime_handle()?.block_on(async {
-        let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(
-            node.get_overwatch_handle(),
-        )
-        .await;
-        api.get_leader_aged_notes_info(tip).await.map_err(|error| {
-            OperationStatus::error(
-                OperationStatusCode::DynError,
-                format!("Failed to get leader aged notes: {error:?}"),
-            )
-        })
-    })
+) -> StatusResult<LeaderAgedNotesResponseBody> {
+    node.call(
+        "Failed to get leader aged notes",
+        wallet::leader_aged_notes(node.get_overwatch_handle(), tip),
+    )
 }
 
 pub type FfiLeaderAgedNotesResult = FfiStatusResult<LeaderAgedNotes>;
@@ -544,14 +411,9 @@ pub unsafe extern "C" fn get_leader_aged_notes(
 ) -> FfiLeaderAgedNotesResult {
     return_error_if_null_pointer!(node);
     let node = unsafe { &*node };
-    let tip = if optional_tip.is_null() {
-        None
-    } else {
-        Some(CoreHeaderId::from(unsafe { *optional_tip }))
-    };
+    let tip = (!optional_tip.is_null()).then(|| CoreHeaderId::from(unsafe { *optional_tip }));
 
-    let TipResponse { tip, response } =
-        unwrap_or_return_error!(get_leader_aged_notes_sync(node, tip));
+    let response = unwrap_or_return_error!(get_leader_aged_notes_sync(node, tip));
 
     let notes: Vec<LeaderAgedNote> = response
         .notes
@@ -568,7 +430,7 @@ pub unsafe extern "C" fn get_leader_aged_notes(
     let notes_ptr = Box::leak(notes.into_boxed_slice()).as_mut_ptr();
 
     FfiLeaderAgedNotesResult::ok(LeaderAgedNotes {
-        tip: tip.into(),
+        tip: response.tip.into(),
         notes: notes_ptr,
         len,
         total_value: response.total_value,
@@ -693,51 +555,19 @@ impl TransferFundsArguments {
 /// on success, or an [`OperationStatus`] error on failure.
 pub(crate) fn transfer_funds_sync(
     node: &LogosBlockchainNode,
-    tip: lb_core::header::HeaderId,
-    change_public_key: ZkPublicKey,
-    funding_public_keys: Vec<ZkPublicKey>,
-    recipient_public_key: ZkPublicKey,
-    amount: u64,
-) -> StatusResult<(SignedOps<Preverified, StandardMode>, Note)> {
-    let runtime_handle = node.get_runtime_handle()?;
-    runtime_handle.block_on(async {
-        let handle = node.get_overwatch_handle();
-        let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
-
-        // The following calls are a rough copy-pate of
-        // `post_transactions_transfer_funds`. TODO: Abstract into a common API
-        // The created recipient note is returned with the transfer: only the
-        // wallet's own recipient keys adopt it, another recipient imports it.
-        let (signed_tx, recipient_note) = api
-            .transfer_funds(
-                Some(tip),
-                change_public_key,
-                funding_public_keys,
-                recipient_public_key,
-                amount,
-            )
-            .await
-            .map(|tip_response| tip_response.response)
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to transfer funds: {error}"),
-                )
-            })?;
-
-        if let Err(error) = mempool::add_tx(handle, signed_tx.clone(), Hashable::hash).await {
-            return Err(OperationStatus::error(
-                OperationStatusCode::DynError,
-                format!("Failed to add transaction to mempool: {error}"),
-            ));
-        }
-        Ok((signed_tx, recipient_note))
-    })
+    request: WalletTransferFundsRequestBody,
+) -> StatusResult<(TxHash, Note)> {
+    let prepared = node.call(
+        "Failed to transfer funds",
+        wallet::prepare_transfer(node.get_overwatch_handle(), request),
+    )?;
+    node.call(
+        "Failed to add transaction to mempool",
+        mempool::add_tx(node.get_overwatch_handle(), prepared.transaction),
+    )?;
+    Ok((prepared.hash, prepared.recipient_note))
 }
 
-/// A submitted transfer and the nonce of the note it creates for the recipient.
-///
-/// The recipient needs the nonce to import the note.
 #[repr(C)]
 #[derive(Default)]
 pub struct TransferFunds {
@@ -800,24 +630,21 @@ pub unsafe extern "C" fn transfer_funds(
     let amount = Value::from(arguments.amount);
 
     let node = unsafe { &*node };
-    let tip = if arguments.optional_tip.is_null() {
-        unwrap_or_return_error!(get_cryptarchia_info_sync(node))
-            .cryptarchia_info
-            .tip
-    } else {
-        lb_core::header::HeaderId::from(unsafe { *arguments.optional_tip })
-    };
+    let tip = (!arguments.optional_tip.is_null())
+        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
 
-    let (transaction, recipient_note) = unwrap_or_return_error!(transfer_funds_sync(
+    let (hash, recipient_note) = unwrap_or_return_error!(transfer_funds_sync(
         node,
-        tip,
-        change_public_key,
-        funding_public_keys,
-        recipient_public_key,
-        amount,
+        WalletTransferFundsRequestBody {
+            tip,
+            change_public_key,
+            funding_public_keys,
+            recipient_public_key,
+            amount,
+        },
     ));
     FfiTransferFundsResult::ok(TransferFunds {
-        hash: transaction.hash().0,
+        hash: hash.0,
         recipient_note_nonce: fr_to_bytes(&recipient_note.nonce),
     })
 }
@@ -937,179 +764,34 @@ impl ChannelDepositArguments {
 /// an [`OperationStatus`] error on failure.
 pub(crate) fn channel_deposit_sync(
     node: &LogosBlockchainNode,
-    tip: lb_core::header::HeaderId,
+    tip: Option<CoreHeaderId>,
     channel_id: ChannelId,
     funding_public_key: ZkPublicKey,
     holder_public_key: ZkPublicKey,
     amount: Value,
     metadata: Metadata,
-) -> StatusResult<SignedOps<Preverified, StandardMode>> {
-    let runtime_handle = node.get_runtime_handle()?;
-    runtime_handle.block_on(async {
-        let handle = node.get_overwatch_handle();
-        let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
-
-        // 1. The wallet splits a note of exactly `amount`, change to the
-        //    funding key.
-        let TipResponse {
-            tip: split_tip,
-            response: (split_builder, exact),
-        } = api
-            .prepare_exact_note(
-                Some(tip),
-                MantleTxBuilder::new(),
+) -> StatusResult<TxHash> {
+    let prepared = node.call(
+        "Failed to deposit to channel",
+        channel::prepare_deposit(
+            node.get_overwatch_handle(),
+            Deposit {
+                tip,
+                channel_id,
                 amount,
-                funding_public_key,
-                vec![funding_public_key],
-            )
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to split the deposit note: {error}"),
-                )
-            })?;
-        // The wallet holds the notes of the split until the transaction spends
-        // them, so a deposit that fails before signing releases them.
-        let deposit = async {
-            let commitment_merkle_root = split_root(&split_builder).map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::RuntimeError,
-                    format!("Failed to read the split root: {error}"),
-                )
-            })?;
-
-            // 2. The funder spends a note to create a note of the same value in
-            //    the channel, owned by the holder.
-            let mut nonce = [0u8; 32];
-            OsRng.fill_bytes(&mut nonce);
-            let holder_note = Note::new(amount, fr_from_mod_bytes(&nonce), holder_public_key);
-            adopt_holder_note(&api, handle, channel_id, holder_note).await?;
-            split_builder
-                .clone()
-                .push_op_with_opening(
-                    Op::ChannelDeposit(DepositOp {
-                        channel_id,
-                        inputs: [exact.nullifier].into(),
-                        commitment_merkle_root,
-                        outputs: [holder_note.commitment()].into(),
-                        excess_value: 0,
-                        metadata,
-                    }),
-                    ZkTransferOpening {
-                        inputs: vec![exact.note],
-                        outputs: vec![holder_note],
-                    },
-                )
-                .map_err(|error| {
-                    OperationStatus::error(
-                        OperationStatusCode::DynError,
-                        format!("Failed to push deposit op: {error}"),
-                    )
-                })
-        }
-        .await;
-        let tx_builder = match deposit {
-            Ok(tx_builder) => tx_builder,
-            Err(error) => {
-                api.release_pending_notes(split_builder.nullifiers_consumed().collect())
-                    .await;
-                return Err(error);
-            }
-        };
-
-        // 3. Fund the fees, against the tip the split is proven at.
-        let TipResponse {
-            tip,
-            response: funded_tx_builder,
-        } = fund_deposit(&api, split_tip, tx_builder, funding_public_key).await?;
-
-        // 4. Sign against the tip the transaction is funded at.
-        let signed_tx = api
-            .sign_tx(Some(tip), funded_tx_builder)
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to sign deposit tx: {error}"),
-                )
-            })?
-            .response;
-
-        // 5. Submit to the mempool.
-        if let Err(error) = mempool::add_tx(handle, signed_tx.clone(), Hashable::hash).await {
-            return Err(OperationStatus::error(
-                OperationStatusCode::DynError,
-                format!("Failed to add transaction to mempool: {error}"),
-            ));
-        }
-        Ok(signed_tx)
-    })
-}
-
-// Funds the fees of the deposit `tx_builder` from the notes of
-// `funding_public_key`, change to the same key, against `tip`, the tip of its
-// split. A funding that fails releases the notes of the split in the wallet.
-async fn fund_deposit(
-    api: &WalletApi<WalletService, RuntimeServiceId>,
-    tip: CoreHeaderId,
-    tx_builder: MantleTxBuilder,
-    funding_public_key: ZkPublicKey,
-) -> StatusResult<TipResponse<MantleTxBuilder>> {
-    api.fund_tx(
-        Some(tip),
-        tx_builder,
-        funding_public_key,
-        vec![funding_public_key],
-        None,
-        None,
-    )
-    .await
-    .map_err(|error| {
-        OperationStatus::error(
-            OperationStatusCode::DynError,
-            format!("Failed to fund the deposit fees: {error}"),
-        )
-    })
-}
-
-// The wallet adopts the holder note of a deposit when it owns the holder key.
-async fn adopt_holder_note(
-    api: &WalletApi<WalletService, RuntimeServiceId>,
-    handle: &OverwatchHandle<RuntimeServiceId>,
-    channel_id: ChannelId,
-    holder_note: Note,
-) -> StatusResult<()> {
-    let known_addresses = api.get_known_addresses().await.map_err(|error| {
-        OperationStatus::error(
-            OperationStatusCode::DynError,
-            format!("Failed to get known addresses: {error}"),
-        )
-    })?;
-    if !known_addresses.contains(&holder_note.public_key) {
-        return Ok(());
-    }
-    let note_set =
-        lb_api_service::http::mantle::channel_state::<RuntimeServiceId>(handle, channel_id)
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::ServiceError,
-                    format!("Failed to get channel state: {error}"),
-                )
-            })?
-            .and_then(|_| channel_note_set(channel_id));
-    if let Some(note_set) = note_set {
-        api.import_note(holder_note, note_set)
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to import the holder note: {error}"),
-                )
-            })?;
-    }
-    Ok(())
+                holder_public_key,
+                metadata,
+                change_public_key: funding_public_key,
+                funding_public_keys: vec![funding_public_key],
+                max_tx_fee: None,
+            },
+        ),
+    )?;
+    node.call(
+        "Failed to add transaction to mempool",
+        mempool::add_tx(node.get_overwatch_handle(), prepared.transaction),
+    )?;
+    Ok(prepared.hash)
 }
 
 /// Submits an amount-based channel deposit.
@@ -1176,15 +858,10 @@ pub unsafe extern "C" fn channel_deposit(
     ));
 
     let node = unsafe { &*node };
-    let tip = if arguments.optional_tip.is_null() {
-        unwrap_or_return_error!(get_cryptarchia_info_sync(node))
-            .cryptarchia_info
-            .tip
-    } else {
-        lb_core::header::HeaderId::from(unsafe { *arguments.optional_tip })
-    };
+    let tip = (!arguments.optional_tip.is_null())
+        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
 
-    let transaction = unwrap_or_return_error!(channel_deposit_sync(
+    let hash = unwrap_or_return_error!(channel_deposit_sync(
         node,
         tip,
         channel_id,
@@ -1193,7 +870,7 @@ pub unsafe extern "C" fn channel_deposit(
         amount,
         metadata,
     ));
-    FfiChannelDepositResult::ok(transaction.hash().0)
+    FfiChannelDepositResult::ok(hash.0)
 }
 
 /// Funds a transaction from the node's wallet.
@@ -1208,73 +885,10 @@ pub(crate) fn wallet_fund_tx_sync(
     node: &LogosBlockchainNode,
     request: WalletFundRequestBody,
 ) -> StatusResult<WalletFundResponseBody> {
-    let runtime_handle = node.get_runtime_handle()?;
-    runtime_handle.block_on(async {
-        let handle = node.get_overwatch_handle();
-        let api = WalletApi::<WalletService, RuntimeServiceId>::from_overwatch_handle(handle).await;
-
-        let TipResponse {
-            tip,
-            response: funded_tx_builder,
-        } = api
-            .fund_tx(
-                request.tip,
-                request.tx_builder.clone(),
-                request.change_public_key,
-                request.funding_public_keys,
-                Some(request.priority_fee_percent),
-                Some(request.max_tx_fee),
-            )
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to fund tx: {error}"),
-                )
-            })?;
-
-        if let Err(error) = check_tx_fee(&funded_tx_builder, request.max_tx_fee) {
-            // The wallet reserved the notes of the funding, which no
-            // transaction will spend. The inputs of the caller's own ops may be
-            // reserved by another request, so they are kept.
-            api.release_pending_notes(added_nullifiers(&request.tx_builder, &funded_tx_builder))
-                .await;
-            return Err(error);
-        }
-
-        let (funded_tx, transfer_proof) = api
-            .prove_funding(Some(tip), funded_tx_builder)
-            .await
-            .map_err(|error| {
-                OperationStatus::error(
-                    OperationStatusCode::DynError,
-                    format!("Failed to prove fee transfer: {error}"),
-                )
-            })?
-            .response;
-
-        Ok(WalletFundResponseBody {
-            tip,
-            funded_tx,
-            transfer_proof,
-        })
-    })
-}
-
-fn check_tx_fee(builder: &MantleTxBuilder, max_tx_fee: GasCost) -> StatusResult<()> {
-    let tx_fee = builder.tx_fee().map_err(|error| {
-        OperationStatus::error(
-            OperationStatusCode::DynError,
-            format!("Failed to compute tx fee: {error}"),
-        )
-    })?;
-    if tx_fee > max_tx_fee {
-        return Err(OperationStatus::error(
-            OperationStatusCode::DynError,
-            format!("tx_fee({tx_fee}) exceeds max_tx_fee({max_tx_fee})"),
-        ));
-    }
-    Ok(())
+    node.call(
+        "Failed to fund tx",
+        wallet::fund(node.get_overwatch_handle(), request),
+    )
 }
 
 pub type FfiWalletFundResult = FfiStatusResult<*mut c_char>;
@@ -1412,38 +1026,22 @@ pub unsafe extern "C" fn submit_signed_transaction(
                 ));
             }
         };
-        let signed_tx: SignedOps<Unverified, StandardMode> =
-            match serde_json::from_str(signed_tx_json) {
-                Ok(signed_tx) => signed_tx,
-                Err(error) => {
-                    return FfiSubmitTransactionResult::err(OperationStatus::error(
-                        OperationStatusCode::ValidationError,
-                        format!("Failed to parse signed transaction: {error}"),
-                    ));
-                }
-            };
-        match signed_tx.preverify() {
+        match serde_json::from_str::<lb_node::ValidatedTx>(signed_tx_json) {
             Ok(preverified_tx) => preverified_tx,
             Err(error) => {
                 return FfiSubmitTransactionResult::err(OperationStatus::error(
                     OperationStatusCode::ValidationError,
-                    format!("Failed to preverify signed transaction: {error}"),
+                    format!("Failed to parse signed transaction: {error}"),
                 ));
             }
         }
     };
 
     let transaction_hash = preverified_tx.hash().0;
-    let runtime_handle = unwrap_or_return_error!(node.get_runtime_handle());
-    let submit_result = runtime_handle.block_on(async {
-        mempool::add_tx(node.get_overwatch_handle(), preverified_tx, Hashable::hash).await
-    });
-    if let Err(error) = submit_result {
-        return FfiSubmitTransactionResult::err(OperationStatus::error(
-            OperationStatusCode::DynError,
-            format!("Failed to add transaction to mempool: {error}"),
-        ));
-    }
+    unwrap_or_return_error!(node.call(
+        "Failed to add transaction to mempool",
+        mempool::add_tx(node.get_overwatch_handle(), preverified_tx),
+    ));
 
     FfiSubmitTransactionResult::ok(transaction_hash)
 }

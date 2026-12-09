@@ -10,7 +10,7 @@ use lb_key_management_system_service::{
 };
 use lb_utils::yaml::merge;
 use num_bigint::BigUint;
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value, to_value};
@@ -244,7 +244,7 @@ impl Keystore {
 
     pub fn generate_ed25519(&mut self, title: impl Into<KeyTitle>) -> (KeyId, UnsecuredEd25519Key) {
         let title = title.into();
-        let secure_key = Ed25519Key::generate(&mut OsRng);
+        let secure_key = Ed25519Key::generate(&mut UnwrapErr(SysRng));
         let unsecured = secure_key.clone().into_unsecured();
 
         self.set(title.clone(), Key::Ed25519(secure_key));
@@ -303,7 +303,7 @@ fn key_id(key: &Key) -> KeyId {
 
 fn generate_zk_key_from_random_bytes() -> ZkKey {
     let mut bytes = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut OsRng, &mut bytes);
+    rand::Rng::fill_bytes(&mut UnwrapErr(SysRng), &mut bytes);
     ZkKey::from(BigUint::from_bytes_le(&bytes))
 }
 

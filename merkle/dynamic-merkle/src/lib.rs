@@ -816,11 +816,13 @@ mod test_fr {
     use ark_ff::AdditiveGroup;
     use lb_poseidon2::{Digest, Fr, Poseidon2Bn254Hasher};
     use num_bigint::BigUint;
-    use rand::RngCore;
 
     use crate::MerkleHasher;
 
-    pub fn fr_from_rng<Rng: RngCore>(rng: &mut Rng) -> Fr {
+    pub fn fr_from_rng<Rng>(rng: &mut Rng) -> Fr
+    where
+        Rng: rand::Rng,
+    {
         BigUint::from(rng.next_u64()).into()
     }
 
@@ -868,7 +870,7 @@ mod tests {
     #[test]
     fn test_free_position_management() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let a = fr_from_rng(&mut rng);
         let b = fr_from_rng(&mut rng);
         let c = fr_from_rng(&mut rng);
@@ -888,7 +890,7 @@ mod tests {
     #[test]
     fn test_root_consistency() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let a = fr_from_rng(&mut rng);
         let b = fr_from_rng(&mut rng);
         let (tree1, _) = tree.insert(a);
@@ -905,7 +907,7 @@ mod tests {
 
     #[test]
     fn test_deterministic_root() {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let a = fr_from_rng(&mut rng);
         let b = fr_from_rng(&mut rng);
         let tree1: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
@@ -923,14 +925,14 @@ mod tests {
     #[should_panic(expected = "Index out of bounds")]
     fn test_remove_out_of_bounds() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
         let _tree = tree.remove(1 << 32);
     }
 
     #[test]
     fn test_single_insert() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let item = fr_from_rng(&mut rand::thread_rng());
+        let item = fr_from_rng(&mut rand::rng());
         let (tree_with_item, index) = tree.insert(item);
 
         assert_eq!(tree_with_item.size(), 1);
@@ -943,9 +945,9 @@ mod tests {
     fn test_multiple_inserts() {
         let mut tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
         let items = [
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
         ];
 
         for (i, item) in items.iter().enumerate() {
@@ -1178,7 +1180,7 @@ mod tests {
     #[test]
     fn test_remove_single_item() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let item = fr_from_rng(&mut rand::thread_rng());
+        let item = fr_from_rng(&mut rand::rng());
         let (tree_with_item, _) = tree.insert(item);
 
         let tree_after_removal = tree_with_item.remove(0);
@@ -1190,9 +1192,9 @@ mod tests {
     fn test_remove_and_reinsert() {
         let mut tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
         let items = vec![
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
         ];
 
         for item in &items {
@@ -1203,8 +1205,7 @@ mod tests {
         let tree_after_removal = tree.remove(1);
         assert_eq!(tree_after_removal.size(), 2);
 
-        let (tree_after_reinsert, index) =
-            tree_after_removal.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree_after_reinsert, index) = tree_after_removal.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(tree_after_reinsert.size(), 3);
         assert_eq!(index, 1);
     }
@@ -1212,8 +1213,8 @@ mod tests {
     #[test]
     fn test_structural_sharing() {
         let tree1: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let (tree2, _) = tree1.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree3, _) = tree2.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree2, _) = tree1.insert(fr_from_rng(&mut rand::rng()));
+        let (tree3, _) = tree2.insert(fr_from_rng(&mut rand::rng()));
 
         assert_eq!(tree1.size(), 0);
         assert_eq!(tree2.size(), 1);
@@ -1229,11 +1230,11 @@ mod tests {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
 
         // Insert items at positions 0, 1, 2, 3, 4
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
 
         // Remove items at positions 3, 1, 4 (creating free positions in that
         // order)
@@ -1243,16 +1244,16 @@ mod tests {
 
         // Now we have free positions at 1, 3, 4. The smallest free position
         // should be selected first (position 1).
-        let (tree, index1) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree, index1) = tree.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(index1, 1, "Should select smallest free position first");
 
         // Next insertion should use the next smallest free position (position
         // 3)
-        let (tree, index2) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree, index2) = tree.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(index2, 3, "Should select next smallest free position");
 
         // Final insertion should use the last free position (position 4)
-        let (_, index3) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (_, index3) = tree.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(index3, 4, "Should select remaining free position");
     }
 
@@ -1353,13 +1354,13 @@ mod tests {
     fn test_set_batch_matches_leaf_by_leaf_writes() {
         use std::collections::BTreeMap;
 
-        use rand::Rng as _;
+        use rand::RngExt as _;
 
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         for _ in 0..200 {
             let mut eager = DynamicMerkleTree::<TestHasher, 8>::new();
             let mut leaves = BTreeMap::new();
-            for _ in 0..rng.gen_range(0..40) {
+            for _ in 0..rng.random_range(0..40) {
                 let value = fr_from_rng(&mut rng);
                 let (tree, index) = eager.insert(value);
                 eager = tree;
@@ -1369,9 +1370,9 @@ mod tests {
             // last one
             let mut writes = BTreeMap::new();
             let mut len = leaves.len();
-            for _ in 0..rng.gen_range(0..40) {
-                if len > 0 && rng.gen_bool(0.5) {
-                    writes.insert(rng.gen_range(0..len), fr_from_rng(&mut rng));
+            for _ in 0..rng.random_range(0..40) {
+                if len > 0 && rng.random_bool(0.5) {
+                    writes.insert(rng.random_range(0..len), fr_from_rng(&mut rng));
                 } else if len < 1 << 8 {
                     writes.insert(len, fr_from_rng(&mut rng));
                     len += 1;

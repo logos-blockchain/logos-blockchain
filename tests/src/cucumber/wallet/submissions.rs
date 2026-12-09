@@ -10,6 +10,9 @@ use std::{
 };
 
 use futures::{StreamExt as _, stream::FuturesUnordered};
+use lb_api_common::bodies::wallet::{
+    import::WalletImportNoteRequestBody, transfer_funds::WalletTransferFundsRequestBody,
+};
 use lb_common_http_client::CommonHttpClient;
 use lb_core::mantle::{
     Note, SignedOps, TxHash,
@@ -17,9 +20,6 @@ use lb_core::mantle::{
     note_set::NoteSetIndex,
     notes::NoteNullifier,
     transactions::{GasPrices, OpProofs, states::Preverified},
-};
-use lb_http_api_common::bodies::wallet::{
-    import::WalletImportNoteRequestBody, transfer_funds::WalletTransferFundsRequestBody,
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_testing_framework::{NodeHttpClient, configs::wallet::WalletAccount, is_truthy_env};

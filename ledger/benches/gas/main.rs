@@ -34,7 +34,7 @@ use rand::seq::SliceRandom as _;
 fn run_cases(mut cases: Vec<Case>, counter: &mut Counter, rounds: usize) {
     let mut best = vec![u64::MAX; cases.len()];
     let mut order: Vec<usize> = (0..cases.len()).collect();
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     for _ in 0..rounds {
         order.shuffle(&mut rng);
         for &index in &order {

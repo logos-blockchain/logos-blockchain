@@ -178,7 +178,7 @@ fn main() {
 /// The signature check alone: the slice of header verification nodes run
 /// immediately today, with the `PoQ` check deferred.
 #[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
-fn bench_verify_header_signature(bencher: divan::Bencher) {
+fn bench_verify_header_signature(bencher: divan::Bencher<'_, '_>) {
     let (message, _) = &*FIXTURE;
     bencher
         .counter(ItemsCount::new(1usize))
@@ -188,7 +188,7 @@ fn bench_verify_header_signature(bencher: divan::Bencher) {
 
 /// The deferred `PoQ` check alone, starting from a signature-verified message.
 #[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
-fn bench_verify_proof_of_quota(bencher: divan::Bencher) {
+fn bench_verify_proof_of_quota(bencher: divan::Bencher<'_, '_>) {
     let (message, verifier) = &*FIXTURE;
     let signature_verified = message
         .clone()
@@ -203,7 +203,7 @@ fn bench_verify_proof_of_quota(bencher: divan::Bencher) {
 /// Complete public-header verification — signature plus `PoQ` in one call: the
 /// per-message cost once the `PoQ` check is no longer deferred.
 #[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
-fn bench_verify_public_header_complete(bencher: divan::Bencher) {
+fn bench_verify_public_header_complete(bencher: divan::Bencher<'_, '_>) {
     let (message, verifier) = &*FIXTURE;
     bencher
         .counter(ItemsCount::new(1usize))

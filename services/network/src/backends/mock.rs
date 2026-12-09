@@ -10,7 +10,7 @@ use lb_log_targets::network_service;
 use lb_time::Era;
 use rand::{
     SeedableRng as _,
-    distributions::{Distribution as _, WeightedIndex},
+    distr::{Distribution as _, weighted::WeightedIndex},
     rngs::StdRng,
 };
 use serde::{Deserialize, Serialize};
@@ -387,10 +387,8 @@ mod tests {
                             content_topic_name: "foo content".into(),
                         },
                         version: 1,
-                        timestamp: chrono::Utc::now()
-                            .timestamp_nanos_opt()
-                            .expect("timestamp should be in valid range")
-                            as usize,
+                        timestamp: usize::try_from(jiff::Timestamp::now().as_nanosecond())
+                            .expect("timestamp should be in valid range"),
                     },
                 },
             )
@@ -410,10 +408,8 @@ mod tests {
                             content_topic_name: "bar content".into(),
                         },
                         version: 1,
-                        timestamp: chrono::Utc::now()
-                            .timestamp_nanos_opt()
-                            .expect("timestamp should be in valid range")
-                            as usize,
+                        timestamp: usize::try_from(jiff::Timestamp::now().as_nanosecond())
+                            .expect("timestamp should be in valid range"),
                     },
                 },
             )

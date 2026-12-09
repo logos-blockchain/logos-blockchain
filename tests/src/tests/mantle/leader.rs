@@ -1,10 +1,10 @@
 use std::{num::NonZero, path::PathBuf, time::Duration};
 
-use lb_config::consensus::UNITS_PER_LGO;
-use lb_groth16::fr_to_bytes;
-use lb_http_api_common::bodies::wallet::{
+use lb_api_common::bodies::wallet::{
     balance::WalletBalanceResponseBody, transfer_funds::WalletTransferFundsRequestBody,
 };
+use lb_config::consensus::UNITS_PER_LGO;
+use lb_groth16::fr_to_bytes;
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
 use lb_testing_framework::{

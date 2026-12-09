@@ -1,25 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
-pub use lb_chain_broadcast_service::BlockInfo;
-pub use lb_chain_service::{ChainServiceInfo, CryptarchiaInfo, PhaseTag, Slot, State};
-use lb_core::{
-    era::ForkDigest,
-    header::{ContentId, HeaderId},
-    mantle::{
-        SignedOps, channel::ChannelState, ledger::verification_mode::StandardMode,
-        ops::channel::ChannelId, transactions::states::Unverified,
-    },
-    proofs::leader_proof::Groth16LeaderProof,
-    sdp::{Declaration, DeclarationId, ServiceType},
-};
-pub use lb_core::{
-    events::{Event, Events, TxEventPayload},
-    mantle::transactions::genesis_tx::ChainId,
-};
-use lb_groth16::fr_to_bytes;
-pub use lb_http_api_common::{EraTiming, TimeInfo};
-use lb_http_api_common::{
+pub use lb_api_common::{EraTiming, TimeInfo};
+use lb_api_common::{
     MAX_BLOCKS_STREAM_BLOCKS, MAX_BLOCKS_STREAM_CHUNK_SIZE,
     bodies::{
         blend::JoinBlendRequestBody,
@@ -37,6 +20,7 @@ use lb_http_api_common::{
             transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
     },
+    default_max_body_size,
     paths::{
         BLEND_DISPERSE_TRANSACTION, BLEND_JOIN_NETWORK, BLEND_PENDING_TRANSACTIONS, BLOCK_EVENTS,
         BLOCKS, BLOCKS_DETAIL, BLOCKS_RANGE_STREAM, BLOCKS_STREAM, CHAIN_FORK, CHAIN_ID, CHANNEL,
@@ -47,8 +31,24 @@ use lb_http_api_common::{
         wallet::{BALANCE, FUND, IMPORT_NOTE, TRANSACTIONS_PREPARE_TRANSFER_FUNDS},
     },
     queries::BlocksStreamQuery,
-    settings::default_max_body_size,
 };
+pub use lb_chain_broadcast_service::BlockInfo;
+pub use lb_chain_service::{ChainServiceInfo, CryptarchiaInfo, PhaseTag, Slot, State};
+use lb_core::{
+    era::ForkDigest,
+    header::{ContentId, HeaderId},
+    mantle::{
+        SignedOps, channel::ChannelState, ledger::verification_mode::StandardMode,
+        ops::channel::ChannelId, transactions::states::Unverified,
+    },
+    proofs::leader_proof::Groth16LeaderProof,
+    sdp::{Declaration, DeclarationId, ServiceType},
+};
+pub use lb_core::{
+    events::{Event, Events, TxEventPayload},
+    mantle::transactions::genesis_tx::ChainId,
+};
+use lb_groth16::fr_to_bytes;
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_log_targets::http_client;
 use lb_sdp_service::DeclarationRequest;

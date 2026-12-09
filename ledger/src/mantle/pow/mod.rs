@@ -120,7 +120,10 @@ impl PowState {
     /// Apply the outcome of a [`ClaimPowRewardOp`] execution to this state.
     ///
     /// [`ClaimPowRewardOp`]: lb_core::mantle::ops::pow::ClaimPowRewardOp
-    pub fn update_from_claim_execution_result(&mut self, context: &ClaimPoWRewardExecutionContext) {
+    pub fn update_from_claim_execution_result(
+        &mut self,
+        context: &ClaimPoWRewardExecutionContext<'_>,
+    ) {
         self.reward.nullifiers = context.nullifiers.clone();
         self.reward.reward_pool = context.reward_pool;
     }

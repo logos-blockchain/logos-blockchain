@@ -41,7 +41,6 @@ pub fn all_events<'a>() -> HashSet<TestEvent<'a>> {
         mapping_ok_address_mismatch(),
         new_listen_address(),
         external_address_confirmed(),
-        external_address_confirmed_address_mismatch(),
         default_gateway_changed(),
         default_gateway_changed_no_local_address(),
         local_address_changed(),
@@ -263,15 +262,10 @@ pub fn new_listen_address<'a>() -> TestEvent<'a> {
     }))
 }
 
+/// The swarm's echo of a confirmation that the state machine issued itself.
 pub fn external_address_confirmed<'a>() -> TestEvent<'a> {
     TestEvent::FromSwarm(FromSwarm::ExternalAddrConfirmed(ExternalAddrConfirmed {
         addr: &ADDR,
-    }))
-}
-
-pub fn external_address_confirmed_address_mismatch<'a>() -> TestEvent<'a> {
-    TestEvent::FromSwarm(FromSwarm::ExternalAddrConfirmed(ExternalAddrConfirmed {
-        addr: &ADDR_1,
     }))
 }
 

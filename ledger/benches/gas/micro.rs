@@ -27,7 +27,7 @@ use lb_groth16::{
 };
 use lb_pol::PolVerifierInput;
 use lb_zktransfer::ZkTransferVerifierInput;
-use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
 use crate::{
     cycles::{Case, Counter, ROUNDS, in_turn},
@@ -133,7 +133,7 @@ fn compressed(proof: &Groth16Proof) -> CompressedGroth16Proof {
 }
 
 fn random_fr(rng: &mut StdRng) -> Fr {
-    fr_from_mod_bytes(&rng.r#gen::<[u8; 32]>())
+    fr_from_mod_bytes(&rng.random::<[u8; 32]>())
 }
 
 fn random_input(rng: &mut StdRng) -> Groth16Input {
@@ -166,7 +166,7 @@ fn hash_cases(rng: &mut StdRng) -> Vec<Case> {
         ),
     ];
     for bytes in HASHED_BYTES {
-        let message: Vec<u8> = std::iter::repeat_with(|| rng.r#gen())
+        let message: Vec<u8> = std::iter::repeat_with(|| rng.random())
             .take(bytes as usize)
             .collect();
         cases.push(case(

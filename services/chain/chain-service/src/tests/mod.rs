@@ -75,7 +75,7 @@ use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraTiming};
 use lb_time_service::backends::SystemTimeBackend;
 use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
 use overwatch::services::{AsServiceId, relay::OutboundRelay};
-use rand::{RngCore as _, thread_rng};
+use rand::Rng as _;
 use tempfile::TempDir;
 use tokio::{
     sync::{broadcast, mpsc},
@@ -1873,7 +1873,7 @@ fn build_block_paying(
 
         // A fresh reward note, so that two forks won at one slot get distinct
         // reward commitments, and so distinct IDs.
-        let reward_key = ZkPublicKey::new(Fr::from(thread_rng().next_u64()));
+        let reward_key = ZkPublicKey::new(Fr::from(rand::rng().next_u64()));
         let reward = Note::new(
             computed_reward_value(
                 cryptarchia,
@@ -1882,7 +1882,7 @@ fn build_block_paying(
                 &uncle_headers,
                 &transactions,
             ) + excess_reward,
-            Fr::from(thread_rng().next_u64()),
+            Fr::from(rand::rng().next_u64()),
             reward_key,
         );
         let mut wallet = pol_wallet_inputs(
@@ -2079,7 +2079,7 @@ pub fn signed_header(block: &Block<SignedOps<Preverified, StandardMode>>) -> Hea
 
 // A note under a random secret key, so that the notes of one test differ.
 pub fn note() -> (Fr, Note) {
-    let secret_key = Fr::from(thread_rng().next_u64());
+    let secret_key = Fr::from(rand::rng().next_u64());
     // 10_000 LGO, enough to pay a transfer at the genesis gas prices.
     let note = Note::new(
         10_000_000_000_000,

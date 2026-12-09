@@ -117,11 +117,12 @@ resolver = "2"
 # Internal
 blockchain-test-nimbos             = { default-features = false, path = "./tests/tf_integration/nimbos" }
 blockchain-test-support            = { default-features = false, path = "./tests/tf_integration/support" }
-cfgsync-adapter                    = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
-cfgsync-artifacts                  = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
+cfgsync-adapter                    = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+cfgsync-artifacts                  = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
 common-http-client                 = { default-features = false, package = "logos-blockchain-common-http-client", path = "./nodes/node/http-client" }
 hasher                             = { default-features = false, version = "0.1.4" }
 jf-poseidon2                       = { default-features = false, git = "https://github.com/EspressoSystems/jellyfish.git", rev = "8d80230358e900f8d63765a937f63f4978ca1daa" }
+lb-api-common                      = { default-features = false, package = "logos-blockchain-api-common", path = "./nodes/api-common" }
 lb-api-service                     = { default-features = false, package = "logos-blockchain-api-service", path = "./services/api" }
 lb-binary-codec                    = { default-features = false, package = "logos-blockchain-binary-codec", path = "./binary-codec" }
 lb-binary-codec-macros             = { default-features = false, package = "logos-blockchain-binary-codec-macros", path = "./binary-codec/macros" }
@@ -149,7 +150,6 @@ lb-cryptarchia-sync                = { default-features = false, package = "logo
 lb-dynamic-merkle                  = { default-features = false, package = "logos-blockchain-dynamic-merkle", path = "merkle/dynamic-merkle" }
 lb-faucet                          = { default-features = false, package = "logos-blockchain-faucet", path = "./deployment/faucet" }
 lb-groth16                         = { default-features = false, package = "logos-blockchain-groth16", path = "./zk/groth16" }
-lb-http-api-common                 = { default-features = false, package = "logos-blockchain-http-api-common", path = "./nodes/api-common" }
 lb-imt                             = { default-features = false, package = "logos-blockchain-imt", path = "merkle/imt" }
 lb-key-management-system-keys      = { default-features = false, package = "logos-blockchain-key-management-system-keys", path = "./kms/keys" }
 lb-key-management-system-macros    = { default-features = false, package = "logos-blockchain-key-management-system-macros", path = "./kms/macros" }
@@ -186,12 +186,12 @@ lb-wallet                          = { default-features = false, package = "logo
 lb-wallet-service                  = { default-features = false, package = "logos-blockchain-wallet-service", path = "./services/wallet" }
 lb-zktransfer                      = { default-features = false, package = "logos-blockchain-zktransfer", path = "./zk/proofs/zktransfer" }
 logos-blockchain-tests             = { default-features = false, path = "./tests" }
-testing-framework-app              = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
-testing-framework-core             = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
-testing-framework-runner-compose   = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
-testing-framework-runner-k8s       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
-testing-framework-runner-local     = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
-testing-framework-tools            = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a35ec04869ec06bee2e4bf1af1ffebf8e7a815df" }
+testing-framework-app              = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+testing-framework-core             = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+testing-framework-runner-compose   = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+testing-framework-runner-k8s       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+testing-framework-runner-local     = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
+testing-framework-tools            = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
 
 # When bumping, use the commit of the new release tag, also update the logos-blockchain-circuits flake input tag in flake.nix
 # and run `nix flake lock --update-input logos-blockchain-circuits`.
@@ -209,29 +209,29 @@ ark-ff                             = { default-features = false, version = "0.5"
 ark-groth16                        = { default-features = false, version = "0.5" }
 ark-relations                      = { default-features = false, version = "0.5" }
 ark-serialize                      = { default-features = false, version = "0.5" }
+ark-std                            = { default-features = false, version = "0.5" }
 astro-float                        = { default-features = false, version = "0.9" }
 async-ctrlc                        = { default-features = false, version = "1.2" }
 async-trait                        = { default-features = false, version = "0.1" }
 axum                               = { default-features = false, version = "0.8" }
 backon                             = { default-features = false, version = "1.3.0" }
 bincode                            = { default-features = false, version = "1.3" }
-bip39                              = { default-features = false, version = "2.2" }
-blake2                             = { default-features = false, version = "0.10" }
+bip39                              = { default-features = false, version = "3.0" }
+blake2                             = { default-features = false, version = "0.11" }
 boon                               = { default-features = false, version = "0.6" }
 bytes                              = { default-features = false, version = "1.3" }
 cbindgen                           = { default-features = false, version = "0.29" }
-chrono                             = { default-features = false, version = "0.4" }
 clap                               = { default-features = false, version = "4" }
 color-eyre                         = { default-features = false, version = "0.6.0" }
 console-subscriber                 = { default-features = false, version = "0.5" }
 const-hex                          = { default-features = false, version = "1" }
 cucumber                           = { default-features = false, version = "=0.23.0" }
-curve25519-dalek                   = { default-features = false, version = "4" }
+curve25519-dalek                   = { default-features = false, version = "5.1" }
 dhat                               = { default-features = false, version = "0.3.3" }
 divan                              = { default-features = false, version = "0.1" }
-ed25519                            = { default-features = false, version = "2.2.3" }
-ed25519-dalek                      = { default-features = false, version = "2" }
-educe                              = { default-features = false, version = "0.7.6" }
+ed25519                            = { default-features = false, version = "3.0.0" }
+ed25519-dalek                      = { default-features = false, version = "3" }
+educe                              = { default-features = false, version = "0.8.2" }
 either                             = { default-features = false, version = "1.15.0" }
 flate2                             = { default-features = false, version = "1.1.9" }
 fork_stream                        = { default-features = false, version = "0.1.0" }
@@ -242,29 +242,29 @@ generic-array                      = { default-features = false, version = "1.2"
 hex                                = { default-features = false, version = "0.4" }
 hickory-resolver                   = { default-features = false, version = "0.26" }
 http                               = { default-features = false, version = "1.3" }
-humantime                          = { default-features = false, version = "2.1" }
-igd-next                           = { default-features = false, version = "0.16.1" }
+igd-next                           = { default-features = false, version = "0.18.0" }
 indexmap                           = { default-features = false, version = "2.14.0" }
-itertools                          = { default-features = false, version = "0.14" }
+itertools                          = { default-features = false, version = "0.15" }
+jiff                               = { default-features = false, version = "1" }
 libp2p                             = { default-features = false, version = "0.57" }
 libp2p-stream                      = { default-features = false, version = "0.5.0-alpha" }
 libp2p-swarm-test                  = { default-features = false, version = "0.7" }
 log                                = { default-features = false, version = "0.4" }
-lru                                = { default-features = false, version = "0.18.2" }
+lru                                = { default-features = false, version = "0.19.2" }
 multiaddr                          = { default-features = false, version = "0.19" }
 natpmp                             = { default-features = false, version = "0.5" }
-netdev                             = { default-features = false, version = "0.31" }
+netdev                             = { default-features = false, version = "0.48" }
 num-bigint                         = { default-features = false, version = "0.4" }
 num-traits                         = { default-features = false, version = "0.2.19" }
 num_enum                           = { default-features = false, version = "0.7.4" }
-nutype                             = { default-features = false, version = "0.6.2" }
-opentelemetry                      = { default-features = false, version = "0.32.0" }
-opentelemetry-appender-tracing     = { default-features = false, version = "0.32.0" }
-opentelemetry-http                 = { default-features = false, version = "0.32.0" }
-opentelemetry-otlp                 = { default-features = false, version = "0.32.0" }
-opentelemetry-prometheus           = { default-features = false, version = "0.32.0" }
-opentelemetry-semantic-conventions = { default-features = false, version = "0.32.1" }
-opentelemetry_sdk                  = { default-features = false, version = "0.32.1" }
+nutype                             = { default-features = false, version = "0.8.0" }
+opentelemetry                      = { default-features = false, version = "0.33.1" }
+opentelemetry-appender-tracing     = { default-features = false, version = "0.33.1" }
+opentelemetry-http                 = { default-features = false, version = "0.33.1" }
+opentelemetry-otlp                 = { default-features = false, version = "0.33.1" }
+opentelemetry-prometheus           = { default-features = false, version = "0.33.1" }
+opentelemetry-semantic-conventions = { default-features = false, version = "0.33.1" }
+opentelemetry_sdk                  = { default-features = false, version = "0.33.1" }
 overwatch                          = { default-features = false, git = "https://github.com/logos-co/Overwatch.git", rev = "f25266fb32b3c0651fdc7c368db8d66a544dcf68" }
 overwatch-derive                   = { default-features = false, git = "https://github.com/logos-co/Overwatch.git", rev = "f25266fb32b3c0651fdc7c368db8d66a544dcf68" }
 perf-event2                        = { default-features = false, version = "0.7.4" }
@@ -272,18 +272,17 @@ pprof                              = { default-features = false, version = "0.15
 proc-macro2                        = { default-features = false, version = "1" }
 prometheus                         = { default-features = false, version = "0.14" }
 proptest                           = { default-features = false, version = "1.0" }
-proptest-macro                     = { default-features = false, version = "0.2" }
+proptest-macro                     = { default-features = false, version = "0.6" }
 quickcheck                         = { default-features = false, version = "1.0" }
 quickcheck_macros                  = { default-features = false, version = "1.0" }
 quote                              = { default-features = false, version = "1" }
-rand                               = { default-features = false, version = "0.8" }
-rand_010                           = { default-features = false, package = "rand", version = "0.10" }
-rand_chacha                        = { default-features = false, version = "0.3" }
-rand_core                          = { default-features = false, version = "0.6.4" }
+rand                               = { default-features = false, version = "0.10" }
+rand_chacha                        = { default-features = false, version = "0.10" }
+rand_core                          = { default-features = false, version = "0.10.1" }
 rayon                              = { default-features = false, version = "1.12" }
 regex                              = { default-features = false, version = "1" }
-reqwest                            = { default-features = false, version = "0.12" }
-rocksdb                            = { default-features = false, version = "0.24" }
+reqwest                            = { default-features = false, version = "0.13" }
+rocksdb                            = { default-features = false, version = "0.25" }
 rpds                               = { default-features = false, version = "1" }
 rs-merkle-tree                     = { default-features = false, version = "0.1" }
 rustix                             = { default-features = false, version = "1.1" }
@@ -296,38 +295,39 @@ serde_json            = { default-features = false, version = "1.0" }
 serde_urlencoded      = { default-features = false, version = "0.7.1" }
 serde_with            = { default-features = false, version = "3.14.0" }
 serde_yaml            = { default-features = false, version = "0.9.33" }
-serial_test           = { default-features = false, version = "3.1.1" }
-sntpc                 = { default-features = false, version = "0.5" }
-strum                 = { default-features = false, version = "0.27" }
-strum_macros          = { default-features = false, version = "0.27.2" }
+serial_test           = { default-features = false, version = "4.0.1" }
+sntpc                 = { default-features = false, version = "0.11" }
+sntpc-net-tokio       = { default-features = false, version = "1.3" }
+strum                 = { default-features = false, version = "0.28" }
+strum_macros          = { default-features = false, version = "0.28.0" }
 subtle                = { default-features = false, version = "2.6.1" }
-syn                   = { default-features = false, version = "2" }
-sysinfo               = { default-features = false, version = "0.37" }
+syn                   = { default-features = false, version = "3" }
+sysinfo               = { default-features = false, version = "0.40" }
 tempfile              = { default-features = false, version = "3" }
 test-log              = { default-features = false, version = "0.2" }
 thiserror             = { default-features = false, version = "2.0" }
-tikv-jemallocator     = { default-features = false, version = "0.6" }
+tikv-jemallocator     = { default-features = false, version = "0.7" }
 time                  = { default-features = false, version = "0.3" }
 tokio                 = { default-features = false, version = "1" }
 tokio-stream          = { default-features = false, version = "0.1.18" }
 tokio-util            = { default-features = false, version = "0.7" }
-toml                  = { default-features = false, version = "0.9.12" }
+toml                  = { default-features = false, version = "1.2.3" }
 tonic                 = { default-features = false, version = "0.14.5" }
-tower                 = { default-features = false, version = "0.4" }
-tower-http            = { default-features = false, version = "0.6.8" }
+tower                 = { default-features = false, version = "0.5" }
+tower-http            = { default-features = false, version = "0.7.1" }
 tracing               = { default-features = false, version = "0.1" }
 tracing-appender      = { default-features = false, version = "0.2" }
 tracing-futures       = { default-features = false, version = "0.2" }
-tracing-gelf          = { default-features = false, version = "0.7" }
+tracing-gelf          = { default-features = false, version = "0.9" }
 tracing-loki          = { default-features = false, version = "0.2.5" }
-tracing-opentelemetry = { default-features = false, version = "0.33.0" }
+tracing-opentelemetry = { default-features = false, version = "0.34.0" }
 tracing-subscriber    = { default-features = false, version = "0.3" }
 url                   = { default-features = false, version = "2" }
 utoipa                = { default-features = false, version = "6.0" }
 utoipa-swagger-ui     = { default-features = false, version = "10.0" }
 uuid                  = { default-features = false, version = "1" }
-validator             = { default-features = false, version = "0.20.0" }
-x25519-dalek          = { default-features = false, version = "2" }
+validator             = { default-features = false, version = "0.21.0" }
+x25519-dalek          = { default-features = false, version = "3" }
 zerocopy              = { default-features = false, version = "0.8.26" }
 zeroize               = { default-features = false, version = "1" }
 
@@ -366,7 +366,6 @@ expect_used                       = { level = "allow" }
 field_scoped_visibility_modifiers = { level = "allow" }
 float_arithmetic                  = { level = "allow" }
 get_unwrap                        = { level = "allow" }
-host_endian_bytes                 = { level = "allow" }
 implicit_return                   = { level = "allow" }
 integer_division_remainder_used   = { level = "allow" }
 iter_over_hash_type               = { level = "allow" }
@@ -406,8 +405,6 @@ wildcard_enum_match_arm           = { level = "allow" }
 # TODO: Address these lints at some point. To allow them, move them to the section where they belong (e.g., pedantic), and keep allowing them. To enforce them, since all lints are "warn" by default, just remove them from this list.
 arithmetic_side_effects            = { level = "allow" }
 as_conversions                     = { level = "allow" }
-as_pointer_underscore              = { level = "allow" }
-as_underscore                      = { level = "allow" }
 assertions_on_result_states        = { level = "allow" }
 cast_possible_truncation           = { level = "allow" }
 cast_possible_wrap                 = { level = "allow" }
@@ -445,14 +442,15 @@ unwrap_used                        = { level = "allow" }
 
 # Explicitly allowed lints
 
-unused_crate_dependencies = { level = "allow" } # Too many false positives especially around benchmarking and binaries, which do not have their own `dependencies` section yet. Plus, we have cargo-machete checking unused deps.
-unused_results            = { level = "allow" } # We have Clippy lints to warn on unused `must_use` results. This is too pedantic as it complains on EVERY unused result.
+unused_results = { level = "allow" } # We have Clippy lints to warn on unused `must_use` results. This is too pedantic as it complains on EVERY unused result.
 
 # Lints which are allow-by-default but have been changed to "warn"
 ambiguous_negative_literals   = { level = "warn" }
 closure_returning_async_block = { level = "warn" }
 deref_into_dyn_supertrait     = { level = "warn" }
+elided_lifetimes_in_paths     = { level = "warn" }
 ffi_unwind_calls              = { level = "warn" }
+impl_trait_overcaptures       = { level = "warn" }
 impl_trait_redundant_captures = { level = "warn" }
 let_underscore_drop           = { level = "warn" }
 linker_messages               = { level = "warn" }
@@ -469,6 +467,7 @@ unsafe_attr_outside_unsafe    = { level = "warn" }
 unsafe_code                   = { level = "warn" }
 unsafe_op_in_unsafe_fn        = { level = "warn" }
 unstable_features             = { level = "warn" }
+unused_crate_dependencies     = { level = "warn" }
 unused_extern_crates          = { level = "warn" }
 unused_import_braces          = { level = "warn" }
 unused_lifetimes              = { level = "warn" }
@@ -477,14 +476,11 @@ unused_qualifications         = { level = "warn" }
 
 # TODO: Address these allow-by-default Rustc lints at some point. To allow them, simply remove them from this list. To enforce them, move them to the list of explicitly warned ones and mark them as "warn" level.
 absolute_paths_not_starting_with_crate = { level = "allow" }
-elided_lifetimes_in_paths              = { level = "allow" }
-impl_trait_overcaptures                = { level = "allow" }
 missing_copy_implementations           = { level = "allow" }
 missing_debug_implementations          = { level = "allow" }
 missing_docs                           = { level = "allow" }
 trivial_casts                          = { level = "allow" }
 unreachable_pub                        = { level = "allow" }
-variant_size_differences               = { level = "allow" }
 
 [workspace.lints.cargo]
 

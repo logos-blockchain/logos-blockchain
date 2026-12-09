@@ -1033,7 +1033,7 @@ pub mod tests {
     };
     use lb_utils::math::PositiveRatio;
     use num_bigint::BigUint;
-    use rand::{RngCore as _, thread_rng};
+    use rand::Rng as _;
 
     use super::*;
     use crate::{
@@ -1053,7 +1053,7 @@ pub mod tests {
         let secret_key = Fr::from(1u64);
         let note = notes::Note::new(
             10_000,
-            Fr::from(thread_rng().next_u64()),
+            Fr::from(rand::rng().next_u64()),
             ZkKey::new(secret_key).to_public_key(),
         );
         (secret_key, note)
@@ -1494,10 +1494,10 @@ pub mod tests {
         (sdp_secret_key, sdp_utxo): (Fr, notes::Note),
     ) -> (HeaderId, SDPDeclareOp, ZkKey) {
         let mut zk_key = [0u8; 16];
-        thread_rng().fill_bytes(&mut zk_key);
+        rand::rng().fill_bytes(&mut zk_key);
         let zk_key: ZkKey = fr_from_bytes(&zk_key).unwrap().into();
         let mut signing_key_bytes = [0u8; 32];
-        thread_rng().fill_bytes(&mut signing_key_bytes);
+        rand::rng().fill_bytes(&mut signing_key_bytes);
         let signing_key = Ed25519Key::from_bytes(&signing_key_bytes);
         let config = ledger.era_schedule().genesis().parameters.clone();
         let mut declared = None;

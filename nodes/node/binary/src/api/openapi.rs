@@ -7,10 +7,10 @@ use crate::api::routes::api_routes;
 /// Only the `$doc` half of each row is used; the router half is matched and
 /// discarded, so the handler type parameters it names are never resolved here.
 macro_rules! declare_api_doc {
-    ($( $method:ident $path:expr => $doc:path, $handler:expr ; )*) => {
+    ($( $method:ident $path:expr => $handler:path ; )*) => {
         #[derive(utoipa::OpenApi)]
         #[openapi(
-            paths($($doc),*),
+            paths($($handler),*),
             components(schemas(
                 schema::Status,
                 schema::MempoolMetrics,
@@ -18,8 +18,8 @@ macro_rules! declare_api_doc {
                 // Referenced by `BlocksStreamQuery`'s `IntoParams` derive.
                 // utoipa collects schemas reached through request and response
                 // bodies automatically, but not through query parameters.
-                lb_http_api_common::queries::BlockFilter,
-                lb_http_api_common::queries::BlockSortOrder
+                lb_api_common::queries::BlockFilter,
+                lb_api_common::queries::BlockSortOrder
             )),
             tags()
         )]
@@ -267,9 +267,7 @@ mod schema_conformance_tests {
     /// Covers `Locator`, documented as `String`, and the stake amount.
     #[test]
     fn join_blend_request_body_matches_its_schema() {
-        assert_round_trip_matches_component::<
-            lb_http_api_common::bodies::blend::JoinBlendRequestBody,
-        >(
+        assert_round_trip_matches_component::<lb_api_common::bodies::blend::JoinBlendRequestBody>(
             "JoinBlendRequestBody",
             serde_json::json!({
                 "locator": "/ip4/127.0.0.1/tcp/3000",
@@ -281,7 +279,7 @@ mod schema_conformance_tests {
     /// Covers `Multiaddr` in a request body.
     #[test]
     fn dial_peer_request_body_matches_its_schema() {
-        assert_round_trip_matches_component::<crate::api::handlers::DialPeerRequestBody>(
+        assert_round_trip_matches_component::<crate::api::handlers::network::DialPeerRequestBody>(
             "DialPeerRequestBody",
             serde_json::json!({ "addr": "/ip4/127.0.0.1/tcp/3000" }),
         );

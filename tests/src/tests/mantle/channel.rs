@@ -1,6 +1,20 @@
 use std::{num::NonZero, path::PathBuf, time::Duration};
 
 use futures::StreamExt as _;
+use lb_api_common::{
+    bodies::{
+        channel::{
+            ChannelDepositRequestBody, ChannelPayment, ChannelPrepareDepositResponseBody,
+            ChannelStepRequestBody, ChannelStepResponseBody, ChannelWithdrawRequestBody,
+            ChannelWithdrawResponseBody,
+        },
+        wallet::{
+            fund::{WalletFundRequestBody, WalletFundResponseBody},
+            transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
+        },
+    },
+    paths,
+};
 use lb_common_http_client::{CommonHttpClient, ProcessedBlockEvent};
 use lb_config::consensus::UNITS_PER_LGO;
 use lb_core::{
@@ -21,20 +35,6 @@ use lb_core::{
         traits::Hashable as _,
         transactions::{MantleTxBuilder, OpProofs, hash::TxHash},
     },
-};
-use lb_http_api_common::{
-    bodies::{
-        channel::{
-            ChannelDepositRequestBody, ChannelPayment, ChannelPrepareDepositResponseBody,
-            ChannelStepRequestBody, ChannelStepResponseBody, ChannelWithdrawRequestBody,
-            ChannelWithdrawResponseBody,
-        },
-        wallet::{
-            fund::{WalletFundRequestBody, WalletFundResponseBody},
-            transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
-        },
-    },
-    paths,
 };
 use lb_key_management_system_service::keys::{Ed25519Key, ZkPublicKey};
 use lb_node::config::RunConfig;

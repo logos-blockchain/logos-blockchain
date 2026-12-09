@@ -8,7 +8,7 @@ use ark_ec::{
 use ark_ff::{One as _, PrimeField, Zero as _};
 use ark_groth16::{Groth16, r1cs_to_qap::LibsnarkReduction};
 use ark_relations::r1cs::SynthesisError;
-use rand::{Rng as _, thread_rng};
+use ark_std::rand::{Rng as _, thread_rng};
 use rayon::{
     iter::{IndexedParallelIterator as _, ParallelIterator as _},
     slice::ParallelSlice as _,

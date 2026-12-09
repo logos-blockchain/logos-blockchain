@@ -33,6 +33,7 @@ zeroize         = { workspace = true }
 const-hex                     = { workspace = true }
 lb-key-management-system-keys = { workspace = true }
 lb-poq                        = { features = ["test-utils"], workspace = true }
+rand                          = { features = ["sys_rng"], workspace = true }
 
 [features]
 unsafe-test-functions = ["lb-poq/test-utils"]

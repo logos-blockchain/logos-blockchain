@@ -15,10 +15,10 @@ workspace = true
 [dependencies]
 arbitrary-int                   = { workspace = true }
 async-trait                     = { workspace = true }
-bip39                           = { features = ["rand", "std", "zeroize"], workspace = true }
+bip39                           = { features = ["std", "zeroize"], workspace = true }
 blake2                          = { workspace = true }
 bytes                           = { workspace = true }
-ed25519-dalek                   = { features = ["fast", "rand_core", "serde", "std", "zeroize"], workspace = true }
+ed25519-dalek                   = { features = ["fast", "rand_core", "serde", "zeroize"], workspace = true }
 hex                             = { workspace = true }
 lb-binary-codec                 = { workspace = true }
 lb-groth16                      = { workspace = true }
@@ -38,7 +38,7 @@ zeroize                         = { workspace = true }
 [dev-dependencies]
 curve25519-dalek = { workspace = true }
 lb-zktransfer    = { features = ["test-utils"], workspace = true }
-rand             = { workspace = true }
+rand             = { features = ["thread_rng"], workspace = true }
 serde_json       = { workspace = true }
 serde_yaml       = { workspace = true }
 

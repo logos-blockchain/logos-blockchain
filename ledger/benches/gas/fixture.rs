@@ -43,7 +43,7 @@ use logos_blockchain_ledger::{
     },
     mantle::sdp::{ServiceRewardsParameters, rewards},
 };
-use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 use time::OffsetDateTime;
 
 pub type HeaderId = [u8; 32];
@@ -92,7 +92,7 @@ pub fn filled_state() -> &'static Fixture {
 pub fn nullifiers(count: usize, salt: u64) -> Vec<NoteNullifier> {
     // The top bit keeps the seed apart from the seed of the fill.
     let mut rng = StdRng::seed_from_u64((1 << 63) | salt);
-    std::iter::repeat_with(|| NoteNullifier(Fr::from(rng.gen_range(1..u128::MAX))))
+    std::iter::repeat_with(|| NoteNullifier(Fr::from(rng.random_range(1..u128::MAX))))
         .take(count)
         .collect()
 }
@@ -178,11 +178,11 @@ fn build() -> Fixture {
     // average, and its root skips no level, as at worst.
     for (index, held) in [(NoteSetIndex::Ledger, genesis_held), (channel_set, 0)] {
         let filled_nullifiers: Vec<NoteNullifier> =
-            std::iter::repeat_with(|| NoteNullifier(Fr::from(rng.gen_range(1..u128::MAX))))
+            std::iter::repeat_with(|| NoteNullifier(Fr::from(rng.random_range(1..u128::MAX))))
                 .take(fill())
                 .collect();
         let filled_commitments: Vec<NoteCommitment> =
-            std::iter::repeat_with(|| NoteCommitment(Fr::from(rng.r#gen::<u128>())))
+            std::iter::repeat_with(|| NoteCommitment(Fr::from(rng.random::<u128>())))
                 .take(fill() + 1 - held)
                 .collect();
         let set = note_sets

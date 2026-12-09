@@ -9,7 +9,7 @@ use lb_tracing::logging::local::flush_appenders;
 
 const LOG_TARGET: &str = node::ROOT;
 
-pub fn log_and_exit_hook(panic_info: &PanicHookInfo) {
+pub fn log_and_exit_hook(panic_info: &PanicHookInfo<'_>) {
     let payload = panic_info.payload();
 
     let payload = payload.downcast_ref::<&str>().map_or_else(

@@ -225,7 +225,7 @@ fn op_witness(
     appended: &Appended,
     op_index: usize,
     opening: &ZkTransferOpening,
-    spend: Spend,
+    spend: Spend<'_>,
     msg: Fr,
 ) -> Result<OpWitness, WalletError> {
     let (tx_commitment_root, inputs) = match spend {

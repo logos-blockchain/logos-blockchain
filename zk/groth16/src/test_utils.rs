@@ -6,7 +6,7 @@ use ark_relations::{
     lc,
     r1cs::{ConstraintSynthesizer, ConstraintSystemRef, SynthesisError},
 };
-use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng as _};
+use ark_std::rand::{SeedableRng as _, rngs::StdRng};
 
 use crate::{Groth16Proof, Groth16VerificationKey};
 
@@ -34,7 +34,7 @@ pub fn three_input_setup(seed: u64) -> (Groth16VerificationKey, ProvingKey<Bn254
             ThreeInputCircuit {
                 inputs: [Fr::ZERO; 3],
             },
-            &mut ChaCha20Rng::seed_from_u64(seed),
+            &mut StdRng::seed_from_u64(seed),
         )
         .expect("the three input circuit has a setup");
     let key = Groth16VerificationKey {
@@ -56,7 +56,7 @@ pub fn three_input_prove(
     let proof = Groth16::<Bn254, LibsnarkReduction>::create_random_proof_with_reduction(
         ThreeInputCircuit { inputs },
         proving_key,
-        &mut ChaCha20Rng::seed_from_u64(seed),
+        &mut StdRng::seed_from_u64(seed),
     )
     .expect("the three input circuit proves");
     Groth16Proof {

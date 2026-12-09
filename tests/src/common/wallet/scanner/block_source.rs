@@ -1,12 +1,12 @@
 use std::num::NonZero;
 
 use futures::StreamExt as _;
-use lb_common_http_client::ApiBlock;
-use lb_core::{events::Events, header::HeaderId};
-use lb_http_api_common::{
+use lb_api_common::{
     paths::BLOCK_EVENTS,
     queries::{BlockFilter, BlockSortOrder, BlocksStreamQuery},
 };
+use lb_common_http_client::ApiBlock;
+use lb_core::{events::Events, header::HeaderId};
 use lb_testing_framework::NodeHttpClient;
 
 use super::error::ScannerError;

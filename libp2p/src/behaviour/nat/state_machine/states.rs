@@ -26,6 +26,19 @@ impl Uninitialized {
     pub const fn into_test_if_public(self, local_address: Multiaddr) -> TestIfPublic {
         TestIfPublic { local_address }
     }
+
+    /// With no listen address that the default gateway can map, the confirmed
+    /// address stands in for the local one.
+    #[expect(
+        clippy::unused_self,
+        reason = "The aim of the pattern is to consume self."
+    )]
+    pub fn into_public(self, address: Multiaddr) -> Public {
+        Public {
+            local_address: address.clone(),
+            address,
+        }
+    }
 }
 
 /// We know a local address that the default gateway can map, and we want to
@@ -85,6 +98,14 @@ impl TryMapAddress {
         let Self { addr_to_map } = self;
         Private {
             local_address: addr_to_map,
+        }
+    }
+
+    pub fn into_public(self, address: Multiaddr) -> Public {
+        let Self { addr_to_map } = self;
+        Public {
+            local_address: addr_to_map,
+            address,
         }
     }
 
@@ -240,6 +261,14 @@ impl Private {
     )]
     pub fn into_try_map_address(self, addr: Multiaddr) -> TryMapAddress {
         TryMapAddress { addr_to_map: addr }
+    }
+
+    pub fn into_public(self, address: Multiaddr) -> Public {
+        let Self { local_address } = self;
+        Public {
+            local_address,
+            address,
+        }
     }
 
     pub const fn local_address(&self) -> &Multiaddr {

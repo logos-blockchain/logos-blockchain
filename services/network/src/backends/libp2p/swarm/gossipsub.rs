@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use lb_libp2p::{behaviour::gossipsub::swarm_ext::topic_hash, gossipsub};
 use lb_log_targets::network_service;
 use lb_utils::tokio::task::spawn;
-use rand_010::SeedableRng;
+use rand::SeedableRng;
 use tokio::sync::broadcast;
 
 use crate::backends::libp2p::{
@@ -61,7 +61,7 @@ pub enum PubSubCommand {
     },
 }
 
-impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
     #[expect(
         clippy::cognitive_complexity,
         reason = "This command dispatcher intentionally handles all PubSub commands."

@@ -138,7 +138,7 @@ fn fixture<const LOG_N: u32>() -> &'static Fixture {
 /// Inserting the nullifiers of a block into the finalized base: each finds its
 /// low leaf and reads the path of both leaves. No hashing.
 #[divan::bench(consts = [16, 20], args = BLOCK_SIZES, sample_count = 10)]
-fn insert<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
+fn insert<const LOG_N: u32>(bencher: Bencher<'_, '_>, block_size: usize) {
     let fixture = fixture::<LOG_N>();
     bencher
         .counter(block_size)
@@ -157,7 +157,7 @@ fn insert<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
 
 /// Hashing the paths a block changed, once, up to its root.
 #[divan::bench(consts = [16, 20], args = BLOCK_SIZES, sample_count = 10)]
-fn seal<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
+fn seal<const LOG_N: u32>(bencher: Bencher<'_, '_>, block_size: usize) {
     let fixture = fixture::<LOG_N>();
     bencher
         .counter(block_size)
@@ -171,7 +171,7 @@ fn seal<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
 /// Writing a sealed block under a new version: the nodes it changed, their
 /// stale records and its index entries, in one `RocksDB` batch.
 #[divan::bench(consts = [16, 20], args = BLOCK_SIZES, sample_count = 10)]
-fn commit<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
+fn commit<const LOG_N: u32>(bencher: Bencher<'_, '_>, block_size: usize) {
     let fixture = fixture::<LOG_N>();
     bencher
         .counter(block_size)
@@ -197,7 +197,7 @@ fn commit<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
 /// A whole block on the canonical chain: insert, seal, commit and write,
 /// finalize, and collect the garbage the new base leaves.
 #[divan::bench(consts = [16, 20], args = BLOCK_SIZES, sample_count = 10)]
-fn block<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
+fn block<const LOG_N: u32>(bencher: Bencher<'_, '_>, block_size: usize) {
     let fixture = fixture::<LOG_N>();
     bencher
         .counter(block_size)
@@ -230,7 +230,7 @@ fn block<const LOG_N: u32>(bencher: Bencher, block_size: usize) {
 /// One Poseidon2 compression of two children, of which `seal` hashes one per
 /// node a block changed.
 #[divan::bench]
-fn compress(bencher: Bencher) {
+fn compress(bencher: Bencher<'_, '_>) {
     let fixture = fixture::<16>();
     bencher
         .with_inputs(|| [fixture.fresh(1)[0], fixture.fresh(1)[0]])
@@ -239,7 +239,7 @@ fn compress(bencher: Bencher) {
 
 /// Whether a nullifier is spent, as mempool and block validation ask.
 #[divan::bench(consts = [16, 20])]
-fn contains<const LOG_N: u32>(bencher: Bencher) {
+fn contains<const LOG_N: u32>(bencher: Bencher<'_, '_>) {
     let fixture = fixture::<LOG_N>();
     let tree = fixture.tree();
     bencher
@@ -250,7 +250,7 @@ fn contains<const LOG_N: u32>(bencher: Bencher) {
 /// The low leaf of an absent nullifier, with its path: the non-membership
 /// witness a wallet proves with.
 #[divan::bench(consts = [16, 20])]
-fn low_leaf<const LOG_N: u32>(bencher: Bencher) {
+fn low_leaf<const LOG_N: u32>(bencher: Bencher<'_, '_>) {
     let fixture = fixture::<LOG_N>();
     let tree = fixture.tree();
     bencher
@@ -266,7 +266,7 @@ fn low_leaf<const LOG_N: u32>(bencher: Bencher) {
 
 /// The path of a leaf.
 #[divan::bench(consts = [16, 20])]
-fn path<const LOG_N: u32>(bencher: Bencher) {
+fn path<const LOG_N: u32>(bencher: Bencher<'_, '_>) {
     let fixture = fixture::<LOG_N>();
     let tree = fixture.tree();
     bencher

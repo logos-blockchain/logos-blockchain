@@ -14,7 +14,7 @@ async-trait  = { workspace = true }
 bytes        = { workspace = true }
 futures      = { workspace = true }
 hex          = { workspace = true }
-rand         = { features = ["getrandom"], workspace = true }
+rand         = { features = ["sys_rng"], workspace = true }
 serde        = { features = ["derive"], workspace = true }
 strum_macros = { workspace = true }
 thiserror    = { workspace = true }

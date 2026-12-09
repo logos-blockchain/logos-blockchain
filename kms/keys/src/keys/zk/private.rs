@@ -7,7 +7,7 @@ use lb_zktransfer::{
     prove as prove_zk_transfer,
 };
 use num_bigint::BigUint;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 use zeroize::ZeroizeOnDrop;
@@ -102,7 +102,10 @@ impl SecretKey {
     }
 
     #[must_use]
-    pub fn from_rng<Rng: RngCore + CryptoRng>(rng: &mut Rng) -> Self {
+    pub fn from_rng<Rng>(rng: &mut Rng) -> Self
+    where
+        Rng: CryptoRng,
+    {
         let mut bytes = [0u8; 32];
         rng.fill_bytes(&mut bytes);
         Self(fr_from_mod_bytes(&bytes))

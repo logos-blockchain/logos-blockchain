@@ -21,13 +21,13 @@ common-http-client               = { workspace = true }
 flate2                           = { features = ["rust_backend"], workspace = true }
 futures                          = { workspace = true }
 hex                              = { workspace = true }
+lb-api-common                    = { workspace = true }
 lb-binary-codec                  = { workspace = true }
 lb-blend-service                 = { workspace = true }
 lb-chain-service                 = { workspace = true }
 lb-config                        = { features = ["testing"], workspace = true }
 lb-core                          = { features = ["test-utils"], workspace = true }
 lb-groth16                       = { workspace = true }
-lb-http-api-common               = { workspace = true }
 lb-key-management-system-service = { workspace = true }
 lb-libp2p                        = { workspace = true }
 lb-mmr                           = { workspace = true }
@@ -36,7 +36,7 @@ lb-node                          = { features = ["testing"], workspace = true }
 lb-sdp-service                   = { workspace = true }
 lb-tx-service                    = { workspace = true }
 lb-utils                         = { workspace = true }
-rand                             = { workspace = true }
+rand                             = { features = ["std_rng", "thread_rng"], workspace = true }
 reqwest                          = { features = ["json"], workspace = true }
 serde                            = { workspace = true }
 serde_json                       = { workspace = true }

@@ -1,8 +1,8 @@
 use std::ptr;
 
-use crate::api::{
-    cryptarchia::{HeaderId, NoteCommitment},
-    types::value::Value,
+use crate::api::types::{
+    hash::{HeaderId, NoteCommitment},
+    value::Value,
 };
 
 /// A single spendable wallet note: its commitment and value.

@@ -38,9 +38,9 @@ libp2p = { features = [
 ], workspace = true }
 multiaddr = { workspace = true }
 natpmp = { features = ["tokio"], workspace = true }
-netdev = { workspace = true }
+netdev = { features = ["gateway"], workspace = true }
 num_enum = { workspace = true }
-rand_010 = { features = ["thread_rng"], workspace = true }
+rand = { features = ["thread_rng"], workspace = true }
 serde = { features = ["derive"], workspace = true }
 serde_with = { features = ["macros"], workspace = true }
 thiserror = { workspace = true }
