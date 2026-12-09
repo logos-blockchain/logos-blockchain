@@ -1,5 +1,5 @@
 use super::{
-    CucumberWorld, Step, StepResult, WalletOutputState, log_wallet_balances, then,
+    CucumberWorld, Step, StepError, StepResult, WalletOutputState, log_wallet_balances, then,
     wait_for_wallet_output_state, when,
 };
 use crate::cucumber::utils::lgo_to_units;
@@ -182,6 +182,35 @@ async fn step_wallet_has_exact_value(
         None,
         Some(&lgo_to_units(token_value)),
         Some(&lgo_to_units(token_value)),
+        time_out_seconds,
+        WalletOutputState::OnChain,
+    )
+    .await
+}
+
+#[when(expr = "wallet {string} has exactly {int} LGO minus its tracked fees in {int} seconds")]
+#[then(expr = "wallet {string} has exactly {int} LGO minus its tracked fees in {int} seconds")]
+async fn step_wallet_has_exact_value_after_fees(
+    world: &mut CucumberWorld,
+    step: &Step,
+    wallet_name: String,
+    token_value_before_fees: u64,
+    time_out_seconds: u64,
+) -> StepResult {
+    let expected = world
+        .with_wallets(|wallets| wallets.tracked_spent_fees_for(&wallet_name))?
+        .and_then(|fees| lgo_to_units(token_value_before_fees).checked_sub(fees))
+        .ok_or_else(|| StepError::LogicalError {
+            message: format!("Cannot deduct tracked fees from {token_value_before_fees} LGO for wallet '{wallet_name}'"),
+        })?;
+    wait_for_wallet_output_state(
+        world,
+        &step.value,
+        wallet_name,
+        None,
+        None,
+        Some(&expected),
+        Some(&expected),
         time_out_seconds,
         WalletOutputState::OnChain,
     )

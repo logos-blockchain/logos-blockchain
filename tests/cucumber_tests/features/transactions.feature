@@ -212,10 +212,11 @@ Feature: Transactions
 
   @transactions_ci
   Scenario: Continuous coin split transactions round robin
+    # Leave a large input for each split while the previous change matures.
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
-      | 1             | 1           | 100000       |
-      | 2             | 1           | 100000       |
+      | 1             | 3           | 200000       |
+      | 2             | 3           | 200000       |
     And I have a cluster with capacity of 2 nodes
     And I start nodes with wallet resources:
       | node_name | account_index | wallet_name | connected_to |
@@ -264,7 +265,8 @@ Feature: Transactions
     And I send 12 transactions of 1000 LGO each from wallet "WALLET_1A" to wallet "WALLET_2A"
     When wallet "WALLET_2A" has 12 or more outputs in 240 seconds
     # All outputs accounted for
-    When wallet "WALLET_1A" has 150000 or less LGO in 180 seconds
+    When wallet "WALLET_1A" has exactly 168000 LGO minus its tracked fees in 180 seconds
+    And wallet "WALLET_2A" has exactly 12000 LGO in 180 seconds
     When wallet "WALLET_1A" has 0 or less encumbered outputs in 60 seconds
     Then I stop all nodes
 
@@ -331,10 +333,10 @@ Feature: Transactions
     And wallet "WALLET_2A" has 3 or more outputs in 10 seconds
     And wallet "WALLET_4A" has 3 or more outputs in 10 seconds
     And wallet "WALLET_5A" has 3 or more outputs in 10 seconds
-    When wallet "WALLET_1A" has 7000 or less LGO in 10 seconds
-    And wallet "WALLET_2A" has 7000 or less LGO in 10 seconds
-    And wallet "WALLET_4A" has 7000 or less LGO in 10 seconds
-    And wallet "WALLET_5A" has 7000 or less LGO in 10 seconds
+    When wallet "WALLET_1A" has exactly 11300 LGO minus its tracked fees in 10 seconds
+    And wallet "WALLET_2A" has exactly 11300 LGO minus its tracked fees in 10 seconds
+    And wallet "WALLET_4A" has exactly 11300 LGO minus its tracked fees in 10 seconds
+    And wallet "WALLET_5A" has exactly 11300 LGO minus its tracked fees in 10 seconds
     Then I stop all nodes
 
   @transactions_ci

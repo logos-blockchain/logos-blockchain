@@ -7,6 +7,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Value,
+        note_set::{NoteSetIndex, NoteSetNullifier},
         notes::{InputNullifiers, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::{
@@ -41,35 +42,53 @@ pub type Wallet = lb_wallet::Wallet<KeyId>;
 /// having no reservation at all.
 #[derive(Debug, Default)]
 struct PendingNotes {
-    notes: HashMap<NoteNullifier, u64>,
+    notes: HashMap<NoteSetIndex, HashMap<NoteNullifier, u64>>,
 }
 
 impl PendingNotes {
-    fn reserve(&mut self, nullifiers: impl IntoIterator<Item = NoteNullifier>) {
+    fn reserve(&mut self, nullifiers: impl IntoIterator<Item = NoteSetNullifier>) {
         for nullifier in nullifiers {
             debug!(
                 target: wallet::SERVICE,
                 ?nullifier,
                 "Reserved pending note"
             );
-            self.notes.insert(nullifier, 0);
+            self.notes
+                .entry(nullifier.note_set())
+                .or_default()
+                .insert(nullifier.nullifier(), 0);
         }
     }
 
-    fn release(&mut self, nullifiers: impl IntoIterator<Item = NoteNullifier>) {
+    fn release(&mut self, nullifiers: impl IntoIterator<Item = NoteSetNullifier>) {
         for nullifier in nullifiers {
-            if self.notes.remove(&nullifier).is_some() {
+            if self
+                .notes
+                .get_mut(&nullifier.note_set())
+                .is_some_and(|set| set.remove(&nullifier.nullifier()).is_some())
+            {
                 debug!(
                     target: wallet::SERVICE,
                     ?nullifier,
                     "Released pending note reservation"
                 );
             }
+            if self
+                .notes
+                .get(&nullifier.note_set())
+                .is_some_and(HashMap::is_empty)
+            {
+                self.notes.remove(&nullifier.note_set());
+            }
         }
     }
 
-    fn nullifiers(&self) -> HashSet<NoteNullifier> {
-        self.notes.keys().copied().collect()
+    fn nullifiers(&self, note_set: NoteSetIndex) -> HashSet<NoteNullifier> {
+        self.notes
+            .get(&note_set)
+            .into_iter()
+            .flat_map(|set| set.keys().copied())
+            .collect()
     }
 
     /// Evict reservations whose LIB-progress age reached the configured limit.
@@ -86,8 +105,8 @@ impl PendingNotes {
             return;
         }
 
-        self.notes
-            .retain(|nullifier, immutable_blocks_since_reservation| {
+        self.notes.retain(|_, set| {
+            set.retain(|nullifier, immutable_blocks_since_reservation| {
                 *immutable_blocks_since_reservation =
                     immutable_blocks_since_reservation.saturating_add(new_immutable_blocks_count);
 
@@ -106,6 +125,8 @@ impl PendingNotes {
 
                 !expired
             });
+            !set.is_empty()
+        });
     }
 }
 
@@ -323,11 +344,11 @@ impl<'u> ServiceState<'u> {
             change_nonce,
             funding_pks,
             context,
-            &self.pending_notes.nullifiers(),
+            &self.pending_notes.nullifiers(NoteSetIndex::Ledger),
             priority_fee,
         );
         if funded.is_err() {
-            self.release_pending_notes(tx_builder.nullifiers_consumed());
+            self.release_pending_notes(tx_builder.note_set_nullifiers_consumed());
         }
         funded
     }
@@ -350,8 +371,8 @@ impl<'u> ServiceState<'u> {
         funding_pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
     ) -> Result<(TransferOp, ZkTransferOpening), WalletError> {
         let excluded = tx_builder
-            .nullifiers_consumed()
-            .chain(self.pending_notes.nullifiers())
+            .nullifiers_consumed_in(NoteSetIndex::Ledger)
+            .chain(self.pending_notes.nullifiers(NoteSetIndex::Ledger))
             .collect::<HashSet<_>>();
         self.wallet.spend_state(tip)?.exact_note_split(
             value,
@@ -369,22 +390,32 @@ impl<'u> ServiceState<'u> {
         tip: HeaderId,
         spend: NoteSetSpend,
     ) -> Result<(InputNullifiers, ZkTransferOpening, Fr), WalletError> {
+        let note_set = spend.note_set;
         self.wallet.spend_state(tip)?.note_set_spend(
             spend,
             self.wallet.known_notes(),
-            &self.pending_notes.nullifiers(),
+            &self.pending_notes.nullifiers(note_set),
         )
     }
 
-    pub fn is_pending_note(&self, nullifier: &NoteNullifier) -> bool {
-        self.pending_notes.notes.contains_key(nullifier)
+    pub fn is_pending_note(&self, note_set: NoteSetIndex, nullifier: &NoteNullifier) -> bool {
+        self.pending_notes
+            .notes
+            .get(&note_set)
+            .is_some_and(|set| set.contains_key(nullifier))
     }
 
-    pub fn reserve_pending_notes(&mut self, nullifiers: impl IntoIterator<Item = NoteNullifier>) {
+    pub fn reserve_pending_notes(
+        &mut self,
+        nullifiers: impl IntoIterator<Item = NoteSetNullifier>,
+    ) {
         self.pending_notes.reserve(nullifiers);
     }
 
-    pub fn release_pending_notes(&mut self, nullifiers: impl IntoIterator<Item = NoteNullifier>) {
+    pub fn release_pending_notes(
+        &mut self,
+        nullifiers: impl IntoIterator<Item = NoteSetNullifier>,
+    ) {
         self.pending_notes.release(nullifiers);
     }
 
@@ -411,6 +442,7 @@ fn known_keys(settings: &WalletServiceSettings) -> impl Iterator<Item = (ZkPubli
 mod tests {
     use lb_core::mantle::notes::NoteCommitment;
     use lb_groth16::Field as _;
+    use lb_wallet::group_known_notes;
 
     use super::*;
     use crate::{
@@ -425,10 +457,14 @@ mod tests {
         let nullifier = NoteNullifier(Fr::ONE);
         let mut pending_notes = PendingNotes::default();
 
-        pending_notes.reserve([nullifier]);
+        pending_notes.reserve([NoteSetNullifier::Ledger(nullifier)]);
         pending_notes.evict_expired(0, EXPIRY_BLOCKS);
 
-        assert!(pending_notes.nullifiers().contains(&nullifier));
+        assert!(
+            pending_notes
+                .nullifiers(NoteSetIndex::Ledger)
+                .contains(&nullifier)
+        );
     }
 
     #[test]
@@ -436,12 +472,20 @@ mod tests {
         let nullifier = NoteNullifier(Fr::ONE);
         let mut pending_notes = PendingNotes::default();
 
-        pending_notes.reserve([nullifier]);
+        pending_notes.reserve([NoteSetNullifier::Ledger(nullifier)]);
         pending_notes.evict_expired(EXPIRY_BLOCKS - 1, EXPIRY_BLOCKS);
-        assert!(pending_notes.nullifiers().contains(&nullifier));
+        assert!(
+            pending_notes
+                .nullifiers(NoteSetIndex::Ledger)
+                .contains(&nullifier)
+        );
 
         pending_notes.evict_expired(1, EXPIRY_BLOCKS);
-        assert!(!pending_notes.nullifiers().contains(&nullifier));
+        assert!(
+            !pending_notes
+                .nullifiers(NoteSetIndex::Ledger)
+                .contains(&nullifier)
+        );
     }
 
     #[test]
@@ -449,10 +493,114 @@ mod tests {
         let nullifier = NoteNullifier(Fr::ONE);
         let mut pending_notes = PendingNotes::default();
 
-        pending_notes.reserve([nullifier]);
-        pending_notes.release([nullifier]);
+        pending_notes.reserve([NoteSetNullifier::Ledger(nullifier)]);
+        pending_notes.release([NoteSetNullifier::Ledger(nullifier)]);
 
-        assert!(pending_notes.nullifiers().is_empty());
+        assert!(pending_notes.nullifiers(NoteSetIndex::Ledger).is_empty());
+    }
+
+    #[test]
+    fn reservations_are_independent_across_note_sets() {
+        use lb_core::mantle::ops::channel::ChannelId;
+
+        let mut pending = PendingNotes::default();
+        let nullifier = NoteNullifier(Fr::ONE);
+        let first_channel = NoteSetIndex::Channel(ChannelId::from([1; 32]));
+        let second_channel = NoteSetIndex::Channel(ChannelId::from([2; 32]));
+        pending.reserve([
+            NoteSetNullifier::Ledger(nullifier),
+            NoteSetNullifier::Sdp(nullifier),
+            NoteSetNullifier::new(first_channel, nullifier),
+            NoteSetNullifier::new(second_channel, nullifier),
+        ]);
+        pending.release([NoteSetNullifier::Sdp(nullifier)]);
+        assert!(
+            pending
+                .nullifiers(NoteSetIndex::Ledger)
+                .contains(&nullifier)
+        );
+        assert!(!pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
+        pending.reserve([NoteSetNullifier::Sdp(nullifier)]);
+        pending.release([NoteSetNullifier::Ledger(nullifier)]);
+        assert!(pending.nullifiers(NoteSetIndex::Sdp).contains(&nullifier));
+        pending.release([NoteSetNullifier::new(first_channel, nullifier)]);
+        assert!(pending.nullifiers(first_channel).is_empty());
+        assert!(pending.nullifiers(second_channel).contains(&nullifier));
+    }
+
+    #[test]
+    fn sdp_reservation_does_not_block_ledger_fee_funding() {
+        use std::sync::Arc;
+
+        use lb_core::mantle::{
+            Op,
+            ops::sdp::SDPWithdrawOp,
+            transactions::{GasPrices, tx_list::ops::OpsGasContext},
+        };
+        use lb_key_management_system_service::keys::ZkKey;
+        use lb_services_utils::overwatch::RecoveryData;
+
+        let key = ZkKey::new(Fr::from(7u64));
+        let ledger = crate::tests::known_note(&key, 100_000, 1);
+        let sdp = KnownNote {
+            note_set: NoteSetIndex::Sdp,
+            ..ledger
+        };
+        let owner = key.to_public_key();
+        let settings = WalletServiceSettings {
+            known_keys: HashMap::from([("owner".into(), owner)]),
+            voucher_master_key_id: "voucher-master".into(),
+            recovery_data: RecoveryData::default(),
+            pending_note_expiry_blocks: 10,
+            fee_margin_percent: DEFAULT_FEE_MARGIN_PERCENT,
+            era_schedule: era_schedule(),
+        };
+        let genesis = HeaderId::from([0; 32]);
+        let (sender, _receiver) = tokio::sync::watch::channel(None);
+        let updater = StateUpdater::new(Arc::new(sender));
+        let mut state = ServiceState::from_genesis(
+            group_known_notes([ledger, sdp]),
+            0,
+            &settings,
+            genesis,
+            &[ledger.note],
+            &[sdp.note],
+            &updater,
+        )
+        .unwrap();
+        let returned = Note::new(ledger.note.value, Fr::from(2u64), owner);
+        let builder = MantleTxBuilder::new()
+            .push_op_with_opening(
+                Op::SDPWithdraw(SDPWithdrawOp {
+                    service_note_nullifier: ledger.nullifier,
+                    outputs: [returned.commitment()].into(),
+                    excess_value: 0,
+                    ..SDPWithdrawOp::sample()
+                }),
+                ZkTransferOpening {
+                    inputs: vec![ledger.note],
+                    outputs: vec![returned],
+                },
+            )
+            .unwrap();
+        let context = OpsContext {
+            gas_context: OpsGasContext::new(HashMap::new(), GasPrices::new(1, 1), GAS_PROFILE),
+        };
+
+        state.reserve_pending_notes([NoteSetNullifier::Sdp(ledger.nullifier)]);
+        let funded = state
+            .fund_tx(
+                genesis,
+                &builder,
+                owner,
+                Fr::from(4u64),
+                [owner],
+                &context,
+                0,
+            )
+            .unwrap();
+        assert_eq!(funded.funding_inputs()[0].nullifier, ledger.nullifier);
+        assert!(state.is_pending_note(NoteSetIndex::Sdp, &ledger.nullifier));
     }
 
     #[test]
@@ -461,6 +609,7 @@ mod tests {
 
         use lb_core::mantle::{
             Op,
+            ops::sdp::SDPWithdrawOp,
             transactions::{GasPrices, tx_list::ops::OpsGasContext},
         };
         use lb_services_utils::overwatch::RecoveryData;
@@ -490,7 +639,10 @@ mod tests {
 
         let split_input = NoteNullifier(Fr::ONE);
         let in_flight = NoteNullifier(Fr::from(2u64));
-        state.reserve_pending_notes([split_input, in_flight]);
+        state.reserve_pending_notes([
+            NoteSetNullifier::Ledger(split_input),
+            NoteSetNullifier::Ledger(in_flight),
+        ]);
         let tx_builder = MantleTxBuilder::new()
             .push_op(Op::Transfer(TransferOp::new(
                 [split_input].into(),
@@ -516,7 +668,37 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error, WalletError::InsufficientFunds { available: 0 });
-        assert_eq!(state.pending_notes.nullifiers(), HashSet::from([in_flight]));
+        assert_eq!(
+            state.pending_notes.nullifiers(NoteSetIndex::Ledger),
+            HashSet::from([in_flight])
+        );
+
+        let sdp = MantleTxBuilder::new()
+            .push_op(Op::SDPWithdraw(SDPWithdrawOp {
+                service_note_nullifier: in_flight,
+                ..SDPWithdrawOp::sample()
+            }))
+            .unwrap();
+        state.reserve_pending_notes([NoteSetNullifier::Sdp(in_flight)]);
+        assert!(
+            state
+                .fund_tx(
+                    genesis,
+                    &sdp,
+                    funding_pk,
+                    Fr::ONE,
+                    [funding_pk],
+                    &context,
+                    0
+                )
+                .is_err()
+        );
+        assert!(state.is_pending_note(NoteSetIndex::Ledger, &in_flight));
+        assert!(!state.is_pending_note(NoteSetIndex::Sdp, &in_flight));
+        assert_eq!(
+            state.pending_notes.nullifiers(NoteSetIndex::Sdp),
+            HashSet::new()
+        );
     }
 
     /// Regression test for the wallet-service crash seen the first time a

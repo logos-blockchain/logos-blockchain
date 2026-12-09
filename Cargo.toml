@@ -195,10 +195,10 @@ testing-framework-tools            = { default-features = false, git = "https://
 
 # When bumping, use the commit of the new release tag, also update the logos-blockchain-circuits flake input tag in flake.nix
 # and run `nix flake lock --update-input logos-blockchain-circuits`.
-lbc-pol-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-pol-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" } #v0.8.0-rc.1+putxos.2
-lbc-poq-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-poq-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" } #v0.8.0-rc.1+putxos.2
+lbc-pol-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-pol-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }      #v0.8.0-rc.1+putxos.2
+lbc-poq-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-poq-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }      #v0.8.0-rc.1+putxos.2
 lbc-transfer-sys = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-transfer-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" } #v0.8.0-rc.1+putxos.2
-lbc-types        = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-types", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" } #v0.8.0-rc.1+putxos.2
+lbc-types        = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-types", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }        #v0.8.0-rc.1+putxos.2
 
 # External
 anyhow                             = { default-features = false, version = "1" }
