@@ -119,6 +119,8 @@ struct WaitRetry {
     local_address: Multiaddr,
     /// Timer for when to retry.
     retry_timer: Pin<Box<Sleep>>,
+    /// Whether the mapping to retry is the initial one (vs renewal).
+    is_initial: bool,
     /// Number of retry attempts made so far.
     retry_count: u32,
 }
@@ -188,6 +190,7 @@ impl MappingState {
         if self.retry_count < settings.max_retries {
             Step::Next(State::wait_retry(
                 self.local_address,
+                self.is_initial,
                 self.retry_count,
                 Box::pin(time::sleep(settings.retry_interval)),
             ))
@@ -226,12 +229,13 @@ impl StateTrait for WaitRetry {
             Step::Next(State::mapping::<Mapper>(
                 self.local_address,
                 *settings,
-                false,
+                self.is_initial,
                 self.retry_count + 1,
             ))
         } else {
             Step::Pending(State::wait_retry(
                 self.local_address,
+                self.is_initial,
                 self.retry_count,
                 retry_timer,
             ))
@@ -292,12 +296,14 @@ impl State {
 
     const fn wait_retry(
         local_address: Multiaddr,
+        is_initial: bool,
         retry_count: u32,
         retry_timer: Pin<Box<Sleep>>,
     ) -> Self {
         Self::WaitRetry(WaitRetry {
             local_address,
             retry_timer,
+            is_initial,
             retry_count,
         })
     }
@@ -743,5 +749,25 @@ mod tests {
         ));
         assert_eq!(FailingMockMapper::get_mapping_attempts_count(), 3);
         assert!(matches!(behaviour.state, State::Idle(_)));
+    }
+
+    #[tokio::test]
+    async fn test_successful_retry_reports_the_mapping() {
+        time::pause();
+        FlakyMockMapper::reset_mapping_attempts_count();
+
+        let mut behaviour =
+            AddressMapperBehaviour::<FlakyMockMapper>::new(NatMappingSettings::default());
+        let address: Multiaddr = "/ip4/192.168.1.100/tcp/8080".parse().unwrap();
+
+        behaviour.map_address(address.clone());
+        assert_eq!(poll_event(&mut behaviour).await, None);
+        assert!(matches!(behaviour.state, State::WaitRetry(_)));
+
+        time::advance(Duration::from_secs(35)).await;
+        assert!(matches!(
+            poll_event(&mut behaviour).await,
+            Some(Event::NewExternalMappedAddress { local_address, .. }) if local_address == address
+        ));
     }
 }
