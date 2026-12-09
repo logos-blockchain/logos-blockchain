@@ -12,7 +12,9 @@ use lb_core::{
     mantle::{
         SignedOps, Value,
         ledger::verification_mode::StandardMode,
-        transactions::{genesis_tx::ChainId, hash::TxHash, states::VerificationState},
+        transactions::{
+            ReservationId, genesis_tx::ChainId, hash::TxHash, states::VerificationState,
+        },
     },
     sdp::{Declaration, DeclarationId, Locator},
 };
@@ -299,6 +301,18 @@ impl NodeHttpClient {
         self.with_timeout(
             "Fund transaction request",
             self.http_client.fund_tx(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    pub async fn release_wallet_reservation(
+        &self,
+        reservation_id: ReservationId,
+    ) -> Result<bool, Error> {
+        self.with_timeout(
+            "Release wallet reservation request",
+            self.http_client
+                .release_wallet_reservation(self.base_url.clone(), reservation_id),
         )
         .await
     }
