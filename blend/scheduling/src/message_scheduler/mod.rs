@@ -141,7 +141,7 @@ where
         )
         .fork();
 
-        let cover_traffic = EpochCoverTraffic::new(
+        let cover_traffic = EpochCoverTraffic::<_, RoundStream>::new(
             crate::cover_traffic::Settings {
                 // The rounds the clock ticks in.
                 rounds_per_epoch: NonZeroU64::new(settings.rounds_per_epoch.get() - 1)
@@ -155,21 +155,21 @@ where
                 message_count: epoch_info.core_quota.get() / u64::from(settings.num_blend_layers),
             },
             rng.clone(),
-            Box::new(round_clock.clone()) as RoundStream,
+            Box::new(round_clock.clone()),
         );
-        let release_delayer = EpochProcessedMessageDelayer::new(
+        let release_delayer = EpochProcessedMessageDelayer::<RoundStream, _, _>::new(
             crate::release_delayer::Settings {
                 maximum_release_delay_in_rounds: settings.maximum_release_delay_in_rounds,
             },
             rng,
-            Box::new(round_clock.clone()) as RoundStream,
+            Box::new(round_clock.clone()),
         );
 
         Self {
             cover_traffic,
             release_delayer,
             data_messages: Vec::new(),
-            round_clock: Box::new(round_clock) as RoundStream,
+            round_clock: Box::new(round_clock),
         }
     }
 

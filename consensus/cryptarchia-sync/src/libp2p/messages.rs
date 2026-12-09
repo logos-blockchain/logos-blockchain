@@ -217,8 +217,14 @@ impl BinaryDecode for BlocksResponse {
 // These compile-time guards justify removing the former shared Chain Sync
 // admission ceiling without making it runtime policy again.
 const _: () = {
-    assert!(RequestMessage::MAX_ENCODED_SIZE <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE);
-    assert!(TipResponse::MAX_ENCODED_SIZE <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE);
+    assert!(
+        RequestMessage::MAX_ENCODED_SIZE <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE,
+        "a request message must fit in a wire message"
+    );
+    assert!(
+        TipResponse::MAX_ENCODED_SIZE <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE,
+        "a tip response must fit in a wire message"
+    );
 };
 
 #[cfg(test)]

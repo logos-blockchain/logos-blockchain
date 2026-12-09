@@ -174,15 +174,17 @@ impl Mock {
         match &self.config.weights {
             // if user provides weights, then we send the predefined messages according to the
             // weights endlessly
-            Some(weights) => self.run_endless_producer(weights).await,
+            Some(weights) => {
+                let dist = WeightedIndex::new(weights.iter())?;
+                self.run_endless_producer(&dist).await
+            }
             // if user do not provide weights, then we just send the predefined messages one by one
             // in order
             None => self.run_in_order_producer().await,
         }
     }
 
-    async fn run_endless_producer(&self, weights: &[usize]) -> Result<(), overwatch::DynError> {
-        let dist = WeightedIndex::new(weights.iter())?;
+    async fn run_endless_producer(&self, dist: &WeightedIndex<usize>) -> ! {
         let mut rng = StdRng::seed_from_u64(self.config.seed);
         loop {
             let idx = dist.sample(&mut rng);

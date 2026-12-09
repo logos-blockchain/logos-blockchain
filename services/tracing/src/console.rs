@@ -24,9 +24,7 @@ where
                 prepare_recording_path(recording_path)?;
                 builder = builder.recording_path(recording_path);
             }
-            Ok(Some(
-                Box::new(builder.spawn()) as Box<dyn Layer<S> + Send + Sync>
-            ))
+            Ok(Some(builder.spawn().boxed()))
         },
     )
 }

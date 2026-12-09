@@ -221,7 +221,8 @@ fn apply_sequential(
     let (state, deferred) = apply(state, txs);
     for deferred_proof in deferred.zk_sigs() {
         assert!(
-            verify(deferred_proof.proof(), deferred_proof.inputs()).expect("proof should verify")
+            verify(deferred_proof.proof(), deferred_proof.inputs()).expect("proof should verify"),
+            "proof should be valid"
         );
     }
     state

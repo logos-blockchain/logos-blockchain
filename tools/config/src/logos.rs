@@ -41,8 +41,16 @@ pub fn create_general_configs_from_prepared_network(
     let ids = &prepared.ids;
     let blend_ports = &prepared.blend_ports;
     let n_nodes = ids.len();
-    assert_eq!(n_nodes, prepared.consensus.regular_note_keys.len());
-    assert_eq!(n_nodes, blend_ports.len());
+    assert_eq!(
+        n_nodes,
+        prepared.consensus.regular_note_keys.len(),
+        "the prepared network must have one regular note key per node"
+    );
+    assert_eq!(
+        n_nodes,
+        blend_ports.len(),
+        "the prepared network must have one Blend port per node"
+    );
     let consensus_configs =
         consensus::configs_from_material(&prepared.consensus, prolonged_bootstrap_period);
     let network_configs = network::create_network_configs(ids, network_params);

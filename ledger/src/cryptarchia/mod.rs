@@ -512,7 +512,11 @@ impl LedgerState {
     /// The leader public inputs that a `PoL` for a block at `slot` must verify
     /// against.
     fn leader_public_at(&self, slot: Slot, eras: &EraScheduledConfig) -> LeaderPublic {
-        assert_eq!(eras.epoch_for_slot(slot), self.epoch_state.epoch);
+        assert_eq!(
+            eras.epoch_for_slot(slot),
+            self.epoch_state.epoch,
+            "the slot must be in the state's epoch"
+        );
         LeaderPublic::new(
             self.aged_utxos().root(),
             self.latest_utxos().root(),

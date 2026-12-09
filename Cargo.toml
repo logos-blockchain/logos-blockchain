@@ -336,8 +336,7 @@ zeroize               = { default-features = false, version = "1" }
 # Cargo and allowed cargo warnings (new lints will warn by default)
 cargo = { level = "warn", priority = -1 }
 
-# TODO: We should tackle this lint at some point, to reduce dependencies duplication, reduce compilation times and bring down our binary size.
-multiple_crate_versions = { level = "allow" }
+multiple_crate_versions = { level = "allow" } # TODO: We should tackle this lint at some point, to reduce dependencies duplication, reduce compilation times and bring down our binary size.
 
 # Nursery and allowed nursery warnings (new lints will warn by default)
 nursery = { level = "warn", priority = -1 }
@@ -351,7 +350,6 @@ similar_names = { level = "allow" }
 restriction = { level = "warn", priority = -1 }
 
 absolute_paths                    = { level = "allow" }
-alloc_instead_of_core             = { level = "allow" }
 arbitrary_source_item_ordering    = { level = "allow" }
 big_endian_bytes                  = { level = "allow" }
 blanket_clippy_restriction_lints  = { level = "allow" }
@@ -378,10 +376,8 @@ missing_asserts_for_indexing      = { level = "allow" }
 missing_docs_in_private_items     = { level = "allow" }
 missing_inline_in_public_items    = { level = "allow" }
 missing_trait_methods             = { level = "allow" }
-mixed_read_write_in_expression    = { level = "allow" }
 mod_module_files                  = { level = "allow" }
 module_name_repetitions           = { level = "allow" }
-modulo_arithmetic                 = { level = "allow" }
 panic                             = { level = "allow" }
 panic_in_result_fn                = { level = "allow" }
 partial_pub_fields                = { level = "allow" }
@@ -407,7 +403,6 @@ arithmetic_side_effects            = { level = "allow" }
 as_conversions                     = { level = "allow" }
 assertions_on_result_states        = { level = "allow" }
 cast_possible_truncation           = { level = "allow" }
-cast_possible_wrap                 = { level = "allow" }
 cast_precision_loss                = { level = "allow" }
 cast_sign_loss                     = { level = "allow" }
 definition_in_module_root          = { level = "allow" }
@@ -415,12 +410,9 @@ doc_paragraphs_missing_punctuation = { level = "allow" }
 error_impl_error                   = { level = "allow" }
 impl_trait_in_params               = { level = "allow" }
 indexing_slicing                   = { level = "allow" }
-infinite_loop                      = { level = "allow" }
 inline_modules                     = { level = "allow" }
 inline_trait_bounds                = { level = "allow" }
 integer_division                   = { level = "allow" }
-large_stack_frames                 = { level = "allow" }
-missing_assert_message             = { level = "allow" }
 missing_errors_doc                 = { level = "allow" }
 missing_panics_doc                 = { level = "allow" }
 pattern_type_mismatch              = { level = "allow" }
@@ -440,47 +432,45 @@ unwrap_used                        = { level = "allow" }
 
 [workspace.lints.rust]
 
-# Explicitly allowed lints
-
-unused_results = { level = "allow" } # We have Clippy lints to warn on unused `must_use` results. This is too pedantic as it complains on EVERY unused result.
-
 # Lints which are allow-by-default but have been changed to "warn"
-ambiguous_negative_literals   = { level = "warn" }
-closure_returning_async_block = { level = "warn" }
-deref_into_dyn_supertrait     = { level = "warn" }
-elided_lifetimes_in_paths     = { level = "warn" }
-ffi_unwind_calls              = { level = "warn" }
-impl_trait_overcaptures       = { level = "warn" }
-impl_trait_redundant_captures = { level = "warn" }
-let_underscore_drop           = { level = "warn" }
-linker_messages               = { level = "warn" }
-macro_use_extern_crate        = { level = "warn" }
-missing_unsafe_on_extern      = { level = "warn" }
-raw_borrows_via_references    = { level = "warn" }
-redundant_imports             = { level = "warn" }
-redundant_lifetimes           = { level = "warn" }
-single_use_lifetimes          = { level = "warn" }
-tail_expr_drop_order          = { level = "warn" }
-trivial_numeric_casts         = { level = "warn" }
-unit_bindings                 = { level = "warn" }
-unsafe_attr_outside_unsafe    = { level = "warn" }
-unsafe_code                   = { level = "warn" }
-unsafe_op_in_unsafe_fn        = { level = "warn" }
-unstable_features             = { level = "warn" }
-unused_crate_dependencies     = { level = "warn" }
-unused_extern_crates          = { level = "warn" }
-unused_import_braces          = { level = "warn" }
-unused_lifetimes              = { level = "warn" }
-unused_macro_rules            = { level = "warn" }
-unused_qualifications         = { level = "warn" }
+absolute_paths_not_starting_with_crate = { level = "warn" }
+ambiguous_negative_literals            = { level = "warn" }
+closure_returning_async_block          = { level = "warn" }
+deprecated_in_future                   = { level = "warn" }
+deref_into_dyn_supertrait              = { level = "warn" }
+elided_lifetimes_in_paths              = { level = "warn" }
+explicit_outlives_requirements         = { level = "warn" }
+ffi_unwind_calls                       = { level = "warn" }
+impl_trait_overcaptures                = { level = "warn" }
+impl_trait_redundant_captures          = { level = "warn" }
+let_underscore_drop                    = { level = "warn" }
+macro_use_extern_crate                 = { level = "warn" }
+meta_variable_misuse                   = { level = "warn" }
+missing_unsafe_on_extern               = { level = "warn" }
+non_ascii_idents                       = { level = "warn" }
+raw_borrows_via_references             = { level = "warn" }
+redundant_imports                      = { level = "warn" }
+redundant_lifetimes                    = { level = "warn" }
+single_use_lifetimes                   = { level = "warn" }
+tail_expr_drop_order                   = { level = "warn" }
+trivial_casts                          = { level = "warn" }
+trivial_numeric_casts                  = { level = "warn" }
+unit_bindings                          = { level = "warn" }
+unsafe_attr_outside_unsafe             = { level = "warn" }
+unsafe_code                            = { level = "warn" }
+unstable_features                      = { level = "warn" }
+unused_crate_dependencies              = { level = "warn" }
+unused_extern_crates                   = { level = "warn" }
+unused_import_braces                   = { level = "warn" }
+unused_lifetimes                       = { level = "warn" }
+unused_macro_rules                     = { level = "warn" }
+unused_qualifications                  = { level = "warn" }
 
-# TODO: Address these allow-by-default Rustc lints at some point. To allow them, simply remove them from this list. To enforce them, move them to the list of explicitly warned ones and mark them as "warn" level.
-absolute_paths_not_starting_with_crate = { level = "allow" }
-missing_copy_implementations           = { level = "allow" }
-missing_debug_implementations          = { level = "allow" }
-missing_docs                           = { level = "allow" }
-trivial_casts                          = { level = "allow" }
-unreachable_pub                        = { level = "allow" }
+# TODO: Address these allow-by-default Rustc lints at some point. To allow them, since they are "allow" by default, just remove them from this list. To enforce them, move them to the list of explicitly warned ones and mark them as "warn" level.
+missing_copy_implementations  = { level = "allow" }
+missing_debug_implementations = { level = "allow" }
+missing_docs                  = { level = "allow" }
+unreachable_pub               = { level = "allow" }
 
 [workspace.lints.cargo]
 

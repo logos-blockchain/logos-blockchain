@@ -342,7 +342,7 @@ where
         network_items: &mut Box<dyn futures::Stream<Item = (Pool::Key, Pool::Item)> + Unpin + Send>,
         era_events: &mut EraEventStream,
         accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
-    ) -> Result<(), overwatch::DynError>
+    ) -> !
     where
         Pool::Settings: Send + Sync,
         NetworkAdapter::Settings: Send + Sync,

@@ -617,15 +617,14 @@ where
     fn prunable_forks(
         &self,
         max_div_depth: u64,
-    ) -> impl Iterator<Item = ForkDivergenceInfo<Id>> + '_ {
+    ) -> Box<dyn Iterator<Item = ForkDivergenceInfo<Id>> + '_> {
         let local_chain = &self.local_chain;
         let Some(deepest_div_block) = local_chain.length.checked_sub(max_div_depth) else {
             tracing::debug!(
                 target: LOG_TARGET,
                 "No prunable fork, the canonical chain is not longer than the provided depth. Canonical chain length: {}, provided max_div_depth: {}", local_chain.length, max_div_depth
             );
-            return Box::new(core::iter::empty())
-                as Box<dyn Iterator<Item = ForkDivergenceInfo<Id>>>;
+            return Box::new(core::iter::empty());
         };
         Box::new(self.non_canonical_forks().filter_map(move |fork| {
             // We calculate LCA once and store it in `ForkInfo` so it can be
