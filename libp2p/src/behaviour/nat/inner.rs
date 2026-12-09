@@ -158,9 +158,7 @@ where
                 None
             }
             Command::MapAddress(addr) => {
-                if let Err(e) = self.address_mapper_behaviour.try_map_address(addr) {
-                    tracing::error!(target: LOG_TARGET, "Failed to start address mapping: {e}");
-                }
+                self.address_mapper_behaviour.map_address(addr);
                 None
             }
             // The node's own mapped address skips the filter for the candidates

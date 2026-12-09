@@ -325,35 +325,10 @@ where
         }
     }
 
-    /// Attempts to map the given local address to an external address
-    ///
-    /// Returns an error if mapping is already in progress for a different
-    /// address. If the same address is already mapped, this is a no-op.
-    pub fn try_map_address(&mut self, address: Multiaddr) -> Result<(), AddressMapperError> {
-        match &self.state {
-            State::Idle(_) => {
-                self.state = State::mapping::<Mapper>(address, self.settings, true, 0);
-                Ok(())
-            }
-            State::Mapping(_) | State::WaitRetry(_) => {
-                Err(AddressMapperError::MappingAlreadyInProgress)
-            }
-            State::Active(active_state) => {
-                if active_state.local_address == address {
-                    return Ok(());
-                }
-
-                tracing::info!(
-                    target: LOG_TARGET,
-                    old = %active_state.local_address,
-                    new = %address,
-                    "Replacing active mapping with new address"
-                );
-                self.state = State::mapping::<Mapper>(address, self.settings, true, 0);
-
-                Ok(())
-            }
-        }
+    /// Maps `address` from scratch and reports the outcome, replacing any
+    /// mapping that is active, in progress or waiting for a retry.
+    pub fn map_address(&mut self, address: Multiaddr) {
+        self.state = State::mapping::<Mapper>(address, self.settings, true, 0);
     }
 }
 
@@ -481,6 +456,44 @@ mod tests {
         }
     }
 
+    /// Fails its first mapping attempt and succeeds afterwards.
+    struct FlakyMockMapper;
+
+    impl FlakyMockMapper {
+        fn reset_mapping_attempts_count() {
+            CALL_COUNT.with(|c| c.store(0, Ordering::SeqCst));
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl NatMapper for FlakyMockMapper {
+        async fn map_address(
+            _address: &Multiaddr,
+            _settings: NatMappingSettings,
+        ) -> Result<Multiaddr, AddressMapperError> {
+            if CALL_COUNT.with(|c| c.fetch_add(1, Ordering::SeqCst)) == 0 {
+                return Err(AddressMapperError::PortMappingFailed(
+                    "Mock mapping failure".into(),
+                ));
+            }
+            Ok(MOCK_EXTERNAL_ADDRESS.parse().unwrap())
+        }
+    }
+
+    /// Takes a second to map an address.
+    struct SlowMockMapper;
+
+    #[async_trait::async_trait]
+    impl NatMapper for SlowMockMapper {
+        async fn map_address(
+            _address: &Multiaddr,
+            _settings: NatMappingSettings,
+        ) -> Result<Multiaddr, AddressMapperError> {
+            time::sleep(Duration::from_secs(1)).await;
+            Ok(MOCK_EXTERNAL_ADDRESS.parse().unwrap())
+        }
+    }
+
     /// Records whether the task was woken.
     #[derive(Default)]
     struct WakeFlag(AtomicBool);
@@ -519,6 +532,18 @@ mod tests {
         .is_ok()
     }
 
+    /// Polls `behaviour` once and returns the event that it emits, if any.
+    async fn poll_event<Mapper>(behaviour: &mut AddressMapperBehaviour<Mapper>) -> Option<Event>
+    where
+        Mapper: NatMapper,
+    {
+        poll_fn(|cx| match behaviour.poll(cx) {
+            Poll::Ready(ToSwarm::GenerateEvent(event)) => Poll::Ready(Some(event)),
+            _ => Poll::Ready(None),
+        })
+        .await
+    }
+
     #[tokio::test]
     async fn test_successful_mapping() {
         let mut behaviour =
@@ -526,7 +551,7 @@ mod tests {
 
         let address: Multiaddr = "/ip4/192.168.1.100/tcp/8080".parse().unwrap();
 
-        behaviour.try_map_address(address.clone()).unwrap();
+        behaviour.map_address(address.clone());
 
         let event = poll_fn(|cx| match behaviour.poll(cx) {
             Poll::Ready(ToSwarm::GenerateEvent(e)) => Poll::Ready(Some(e)),
@@ -556,7 +581,7 @@ mod tests {
         let waker = Waker::from(Arc::clone(&woken));
         let mut cx = Context::from_waker(&waker);
 
-        behaviour.try_map_address(address).unwrap();
+        behaviour.map_address(address);
 
         assert!(behaviour.poll(&mut cx).is_ready());
         assert!(behaviour.poll(&mut cx).is_pending());
@@ -585,21 +610,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cant_map_while_mapping() {
-        let behaviour = AddressMapperBehaviour::<MockMapper>::new(NatMappingSettings::default());
+    async fn test_mapping_replaces_mapping_in_progress() {
+        time::pause();
+
+        let mut behaviour =
+            AddressMapperBehaviour::<SlowMockMapper>::new(NatMappingSettings::default());
         let address1: Multiaddr = "/ip4/192.168.1.100/tcp/8080".parse().unwrap();
         let address2: Multiaddr = "/ip4/192.168.1.101/tcp/8081".parse().unwrap();
 
-        let mut behaviour = AddressMapperBehaviour {
-            state: State::mapping::<MockMapper>(address1, behaviour.settings, true, 0),
-            ..behaviour
-        };
+        behaviour.map_address(address1);
+        assert_eq!(poll_event(&mut behaviour).await, None);
 
-        let result = behaviour.try_map_address(address2);
+        behaviour.map_address(address2.clone());
+        assert_eq!(poll_event(&mut behaviour).await, None);
+
+        time::advance(Duration::from_secs(2)).await;
         assert!(matches!(
-            result,
-            Err(AddressMapperError::MappingAlreadyInProgress)
+            poll_event(&mut behaviour).await,
+            Some(Event::NewExternalMappedAddress { local_address, .. }) if local_address == address2
         ));
+
+        // The replaced mapping reports nothing.
+        time::advance(Duration::from_secs(2)).await;
+        assert_eq!(poll_event(&mut behaviour).await, None);
     }
 
     #[tokio::test]
@@ -612,12 +645,12 @@ mod tests {
         let address1: Multiaddr = "/ip4/192.168.1.100/tcp/8080".parse().unwrap();
         let address2: Multiaddr = "/ip4/192.168.1.101/tcp/8081".parse().unwrap();
 
-        behaviour.try_map_address(address1).unwrap();
+        behaviour.map_address(address1);
 
         assert!(poll_until_active(&mut behaviour).await);
         assert_eq!(MockMapper::get_mapping_attempts_count(), 1);
 
-        behaviour.try_map_address(address2.clone()).unwrap();
+        behaviour.map_address(address2.clone());
 
         let event = poll_fn(|cx| match behaviour.poll(cx) {
             Poll::Ready(ToSwarm::GenerateEvent(e)) => Poll::Ready(Some(e)),
@@ -633,28 +666,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_same_address_while_active() {
+    async fn test_mapping_the_active_address_maps_it_again() {
         MockMapper::reset_mapping_attempts_count();
 
         let mut behaviour =
             AddressMapperBehaviour::<MockMapper>::new(NatMappingSettings::default());
         let address: Multiaddr = "/ip4/192.168.1.100/tcp/8080".parse().unwrap();
 
-        behaviour.try_map_address(address.clone()).unwrap();
+        behaviour.map_address(address.clone());
 
         assert!(poll_until_active(&mut behaviour).await);
         assert_eq!(MockMapper::get_mapping_attempts_count(), 1);
 
-        let result = behaviour.try_map_address(address);
-        assert!(result.is_ok());
+        // After a gateway change, the listen address that faces the new
+        // gateway can be the one mapped on the old gateway.
+        behaviour.map_address(address.clone());
 
-        poll_fn(|cx| {
-            drop(behaviour.poll(cx));
-            Poll::Ready(())
-        })
-        .await;
+        assert!(matches!(
+            poll_event(&mut behaviour).await,
+            Some(Event::NewExternalMappedAddress { local_address, .. }) if local_address == address
+        ));
+        assert_eq!(MockMapper::get_mapping_attempts_count(), 2);
+    }
 
-        assert_eq!(MockMapper::get_mapping_attempts_count(), 1);
+    #[tokio::test]
+    async fn test_mapping_replaces_pending_retry() {
+        FlakyMockMapper::reset_mapping_attempts_count();
+
+        let mut behaviour =
+            AddressMapperBehaviour::<FlakyMockMapper>::new(NatMappingSettings::default());
+        let address: Multiaddr = "/ip4/192.168.1.100/tcp/8080".parse().unwrap();
+
+        behaviour.map_address(address.clone());
+        assert_eq!(poll_event(&mut behaviour).await, None);
+        assert!(matches!(behaviour.state, State::WaitRetry(_)));
+
+        behaviour.map_address(address.clone());
+        assert!(matches!(
+            poll_event(&mut behaviour).await,
+            Some(Event::NewExternalMappedAddress { local_address, .. }) if local_address == address
+        ));
     }
 
     #[tokio::test]
@@ -673,7 +724,7 @@ mod tests {
         let waker = Waker::from(Arc::clone(&woken));
         let mut cx = Context::from_waker(&waker);
 
-        behaviour.try_map_address(address.clone()).unwrap();
+        behaviour.map_address(address.clone());
 
         // Each failed attempt but the last waits for a retry, which wakes the
         // task when it is due.
