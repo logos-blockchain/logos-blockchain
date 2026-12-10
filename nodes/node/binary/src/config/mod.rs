@@ -4,7 +4,7 @@ use std::{
 };
 
 use clap::{Parser, ValueEnum, builder::OsStr};
-use color_eyre::eyre::{Result, bail, eyre};
+use color_eyre::eyre::{Result, eyre};
 use lb_core::sdp::{ProviderId, ServiceType};
 use lb_groth16::fr_from_bytes;
 use lb_key_management_system_service::{
@@ -142,9 +142,9 @@ impl UserConfig {
     /// `wallet` and `kms` are populated from it and the config only overrides
     /// them; without one the config has to be complete.
     ///
-    /// A config of an earlier release is upgraded to the current format: the
-    /// original is kept as `<config>.<version>.bak` and the upgraded config
-    /// written in its place.
+    /// A config of another version, or of none, is upgraded to the current
+    /// format: the original is kept as `<config>.<version>.bak` and the
+    /// upgraded config, with this build's version, written in its place.
     pub fn load(path: &Path) -> Result<Self> {
         let mut overrides = match deserialize_value_at_path(path, OnUnknownKeys::Fail)? {
             Value::Null => Value::Mapping(Mapping::new()),
@@ -182,12 +182,20 @@ impl UserConfig {
     }
 
     /// Keeps the config at `path`, of version `from`, as `<path>.<from>.bak`
-    /// and writes this config in its place: only what differs from the
-    /// keystore and the defaults, as `config init` writes it, or all of it
-    /// without a keystore. Failing to doesn't stop the node, which already runs
-    /// on the upgraded config; it's retried on the next start.
+    /// (`.bak.<n>` when taken) and writes this config in its place: only what
+    /// differs from the keystore and the defaults, as `config init` writes
+    /// it, or all of it without a keystore. Failing to doesn't stop the
+    /// node, which already runs on the upgraded config; it's retried on the
+    /// next start.
     fn save_upgraded(&self, path: &Path, from: ConfigVersion) {
-        let backup = PathBuf::from(format!("{}.{from}.bak", path.display()));
+        let backup = (0u32..)
+            .map(|n| match n {
+                0 => format!("{}.{from}.bak", path.display()),
+                n => format!("{}.{from}.bak.{n}", path.display()),
+            })
+            .map(PathBuf::from)
+            .find(|backup| !backup.exists())
+            .expect("a free backup name");
         match self.write_upgraded(path, &backup) {
             Ok(()) => eprintln!(
                 "Upgraded the {from} config {} to the {} format; the original is kept at {}.",
@@ -204,9 +212,6 @@ impl UserConfig {
     }
 
     fn write_upgraded(&self, path: &Path, backup: &Path) -> Result<()> {
-        if backup.exists() {
-            bail!("{} exists", backup.display());
-        }
         let config = serde_yaml::to_value(self)?;
         let sparse = match Self::load_overrides(path, Value::Mapping(Mapping::new())) {
             Ok(defaults) => {
