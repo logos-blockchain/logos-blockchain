@@ -225,8 +225,9 @@ fn valid_genesis_inscription(inscription: &InscriptionOp) -> Result<GenesisParam
 }
 
 // The distribution inscription of Cryptarchia Initialization in the genesis
-// spec: on the null channel, by the null key, chained to the genesis parameters
-// inscription, publishing the value and public key of every initial note.
+// spec: on the genesis channel, by the null key, chained to the genesis
+// parameters inscription, publishing the value and public key of every initial
+// note.
 fn valid_distribution_inscription(
     parameters: &InscriptionOp,
     inscription: &InscriptionOp,
