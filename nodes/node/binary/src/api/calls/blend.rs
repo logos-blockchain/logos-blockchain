@@ -20,6 +20,7 @@ use super::{
 use crate::{BlendService, RuntimeServiceId, ValidatedTx, WalletService};
 
 pub async fn info(handle: &Handle) -> Result<Option<NetworkInfo<PeerId>>, Error> {
+    ensure_ready::<BlendService>(handle).await?;
     request::<BlendService, _>(handle, |reply| {
         ServiceMessage::GetNetworkInfo { reply }.into()
     })
