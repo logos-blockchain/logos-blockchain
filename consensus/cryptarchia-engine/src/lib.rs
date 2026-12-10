@@ -21,6 +21,25 @@ pub(crate) const LOG_TARGET: &str = cryptarchia::engine::ROOT;
 /// era of the block allows.
 pub type UncleSlots = UpperRuntimeBoundedVec<Slot, u8>;
 
+/// An entry of the `uncles` field of a block: the ID and the slot of the
+/// block it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct UncleEntry<Id> {
+    pub id: Id,
+    pub slot: Slot,
+}
+
+/// Whether an entry is valid in the block that holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UncleStatus {
+    /// `valid_uncle` holds.
+    Valid,
+    /// The named block is in the tree, and `valid_uncle` fails.
+    Invalid,
+    /// The named block is not in the tree.
+    Missing,
+}
+
 #[derive(Clone, Debug, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum State {
@@ -175,6 +194,9 @@ where
     branches: HashTrieMapSync<Id, Branch<Id>>,
     tips: HashTrieSetSync<Id>,
     lib: Id,
+    /// For each block missing from the tree, the blocks with an entry that
+    /// names it.
+    missing_uncles: HashTrieMapSync<Id, HashTrieSetSync<Id>>,
 }
 
 impl<Id> PartialEq for Branches<Id>
@@ -193,9 +215,9 @@ pub struct Branch<Id> {
     slot: Slot,
     // chain length
     length: u64,
-    /// Slots of the uncles this block references, for the uncle selection of
-    /// the blocks extending it.
-    uncle_slots: UncleSlots,
+    /// The entries of the block's `uncles` field, in order, each with its
+    /// status.
+    uncles: Vec<(UncleEntry<Id>, UncleStatus)>,
 }
 
 impl<Id: Copy> Branch<Id> {
@@ -211,9 +233,24 @@ impl<Id: Copy> Branch<Id> {
     pub const fn length(&self) -> u64 {
         self.length
     }
-    pub const fn uncle_slots(&self) -> &UncleSlots {
-        &self.uncle_slots
+    /// The entries of the block's `uncles` field, in order, each with its
+    /// status.
+    pub fn uncles(&self) -> impl Iterator<Item = (UncleEntry<Id>, UncleStatus)> + '_ {
+        self.uncles.iter().copied()
     }
+    /// The slots of the entries of the block's `uncles` field, in order.
+    pub fn uncle_slots(&self) -> impl Iterator<Item = Slot> + '_ {
+        self.uncles.iter().map(|(entry, _)| entry.slot)
+    }
+}
+
+/// `uncles` as the entries of a block not yet in the tree, before
+/// [`Cryptarchia::settle_uncles`] sets their status.
+fn unsettled<Id: Copy>(uncles: &[UncleEntry<Id>]) -> Vec<(UncleEntry<Id>, UncleStatus)> {
+    uncles
+        .iter()
+        .map(|entry| (*entry, UncleStatus::Missing))
+        .collect()
 }
 
 impl<Id> Branches<Id>
@@ -226,7 +263,7 @@ where
         lib_parent: Id,
         slot: Slot,
         length: u64,
-        uncle_slots: UncleSlots,
+        uncles: &[UncleEntry<Id>],
     ) -> Self {
         let mut branches = HashTrieMapSync::new_sync();
         branches.insert_mut(
@@ -236,7 +273,7 @@ where
                 parent: lib_parent,
                 slot,
                 length,
-                uncle_slots,
+                uncles: unsettled(uncles),
             },
         );
         let mut tips = HashTrieSetSync::new_sync();
@@ -245,6 +282,7 @@ where
             branches,
             tips,
             lib,
+            missing_uncles: HashTrieMapSync::new_sync(),
         }
     }
 
@@ -257,7 +295,7 @@ where
         header: Id,
         parent: Id,
         slot: Slot,
-        uncle_slots: UncleSlots,
+        uncles: &[UncleEntry<Id>],
     ) -> Result<(), Error<Id>> {
         let parent_branch = self
             .branches
@@ -283,11 +321,46 @@ where
                 parent,
                 length,
                 slot,
-                uncle_slots,
+                uncles: unsettled(uncles),
             },
         );
 
         Ok(())
+    }
+
+    /// Removes `id` from the tree, with the entries of it that wait for a
+    /// missing block.
+    fn remove_block(&mut self, id: &Id) -> Option<Branch<Id>> {
+        let branch = self.branches.get(id)?.clone();
+        self.branches.remove_mut(id);
+        for (entry, status) in &branch.uncles {
+            if *status == UncleStatus::Missing {
+                self.forget_missing_uncle(entry.id, id);
+            }
+        }
+        Some(branch)
+    }
+
+    fn record_missing_uncle(&mut self, uncle: Id, block: Id) {
+        let mut blocks = self
+            .missing_uncles
+            .get(&uncle)
+            .cloned()
+            .unwrap_or_else(HashTrieSetSync::new_sync);
+        blocks.insert_mut(block);
+        self.missing_uncles.insert_mut(uncle, blocks);
+    }
+
+    fn forget_missing_uncle(&mut self, uncle: Id, block: &Id) {
+        let Some(mut blocks) = self.missing_uncles.get(&uncle).cloned() else {
+            return;
+        };
+        blocks.remove_mut(block);
+        if blocks.is_empty() {
+            self.missing_uncles.remove_mut(&uncle);
+        } else {
+            self.missing_uncles.insert_mut(uncle, blocks);
+        }
     }
 
     pub fn branches(&self) -> impl Iterator<Item = &Branch<Id>> + '_ {
@@ -465,7 +538,7 @@ where
             state,
             Slot::genesis(),
             0,
-            UncleSlots::default(),
+            &[],
         )
     }
 
@@ -476,20 +549,17 @@ where
         state: State,
         slot: Slot,
         length: u64,
-        uncle_slots: UncleSlots,
+        uncles: &[UncleEntry<Id>],
     ) -> Self {
-        Self {
-            branches: Branches::from_lib(id, parent, slot, length, uncle_slots.clone()),
-            local_chain: Branch {
-                id,
-                parent,
-                slot,
-                length,
-                uncle_slots,
-            },
+        let branches = Branches::from_lib(id, parent, slot, length, uncles);
+        let mut cryptarchia = Self {
+            local_chain: branches.branches[&id].clone(),
+            branches,
             era_schedule,
             state,
-        }
+        };
+        cryptarchia.settle_uncles(id);
+        cryptarchia
     }
 
     /// Apply the given block.
@@ -502,9 +572,9 @@ where
         id: Id,
         parent: Id,
         slot: Slot,
-        uncle_slots: UncleSlots,
+        uncles: &[UncleEntry<Id>],
     ) -> Result<(PrunedBlocks<Id>, ReorgedBlocks<Id>), Error<Id>> {
-        let outcome = self.receive_block_with_canonical_change(id, parent, slot, uncle_slots)?;
+        let outcome = self.receive_block_with_canonical_change(id, parent, slot, uncles)?;
         Ok((outcome.pruned_blocks, outcome.reorged_blocks))
     }
 
@@ -520,7 +590,7 @@ where
         id: Id,
         parent: Id,
         slot: Slot,
-        uncle_slots: UncleSlots,
+        uncles: &[UncleEntry<Id>],
     ) -> Result<ReceiveBlockOutcome<Id>, Error<Id>> {
         let old_local_chain = self.local_chain.clone();
 
@@ -529,7 +599,8 @@ where
         {
             return Err(Error::OutsideUncleWindow(id));
         }
-        self.branches.apply_header(id, parent, slot, uncle_slots)?;
+        self.branches.apply_header(id, parent, slot, uncles)?;
+        self.settle_uncles(id);
         self.local_chain = self.fork_choice().clone();
 
         // Before `update_lib` which may prune blocks,
@@ -568,6 +639,79 @@ where
             reorged_blocks,
             newly_canonical_blocks,
         })
+    }
+
+    /// Sets the status of the entries of `id`, a block just added to the tree,
+    /// and of the entries of other blocks that name it.
+    fn settle_uncles(&mut self, id: Id) {
+        self.settle_entries(id);
+        // The local chain is a copy of its tip, whose entries may have changed.
+        self.local_chain = self.branches.branches[&self.local_chain.id].clone();
+    }
+
+    fn settle_entries(&mut self, id: Id) {
+        let block = self.branches.branches[&id].clone();
+        let uncles = block
+            .uncles
+            .iter()
+            .map(|(entry, _)| (*entry, self.uncle_status(entry, &block)))
+            .collect::<Vec<_>>();
+        for (entry, status) in &uncles {
+            if *status == UncleStatus::Missing {
+                self.branches.record_missing_uncle(entry.id, id);
+            }
+        }
+        self.branches
+            .branches
+            .insert_mut(id, Branch { uncles, ..block });
+
+        let Some(referrers) = self.branches.missing_uncles.get(&id).cloned() else {
+            return;
+        };
+        self.branches.missing_uncles.remove_mut(&id);
+        for referrer in &referrers {
+            let Some(block) = self.branches.get(referrer).cloned() else {
+                continue;
+            };
+            let uncles = block
+                .uncles
+                .iter()
+                .map(|(entry, status)| {
+                    if entry.id == id {
+                        (*entry, self.uncle_status(entry, &block))
+                    } else {
+                        (*entry, *status)
+                    }
+                })
+                .collect();
+            self.branches
+                .branches
+                .insert_mut(*referrer, Branch { uncles, ..block });
+        }
+    }
+
+    /// The status of `entry` in `block`, by `valid_uncle` of Uncle References,
+    /// with the window of the era of the slot of `block`.
+    fn uncle_status(&self, entry: &UncleEntry<Id>, block: &Branch<Id>) -> UncleStatus {
+        let Some(uncle) = self.branches.get(&entry.id) else {
+            return UncleStatus::Missing;
+        };
+        let window = self
+            .era_schedule
+            .at_slot(block.slot)
+            .parameters
+            .uncle_reference_window_in_slot();
+        let valid = entry.slot == uncle.slot
+            && uncle.slot < block.slot
+            && self.branches.lca(uncle, block).is_some_and(|fork_point| {
+                fork_point.id != uncle.id
+                    && block.slot.into_inner() - fork_point.slot.into_inner() <= window
+            });
+        if valid {
+            UncleStatus::Valid
+        } else {
+            UncleStatus::Invalid
+        }
     }
 
     /// Attempts to update the LIB.
@@ -714,13 +858,12 @@ where
         let mut current_tip = tip.id;
         let mut removed_blocks = vec![];
         while current_tip != lca.id {
-            let Some(branch) = self.branches.branches.get(&current_tip).cloned() else {
+            let Some(branch) = self.branches.remove_block(&current_tip) else {
                 // If tip is not in branch set, it means this tip was sharing
                 // part of its history with another fork that
                 // has already been removed.
                 break;
             };
-            self.branches.branches.remove_mut(&current_tip);
             removed_blocks.push(branch.id);
             current_tip = branch.parent;
         }
@@ -742,11 +885,10 @@ where
         }
         let mut block = ancestor.map(|ancestor| ancestor.id);
         while let Some(id) = block {
-            let Some(branch) = self.branches.branches.get(&id) else {
+            let Some(branch) = self.branches.remove_block(&id) else {
                 break;
             };
             block = (branch.parent != id).then_some(branch.parent);
-            self.branches.branches.remove_mut(&id);
         }
     }
 
@@ -833,7 +975,6 @@ where
         let candidates = {
             let mut candidates =
                 self.uncle_candidates(slot, window_start, &ancestors, &occupied_slots);
-            candidates.retain(|(_, uncle)| uncle.slot >= era.first_slot);
             // Oldest parent first, because the slot window moves and the oldest
             // candidates are the closest to expiring.
             // One uncle per slot, breaking ties by the uncle's slot and ID.
@@ -873,10 +1014,8 @@ where
             occupied_slots.insert(block.slot);
             occupied_slots.extend(
                 block
-                    .uncle_slots
-                    .iter()
-                    .filter(|uncle_slot| uncle_slot.into_inner() >= window_start)
-                    .copied(),
+                    .uncle_slots()
+                    .filter(|uncle_slot| uncle_slot.into_inner() >= window_start),
             );
             ancestor = self.branches.parent(block);
         }
@@ -1028,7 +1167,7 @@ pub mod tests {
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
     use lb_utils::math::ProperFraction;
 
-    use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
+    use super::{Cryptarchia, Error, Slot, UncleEntry, maxvalid_bg};
     use crate::{Config, EraSchedule, ReorgedBlocks, State, widest_uncle_window};
 
     /// The most uncles a block may reference in the tests' eras.
@@ -1131,7 +1270,7 @@ pub mod tests {
         for i in 1..length.get() {
             let new_block = hash(&i);
             let (_, reorged_blocks) = engine
-                .receive_block(new_block, parent, i.into(), UncleSlots::default())
+                .receive_block(new_block, parent, i.into(), &[])
                 .expect("test block to be applied successfully.");
             assert!(
                 reorged_blocks.is_empty(),
@@ -1147,16 +1286,15 @@ pub mod tests {
         // parent
         // └── child
 
-        let mut branches =
-            super::Branches::from_lib(hash(&0u64), hash(&0u64), 0.into(), 0, UncleSlots::default());
+        let mut branches = super::Branches::from_lib(hash(&0u64), hash(&0u64), 0.into(), 0, &[]);
         let parent = hash(&1u64);
         let child = hash(&2u64);
 
         branches
-            .apply_header(parent, hash(&0u64), 2.into(), UncleSlots::default())
+            .apply_header(parent, hash(&0u64), 2.into(), &[])
             .unwrap();
         assert!(matches!(
-            branches.apply_header(child, parent, 1.into(), UncleSlots::default()),
+            branches.apply_header(child, parent, 1.into(), &[]),
             Err(Error::InvalidSlot(_))
         ));
     }
@@ -1166,13 +1304,7 @@ pub mod tests {
         // b0(LIB) - b1 - b2      c0 (a separate tree)
         let cryptarchia = create_canonical_chain(3.try_into().unwrap(), None);
         let branches = cryptarchia.branches();
-        let other = super::Branches::from_lib(
-            hash(&100u64),
-            hash(&100u64),
-            0.into(),
-            0,
-            UncleSlots::default(),
-        );
+        let other = super::Branches::from_lib(hash(&100u64), hash(&100u64), 0.into(), 0, &[]);
 
         assert!(
             branches
@@ -1187,10 +1319,9 @@ pub mod tests {
     #[test]
     fn walk_back_before_stops_at_the_oldest_block() {
         // b0(LIB, slot 5) - b1(slot 6)
-        let mut branches =
-            super::Branches::from_lib(hash(&0u64), hash(&0u64), 5.into(), 0, UncleSlots::default());
+        let mut branches = super::Branches::from_lib(hash(&0u64), hash(&0u64), 5.into(), 0, &[]);
         branches
-            .apply_header(hash(&1u64), hash(&0u64), 6.into(), UncleSlots::default())
+            .apply_header(hash(&1u64), hash(&0u64), 6.into(), &[])
             .unwrap();
 
         // Slot 0 precedes the oldest block, so the walk stops there.
@@ -1236,12 +1367,12 @@ pub mod tests {
         // a fork from b0 fails with `Error::ParentMissing`.
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&1u64)));
         assert!(matches!(
-            cryptarchia.receive_block(hash(&100u64), hash(&0u64), 1.into(), UncleSlots::default()),
+            cryptarchia.receive_block(hash(&100u64), hash(&0u64), 1.into(), &[]),
             Err(Error::ParentMissing(_)),
         ));
         // b2 lies 9 slots before it, so a fork from b2 is admitted.
         cryptarchia
-            .receive_block(hash(&101u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .receive_block(hash(&101u64), hash(&2u64), 3.into(), &[])
             .expect("a fork within the window should be admitted");
     }
 
@@ -1265,7 +1396,7 @@ pub mod tests {
             if slot % 2 == 0 {
                 let new_block = hash(&format!("short-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, short_p, slot.into(), UncleSlots::default())
+                    .receive_block(new_block, short_p, slot.into(), &[])
                     .unwrap();
                 assert!(reorged_blocks.is_empty());
                 short_p = new_block;
@@ -1279,7 +1410,7 @@ pub mod tests {
             if slot % 3 == 0 {
                 let new_block = hash(&format!("long-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, long_p, slot.into(), UncleSlots::default())
+                    .receive_block(new_block, long_p, slot.into(), &[])
                     .unwrap();
                 assert!(reorged_blocks.is_empty());
                 long_p = new_block;
@@ -1291,7 +1422,7 @@ pub mod tests {
         for slot in (initial_height + s_gen)..(initial_height + 2 * s_gen) {
             let new_block = hash(&format!("long-{slot}"));
             let (_, reorged_blocks) = engine
-                .receive_block(new_block, long_p, slot.into(), UncleSlots::default())
+                .receive_block(new_block, long_p, slot.into(), &[])
                 .unwrap();
             assert!(reorged_blocks.is_empty());
             long_p = new_block;
@@ -1317,7 +1448,7 @@ pub mod tests {
             for slot in initial_height..=tip_height {
                 let new_block = hash(&format!("dense-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, parent, slot.into(), UncleSlots::default())
+                    .receive_block(new_block, parent, slot.into(), &[])
                     .unwrap();
 
                 if slot < tip_height {
@@ -1351,17 +1482,17 @@ pub mod tests {
         let f3 = hash(&"fork-3");
 
         let outcome = engine
-            .receive_block_with_canonical_change(f1, fork_parent, 4.into(), UncleSlots::default())
+            .receive_block_with_canonical_change(f1, fork_parent, 4.into(), &[])
             .unwrap();
         assert_eq!(outcome.newly_canonical_blocks, Vec::<[u8; 32]>::new());
 
         let outcome = engine
-            .receive_block_with_canonical_change(f2, f1, 5.into(), UncleSlots::default())
+            .receive_block_with_canonical_change(f2, f1, 5.into(), &[])
             .unwrap();
         assert_eq!(outcome.newly_canonical_blocks, Vec::<[u8; 32]>::new());
 
         let outcome = engine
-            .receive_block_with_canonical_change(f3, f2, 6.into(), UncleSlots::default())
+            .receive_block_with_canonical_change(f3, f2, 6.into(), &[])
             .unwrap();
         assert_eq!(engine.tip(), f3);
         assert_eq!(outcome.newly_canonical_blocks, vec![f1, f2, f3]);
@@ -1434,7 +1565,7 @@ pub mod tests {
         let mut cryptarchia =
             create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(50, 1)));
         let (pruned_blocks, _) = cryptarchia
-            .receive_block(hash(&100u64), hash(&0u64), 1.into(), UncleSlots::default())
+            .receive_block(hash(&100u64), hash(&0u64), 1.into(), &[])
             .expect("test block to be applied successfully.");
         // No block was pruned during Boostrapping.
         assert!(pruned_blocks.all().next().is_none());
@@ -1448,7 +1579,7 @@ pub mod tests {
         // point b0 lies within the window, so the fork is kept.
         for i in 50..=59u64 {
             let (pruned_blocks, _) = cryptarchia
-                .receive_block(hash(&i), hash(&(i - 1)), i.into(), UncleSlots::default())
+                .receive_block(hash(&i), hash(&(i - 1)), i.into(), &[])
                 .expect("test block to be applied successfully.");
             assert!(pruned_blocks.stale_blocks.is_empty());
         }
@@ -1458,7 +1589,7 @@ pub mod tests {
 
         // At b10, b0 lies 10 slots before the LIB: the fork and b0 are pruned.
         let (pruned_blocks, _) = cryptarchia
-            .receive_block(hash(&60u64), hash(&59u64), 60.into(), UncleSlots::default())
+            .receive_block(hash(&60u64), hash(&59u64), 60.into(), &[])
             .expect("test block to be applied successfully.");
         assert_eq!(cryptarchia.lib(), hash(&10u64));
         assert_eq!(pruned_blocks.stale_blocks, [hash(&100u64)].into());
@@ -1480,12 +1611,7 @@ pub mod tests {
         //                               b100
         let mut cryptarchia = create_canonical_chain(50.try_into().unwrap(), Some(config_with(10)));
         let (pruned_blocks, _) = cryptarchia
-            .receive_block(
-                hash(&100u64),
-                hash(&40u64),
-                41.into(),
-                UncleSlots::default(),
-            )
+            .receive_block(hash(&100u64), hash(&40u64), 41.into(), &[])
             .expect("test block to be applied successfully.");
         // No block was pruned during Boostrapping.
         assert!(pruned_blocks.all().next().is_none());
@@ -1542,7 +1668,7 @@ pub mod tests {
         // the next era become immutable 5 deep, so b60 moves it up to b55.
         for i in 50..=60u64 {
             cryptarchia
-                .receive_block(hash(&i), hash(&(i - 1)), i.into(), UncleSlots::default())
+                .receive_block(hash(&i), hash(&(i - 1)), i.into(), &[])
                 .expect("test block to be applied successfully.");
             let expected_lib = if i < 60 { i - 10 } else { 55 };
             assert_eq!(cryptarchia.lib(), hash(&expected_lib));
@@ -1565,7 +1691,7 @@ pub mod tests {
         // and moves up with b71.
         for i in 50..=71u64 {
             cryptarchia
-                .receive_block(hash(&i), hash(&(i - 1)), i.into(), UncleSlots::default())
+                .receive_block(hash(&i), hash(&(i - 1)), i.into(), &[])
                 .expect("test block to be applied successfully.");
             let expected_lib = match i {
                 ..=60 => i - 10,
@@ -1592,7 +1718,7 @@ pub mod tests {
         for i in 0..4u64 {
             let block = hash(&format!("a-{i}"));
             cryptarchia
-                .receive_block(block, parent, (25 + i).into(), UncleSlots::default())
+                .receive_block(block, parent, (25 + i).into(), &[])
                 .expect("test block to be applied successfully.");
             parent = block;
         }
@@ -1605,7 +1731,7 @@ pub mod tests {
         for i in 0..10u64 {
             let block = hash(&format!("b-{i}"));
             cryptarchia
-                .receive_block(block, parent, (30 + i).into(), UncleSlots::default())
+                .receive_block(block, parent, (30 + i).into(), &[])
                 .expect("test block to be applied successfully.");
             parent = block;
         }
@@ -1622,12 +1748,7 @@ pub mod tests {
             create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
         for (fork, parent) in [(100u64, 29u64), (101, 30), (102, 40)] {
             cryptarchia
-                .receive_block(
-                    hash(&fork),
-                    hash(&parent),
-                    (parent + 1).into(),
-                    UncleSlots::default(),
-                )
+                .receive_block(hash(&fork), hash(&parent), (parent + 1).into(), &[])
                 .expect("test block to be applied successfully.");
         }
 
@@ -1655,12 +1776,7 @@ pub mod tests {
 
         // The fork kept below the LIB can be extended.
         cryptarchia
-            .receive_block(
-                hash(&103u64),
-                hash(&101u64),
-                50.into(),
-                UncleSlots::default(),
-            )
+            .receive_block(hash(&103u64), hash(&101u64), 50.into(), &[])
             .expect("a fork within the window should be extended");
     }
 
@@ -1676,12 +1792,7 @@ pub mod tests {
             create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
         for (fork, parent) in [(100u64, 29u64), (200, 29), (101, 30)] {
             cryptarchia
-                .receive_block(
-                    hash(&fork),
-                    hash(&parent),
-                    (parent + 1).into(),
-                    UncleSlots::default(),
-                )
+                .receive_block(hash(&fork), hash(&parent), (parent + 1).into(), &[])
                 .expect("test block to be applied successfully.");
         }
 
@@ -1712,12 +1823,7 @@ pub mod tests {
             create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
         for (block, parent, slot) in [(100u64, 29u64, 30u64), (101, 100, 31), (200, 100, 32)] {
             cryptarchia
-                .receive_block(
-                    hash(&block),
-                    hash(&parent),
-                    slot.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block(hash(&block), hash(&parent), slot.into(), &[])
                 .expect("test block to be applied successfully.");
         }
 
@@ -1749,12 +1855,7 @@ pub mod tests {
         //     b100            b101
         for (fork, parent) in [(100u64, 3u64), (101, 13)] {
             let (pruned_blocks, _) = cryptarchia
-                .receive_block(
-                    hash(&fork),
-                    hash(&parent),
-                    (parent + 1).into(),
-                    UncleSlots::default(),
-                )
+                .receive_block(hash(&fork), hash(&parent), (parent + 1).into(), &[])
                 .expect("test block to be applied successfully.");
             // No block is pruned since LIB was not updated.
             assert!(pruned_blocks.all().next().is_none());
@@ -1763,7 +1864,7 @@ pub mod tests {
 
         // Add a block to the tip to update the LIB to b13, 10 slots after b3.
         let (pruned_blocks, _) = cryptarchia
-            .receive_block(hash(&15u64), hash(&14u64), 15.into(), UncleSlots::default())
+            .receive_block(hash(&15u64), hash(&14u64), 15.into(), &[])
             .expect("test block to be applied successfully.");
         assert_eq!(cryptarchia.lib(), hash(&13u64));
         // The fork from b3 was pruned, and b3 with it.
@@ -1778,6 +1879,34 @@ pub mod tests {
             pruned_blocks.immutable_blocks,
             [(12.into(), hash(&12u64))].into(),
         );
+    }
+
+    #[test]
+    fn pruning_a_block_forgets_its_missing_uncles() {
+        // A window of 10 slots and k=1, block `i` at slot `i`.
+        // b0 - b1 - ... - b12
+        //       \
+        //        b100(uncles=[absent])
+        let mut cryptarchia =
+            create_canonical_chain(13.try_into().unwrap(), Some(config_with_window(1, 1)));
+        let absent = hash(&200u64);
+        cryptarchia
+            .receive_block(
+                hash(&100u64),
+                hash(&1u64),
+                2.into(),
+                &[UncleEntry {
+                    id: absent,
+                    slot: 1.into(),
+                }],
+            )
+            .unwrap();
+        assert!(cryptarchia.branches.missing_uncles.contains_key(&absent));
+
+        // The LIB moves to b11, and the fork from b1 is pruned.
+        let (cryptarchia, pruned_blocks) = cryptarchia.online();
+        assert!(pruned_blocks.stale_blocks.contains(&hash(&100u64)));
+        assert!(cryptarchia.branches.missing_uncles.is_empty());
     }
 
     #[test]
@@ -1796,21 +1925,16 @@ pub mod tests {
 
         assert_eq!(
             cryptarchia
-                .receive_block(hash(&100u64), hash(&1u64), 2.into(), UncleSlots::default())
+                .receive_block(hash(&100u64), hash(&1u64), 2.into(), &[])
                 .err(),
             Some(Error::OutsideUncleWindow(hash(&100u64)))
         );
         cryptarchia
-            .receive_block(hash(&101u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .receive_block(hash(&101u64), hash(&2u64), 3.into(), &[])
             .expect("a fork within the window should be admitted");
         // A block descending from the LIB is admitted.
         cryptarchia
-            .receive_block(
-                hash(&102u64),
-                hash(&11u64),
-                12.into(),
-                UncleSlots::default(),
-            )
+            .receive_block(hash(&102u64), hash(&11u64), 12.into(), &[])
             .expect("a block descending from the LIB should be admitted");
     }
 
@@ -1858,7 +1982,7 @@ mod uncle_tests {
     use lb_utils::math::ProperFraction;
 
     use crate::{
-        Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleSlots,
+        Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleEntry, UncleStatus,
         tests::{TEST_MAX_UNCLES, schedule, single_era},
     };
 
@@ -1971,10 +2095,10 @@ mod uncle_tests {
     }
 
     #[test]
-    fn select_uncles_takes_only_uncles_of_the_era_of_the_block() {
+    fn select_uncles_takes_uncles_of_an_earlier_era() {
         // The tree of `select_uncles_takes_at_most_max_uncles`, with the era of
         // the new block starting at slot 3: u1 and u2 are of the previous era,
-        // and dropped before the era's 4 uncles are taken, so u5 makes it.
+        // and taken with u3 and u4 as the era's 4 uncles.
         let [g, b1, u1, u2, u3, u4, u5] = [0u64, 1, 2, 3, 4, 5, 6];
         let window = config(10.try_into().unwrap());
         let engine = build_tree_over(
@@ -1995,14 +2119,14 @@ mod uncle_tests {
             .iter()
             .map(|uncle| uncle.id())
             .collect();
-        assert_eq!(selected, [u3, u4, u5]);
+        assert_eq!(selected, [u1, u2, u3, u4]);
     }
 
     #[test]
     fn select_uncles_takes_at_most_the_maximum_of_the_era_of_the_block() {
         // The tree of `select_uncles_takes_at_most_max_uncles`, with the era of
-        // the new block starting at slot 3 and allowing 2 uncles: u1 and u2
-        // are of the previous era, and of u3 to u5 the first 2 are taken.
+        // the new block starting at slot 3 and allowing 2 uncles: the first 2
+        // are taken, u1 and u2 of the previous era.
         let [g, b1, u1, u2, u3, u4, u5] = [0u64, 1, 2, 3, 4, 5, 6];
         let window = 10;
         let engine = build_tree_over(
@@ -2023,7 +2147,7 @@ mod uncle_tests {
             .iter()
             .map(|uncle| uncle.id())
             .collect();
-        assert_eq!(selected, [u3, u4]);
+        assert_eq!(selected, [u1, u2]);
     }
 
     #[test]
@@ -2145,18 +2269,21 @@ mod uncle_tests {
             window,
             g,
             [
-                (b1, g, 5.into(), UncleSlots::default()),
+                (b1, g, 5.into(), Vec::new()),
                 (
                     b3,
                     b1,
                     7.into(),
-                    UncleSlots::try_new(vec![6u64.into()], TEST_MAX_UNCLES).unwrap(),
+                    vec![UncleEntry {
+                        id: u1,
+                        slot: 6.into(),
+                    }],
                 ),
-                (b4, b3, 8.into(), UncleSlots::default()),
-                (u1, b1, 6.into(), UncleSlots::default()),
-                (u2, b1, 7.into(), UncleSlots::default()),
-                (u3, b3, 8.into(), UncleSlots::default()),
-                (u4, b4, 9.into(), UncleSlots::default()),
+                (b4, b3, 8.into(), Vec::new()),
+                (u1, b1, 6.into(), Vec::new()),
+                (u2, b1, 7.into(), Vec::new()),
+                (u3, b3, 8.into(), Vec::new()),
+                (u4, b4, 9.into(), Vec::new()),
             ],
         );
 
@@ -2241,6 +2368,144 @@ mod uncle_tests {
     /// Back-calculates `uncle_reference_window_in_block` from
     /// `uncle_reference_window_in_slot`, which is handier to specify in tests.
     #[must_use]
+    fn entry(id: HeaderId, slot: u64) -> UncleEntry<HeaderId> {
+        UncleEntry {
+            id,
+            slot: slot.into(),
+        }
+    }
+
+    fn statuses(engine: &Cryptarchia<HeaderId>, block: HeaderId) -> Vec<UncleStatus> {
+        engine
+            .branches()
+            .get(&block)
+            .unwrap()
+            .uncles()
+            .map(|(_, status)| status)
+            .collect()
+    }
+
+    #[test]
+    fn uncle_status_follows_valid_uncle() {
+        //       |--------- window --------|
+        // g(0) - b1(1) - b2(2) - b3(3) ---- a(6)
+        //  |      |-- u1(2)
+        //  |      |------------------- u2(6)
+        //  |-- u3(1)
+        let [g, b1, b2, b3, u1, u2, u3, a, absent] = [0u64, 1, 2, 3, 4, 5, 6, 7, 8];
+        let engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 2.into(), Vec::new()),
+                (b3, b2, 3.into(), Vec::new()),
+                (u1, b1, 2.into(), Vec::new()),
+                (u2, b1, 6.into(), Vec::new()),
+                (u3, g, 1.into(), Vec::new()),
+                (
+                    a,
+                    b3,
+                    6.into(),
+                    vec![
+                        entry(u1, 2),
+                        entry(u3, 1),
+                        entry(b2, 2),
+                        entry(u1, 3),
+                        entry(u2, 6),
+                        entry(absent, 4),
+                    ],
+                ),
+            ],
+        );
+
+        assert_eq!(
+            statuses(&engine, a),
+            [
+                // Its fork point b1 lies 5 slots before a.
+                UncleStatus::Valid,
+                // Its fork point g lies 6 slots before a.
+                UncleStatus::Invalid,
+                // On the chain of a.
+                UncleStatus::Invalid,
+                // Not the slot of u1.
+                UncleStatus::Invalid,
+                // Not before the slot of a.
+                UncleStatus::Invalid,
+                // Not in the tree.
+                UncleStatus::Missing,
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_uncle_is_settled_when_it_arrives() {
+        // g(0) - b1(1) - b2(3, uncles=[u1 at 2, u2 at 2])
+        //  |-- u1(2)
+        //  |----- u2(4)
+        let [g, b1, b2, u1, u2] = [0u64, 1, 2, 3, 4];
+        let mut engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 3.into(), vec![entry(u1, 2), entry(u2, 2)]),
+            ],
+        );
+        assert_eq!(
+            statuses(&engine, b2),
+            [UncleStatus::Missing, UncleStatus::Missing]
+        );
+
+        engine.receive_block(u1, g, 2.into(), &[]).unwrap();
+        assert_eq!(
+            statuses(&engine, b2),
+            [UncleStatus::Valid, UncleStatus::Missing]
+        );
+        // The local chain sees the settled status too.
+        assert_eq!(engine.tip(), b2);
+        assert_eq!(
+            engine
+                .tip_branch()
+                .uncles()
+                .map(|(_, status)| status)
+                .collect::<Vec<_>>(),
+            [UncleStatus::Valid, UncleStatus::Missing]
+        );
+
+        // u2 does not hold the slot the entry names.
+        engine.receive_block(u2, g, 4.into(), &[]).unwrap();
+        assert_eq!(
+            statuses(&engine, b2),
+            [UncleStatus::Valid, UncleStatus::Invalid]
+        );
+        assert!(engine.branches.missing_uncles.is_empty());
+    }
+
+    #[test]
+    fn uncle_status_reads_the_window_of_the_era_of_the_block() {
+        // A window of 2 slots up to slot 2, and of 5 slots from slot 3.
+        // g(0) - b1(1) - a1(5, uncles=[u1]) - a2(6, uncles=[u1])
+        //  |-- u1(1)
+        let [g, b1, u1, a1, a2] = [0u64, 1, 2, 3, 4];
+        let engine = build_tree_with_uncle_slots_over(
+            schedule(3, config(2), [(1, config(5))]),
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (u1, g, 1.into(), Vec::new()),
+                (a1, b1, 5.into(), vec![entry(u1, 1)]),
+                (a2, a1, 6.into(), vec![entry(u1, 1)]),
+            ],
+        );
+
+        // u1 is of the era before that of a1, and its fork point g lies 5
+        // slots before a1, within the window of the era of a1.
+        assert_eq!(statuses(&engine, a1), [UncleStatus::Valid]);
+        // g lies 6 slots before a2.
+        assert_eq!(statuses(&engine, a2), [UncleStatus::Invalid]);
+    }
+
     fn config(uncle_reference_window_in_slot: u32) -> Config {
         config_with_max_uncles(uncle_reference_window_in_slot, TEST_MAX_UNCLES)
     }
@@ -2287,14 +2552,14 @@ mod uncle_tests {
             genesis,
             blocks
                 .into_iter()
-                .map(|(id, parent, slot)| (id, parent, slot, UncleSlots::default())),
+                .map(|(id, parent, slot)| (id, parent, slot, Vec::new())),
         )
     }
 
     fn build_tree_with_uncle_slots(
         uncle_reference_window_in_slot: u32,
         genesis: HeaderId,
-        blocks: impl IntoIterator<Item = (HeaderId, HeaderId, Slot, UncleSlots)>,
+        blocks: impl IntoIterator<Item = (HeaderId, HeaderId, Slot, Vec<UncleEntry<HeaderId>>)>,
     ) -> Cryptarchia<HeaderId> {
         build_tree_with_uncle_slots_over(
             single_era(config(uncle_reference_window_in_slot)),
@@ -2306,11 +2571,11 @@ mod uncle_tests {
     fn build_tree_with_uncle_slots_over(
         era_schedule: Arc<EraSchedule<Config>>,
         genesis: HeaderId,
-        blocks: impl IntoIterator<Item = (HeaderId, HeaderId, Slot, UncleSlots)>,
+        blocks: impl IntoIterator<Item = (HeaderId, HeaderId, Slot, Vec<UncleEntry<HeaderId>>)>,
     ) -> Cryptarchia<HeaderId> {
         let mut engine = Cryptarchia::from_genesis(genesis, era_schedule, State::Bootstrapping);
-        for (id, parent, slot, uncle_slots) in blocks {
-            engine.receive_block(id, parent, slot, uncle_slots).unwrap();
+        for (id, parent, slot, uncles) in blocks {
+            engine.receive_block(id, parent, slot, &uncles).unwrap();
         }
         engine
     }

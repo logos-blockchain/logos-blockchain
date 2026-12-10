@@ -41,7 +41,7 @@ mod tests {
             transactions::states::Preverified,
         },
     };
-    use lb_cryptarchia_engine::{Slot, UncleSlots};
+    use lb_cryptarchia_engine::{Slot, UncleEntry, UncleStatus};
     use lb_groth16::Fr;
 
     use super::*;
@@ -69,15 +69,25 @@ mod tests {
         cryptarchia
             .try_apply_block(b2, b2_header_slot)
             .expect("a block referencing a fork block should be applied");
-        assert_eq!(
+        let entry = UncleEntry {
+            id: u1.header().id(),
+            slot: u1.header().slot(),
+        };
+        let uncles = |cryptarchia: &Cryptarchia| {
             cryptarchia
                 .consensus
                 .branches()
                 .get(&b2_header_id)
                 .unwrap()
-                .uncle_slots(),
-            &UncleSlots::try_new(vec![u1.header().slot()], 4).unwrap()
-        );
+                .uncles()
+                .collect::<Vec<_>>()
+        };
+        // The entry waits for u1, which the tree does not hold yet.
+        assert_eq!(uncles(&cryptarchia), [(entry, UncleStatus::Missing)]);
+
+        let u1_slot = u1.header().slot();
+        cryptarchia.try_apply_block(u1, u1_slot).unwrap();
+        assert_eq!(uncles(&cryptarchia), [(entry, UncleStatus::Valid)]);
     }
 
     /// Entry validity is not a rule of block validity: a block is applied

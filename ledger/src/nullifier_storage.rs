@@ -445,7 +445,7 @@ mod tests {
             },
         },
     };
-    use lb_cryptarchia_engine::{Cryptarchia, PrunedBlocks, Slot, State, UncleSlots};
+    use lb_cryptarchia_engine::{Cryptarchia, PrunedBlocks, Slot, State};
     use lb_groth16::Fr;
     use lb_imt::{
         IndexedMerkleTree, LeafIndex, NullifierLeaf,
@@ -773,10 +773,7 @@ mod tests {
         ) -> Id {
             let id = self.commit(parent, spent, amend);
             let slot = Slot::from(u64::from(id[0]));
-            let (pruned, _) = self
-                .engine
-                .receive_block(id, parent, slot, UncleSlots::default())
-                .unwrap();
+            let (pruned, _) = self.engine.receive_block(id, parent, slot, &[]).unwrap();
             let lib = self.engine.lib();
             let info = CountingInfo {
                 serialization_passes: &self.snapshot_serialization_passes,
@@ -1284,7 +1281,7 @@ mod tests {
             );
             let (pruned, _) = chain
                 .engine
-                .receive_block(id, tip, Slot::from(n), UncleSlots::default())
+                .receive_block(id, tip, Slot::from(n), &[])
                 .unwrap();
             if !pruned.is_empty() {
                 pruning += 1;
@@ -1363,12 +1360,7 @@ mod tests {
         let tip = chain.commit(parent, &[(LEDGER_SET, &[40])], |state| state);
         let (pruned, _) = chain
             .engine
-            .receive_block(
-                tip,
-                parent,
-                Slot::from(u64::from(tip[0])),
-                UncleSlots::default(),
-            )
+            .receive_block(tip, parent, Slot::from(u64::from(tip[0])), &[])
             .unwrap();
         assert!(pruned.stale_blocks().any(|block| *block == fork));
         let lib = chain.engine.lib();
@@ -1426,12 +1418,7 @@ mod tests {
         tip = chain.commit(parent, &[(LEDGER_SET, &[50])], |state| state);
         let (pruned, _) = chain
             .engine
-            .receive_block(
-                tip,
-                parent,
-                Slot::from(u64::from(tip[0])),
-                UncleSlots::default(),
-            )
+            .receive_block(tip, parent, Slot::from(u64::from(tip[0])), &[])
             .unwrap();
         let lib = chain.engine.lib();
         assert_ne!(lib, old_lib);
@@ -1510,12 +1497,7 @@ mod tests {
         tip = chain.commit(parent, &[(LEDGER_SET, &[50])], |state| state);
         let (pruned, _) = chain
             .engine
-            .receive_block(
-                tip,
-                parent,
-                Slot::from(u64::from(tip[0])),
-                UncleSlots::default(),
-            )
+            .receive_block(tip, parent, Slot::from(u64::from(tip[0])), &[])
             .unwrap();
         assert!(!pruned.is_empty());
         let lib = chain.engine.lib();

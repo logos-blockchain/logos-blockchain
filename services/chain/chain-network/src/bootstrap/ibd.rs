@@ -369,7 +369,7 @@ mod tests {
         },
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
-    use lb_cryptarchia_engine::{EpochConfig, Era, Slot, UncleSlots};
+    use lb_cryptarchia_engine::{EpochConfig, Era, Slot};
     use lb_cryptarchia_sync::AdditionalBlocks;
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_ledger::{
@@ -687,7 +687,7 @@ mod tests {
             ready(
                 self.cryptarchia
                     .consensus
-                    .receive_block(block.id, block.parent, block.slot, UncleSlots::default())
+                    .receive_block(block.id, block.parent, block.slot, &[])
                     .map_err(|e| {
                         self.process_block_failures.fetch_add(1, Ordering::SeqCst);
                         Error::BlockProcessing(ChainError::InvalidBlock(format!(

@@ -1,5 +1,5 @@
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
-use lb_cryptarchia_engine::{Slot, UncleSlots};
+use lb_cryptarchia_engine::{Slot, UncleEntry, UncleSlots};
 use lb_utils::bounded::{BoundedError, UpperRuntimeBoundedVec};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,18 @@ impl Uncles {
     #[must_use]
     pub fn slots(&self) -> UncleSlots {
         self.0.map_ref(|uncle| uncle.slot)
+    }
+
+    /// The entries, as the consensus engine records them.
+    #[must_use]
+    pub fn entries(&self) -> Vec<UncleEntry<HeaderId>> {
+        self.0
+            .iter()
+            .map(|uncle| UncleEntry {
+                id: uncle.block_id,
+                slot: uncle.slot,
+            })
+            .collect()
     }
 
     pub fn ids(&self) -> impl Iterator<Item = HeaderId> {

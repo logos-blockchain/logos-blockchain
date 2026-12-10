@@ -573,7 +573,7 @@ mod tests {
         },
         proofs::leader_proof::test_utils::note_set_leader_inputs,
     };
-    use lb_cryptarchia_engine::{Config, UncleSlots};
+    use lb_cryptarchia_engine::Config;
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
@@ -873,7 +873,7 @@ mod tests {
 
                 if i > 0 {
                     self.cryptarchia
-                        .receive_block(*header_id, *prev_header, *slot, UncleSlots::default())
+                        .receive_block(*header_id, *prev_header, *slot, &[])
                         .expect("Failed to add block to cryptarchia");
                 }
 
@@ -909,7 +909,7 @@ mod tests {
             slot: Slot,
         ) {
             self.cryptarchia
-                .receive_block(header_id, prev_header, slot, UncleSlots::default())
+                .receive_block(header_id, prev_header, slot, &[])
                 .expect("Failed to add block to cryptarchia");
 
             self.store_block_in_storage(block, header_id, slot).await;
@@ -1080,7 +1080,7 @@ mod tests {
                 lb_cryptarchia_engine::State::Bootstrapping,
                 0.into(),
                 0,
-                UncleSlots::default(),
+                &[],
             )
         }
     }

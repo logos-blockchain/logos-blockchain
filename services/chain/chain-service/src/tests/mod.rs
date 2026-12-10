@@ -47,7 +47,7 @@ use lb_core::{
     },
     sdp::ServiceParameters,
 };
-use lb_cryptarchia_engine::{EpochConfig, EraSchedule, Slot, UncleSlots};
+use lb_cryptarchia_engine::{EpochConfig, EraSchedule, Slot};
 use lb_cryptarchia_sync::HeaderId;
 use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Fr};
 use lb_imt::store::ImtError;
@@ -586,7 +586,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         lib: b1_id,
         lib_block_length: 1,
         lib_block_slot: b1.header().slot(),
-        lib_block_uncle_slots: UncleSlots::default(),
+        lib_block_uncles: Vec::new(),
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
@@ -676,7 +676,7 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
         lib,
         lib_block_length: chain.lib_branch().length(),
         lib_block_slot: lib_slot.into(),
-        lib_block_uncle_slots: UncleSlots::default(),
+        lib_block_uncles: Vec::new(),
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
@@ -873,7 +873,7 @@ async fn get_block_ids_past_recovered_lib() {
         lib: b1_id,
         lib_block_length: 1,
         lib_block_slot: b1.header().slot(),
-        lib_block_uncle_slots: UncleSlots::default(),
+        lib_block_uncles: Vec::new(),
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
@@ -2179,7 +2179,7 @@ fn write_lib_state_at(stored: &Cryptarchia, lib: &Block<SignedOps<Preverified, S
             parent: header.parent(),
             slot: header.slot(),
             length: 1,
-            uncle_slots: UncleSlots::default(),
+            uncles: Vec::new(),
         },
     )
     .unwrap();
