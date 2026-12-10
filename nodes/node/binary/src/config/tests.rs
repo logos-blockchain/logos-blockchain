@@ -580,3 +580,67 @@ fn partial_blend_backend_keeps_the_peering_degree_check_default() {
         Some(std::time::Duration::from_mins(1))
     );
 }
+
+const V0_3_2: &str = include_str!("migrations/v0_3_2.yaml");
+
+fn load_with_keystore(
+    config: &str,
+    keystore: &str,
+    keystore_mode: rustix::fs::Mode,
+) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("user_config.yaml");
+    std::fs::write(&path, config).unwrap();
+    let keystore_path = dir.path().join("keystore.yaml");
+    std::fs::write(&keystore_path, keystore).unwrap();
+    rustix::fs::chmod(&keystore_path, keystore_mode).unwrap();
+
+    UserConfig::load(&path).unwrap();
+
+    let mode = rustix::fs::Mode::from_raw_mode(rustix::fs::stat(&keystore_path).unwrap().st_mode);
+    assert_eq!(mode, keystore_mode);
+    let loaded = std::fs::read_to_string(&keystore_path).unwrap();
+    (keystore.to_owned(), loaded)
+}
+
+#[test]
+fn load_brings_the_public_keys_of_a_0_3_2_keystore_up_to_date() {
+    let (old_config, keystore) = V0_3_2.split_once("\n---\n").unwrap();
+    let current_config = format!("version: {}\n", ConfigVersion::current());
+
+    for config in [old_config, "version: 0.3.2\n", &current_config] {
+        let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+        let (before, after) = load_with_keystore(config, keystore, mode);
+        let keystore: Keystore = serde_yaml::from_str(&after).unwrap();
+        let before: serde_yaml::Value = serde_yaml::from_str(&before).unwrap();
+        let after: serde_yaml::Value = serde_yaml::from_str(&after).unwrap();
+
+        assert_eq!(after["secret_keys"], before["secret_keys"]);
+        for title in KeyTitle::PREDEFINED_ZK {
+            let public_key = &after["public_keys"][title];
+            assert_eq!(public_key.as_str(), Some(&*keystore.get(title).unwrap().0));
+            assert_ne!(public_key, &before["public_keys"][title]);
+        }
+        for title in KeyTitle::PREDEFINED_ED25519 {
+            assert_eq!(after["public_keys"][title], before["public_keys"][title]);
+        }
+    }
+}
+
+#[test]
+fn load_leaves_an_up_to_date_keystore_unwritten() {
+    let keystore = format!(
+        "# Not kept by a rewrite.\n{}",
+        serde_yaml::to_string(&Keystore::default()).unwrap()
+    );
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    let (before, after) = load_with_keystore("", &keystore, mode);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn load_does_not_fail_on_a_keystore_that_cannot_be_written() {
+    let (_, keystore) = V0_3_2.split_once("\n---\n").unwrap();
+    let (before, after) = load_with_keystore("", keystore, rustix::fs::Mode::RUSR);
+    assert_eq!(after, before);
+}

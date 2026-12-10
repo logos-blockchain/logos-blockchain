@@ -1,4 +1,10 @@
-use std::{collections::HashMap, fs::File, io::Write as _, path::Path};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Write as _,
+    os::unix::fs::{MetadataExt as _, fchown},
+    path::Path,
+};
 
 use color_eyre::eyre::{Result, bail, eyre};
 use lb_groth16::fr_to_bytes;
@@ -14,6 +20,7 @@ use rand::rngs::OsRng;
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value, to_value};
+use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::config::pow::serde::{ClaimTarget, default_claim_threshold};
@@ -106,6 +113,75 @@ impl Keystore {
         )?;
         File::from(file).write_all(yaml.as_bytes())?;
         Ok(())
+    }
+
+    /// Generates the public keys from the secret keys.
+    fn derive_public_keys(&self) -> HashMap<KeyTitle, KeyId> {
+        self.secret_keys
+            .iter()
+            .map(|(title, key)| (title.clone(), key_id(key)))
+            .collect()
+    }
+
+    /// Derives the public keys again from the secret keys.
+    ///
+    /// # Returns
+    ///
+    /// Returns whether the public keys changed.
+    fn refresh_public_keys(&mut self) -> bool {
+        let new_public_keys = self.derive_public_keys();
+        let changed = self.public_keys != new_public_keys;
+        self.public_keys = new_public_keys;
+        changed
+    }
+
+    /// Replaces the existing keystore at `path` at once, keeping its mode and
+    /// owner.
+    ///
+    /// A failed write leaves the old keystore unchanged.
+    fn replace(&self, path: &Path) -> Result<()> {
+        // Resolve symlinks, so the rename replaces the real file.
+        let path = path.canonicalize()?;
+
+        // Refuse read-only, since a rename replaces even a read-only file.
+        let metadata = path.metadata()?;
+        if metadata.permissions().readonly() {
+            bail!("it is read-only");
+        }
+
+        // Write a temporary file in the same directory, so the rename is
+        // atomic.
+        let directory = path
+            .parent()
+            .ok_or_else(|| eyre!("{} has no directory", path.display()))?;
+        let mut file = NamedTempFile::new_in(directory)?;
+        file.write_all(serde_yaml::to_string(self)?.as_bytes())?;
+
+        // Copy the owner and the mode, so the new file matches the old one.
+        fchown(file.as_file(), Some(metadata.uid()), Some(metadata.gid()))?;
+        file.as_file().set_permissions(metadata.permissions())?;
+
+        // Flush to disk, so a crash after the rename can't leave an empty file.
+        file.as_file().sync_all()?;
+
+        // Rename over the old file, so it is either old or new, never partial.
+        file.persist(&path)?;
+        Ok(())
+    }
+
+    /// Updates the public keys.
+    ///
+    /// If they were changed, the keystore at `path` is replaced.
+    ///
+    /// # Returns
+    ///
+    /// Returns whether it wrote the keystore.
+    pub fn refresh(&mut self, path: &Path) -> Result<bool> {
+        if !self.refresh_public_keys() {
+            return Ok(false);
+        }
+        self.replace(path)?;
+        Ok(true)
     }
 
     /// The user config values derived from the predefined keys, as a sparse
@@ -350,5 +426,140 @@ mod tests {
 
         rustix::fs::chmod(&path, Mode::RUSR).unwrap();
         Keystore::load(&path).unwrap();
+    }
+
+    fn stale_keystore() -> Keystore {
+        let mut keystore = Keystore::default();
+        keystore
+            .public_keys
+            .insert(KeyTitle::BLEND_ZK.into(), "stale".to_owned());
+        keystore
+    }
+
+    fn mode(path: &Path) -> Mode {
+        Mode::from_raw_mode(rustix::fs::stat(path).unwrap().st_mode)
+    }
+
+    #[test]
+    fn derive_public_keys_gives_each_secret_key_its_own_under_its_title() {
+        let keystore = Keystore::default();
+
+        let public_keys = keystore.derive_public_keys();
+
+        assert_eq!(public_keys.len(), keystore.secret_keys.len());
+        for (title, key) in &keystore.secret_keys {
+            assert_eq!(public_keys.get(title), Some(&key_id(key)));
+        }
+    }
+
+    #[test]
+    fn refresh_public_keys_replaces_out_of_date_ones_once() {
+        let mut keystore = stale_keystore();
+        keystore
+            .public_keys
+            .insert("Removed".into(), "stale".to_owned());
+
+        assert!(keystore.refresh_public_keys());
+        assert_eq!(keystore.public_keys, keystore.derive_public_keys());
+
+        assert!(!keystore.refresh_public_keys());
+    }
+
+    #[test]
+    fn replace_rewrites_the_keystore() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keystore.yaml");
+        Keystore::default().save(&path).unwrap();
+        rustix::fs::chmod(&path, Mode::RWXU).unwrap();
+        let keystore = Keystore::default();
+
+        keystore.replace(&path).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            serde_yaml::to_string(&keystore).unwrap()
+        );
+        assert_eq!(mode(&path), Mode::RWXU);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replace_works_with_a_symlink() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("target.yaml");
+        Keystore::default().save(&target).unwrap();
+        let link = directory.path().join("keystore.yaml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let keystore = Keystore::default();
+
+        keystore.replace(&link).unwrap();
+
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            serde_yaml::to_string(&keystore).unwrap()
+        );
+    }
+
+    #[test]
+    fn replace_refuses_a_read_only_keystore() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keystore.yaml");
+        Keystore::default().save(&path).unwrap();
+        rustix::fs::chmod(&path, Mode::RUSR).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        assert!(Keystore::default().replace(&path).is_err());
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn replace_refuses_a_missing_keystore() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keystore.yaml");
+
+        assert!(Keystore::default().replace(&path).is_err());
+
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn refresh_writes_out_of_date_public_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keystore.yaml");
+        let mut keystore = stale_keystore();
+        keystore.save(&path).unwrap();
+
+        assert!(keystore.refresh(&path).unwrap());
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            serde_yaml::to_string(&keystore).unwrap()
+        );
+        assert_eq!(keystore.public_keys, keystore.derive_public_keys());
+    }
+
+    #[test]
+    fn refresh_leaves_up_to_date_public_keys_unwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keystore.yaml");
+        let mut keystore = Keystore::default();
+        keystore.save(&path).unwrap();
+        rustix::fs::chmod(&path, Mode::RUSR).unwrap();
+
+        assert!(!keystore.refresh(&path).unwrap());
+    }
+
+    #[test]
+    fn refresh_passes_on_a_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keystore.yaml");
+        let mut keystore = stale_keystore();
+        keystore.save(&path).unwrap();
+        rustix::fs::chmod(&path, Mode::RUSR).unwrap();
+
+        assert!(keystore.refresh(&path).is_err());
     }
 }
