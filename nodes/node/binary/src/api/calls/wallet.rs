@@ -166,7 +166,7 @@ pub async fn sign_tx_zk(
     Ok(WalletSignTxZkResponseBody { sig })
 }
 
-/// Funds the transaction in `request` and proves the fee transfer it adds,
+/// Funds the transaction in `request` and proves the transfers it adds,
 /// leaving every other op for the caller to sign.
 pub async fn fund(
     handle: &Handle,
@@ -189,30 +189,27 @@ pub async fn fund(
     let tx_fee = funded_tx_builder.tx_fee().map_err(Error::internal)?;
     check_max_tx_fee(tx_fee, request.max_tx_fee)?;
 
-    // Owners of the funding inputs, in input order — the ledger
-    // verifies the transfer proof against this exact list.
-    let funding_note_pks: Vec<ZkPublicKey> = funded_tx_builder
-        .ledger_inputs()
-        .iter()
-        .map(|utxo| utxo.note.pk)
+    // Owners of each transfer's funding inputs, in input order — the ledger
+    // verifies the transfer's proof against this exact list.
+    let funding_note_pks: Vec<Vec<ZkPublicKey>> = funded_tx_builder
+        .ledger_inputs_by_transfer()
+        .map(|utxos| utxos.iter().map(|utxo| utxo.note.pk).collect())
         .collect();
 
     let funded_tx = funded_tx_builder
         .build(fork_digest_in_force(handle).await?)
         .map_err(Error::internal)?;
-    let transfer_proof = if funding_note_pks.is_empty() {
-        None
-    } else {
-        Some(OpProof::ZkSig(
-            wallet
-                .sign_tx_with_zk(funded_tx.hash(), funding_note_pks)
-                .await?,
-        ))
-    };
+    let mut proofs = Vec::with_capacity(funding_note_pks.len());
+    for pks in funding_note_pks {
+        let signature = wallet.sign_tx_with_zk(funded_tx.hash(), pks).await?;
+        proofs.push(OpProof::ZkSig(signature));
+    }
+    let transfer_proof = proofs.pop();
 
     Ok(WalletFundResponseBody {
         tip,
         funded_tx,
+        consolidation_proofs: proofs,
         transfer_proof,
     })
 }
