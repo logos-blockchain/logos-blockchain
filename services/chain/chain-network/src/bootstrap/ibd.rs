@@ -207,8 +207,8 @@ where
                         debug!(target: LOG_TARGET, ?header_id, "block already applied; continuing");
                     }
                     Err(err) => {
-                        warn!(target: LOG_TARGET, ?err, "failed to process block; cancelling the download");
-                        downloader.cancel_active_download();
+                        warn!(target: LOG_TARGET, ?err, "failed to process block; falling back to the next response");
+                        downloader.reject_pending_block();
                     }
                 },
                 Ok(None) => {
@@ -513,11 +513,11 @@ mod tests {
 
     /// A peer that streams a block whose parent is unknown to the consensus
     /// triggers `process_block` to fail, which must in turn call
-    /// `cancel_active_download` on the orphan downloader. The IBD then keeps
+    /// `reject_pending_block` on the orphan downloader. The IBD then keeps
     /// retrying that same tip (no per-tip retry limit yet), so the test bounds
     /// the run with a timeout and asserts the failure counter advanced.
     #[tokio::test]
-    async fn block_apply_error_triggers_cancel() {
+    async fn block_apply_error_rejects_the_pending_block() {
         let invalid_chain = vec![
             Block::genesis(),
             Block::new(1, GENESIS_ID, 1, 1),
@@ -888,7 +888,8 @@ mod tests {
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
             additional_blocks: AdditionalBlocks,
-        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+        ) -> Result<BoxedStream<BoxedStream<Result<(HeaderId, Self::Block), DynError>>>, DynError>
+        {
             let mut known_blocks: HashSet<HeaderId> = additional_blocks.iter().copied().collect();
             known_blocks.insert(local_tip);
             known_blocks.insert(latest_immutable_block);
@@ -903,7 +904,8 @@ mod tests {
                 .into_iter()
                 .map(|b| Ok((b.id, b)))
                 .collect::<Vec<_>>();
-            Ok(Box::new(tokio_stream::iter(items)))
+            let response: BoxedStream<_> = Box::new(tokio_stream::iter(items));
+            Ok(Box::new(tokio_stream::iter([response])))
         }
     }
 

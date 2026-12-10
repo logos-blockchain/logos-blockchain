@@ -2,7 +2,7 @@ use std::{
     collections::HashSet, fmt::Debug, hash::Hash, iter, marker::PhantomData, mem, time::Instant,
 };
 
-use futures::{FutureExt as _, TryStreamExt as _, future::select_ok, stream};
+use futures::{TryStreamExt as _, stream, stream::FuturesUnordered};
 use lb_binary_codec::canonical::{BinaryDecode, DecodeError};
 use lb_core::{
     block::{Block, BlockLimits, Proposal},
@@ -37,12 +37,11 @@ use crate::{
 
 type Relay<T, RuntimeServiceId> = OutboundRelay<BackendNetworkMsg<T, RuntimeServiceId>>;
 type BlockStreamItem<Tx> = Result<(HeaderId, Block<Tx>), DynError>;
-type FirstBlockResponse<Tx> = Result<Option<BlockStreamItem<Tx>>, DynError>;
+type FirstBlockResponse<Tx> = Result<(HeaderId, Block<Tx>), DynError>;
 type BlockDownloadStream<Tx> = BoxedStream<BlockStreamItem<Tx>>;
 
 const LOG_TARGET: &str = chain::network::LIBP2P;
 
-#[derive(Clone)]
 pub struct LibP2pAdapter<Tx, RuntimeServiceId>
 where
     Tx: Clone + Eq,
@@ -57,6 +56,25 @@ where
     /// until the end of its transition period.
     previous_topic: Option<String>,
     _phantom_tx: PhantomData<Tx>,
+}
+
+// Not derived: a derive would require `RuntimeServiceId: Clone`, which the
+// relay does not need, so the requests to several peers could not each own a
+// copy of the adapter.
+impl<Tx, RuntimeServiceId> Clone for LibP2pAdapter<Tx, RuntimeServiceId>
+where
+    Tx: Clone + Eq,
+{
+    fn clone(&self) -> Self {
+        Self {
+            network_relay: self.network_relay.clone(),
+            settings: self.settings.clone(),
+            current_era: self.current_era,
+            current_topic: self.current_topic.clone(),
+            previous_topic: self.previous_topic.clone(),
+            _phantom_tx: PhantomData,
+        }
+    }
 }
 
 /// The settings of the libp2p adapter: those it keeps for the whole run, and
@@ -125,24 +143,20 @@ impl<Tx, RuntimeServiceId> LibP2pAdapter<Tx, RuntimeServiceId>
 where
     Tx: Clone + Eq + Serialize,
 {
-    // Requests a blocks stream from a single peer and validates the first item
-    // before this peer is considered a successful candidate by `select_ok`.
+    // Requests a blocks stream from a single peer and checks its first item
+    // before the response is handed to the downloader.
     //
     // Behavior:
-    // - If the first item is any error, returns `Err` so this peer is excluded
-    //   from winner selection.
-    // - Otherwise, returns a reconstructed stream where the first item is put
-    //   back (`iter([first_item]).chain(stream)`) so downstream consumers see
-    //   the full original stream.
-    // - If the stream is immediately exhausted (`None`), returns it unchanged.
+    // - If the first item is an error, or the stream holds no block (`None`),
+    //   returns `Err` so the response is dropped: the node requests only a
+    //   target it lacks, so a peer holding it sends at least one block.
+    // - Otherwise, returns the first block, which the caller puts back in front
+    //   of the stream (`iter([first_item]).chain(stream)`) so downstream
+    //   consumers see the full original stream.
     fn check_first_block_response_ready(
         first_item: Option<BlockStreamItem<Tx>>,
     ) -> FirstBlockResponse<Tx> {
-        match first_item {
-            Some(Err(err)) => Err(err),
-            Some(first_item) => Ok(Some(first_item)),
-            None => Ok(None),
-        }
+        first_item.unwrap_or_else(|| Err("the response holds no block".into()))
     }
 
     async fn request_available_blocks_stream_from_peer(
@@ -164,6 +178,7 @@ where
             + Send
             + Sync
             + 'static,
+        RuntimeServiceId: 'static,
     {
         let mut stream = self
             .request_blocks_from_peer(
@@ -175,13 +190,9 @@ where
             )
             .await?;
 
-        match Self::check_first_block_response_ready(stream.next().await)? {
-            Some(first_item) => {
-                let rebuilt = tokio_stream::iter([first_item]).chain(stream);
-                Ok(Box::new(rebuilt))
-            }
-            None => Ok(stream),
-        }
+        let first_block = Self::check_first_block_response_ready(stream.next().await)?;
+        let rebuilt = tokio_stream::iter([Ok(first_block)]).chain(stream);
+        Ok(Box::new(rebuilt))
     }
 
     async fn subscribe(relay: &Relay<Libp2p, RuntimeServiceId>, topic: &str) {
@@ -275,6 +286,7 @@ where
         + Send
         + Sync
         + 'static,
+    RuntimeServiceId: 'static,
 {
     type Backend = Libp2p;
     type Settings = LibP2pAdapterSettings;
@@ -547,15 +559,16 @@ where
         Ok(Box::new(stream))
     }
 
-    /// Attempts to open a stream of blocks from a locally known block to the
-    /// `target_block` block.
+    /// Attempts to open streams of blocks from a locally known block to the
+    /// `target_block` block, one per selected peer whose first item is a
+    /// block.
     async fn request_blocks_from_peers(
         &self,
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+    ) -> Result<BoxedStream<BoxedStream<Result<(HeaderId, Self::Block), DynError>>>, DynError> {
         let connected_peers = Self::get_connected_peers(&self.network_relay).await?;
 
         let chainsync_peers = Self::get_chainsync_eligible_peers(&self.network_relay).await?;
@@ -600,9 +613,10 @@ where
         let requests = peers_to_request
             .into_iter()
             .map(|peer| {
+                let adapter = self.clone();
                 let additional_blocks = additional_blocks.clone();
                 async move {
-                    let stream = self
+                    adapter
                         .request_available_blocks_stream_from_peer(
                             peer,
                             target_block,
@@ -610,18 +624,24 @@ where
                             latest_immutable_block,
                             additional_blocks,
                         )
-                        .await?;
-
-                    tracing::debug!(target: LOG_TARGET, "received a stream of orphan parents from peer: {peer}");
-
-                    Ok(stream)
+                        .await
+                        .map_err(|error| (peer, error))
                 }
-                .boxed()
             })
-            .collect::<Vec<_>>();
+            .collect::<FuturesUnordered<_>>();
 
-        // First peer with a validated first response wins
-        select_ok(requests).await.map(|(stream, _)| stream)
+        // The responses come in the order their first blocks arrive. A peer
+        // whose first item is not a block wins nothing: its response is
+        // dropped, and the downloader reads the next one.
+        let responses = futures::StreamExt::filter_map(requests, async |response| match response {
+            Ok(stream) => Some(stream),
+            Err((peer, error)) => {
+                tracing::debug!(target: LOG_TARGET, "dropping the response of peer {peer}: {error}");
+                None
+            }
+        });
+
+        Ok(Box::new(Box::pin(responses)))
     }
 }
 
@@ -720,12 +740,8 @@ mod tests {
     }
 
     #[test]
-    fn validate_first_block_response_accepts_empty_stream() {
-        assert!(
-            LibP2pAdapter::<(), ()>::check_first_block_response_ready(None)
-                .unwrap()
-                .is_none()
-        );
+    fn validate_first_block_response_rejects_empty_stream() {
+        assert!(LibP2pAdapter::<(), ()>::check_first_block_response_ready(None).is_err());
     }
 
     #[test]

@@ -207,8 +207,8 @@ mod tests {
                         ChannelId::from([0x22; 32]),
                         MsgId::from([0x33; 32]),
                         signing_key.public_key().into(),
-                        1.into(),
                         2.into(),
+                        1.into(),
                         NonZero::<u16>::MIN,
                     )
                     .unwrap(),
