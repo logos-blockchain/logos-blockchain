@@ -11,7 +11,7 @@ use super::{
     verify_mining_node_wallet_resources_table_indexes, verify_node_wallet_resources_table_indexes,
     warn, when,
 };
-use crate::cucumber::utils::lgo_to_units;
+use crate::cucumber::utils::logos_to_lepta;
 
 #[given(expr = "I have a cluster with capacity of {int} nodes")]
 #[when(expr = "I have a cluster with capacity of {int} nodes")]
@@ -91,7 +91,7 @@ fn step_sponsored_genesis_fee_account(
     ensure_fee_sponsorship_and_fork_groups_are_not_mixed(world, step.value.as_str())?;
 
     let token_count = non_zero!("genesis fee token count", token_count)?;
-    let token_value = non_zero!("genesis fee token value", lgo_to_units(token_value))?;
+    let token_value = non_zero!("genesis fee token value", logos_to_lepta(token_value))?;
 
     world
         .wallet_registry
@@ -178,7 +178,7 @@ fn staged_auto_claim_overrides(world: &CucumberWorld, node_name: &str) -> Vec<Co
 /// validates every target against the wallet's known keys at startup and aborts
 /// if one is untracked.
 ///
-/// `threshold` is the balance, in LGO, the key should reach; auto-claim stops
+/// `threshold` is the balance, in LOGOS, the key should reach; auto-claim stops
 /// paying it once its balance is at or above that. `tick_slots` paces the
 /// attempts off the time service's slot clock.
 ///
@@ -188,10 +188,10 @@ fn staged_auto_claim_overrides(world: &CucumberWorld, node_name: &str) -> Vec<Co
 /// auto-claim refuses to start against a key its wallet cannot see a balance
 /// for.
 #[given(
-    expr = "I configure PoW auto-claim on node {string} paying wallet account {int} up to {int} LGO every {int} slots"
+    expr = "I configure PoW auto-claim on node {string} paying wallet account {int} up to {int} LOGOS every {int} slots"
 )]
 #[when(
-    expr = "I configure PoW auto-claim on node {string} paying wallet account {int} up to {int} LGO every {int} slots"
+    expr = "I configure PoW auto-claim on node {string} paying wallet account {int} up to {int} LOGOS every {int} slots"
 )]
 fn step_configure_pow_auto_claim(
     world: &mut CucumberWorld,
@@ -219,7 +219,7 @@ fn step_configure_pow_auto_claim(
     let value = serde_yaml::to_value(AutoClaimSettings {
         targets: vec![ClaimTarget {
             public_key: account.public_key(),
-            threshold: lgo_to_units(threshold),
+            threshold: logos_to_lepta(threshold),
         }],
         tick: AutoClaimTick::Slots(
             NonZeroU64::new(tick_slots).expect("tick_slots checked to be non-zero above"),

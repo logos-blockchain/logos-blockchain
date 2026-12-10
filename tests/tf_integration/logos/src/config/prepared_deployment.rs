@@ -86,7 +86,7 @@ fn shared_inputs(
 #[cfg(test)]
 mod tests {
     use lb_config::{
-        consensus::{BLEND_DECLARATION_AMOUNT, UNITS_PER_LGO},
+        consensus::{BLEND_DECLARATION_AMOUNT, LEPTA_PER_LOGOS},
         funding::GENESIS_STAKE_SUPPLY,
     };
     use lb_core::mantle::{ops::OpRef, traits::MantleTx as _};
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn prepared_network_survives_native_rendering() {
-        let wallet = WalletAccount::deterministic(0, 500_000 * UNITS_PER_LGO, false).unwrap();
+        let wallet = WalletAccount::deterministic(0, 500_000 * LEPTA_PER_LOGOS, false).unwrap();
         let prepared = DeploymentBuilder::new(TopologyConfig::with_node_numbers(2))
             .with_wallet_config(WalletConfig::new(vec![wallet.clone()]))
             .prepare()

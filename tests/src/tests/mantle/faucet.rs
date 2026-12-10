@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use lb_config::consensus::UNITS_PER_LGO;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_faucet::{
     faucet::{Faucet, run_worker},
     server::{FaucetServerState, faucet_app},
@@ -17,13 +17,13 @@ use reqwest::StatusCode;
 use serial_test::serial;
 use tokio::{net::TcpListener, sync::mpsc, time::sleep};
 
-const FAUCET_FUNDS: u64 = 100_000 * UNITS_PER_LGO;
-const DRIP_AMOUNT: u64 = 50 * UNITS_PER_LGO;
+const FAUCET_FUNDS: u64 = 100_000 * LEPTA_PER_LOGOS;
+const DRIP_AMOUNT: u64 = 50 * LEPTA_PER_LOGOS;
 /// Each transfer spends one note and creates the recipient and change notes.
-/// At genesis prices the proof and spend cost about 6,100 LGO per transfer,
+/// At genesis prices the proof and spend cost about 6,100 LOGOS per transfer,
 /// plus the signed transaction's storage charge. This combined bound leaves
 /// headroom for gas-price movement while remaining well below the faucet funds.
-const MAX_TOTAL_FEES: u64 = 20_000 * UNITS_PER_LGO;
+const MAX_TOTAL_FEES: u64 = 20_000 * LEPTA_PER_LOGOS;
 const DRIP_QUEUE_CAPACITY: usize = 16;
 const COOLDOWN: Duration = Duration::from_hours(1);
 /// Leaves room for the faucet to resubmit a dropped drip after its two minute

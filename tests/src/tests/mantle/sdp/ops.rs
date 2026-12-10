@@ -11,7 +11,7 @@ use std::{
 
 use lb_chain_service::Epoch;
 use lb_common_http_client::Error;
-use lb_config::consensus::UNITS_PER_LGO;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
     mantle::Value,
     sdp::{Declaration, DeclarationId, Locator, ServiceType},
@@ -305,7 +305,7 @@ async fn start_sdp_manual_cluster(
 ) {
     let slots_per_epoch = Arc::new(AtomicU64::new(0));
     let min_stake = Arc::new(AtomicU64::new(0));
-    let funding_wallet = WalletAccount::deterministic(0, 2_000_000 * UNITS_PER_LGO, false)
+    let funding_wallet = WalletAccount::deterministic(0, 2_000_000 * LEPTA_PER_LOGOS, false)
         .expect("funding wallet should build");
 
     let spare_wallet = WalletAccount::deterministic(1, 100, false)

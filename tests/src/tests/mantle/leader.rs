@@ -3,7 +3,7 @@ use std::{num::NonZero, path::PathBuf, time::Duration};
 use lb_api_common::bodies::wallet::{
     balance::WalletBalanceResponseBody, transfer_funds::WalletTransferFundsRequestBody,
 };
-use lb_config::consensus::UNITS_PER_LGO;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_groth16::fr_to_bytes;
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
@@ -171,10 +171,10 @@ async fn setup_test_nodes(
 }
 
 fn leader_funding_wallet_config() -> (WalletConfig, ZkPublicKey, ZkPublicKey) {
-    let account = WalletAccount::deterministic(42, 100_000 * UNITS_PER_LGO, false)
+    let account = WalletAccount::deterministic(42, 100_000 * LEPTA_PER_LOGOS, false)
         .expect("leader funding account should be valid");
     let funding_pk = account.public_key();
-    let payer = WalletAccount::deterministic(43, 100_000 * UNITS_PER_LGO, false)
+    let payer = WalletAccount::deterministic(43, 100_000 * LEPTA_PER_LOGOS, false)
         .expect("payer account should be valid");
     let payer_pk = payer.public_key();
     let accounts = (0..3)
@@ -182,7 +182,7 @@ fn leader_funding_wallet_config() -> (WalletConfig, ZkPublicKey, ZkPublicKey) {
             WalletAccount::new(
                 format!("leader-funding-{idx}"),
                 account.secret_key.clone(),
-                100_000 * UNITS_PER_LGO,
+                100_000 * LEPTA_PER_LOGOS,
                 false,
             )
             .expect("leader funding account should be valid")

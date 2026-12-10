@@ -179,7 +179,7 @@ Feature: PoW mining
     # threshold is far above anything the single fundable claim can pay, so the
     # target never becomes satisfied and auto-claim stays armed. Slot pacing
     # ties the tick to chain progress rather than wall-clock time.
-    And I configure PoW auto-claim on node "NODE_3" paying wallet account 1 up to 1000000000 LGO every 1 slots
+    And I configure PoW auto-claim on node "NODE_3" paying wallet account 1 up to 1000000000 LOGOS every 1 slots
     And I start mining nodes with wallet resources:
       | node_name | account_index | wallet_name  | is_mining_wallet | connected_to |
       | NODE_3    | 1             | WALLET_MINER | true             | NODE_1       |
@@ -197,5 +197,5 @@ Feature: PoW mining
     Then node "NODE_3" reports PoW mining off
     # No claim step anywhere: the wallet started empty, so a non-zero balance
     # can only have come from a claim the node issued by itself.
-    Then wallet "WALLET_MINER" has 1 or more LGO in 180 seconds
+    Then wallet "WALLET_MINER" has 1 or more LOGOS in 180 seconds
     Then I stop all nodes

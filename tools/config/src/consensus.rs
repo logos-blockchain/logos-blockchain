@@ -32,9 +32,8 @@ const LEADER_KEY_PREFIX: &[u8] = b"ld";
 const SDP_KEY_PREFIX: &[u8] = b"sdp";
 const KEY_MATERIAL_LEN: usize = 16;
 
-/// Units of `10^-9` LGO in 1 LGO, the unit the amounts of a test chain are
-/// stated in.
-pub const UNITS_PER_LGO: u64 = 1_000_000_000;
+/// The LEPTA in one LOGOS, the unit the amounts of a test chain are stated in.
+pub const LEPTA_PER_LOGOS: u64 = 1_000_000_000;
 
 /// The supply cap of a test chain, that of the deployments.
 pub const MAX_SUPPLY: Value = 10_000_000_000_000_000_000;
@@ -53,12 +52,12 @@ pub const GENESIS_STORAGE_GAS_PRICE: NonZero<u64> = NonZero::new(800_000).unwrap
 /// The execution base fee a test chain starts with, that of the deployments.
 pub const GENESIS_EXECUTION_GAS_PRICE: NonZero<u64> = NonZero::new(1).unwrap();
 
-const REGULAR_NOTE_VALUE: u64 = 100_000 * UNITS_PER_LGO;
+const REGULAR_NOTE_VALUE: u64 = 100_000 * LEPTA_PER_LOGOS;
 /// The amount each Blend provider of a test chain declares at genesis.
 pub const BLEND_DECLARATION_AMOUNT: u64 = 1;
 /// Funds SDP declare/activity transaction fees at non-zero gas prices; an
-/// activity transaction costs roughly 400-1000 LGO at genesis prices.
-const DEFAULT_SDP_FUNDING_VALUE_PER_NODE: u64 = 10_000 * UNITS_PER_LGO;
+/// activity transaction costs roughly 400-1000 LOGOS at genesis prices.
+const DEFAULT_SDP_FUNDING_VALUE_PER_NODE: u64 = 10_000 * LEPTA_PER_LOGOS;
 const DEFAULT_SDP_FUNDING_NOTES_PER_NODE: usize = 1;
 
 /// Test-tool mirror of the bound of the genesis distribution.
@@ -525,14 +524,14 @@ mod tests {
         let outputs = sdp_outputs(&material);
         assert_eq!(
             SdpFundingConfig::default().total_value_per_node,
-            10_000 * UNITS_PER_LGO
+            10_000 * LEPTA_PER_LOGOS
         );
         assert_eq!(SdpFundingConfig::default().target_notes_per_node, 1);
         assert_eq!(outputs.len(), ids.len());
         assert!(
             outputs
                 .iter()
-                .all(|note| note.value == 10_000 * UNITS_PER_LGO)
+                .all(|note| note.value == 10_000 * LEPTA_PER_LOGOS)
         );
     }
 
