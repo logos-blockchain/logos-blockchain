@@ -118,7 +118,8 @@ impl From<&Declaration> for RewardKeys {
 /// Distributes rewards as notes, sorted by `zk_id` for determinism.
 ///
 /// Creates reward notes that are:
-/// - Deterministic: Sorted by `zk_id` in ascending order
+/// - Deterministic: Sorted by `zk_id` in ascending order, compared by the
+///   integer value of its field element
 /// - One note per `zk_id`, under the keys of its declaration
 /// - Filters out 0-value rewards
 fn distribute_rewards(
@@ -170,8 +171,10 @@ mod tests {
 
     #[test]
     fn reward_notes_go_to_the_keys_of_the_service_note_in_zk_id_order() {
+        // Ordered by the integer value of zk_id: 1 before 256, although the
+        // little-endian encoding of 1 sorts after that of 256 byte by byte.
         let low = ZkPublicKey::new(Fr::from(1u64));
-        let high = ZkPublicKey::new(Fr::from(2u64));
+        let high = ZkPublicKey::new(Fr::from(256u64));
         let unpaid = ZkPublicKey::new(Fr::from(3u64));
         let keys = |n: u64| RewardKeys {
             note_pk: ZkPublicKey::new(Fr::from(n)),
