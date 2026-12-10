@@ -518,11 +518,18 @@ mod tests {
     use crate::{
         crypto::ZkHasher,
         mantle::{
-            fixtures::ops::op_values::FORK_DIGEST,
-            ledger::{Note, Utxo},
-            ops::leader_claim::VoucherCm,
+            Op, OpProof,
+            fixtures::{ops::op_values::FORK_DIGEST, proofs::proof_values::ZK_SIG},
+            ledger::{Note, Utxo, verification_mode::StandardMode},
+            ops::{
+                channel::{
+                    deposit::{DepositOp, Metadata},
+                    inscribe::{Inscription, InscriptionOp},
+                },
+                leader_claim::VoucherCm,
+            },
             traits::hashable,
-            transactions::{Ops, TxList},
+            transactions::{OpProofs, Ops, SignedOps, TxList, states::Unverified},
         },
         proofs::leader_proof::{LeaderPrivate, LeaderPublic},
     };
@@ -597,6 +604,65 @@ mod tests {
         iter::repeat_with(|| Ops::new(FORK_DIGEST, TxList::new_unchecked(vec![])))
             .take(count)
             .collect()
+    }
+
+    #[test]
+    fn historical_block_decodes_with_its_original_operation_data_limit() {
+        let key = Ed25519Key::from_bytes(&[4; 32]);
+        let ops = Ops::new(
+            FORK_DIGEST,
+            [
+                Op::ChannelInscribe(InscriptionOp {
+                    inscription: Inscription::new_unchecked(vec![1; 5]),
+                    ..InscriptionOp::sample()
+                }),
+                Op::ChannelDeposit(DepositOp {
+                    metadata: Metadata::new_unchecked(vec![2; 5]),
+                    ..DepositOp::sample()
+                }),
+            ],
+        );
+        let signature = key.sign_payload(ops.hash().as_signing_bytes());
+        let tx = SignedOps::<Unverified, StandardMode>::from_parts(
+            ops,
+            OpProofs::from([
+                OpProof::Ed25519Sig(signature),
+                OpProof::ZkSig(ZK_SIG.clone()),
+            ]),
+        )
+        .unwrap();
+        let proof = Groth16LeaderProof::from_parts(
+            lb_pol::PoLProof::from_bytes(&[0x22; _]),
+            Fr::from(1u64),
+            key.public_key(),
+            VoucherCm::default(),
+        );
+        let block = Block::create(
+            [0; 32].into(),
+            Slot::from(42u64),
+            UncleHeaders::empty(),
+            proof,
+            BlockTransactions::try_new(vec![tx], TEST_MAX_TRANSACTIONS).unwrap(),
+            TEST_MAX_TRANSACTIONS_SIZE,
+            &key,
+        )
+        .unwrap();
+        let encoded = block.encode_to_vec();
+        let context = |max_op_data_size| {
+            (
+                TEST_MAX_UNCLES,
+                TEST_MAX_TRANSACTIONS_SIZE,
+                (TEST_MAX_TRANSACTIONS, max_op_data_size),
+            )
+        };
+        assert!(matches!(
+            Block::<SignedOps<Unverified, StandardMode>>::decode_all(&encoded, &context(4)),
+            Err(DecodeError::LengthOutOfBounds { .. })
+        ));
+        let restored =
+            Block::<SignedOps<Unverified, StandardMode>>::decode_all(&encoded, &context(8))
+                .unwrap();
+        assert_eq!(restored.header().id(), block.header().id());
     }
 
     #[derive(Clone, Copy, Debug)]

@@ -138,6 +138,22 @@ const BLEND_POW_CONFIG_HEX: &str = "
 ";
 
 codec_fixtures!(Settings, encode_only, fixture_settings() => SETTINGS_HEX);
+
+#[test]
+fn operation_data_limit_is_seven_eighths_of_transaction_capacity() {
+    let mut settings = fixture_settings();
+    for (capacity, expected) in [
+        (2_097_152, 1_835_008),
+        (0, 0),
+        (7, 6),
+        (8, 7),
+        (9, 7),
+        (u32::MAX, 3_758_096_383),
+    ] {
+        settings.max_transactions_size = capacity;
+        assert_eq!(settings.max_op_data_size(), expected);
+    }
+}
 codec_fixtures!(SlotActivationCoeff, encode_only, fixture_slot_activation_coeff() => "1000000011000000");
 codec_fixtures!(EpochConfig, encode_only, fixture_epoch_config() => "0c0d0e");
 codec_fixtures!(SdpConfig, encode_only, fixture_sdp_config() => SDP_CONFIG_HEX);
