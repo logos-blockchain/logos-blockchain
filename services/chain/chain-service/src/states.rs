@@ -516,10 +516,15 @@ mod tests {
         let mut parent = genesis_header_id;
         for (i, &block_id) in block_ids.iter().enumerate() {
             let slot = (i as u64 + 1).into();
-            let uncles = [UncleEntry {
-                id: [0xee; 32].into(),
-                slot: Slot::from(i as u64),
-            }];
+            // Entries the node cannot settle, on blocks that become immutable.
+            let uncles = if i < 3 {
+                vec![UncleEntry {
+                    id: [0xee; 32].into(),
+                    slot: Slot::from(i as u64),
+                }]
+            } else {
+                Vec::new()
+            };
             engine
                 .receive_block(block_id, parent, slot, &uncles)
                 .unwrap_or_else(|_| panic!("Block {block_id} should be added successfully"));

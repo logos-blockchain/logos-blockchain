@@ -58,31 +58,43 @@ impl State {
         matches!(self, Self::Online)
     }
 
-    /// Runs the fork choice rule and returns the selected new local chain tip.
+    /// Runs the fork choice rule of this state from the local chain over
+    /// `candidates`, and returns the selected chain.
     ///
     /// Two chains are compared using the rules of the era of the slot of their
     /// common ancestor.
-    fn fork_choice<Id>(cryptarchia: &Cryptarchia<Id>) -> &Branch<Id>
+    fn maxvalid<'a, Id>(
+        cryptarchia: &'a Cryptarchia<Id>,
+        candidates: impl IntoIterator<Item = &'a Branch<Id>>,
+    ) -> &'a Branch<Id>
     where
         Id: Eq + Hash + Copy,
     {
         match cryptarchia.state {
-            Self::Bootstrapping => {
-                maxvalid_bg(&cryptarchia.local_chain, &cryptarchia.branches, |slot| {
+            Self::Bootstrapping => maxvalid_bg(
+                &cryptarchia.local_chain,
+                candidates,
+                &cryptarchia.branches,
+                |slot| {
                     let config = cryptarchia.era_schedule.at_slot(slot).parameters;
                     (config.security_param().get().into(), config.s_gen())
-                })
-            }
-            Self::Online => maxvalid_mc(&cryptarchia.local_chain, &cryptarchia.branches, |slot| {
-                let config = cryptarchia.era_schedule.at_slot(slot).parameters;
-                config.security_param().get().into()
-            }),
+                },
+            ),
+            Self::Online => maxvalid_mc(
+                &cryptarchia.local_chain,
+                candidates,
+                &cryptarchia.branches,
+                |slot| {
+                    let config = cryptarchia.era_schedule.at_slot(slot).parameters;
+                    config.security_param().get().into()
+                },
+            ),
         }
     }
 
     fn lib<Id>(cryptarchia: &Cryptarchia<Id>) -> Id
     where
-        Id: Eq + Hash + Copy,
+        Id: Eq + Hash + Copy + Debug,
     {
         match cryptarchia.state {
             Self::Bootstrapping => cryptarchia.branches.lib,
@@ -103,6 +115,7 @@ impl State {
 /// happened we will inspect for chain density
 fn maxvalid_bg<'b, Id, SlotParams>(
     local_chain: &'b Branch<Id>,
+    candidates: impl IntoIterator<Item = &'b Branch<Id>>,
     branches: &'b Branches<Id>,
     params_at: SlotParams,
 ) -> &'b Branch<Id>
@@ -112,8 +125,7 @@ where
 {
     let mut cmax = local_chain;
 
-    let forks = branches.branches();
-    for chain in forks {
+    for chain in candidates {
         let lowest_common_ancestor = branches
             .lca(cmax, chain)
             .expect("local chain and fork must have a common ancestor");
@@ -143,6 +155,7 @@ where
 /// paper k defines the forking depth of chain we can accept.
 fn maxvalid_mc<'b, Id, SecurityParamAtSlot>(
     local_chain: &'b Branch<Id>,
+    candidates: impl IntoIterator<Item = &'b Branch<Id>>,
     branches: &'b Branches<Id>,
     security_param_at_slot: SecurityParamAtSlot,
 ) -> &'b Branch<Id>
@@ -152,8 +165,7 @@ where
 {
     let mut cmax = local_chain;
 
-    let forks = branches.branches();
-    for chain in forks {
+    for chain in candidates {
         let lowest_common_ancestor = branches
             .lca(cmax, chain)
             .expect("local chain and fork must have a common ancestor");
@@ -853,9 +865,159 @@ where
                 <= lib.slot.into_inner()
     }
 
-    /// Runs the fork choice rule and returns the selected new local chain tip.
+    /// Runs the fork choice rule over the adoptable tips `C_T`.
     pub fn fork_choice(&self) -> &Branch<Id> {
-        State::fork_choice(self)
+        State::maxvalid(self, self.adoptable_tips())
+    }
+
+    /// The block that the fork choice rule would select if every chain that
+    /// contains the LIB were adoptable.
+    #[must_use]
+    pub fn best_tip(&self) -> &Branch<Id> {
+        State::maxvalid(self, self.tips_from_lib())
+    }
+
+    /// `C_T`: the blocks whose chain is adoptable and that have no child whose
+    /// chain is, with the local chain as `c_loc`.
+    #[must_use]
+    pub fn adoptable_tips(&self) -> Vec<&Branch<Id>> {
+        let mut commit_points = None;
+        let mut adoptable: Vec<&Branch<Id>> = Vec::new();
+        for tip in self.tips_from_lib() {
+            // The longest adoptable prefix of the chain of `tip`: up to the
+            // first block after the fork point with an entry that is not valid,
+            // unless that block is exempt.
+            let mut prefix = tip;
+            for block in self.blocks_after_fork_point(tip) {
+                if block
+                    .uncles()
+                    .all(|(_, status)| status == UncleStatus::Valid)
+                    || self.is_exempt(block, &mut commit_points)
+                {
+                    continue;
+                }
+                prefix = self
+                    .branches
+                    .parent(block)
+                    .expect("A block after the fork point has its parent in the tree.");
+                break;
+            }
+            if !adoptable.iter().any(|block| block.id == prefix.id) {
+                adoptable.push(prefix);
+            }
+        }
+        adoptable
+            .iter()
+            .filter(|block| {
+                !adoptable.iter().any(|descendant| {
+                    descendant.id != block.id && self.branches.is_ancestor(block, descendant)
+                })
+            })
+            .copied()
+            .collect()
+    }
+
+    /// The entries whose uncle the node downloads, each with the block that
+    /// holds it, as Downloading Uncles of the bootstrapping and
+    /// synchronization protocol defines.
+    ///
+    /// They are the missing entries that keep a chain from being adoptable,
+    /// for every chain that contains the LIB and that the fork choice rule
+    /// would prefer to the local chain if it were adoptable. A chain is read up
+    /// to its first block that keeps it from being adoptable with an invalid
+    /// entry, as no download makes the chain adoptable past it. The entries of
+    /// the chain of [`Self::best_tip`] come first. An entry is skipped if its
+    /// slot is not before the slot of its block, or lies `W·f⁻¹` or more
+    /// slots before it, with the `W` and `f` of the era of the slot of its
+    /// block.
+    #[must_use]
+    pub fn missing_uncles(&self) -> Vec<(Id, UncleEntry<Id>)> {
+        let best_tip = self.best_tip().id;
+        let mut tips = self
+            .tips_from_lib()
+            .filter(|tip| State::maxvalid(self, [*tip]).id != self.local_chain.id)
+            .collect::<Vec<_>>();
+        tips.sort_by_key(|tip| (tip.id != best_tip, core::cmp::Reverse(tip.length)));
+
+        let mut commit_points = None;
+        let mut listed = HashSet::new();
+        let mut missing = Vec::new();
+        for tip in tips {
+            for block in self.blocks_after_fork_point(tip) {
+                if block
+                    .uncles()
+                    .all(|(_, status)| status == UncleStatus::Valid)
+                    || self.is_exempt(block, &mut commit_points)
+                {
+                    continue;
+                }
+                if block
+                    .uncles()
+                    .any(|(_, status)| status == UncleStatus::Invalid)
+                {
+                    break;
+                }
+                let config = self.era_schedule.at_slot(block.slot).parameters;
+                for (index, (entry, status)) in block.uncles().enumerate() {
+                    if status != UncleStatus::Missing
+                        || entry.slot >= block.slot
+                        || config.reaches_uncle_reference_window(
+                            block.slot.into_inner() - entry.slot.into_inner(),
+                        )
+                    {
+                        continue;
+                    }
+                    if listed.insert((block.id, index)) {
+                        missing.push((block.id, entry));
+                    }
+                }
+            }
+        }
+        missing
+    }
+
+    /// The tips of the tree whose chain contains the LIB.
+    fn tips_from_lib(&self) -> impl Iterator<Item = &Branch<Id>> + '_ {
+        let lib = self.lib_branch();
+        self.branches
+            .branches()
+            .filter(move |tip| self.branches.is_ancestor(lib, tip))
+    }
+
+    /// The blocks of the chain of `tip` after its fork point with the local
+    /// chain, oldest first.
+    fn blocks_after_fork_point<'a>(&'a self, tip: &'a Branch<Id>) -> Vec<&'a Branch<Id>> {
+        let fork_point = self
+            .branches
+            .lca(tip, &self.local_chain)
+            .expect("A chain that contains the LIB shares it with the local chain.")
+            .id;
+        let mut blocks = core::iter::successors(Some(tip), |block| self.branches.parent(block))
+            .take_while(|block| block.id != fork_point)
+            .collect::<Vec<_>>();
+        blocks.reverse();
+        blocks
+    }
+
+    /// Whether Commit would make `block` immutable if a descendant of it in
+    /// the tree were the local chain, whatever the fork choice rule.
+    ///
+    /// Commit's test only gets easier as a chain grows, so it is enough to
+    /// evaluate it from each tip. `commit_points` caches the block Commit
+    /// would make the LIB from each tip whose chain contains the LIB.
+    fn is_exempt<'a>(
+        &'a self,
+        block: &Branch<Id>,
+        commit_points: &mut Option<Vec<&'a Branch<Id>>>,
+    ) -> bool {
+        commit_points
+            .get_or_insert_with(|| {
+                self.tips_from_lib()
+                    .map(|tip| self.branches.lib_candidate(tip, &self.era_schedule))
+                    .collect()
+            })
+            .iter()
+            .any(|commit_point| self.branches.is_ancestor(block, commit_point))
     }
 
     pub const fn tip(&self) -> Id {
@@ -1291,7 +1453,7 @@ pub mod tests {
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
     use lb_utils::math::ProperFraction;
 
-    use super::{Cryptarchia, Error, Slot, UncleEntry, maxvalid_bg};
+    use super::{Branch, Cryptarchia, Error, Slot, UncleEntry, maxvalid_bg};
     use crate::{Config, EraSchedule, ReorgedBlocks, State, widest_uncle_window};
 
     /// The most uncles a block may reference in the tests' eras.
@@ -1562,7 +1724,13 @@ pub mod tests {
             let k = long_branch.length;
             let s_gen = engine.era_schedule.genesis().parameters.s_gen();
             assert_eq!(
-                maxvalid_bg(short_branch, engine.branches(), |_| (k, s_gen)).id,
+                maxvalid_bg(
+                    short_branch,
+                    engine.branches().branches(),
+                    engine.branches(),
+                    |_| (k, s_gen)
+                )
+                .id,
                 long_p
             );
 
@@ -1780,6 +1948,69 @@ pub mod tests {
                 .count(),
             6
         );
+    }
+
+    #[test]
+    fn the_lib_candidate_is_the_first_block_from_the_lib_within_the_k_of_its_era() {
+        // The derivation the LIB used before the LIB candidate, as an oracle:
+        // the LIB moves up the chain of `tip` while it lies deeper than the
+        // `k` of the era of its own slot.
+        fn oracle(cryptarchia: &Cryptarchia<[u8; 32]>, tip: &Branch<[u8; 32]>) -> [u8; 32] {
+            let mut chain: Vec<_> = core::iter::successors(Some(tip), |block| {
+                (block.id != cryptarchia.lib())
+                    .then(|| cryptarchia.branches.parent(block))
+                    .flatten()
+            })
+            .collect();
+            chain.reverse();
+            chain
+                .into_iter()
+                .find(|block| {
+                    let k: u64 = cryptarchia
+                        .era_schedule
+                        .at_slot(block.slot)
+                        .parameters
+                        .security_param()
+                        .get()
+                        .into();
+                    tip.length.saturating_sub(block.length) <= k
+                })
+                .expect("The tip is within the `k` of its era.")
+                .id
+        }
+
+        // k=10 up to slot 49 and k=5 from slot 50, with a fork from b45.
+        let eras = schedule(50, config_with(10), [(1, config_with(5))]);
+        let mut cryptarchia = create_canonical_chain_over(58.try_into().unwrap(), eras);
+        let mut parent = hash(&45u64);
+        for i in 0..8u64 {
+            let id = hash(&(200 + i));
+            cryptarchia
+                .receive_block(id, parent, (60 + i).into(), &[])
+                .expect("test block to be applied successfully.");
+            parent = id;
+        }
+
+        let tips: Vec<_> = cryptarchia.tips_from_lib().collect();
+        assert_eq!(tips.len(), 2);
+        // Every block of each chain stands as a tip, from the LIB up.
+        for tip in tips {
+            for block in core::iter::successors(Some(tip), |block| {
+                (block.id != cryptarchia.lib())
+                    .then(|| cryptarchia.branches.parent(block))
+                    .flatten()
+            }) {
+                assert_eq!(
+                    cryptarchia
+                        .branches
+                        .lib_candidate(block, &cryptarchia.era_schedule)
+                        .id,
+                    oracle(&cryptarchia, block),
+                    "the LIB candidate of {:?}",
+                    block.id
+                );
+            }
+        }
     }
 
     #[test]
@@ -2182,7 +2413,7 @@ mod uncle_tests {
 
     use crate::{
         Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleEntry, UncleStatus,
-        tests::{TEST_MAX_UNCLES, schedule, single_era},
+        tests::{TEST_MAX_UNCLES, config_with_window, schedule, single_era},
     };
 
     #[test]
@@ -2637,6 +2868,40 @@ mod uncle_tests {
         );
     }
 
+    /// The window bounds the fork point of an uncle, not its parent.
+    #[test]
+    fn an_uncle_is_judged_by_its_fork_point_not_its_parent() {
+        //       |--------- window --------|
+        // g(0) - b1(1) - b2(2) - b3(3) ---- a1(6)
+        //  |      |-- u1(2) - d1(4)
+        //  |-- v1(2) - w1(3)
+        let [g, b1, b2, b3, u1, d1, v1, w1, a1] = [0u64, 1, 2, 3, 4, 5, 6, 7, 8];
+        let engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 2.into(), Vec::new()),
+                (b3, b2, 3.into(), Vec::new()),
+                (u1, b1, 2.into(), Vec::new()),
+                (d1, u1, 4.into(), Vec::new()),
+                (v1, g, 2.into(), Vec::new()),
+                (w1, v1, 3.into(), Vec::new()),
+                (a1, b3, 6.into(), vec![entry(d1, 4), entry(w1, 3)]),
+            ],
+        );
+
+        assert_eq!(
+            statuses(&engine, a1),
+            [
+                // Two blocks past its fork point b1, 5 slots before a1.
+                UncleStatus::Valid,
+                // Its parent v1 lies 4 slots before a1, its fork point g 6.
+                UncleStatus::Invalid,
+            ]
+        );
+    }
+
     #[test]
     fn missing_uncle_is_settled_when_it_arrives() {
         // g(0) - b1(1) - b2(3, uncles=[u1 at 2, u2 at 2])
@@ -2661,17 +2926,6 @@ mod uncle_tests {
             statuses(&engine, b2),
             [UncleStatus::Valid, UncleStatus::Missing]
         );
-        // The local chain sees the settled status too.
-        assert_eq!(engine.tip(), b2);
-        assert_eq!(
-            engine
-                .tip_branch()
-                .uncles()
-                .map(|(_, status)| status)
-                .collect::<Vec<_>>(),
-            [UncleStatus::Valid, UncleStatus::Missing]
-        );
-
         // u2 does not hold the slot the entry names.
         engine.receive_block(u2, g, 4.into(), &[]).unwrap();
         assert_eq!(
@@ -2703,6 +2957,199 @@ mod uncle_tests {
         assert_eq!(statuses(&engine, a1), [UncleStatus::Valid]);
         // g lies 6 slots before a2.
         assert_eq!(statuses(&engine, a2), [UncleStatus::Invalid]);
+    }
+
+    /// `missing_uncles` skips an entry by the window of the era of the slot
+    /// of the block that holds it, not of the slot of the entry or of a tip.
+    #[test]
+    fn missing_uncles_reads_the_window_of_the_era_of_the_block() {
+        // A window of 2 slots up to slot 2, of 5 slots from slot 3, and of 2
+        // slots again from slot 6.
+        // g(0) - b1(1) - a(5, uncles=[u1]) - c(6)
+        // u1(1), missing, lies 4 slots before a.
+        let [g, b1, a, c, u1] = [0u64, 1, 2, 3, 4];
+        let engine = build_tree_with_uncle_slots_over(
+            schedule(3, config(2), [(1, config(5)), (2, config(2))]),
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (a, b1, 5.into(), vec![entry(u1, 1)]),
+                (c, a, 6.into(), Vec::new()),
+            ],
+        );
+
+        assert_eq!(engine.tip(), b1);
+        assert_eq!(engine.best_tip().id(), c);
+        assert_eq!(engine.missing_uncles(), [(a, entry(u1, 1))]);
+    }
+
+    fn ids(blocks: Vec<&Branch<HeaderId>>) -> Vec<HeaderId> {
+        blocks.into_iter().map(Branch::id).collect()
+    }
+
+    #[test]
+    fn a_chain_waits_for_its_missing_uncle() {
+        // g(0) - b1(1) - b2(2, uncles=[u1])
+        //  |-- u1(1)
+        let [g, b1, b2, u1] = [0u64, 1, 2, 3];
+        let mut engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 2.into(), vec![entry(u1, 1)]),
+            ],
+        );
+
+        // b2 is preferred, but its entry is missing.
+        assert_eq!(ids(engine.adoptable_tips()), [b1]);
+        assert_eq!(engine.tip(), b1);
+        assert_eq!(engine.best_tip().id(), b2);
+        assert_eq!(engine.missing_uncles(), [(b2, entry(u1, 1))]);
+
+        engine.receive_block(u1, g, 1.into(), &[]).unwrap();
+        assert_eq!(engine.tip(), b2);
+        assert_eq!(engine.missing_uncles(), []);
+    }
+
+    /// A chain that does not contain the LIB is never adopted, though the
+    /// fork choice rule prefers it to the local chain.
+    #[test]
+    fn a_longer_chain_without_the_lib_is_not_adopted() {
+        // k=10 and a window of 100 slots, the LIB at b3:
+        // g(0) - b1(1) - b2(2) - b3(3, LIB) - b4(4) - b5(5)
+        //         \- x2(2) - x3(3) - ... - x9(9)
+        let main: Vec<(HeaderId, HeaderId, Slot)> =
+            (1..=5u64).map(|i| (i, i - 1, i.into())).collect();
+        let mut engine = build_tree(100, 0, main);
+        engine.branches.lib = 3;
+        for i in 2..=9u64 {
+            let parent = if i == 2 { 1 } else { 100 + i - 1 };
+            engine
+                .receive_block(100 + i, parent, i.into(), &[])
+                .expect("the fork lies within the window");
+        }
+
+        let fork_tip = engine.branches.get(&109).unwrap().clone();
+        assert_eq!(
+            State::maxvalid(&engine, [&fork_tip]).id,
+            109,
+            "the fork choice rule prefers the fork"
+        );
+        assert_eq!(engine.tip(), 5);
+        assert_eq!(engine.best_tip().id, 5);
+        assert_eq!(ids(engine.adoptable_tips()), [5]);
+    }
+
+    /// `C_T'` reads `c_loc` from the state before the block: the chain of a
+    /// new block is adoptable only if its blocks after the fork point with
+    /// that `c_loc` are.
+    #[test]
+    fn a_new_block_is_read_from_its_fork_point_with_the_local_chain_before_it() {
+        // g(0) - b1(1) - b2(2, uncles=[u1]) - b3(3)
+        //  |-- u1(1), missing
+        let [g, b1, b2, b3, u1] = [0u64, 1, 2, 4, 3];
+        let mut engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 2.into(), vec![entry(u1, 1)]),
+            ],
+        );
+        assert_eq!(engine.tip(), b1);
+
+        // From b1, the chain of b3 holds b2, whose entry is missing.
+        engine.receive_block(b3, b2, 3.into(), &[]).unwrap();
+        assert_eq!(engine.tip(), b1);
+        assert_eq!(ids(engine.adoptable_tips()), [b1]);
+        assert_eq!(engine.best_tip().id(), b3);
+    }
+
+    #[test]
+    fn a_chain_is_not_adopted_past_an_invalid_entry() {
+        // g(0) - b1(1) - b2(2, uncles=[b1, u1]) - b3(3, uncles=[u2])
+        let [g, b1, b2, b3, u1, u2] = [0u64, 1, 2, 3, 4, 5];
+        let engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 2.into(), vec![entry(b1, 1), entry(u1, 1)]),
+                (b3, b2, 3.into(), vec![entry(u2, 2)]),
+            ],
+        );
+
+        assert_eq!(ids(engine.adoptable_tips()), [b1]);
+        assert_eq!(engine.tip(), b1);
+        // No download makes the chain adoptable past the invalid entry of b2.
+        assert_eq!(engine.missing_uncles(), []);
+    }
+
+    #[test]
+    fn commit_exempts_a_block_deep_enough_from_a_descendant() {
+        // With k=1 and a window of 10 slots:
+        // g(0) - b1(1) - b2(2, uncles=[u1]) - b3(3, uncles=[u2])
+        //  |-- u1(1)
+        let [g, b1, b2, b3, u1, u2] = [0u64, 1, 2, 3, 4, 5];
+        let mut engine = build_tree_with_uncle_slots_over(
+            single_era(config_with_window(1, 1)),
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 2.into(), vec![entry(u1, 1)]),
+                (b3, b2, 3.into(), vec![entry(u2, 2)]),
+            ],
+        );
+
+        // Commit from b3 would make b2 immutable, so the missing entry of b2
+        // does not keep the chain of b2 from being adoptable. That of b3 does.
+        assert_eq!(ids(engine.adoptable_tips()), [b2]);
+        assert_eq!(engine.tip(), b2);
+        assert_eq!(engine.missing_uncles(), [(b3, entry(u2, 2))]);
+
+        // The local chain sees the entry of b2 settled.
+        engine.receive_block(u1, g, 1.into(), &[]).unwrap();
+        assert_eq!(engine.tip(), b2);
+        assert_eq!(
+            engine
+                .tip_branch()
+                .uncles()
+                .map(|(_, status)| status)
+                .collect::<Vec<_>>(),
+            [UncleStatus::Valid]
+        );
+    }
+
+    #[test]
+    fn missing_uncles_lists_the_best_chain_first_and_skips_entries_outside_the_window() {
+        // A window of 5 slots, W·f⁻¹ = 35/6.
+        // g(0) - b1(1) - p1(2, uncles=[m1 at 1, m2 at 2]) - p2(8, uncles=[m3 at
+        // 3, m4 at 2])  |       |-- r1(4, uncles=[m6 at 3])
+        //  |-- q1(3, uncles=[m5 at 2])
+        let [g, b1, p1, p2, q1, r1] = [0u64, 1, 2, 3, 4, 5];
+        let [m1, m2, m3, m4, m5, m6] = [11u64, 12, 13, 14, 15, 16];
+        let engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (p1, b1, 2.into(), vec![entry(m1, 1), entry(m2, 2)]),
+                (p2, p1, 8.into(), vec![entry(m3, 3), entry(m4, 2)]),
+                (q1, g, 3.into(), vec![entry(m5, 2)]),
+                (r1, b1, 4.into(), vec![entry(m6, 3)]),
+            ],
+        );
+        assert_eq!(engine.tip(), b1);
+        assert_eq!(engine.best_tip().id(), p2);
+
+        // The chain of p2 comes first. m2 is not before p1, and m4 lies 6 slots
+        // before p2; m3 lies 5 slots before it, under W·f⁻¹. q1 is not
+        // preferred to b1.
+        assert_eq!(
+            engine.missing_uncles(),
+            [(p1, entry(m1, 1)), (p2, entry(m3, 3)), (r1, entry(m6, 3))]
+        );
     }
 
     fn config(uncle_reference_window_in_slot: u32) -> Config {

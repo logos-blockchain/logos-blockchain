@@ -89,6 +89,18 @@ impl Config {
         }
     }
 
+    /// Whether `slots` is `W * f^-1` or more, compared without rounding.
+    #[must_use]
+    pub const fn reaches_uncle_reference_window(&self, slots: u64) -> bool {
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.get();
+        let window_times_denominator =
+            self.uncle_reference_window_in_block as u128 * denominator.get() as u128;
+        slots as u128 * numerator as u128 >= window_times_denominator
+    }
+
     #[must_use]
     pub const fn security_param(&self) -> NonZero<u32> {
         self.security_param

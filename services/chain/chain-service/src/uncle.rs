@@ -91,7 +91,8 @@ mod tests {
     }
 
     /// Entry validity is not a rule of block validity: a block is applied
-    /// whatever its entries name.
+    /// whatever its entries name, and its chain is not adopted while they are
+    /// not valid.
     #[test]
     fn accept_block_whatever_its_entries_name() {
         let (mut cryptarchia, b1, u1, _, secret_key, note) = chain_with_fork();
@@ -120,7 +121,8 @@ mod tests {
         cryptarchia
             .try_apply_block(b2, b2_header_slot)
             .expect("entries do not decide block validity");
-        assert_eq!(cryptarchia.tip(), b2_header_id);
+        assert!(cryptarchia.has_block(&b2_header_id));
+        assert_eq!(cryptarchia.tip(), b1.header().id());
     }
 
     #[test]
