@@ -33,7 +33,7 @@ use lb_core::{
     proofs::leader_proof::LeaderProof as _,
     sdp::Declarations,
 };
-use lb_cryptarchia_engine::{Branch, Cryptarchia, Slot, State, UncleSlots};
+use lb_cryptarchia_engine::{Cryptarchia, Slot, State, UncleEntry, UncleSlots};
 use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::ZkKey;
 use lb_utils::math::ProperFraction;
@@ -162,13 +162,13 @@ fn simulate(scenario: Scenario) -> Outcome {
         }
 
         let parent = pick_parent(&engine, scenario.fork_rate, &mut rng);
-        let uncle_slots = select_uncles(&engine, parent, slot, scenario.uncle_enabled);
+        let uncles = select_uncles(&engine, parent, slot, scenario.uncle_enabled);
 
         total_blocks += 1;
         blocks_on_forks += usize::from(parent != engine.tip());
-        uncle_refs += uncle_slots.len();
+        uncle_refs += uncles.len();
 
-        apply_block(&mut ledger, &mut engine, parent, slot, utxo, uncle_slots);
+        apply_block(&mut ledger, &mut engine, parent, slot, utxo, &uncles);
     }
 
     Outcome {
@@ -326,16 +326,18 @@ fn select_uncles(
     parent: HeaderId,
     slot: Slot,
     uncle_enabled: bool,
-) -> UncleSlots {
+) -> Vec<UncleEntry<HeaderId>> {
     if !uncle_enabled {
-        return UncleSlots::default();
+        return Vec::new();
     }
-    let uncle_slots = engine
+    engine
         .select_uncles(engine.branches().get(&parent).unwrap(), slot)
         .into_iter()
-        .map(Branch::slot)
-        .collect::<Vec<_>>();
-    UncleSlots::try_new(uncle_slots, 4).unwrap()
+        .map(|uncle| UncleEntry {
+            id: uncle.id(),
+            slot: uncle.slot(),
+        })
+        .collect()
 }
 
 /// Applies a block to both the ledger and the engine, and drops the ledger
@@ -346,11 +348,13 @@ fn apply_block(
     parent: HeaderId,
     slot: Slot,
     leader_utxo: Note,
-    uncle_slots: UncleSlots,
+    uncles: &[UncleEntry<HeaderId>],
 ) {
+    let uncle_slots =
+        UncleSlots::try_new(uncles.iter().map(|uncle| uncle.slot).collect(), 4).unwrap();
     let block = apply_block_to_ledger(ledger, parent, slot, leader_utxo, &uncle_slots);
     let (pruned, _) = engine
-        .receive_block(block, parent, slot, uncle_slots)
+        .receive_block(block, parent, slot, uncles)
         .expect("engine update");
     ledger
         .prune(engine.lib(), &pruned)

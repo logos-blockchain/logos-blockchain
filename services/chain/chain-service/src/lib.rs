@@ -38,7 +38,7 @@ use lb_core::{
     },
     sdp::{Declaration, DeclarationId},
 };
-use lb_cryptarchia_engine::{Branch, EraSchedule, PrunedBlocks, ReorgedBlocks, UncleSlots};
+use lb_cryptarchia_engine::{Branch, EraSchedule, PrunedBlocks, ReorgedBlocks, UncleEntry};
 pub use lb_cryptarchia_engine::{Epoch, Slot, State};
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_kv_store::{DynKvStore, ErasedKv, KvStoreSettings, OpenKvStore};
@@ -148,7 +148,7 @@ pub struct LibInfo {
     pub parent: HeaderId,
     pub slot: Slot,
     pub length: u64,
-    pub uncle_slots: UncleSlots,
+    pub uncles: Vec<UncleEntry<HeaderId>>,
 }
 
 impl LibInfo {
@@ -157,7 +157,7 @@ impl LibInfo {
             parent: branch.parent(),
             slot: branch.slot(),
             length: branch.length(),
-            uncle_slots: branch.uncle_slots().clone(),
+            uncles: branch.uncles().map(|(entry, _)| entry).collect(),
         }
     }
 }
@@ -473,7 +473,7 @@ impl Cryptarchia {
             parent: genesis_id,
             slot: Slot::genesis(),
             length: 0,
-            uncle_slots: UncleSlots::default(),
+            uncles: Vec::new(),
         };
         let ledger = <lb_ledger::Ledger<_>>::new_with_lib_state(
             genesis_id,
@@ -519,7 +519,7 @@ impl Cryptarchia {
                 state,
                 info.slot,
                 info.length,
-                info.uncle_slots.clone(),
+                &info.uncles,
             ),
             ledger,
             genesis_id,
@@ -639,8 +639,6 @@ impl Cryptarchia {
             return Err(Error::AlreadyApplied(id));
         }
 
-        let block_uncle_slots = block.as_block().uncles().slots();
-
         // Apply the block to the ledger. This ledger update is not finalized
         // yet, and will be committed only after checking if the block is
         // accepted by the consensus engine.
@@ -648,7 +646,12 @@ impl Cryptarchia {
 
         let outcome = self
             .consensus
-            .receive_block_with_canonical_change(id, parent, slot, block_uncle_slots)
+            .receive_block_with_canonical_change(
+                id,
+                parent,
+                slot,
+                &block.as_block().uncles().entries(),
+            )
             .map_err(|err| match err {
                 lb_cryptarchia_engine::Error::ParentMissing(parent) => Error::ParentMissing {
                     parent,
