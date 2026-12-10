@@ -107,6 +107,12 @@ mod tests {
         provider::MAX_ADDITIONAL_BLOCKS,
     };
 
+    fn length_prefix(length: usize) -> [u8; LENGTH_PREFIX_BYTES] {
+        LenType::try_from(length)
+            .expect("Test messages fit in the length prefix.")
+            .to_le_bytes()
+    }
+
     struct PrefixOnlyReader {
         prefix: [u8; LENGTH_PREFIX_BYTES],
         offset: usize,
@@ -116,7 +122,7 @@ mod tests {
     impl PrefixOnlyReader {
         fn new(length: usize) -> Self {
             Self {
-                prefix: (length as LenType).to_le_bytes(),
+                prefix: length_prefix(length),
                 offset: 0,
                 payload_requested: false,
             }
@@ -181,13 +187,15 @@ mod tests {
             [1; 32].into(),
             [2; 32].into(),
             UpperBoundedBTreeSet::try_from_iter(
-                (3..3 + MAX_ADDITIONAL_BLOCKS).map(|index| [index as u8; 32].into()),
+                (3u8..)
+                    .take(MAX_ADDITIONAL_BLOCKS)
+                    .map(|index| [index; 32].into()),
             )
             .unwrap(),
         ));
         let bytes = request.encode();
         let mut frame = Vec::with_capacity(LENGTH_PREFIX_BYTES + bytes.len());
-        frame.extend_from_slice(&(bytes.len() as LenType).to_le_bytes());
+        frame.extend_from_slice(&length_prefix(bytes.len()));
         frame.extend_from_slice(bytes.as_ref());
 
         let decoded = unpack_from_reader::<RequestMessage, _>(

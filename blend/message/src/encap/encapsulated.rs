@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::{NonZeroU64, NonZeroUsize};
 
 use educe::Educe;
 use itertools::Itertools as _;
@@ -12,6 +12,7 @@ use lb_key_management_system_keys::keys::{
     Ed25519PublicKey, Ed25519Signature, SharedKey, UnsecuredEd25519Key,
 };
 use lb_log_targets::blend;
+use lb_utils::num::LosslessFrom as _;
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_with::{DeserializeAs as _, serde_as};
 
@@ -142,7 +143,7 @@ impl EncapsulatedPart {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        num_layers: usize,
+        num_layers: NonZeroUsize,
     ) -> Self {
         Self {
             private_header: EncapsulatedPrivateHeader::new_unchecked(inputs, num_layers),
@@ -162,7 +163,7 @@ impl EncapsulatedPart {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        num_layers: usize,
+        num_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         Ok(Self {
             private_header: EncapsulatedPrivateHeader::try_initialize(inputs, num_layers)?,
@@ -349,7 +350,7 @@ pub(crate) struct EncapsulatedPrivateHeader(Box<[EncapsulatedBlendingHeader]>);
 
 impl EncapsulatedPrivateHeader {
     #[cfg(test)]
-    pub fn new_unchecked(inputs: &[EncapsulationInput], num_layers: usize) -> Self {
+    pub fn new_unchecked(inputs: &[EncapsulationInput], num_layers: NonZeroUsize) -> Self {
         Self::from_inputs(inputs, num_layers)
     }
 
@@ -359,12 +360,12 @@ impl EncapsulatedPrivateHeader {
     /// `num_layers` inputs.
     pub(crate) fn try_initialize(
         inputs: &[EncapsulationInput],
-        num_layers: usize,
+        num_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         if inputs.is_empty() {
             return Err(Error::EmptyEncapsulationInputs);
         }
-        if inputs.len() > num_layers {
+        if inputs.len() > num_layers.get() {
             return Err(Error::EncapsulationCountExceeded);
         }
 
@@ -395,8 +396,8 @@ impl EncapsulatedPrivateHeader {
     // - RND(seed): Pseudo-random bytes generated from `seed` with the `HEADER`
     //   DST
     // - Enc(key, data): Encrypt `data` by XOR-ing with RND(key)
-    fn from_inputs(inputs: &[EncapsulationInput], num_layers: usize) -> Self {
-        let unused_layers = num_layers.saturating_sub(inputs.len());
+    fn from_inputs(inputs: &[EncapsulationInput], num_layers: NonZeroUsize) -> Self {
+        let unused_layers = num_layers.get().saturating_sub(inputs.len());
         Self(
             core::iter::repeat_with(EncapsulatedBlendingHeader::random)
                 .take(unused_layers)
@@ -574,13 +575,13 @@ impl BinaryEncode for EncapsulatedPrivateHeader {
 }
 
 impl BinaryDecode for EncapsulatedPrivateHeader {
-    type Context = NonZeroU64;
+    type Context = NonZeroUsize;
 
     fn decode<'input>(
         mut input: &'input [u8],
         context: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
-        let mut layers = Vec::with_capacity(context.get() as usize);
+        let mut layers = Vec::with_capacity(context.get());
         for _ in 0..context.get() {
             let (remaining, layer) = EncapsulatedBlendingHeader::decode(input, &())?;
             layers.push(layer);

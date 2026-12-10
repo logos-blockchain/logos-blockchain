@@ -229,12 +229,15 @@ mod tests {
         time::{sleep, timeout},
     };
 
-    use crate::tokio::stream::{BufferedOrdered, BufferedUnordered, ReadAhead};
+    use crate::{
+        num::LosslessFrom as _,
+        tokio::stream::{BufferedOrdered, BufferedUnordered, ReadAhead},
+    };
 
     const BUFFER_SIZE: usize = 5;
 
     async fn async_id(n: usize) -> usize {
-        sleep(Duration::from_millis(n.try_into().unwrap())).await;
+        sleep(Duration::from_millis(u64::lossless_from(n))).await;
         n
     }
 

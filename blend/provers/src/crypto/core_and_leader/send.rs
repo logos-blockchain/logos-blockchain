@@ -1,4 +1,4 @@
-use core::{hash::Hash, marker::PhantomData, mem};
+use core::{hash::Hash, marker::PhantomData, mem, num::NonZeroUsize};
 use std::{num::NonZeroU64, sync::Arc};
 
 use lb_blend_membership::Membership;
@@ -10,6 +10,7 @@ use lb_blend_proofs::quota::Quota;
 use lb_cryptarchia_engine::Epoch;
 use lb_groth16::fr_to_bytes;
 use lb_log_targets::blend;
+use lb_utils::num::LosslessFrom as _;
 use rayon::ThreadPool;
 
 use crate::{
@@ -29,6 +30,9 @@ const LOG_TARGET: &str = blend::processor::core_and_leader::SEND;
 pub struct EpochCryptographicProcessor<NodeId, CorePoQGenerator, ProofsGenerator> {
     message_layout: MessageLayout,
     membership: Membership<NodeId>,
+    /// The size of `membership`, resolved once on construction: the membership
+    /// of an epoch does not change.
+    membership_size: NonZeroUsize,
     proofs_generator: ProofsGenerator,
     partial_draws: PartialDraws,
     _phantom: PhantomData<CorePoQGenerator>,
@@ -70,7 +74,7 @@ impl<NodeId, CorePoQGenerator, ProofsGenerator>
 {
     /// `ß_max`: how many layer proofs one encapsulation draws from the
     /// generator, and therefore how much quota it spends.
-    pub const fn num_blend_layers(&self) -> NonZeroU64 {
+    pub const fn num_blend_layers(&self) -> NonZeroUSize {
         self.message_layout.num_blend_layers
     }
 
@@ -105,9 +109,12 @@ where
             "Creating epoch cryptographic processor with public info {public_info:?} and epoch {epoch:?}, resuming core key indices from {spent_core_quota}"
         );
 
+        let membership_size = NonZeroUsize::new(membership.size()).expect(
+            "Blend builds a processor only for a membership of at least the minimum network size, which is not zero.",
+        );
         let generator_settings = ProofsGeneratorSettings {
             local_node_index: membership.local_index(),
-            membership_size: membership.size(),
+            membership_size,
             public_inputs: public_info,
             encapsulation_layers: message_layout.num_blend_layers,
             epoch,
@@ -116,6 +123,7 @@ where
         Self {
             message_layout,
             membership,
+            membership_size,
             proofs_generator: ProofsGenerator::new(
                 generator_settings,
                 // Spent core quota == starting key index
@@ -205,7 +213,7 @@ where
     /// layers without telling anyone it did. Returns `None` only when not one
     /// proof is available, which is the one case with nothing to send.
     async fn next_proofs_for(&mut self, payload_type: PayloadType) -> Option<Vec<BlendLayerProof>> {
-        let encapsulations = self.message_layout.num_blend_layers.get() as usize;
+        let encapsulations = self.message_layout.num_blend_layers.get();
         while self.partial_draws.for_type(payload_type).len() < encapsulations
             && let Some(layer_proof) = self.next_proof_for(payload_type).await
         {
@@ -233,15 +241,14 @@ where
         validated_payload: PaddedPayloadBody,
         proofs: Vec<BlendLayerProof>,
     ) -> EncapsulatedMessageWithVerifiedPublicHeader {
-        let membership_size = self.membership.size();
         let proofs_and_signing_keys = proofs
             .into_iter()
             // Collect remote (or local) index info for each PoSel.
             .map(|proof| {
-                let expected_index = proof
-                    .proof_of_selection
-                    .expected_index(membership_size)
-                    .expect("Node index should exist.");
+                let expected_index = 
+                    proof
+                        .proof_of_selection
+                        .expected_index(self.membership_size);
                 (proof, expected_index)
             })
             // Map retrieved indices to the nodes' public keys.
@@ -275,7 +282,7 @@ where
             &inputs,
             payload_type,
             validated_payload,
-            self.message_layout.num_blend_layers.get() as usize,
+            self.message_layout.num_blend_layers,
         )
         .expect("Number of encapsulation inputs is in `1..=num_blend_layers`.")
     }

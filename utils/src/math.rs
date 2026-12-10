@@ -1,4 +1,4 @@
-use core::ops::Deref;
+use core::{num::NonZeroU64, ops::Deref};
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug, ::serde::Serialize, ::serde::Deserialize)]
@@ -7,10 +7,6 @@ pub struct FiniteF64(#[serde(deserialize_with = "serde::deserialize")] f64);
 /// A wrapper around [`f64`] that guarantees the value is neither infinite nor
 /// NaN.
 impl FiniteF64 {
-    /// The maximum [`u64`] value that can be represented exactly as an [`f64`]
-    /// without losing precision.
-    const MAX_REPRESENTABLE_U64: u64 = (1u64 << f64::MANTISSA_DIGITS) - 1;
-
     #[must_use]
     pub const fn get(self) -> f64 {
         self.0
@@ -34,19 +30,6 @@ impl TryFrom<f64> for FiniteF64 {
         } else {
             Err(())
         }
-    }
-}
-
-impl TryFrom<u64> for FiniteF64 {
-    type Error = ();
-
-    /// Converts [`u64`] to [`FiniteF64`] if it can be represented exactly.
-    /// Returns an error if precision would be lost.
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        if value > Self::MAX_REPRESENTABLE_U64 {
-            return Err(());
-        }
-        Self::try_from(value as f64)
     }
 }
 
@@ -91,16 +74,6 @@ impl TryFrom<FiniteF64> for NonNegativeF64 {
     }
 }
 
-impl TryFrom<u64> for NonNegativeF64 {
-    type Error = ();
-
-    /// Converts [`u64`] to [`NonNegativeF64`] if it can be represented exactly.
-    /// Returns an error if precision would be lost or the value is negative.
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        FiniteF64::try_from(value)?.try_into()
-    }
-}
-
 /// A wrapper around [`NonNegativeF64`] that guarantees the value is > 0.0
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug, ::serde::Serialize, ::serde::Deserialize)]
 pub struct PositiveF64(#[serde(deserialize_with = "serde::deserialize_positive")] NonNegativeF64);
@@ -109,14 +82,6 @@ impl PositiveF64 {
     #[must_use]
     pub const fn get(self) -> f64 {
         self.0.get()
-    }
-
-    #[must_use]
-    pub fn log2(&self) -> FiniteF64 {
-        self.0
-            .log2()
-            .try_into()
-            .expect("log2 of positive number must be neither infinite nor NaN")
     }
 }
 
@@ -149,81 +114,61 @@ impl TryFrom<NonNegativeF64> for PositiveF64 {
     }
 }
 
-impl TryFrom<u64> for PositiveF64 {
-    type Error = ();
-
-    /// Converts [`u64`] to [`PositiveF64`] if it can be represented exactly.
-    /// Returns an error if precision would be lost or the value is < 0.0.
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        NonNegativeF64::try_from(value)?.try_into()
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
+pub struct NonNegativeU64Ratio {
+    pub numerator: u64,
+    pub denominator: NonZeroU64,
 }
 
-/// A wrapper around [`PositiveF64`] that guarantees the value is >= 1.0
-#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, ::serde::Serialize, ::serde::Deserialize)]
-pub struct F64Ge1(#[serde(deserialize_with = "serde::deserialize_ge1")] PositiveF64);
-
-impl F64Ge1 {
-    #[must_use]
-    pub const fn get(self) -> f64 {
-        self.0.get()
-    }
+impl NonNegativeU64Ratio {
+    /// One whole: `1/1`.
+    pub const ONE: Self = Self {
+        numerator: 1,
+        denominator: NonZeroU64::MIN,
+    };
 
     #[must_use]
-    pub fn log2(&self) -> NonNegativeF64 {
-        self.0
-            .log2()
-            .try_into()
-            .expect("log2 of value >= 1.0 must be non-negative")
-    }
-}
-
-impl Deref for F64Ge1 {
-    type Target = f64;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl TryFrom<f64> for F64Ge1 {
-    type Error = ();
-
-    fn try_from(value: f64) -> Result<Self, Self::Error> {
-        let positive = PositiveF64::try_from(value)?;
-        Self::try_from(positive)
-    }
-}
-
-impl TryFrom<PositiveF64> for F64Ge1 {
-    type Error = ();
-
-    fn try_from(value: PositiveF64) -> Result<Self, Self::Error> {
-        if value.get() >= 1.0 {
-            Ok(Self(value))
+    pub const fn new(numerator: u64, denominator: NonZeroU64) -> Option<Self> {
+        if fits_in_f64(numerator) {
+            Some(Self {
+                numerator,
+                denominator,
+            })
         } else {
-            Err(())
+            None
+        }
+    }
+
+    /// An approximation for display and statistics: protocol arithmetic uses
+    /// the numerator and the denominator.
+    #[must_use]
+    pub const fn as_f64(&self) -> f64 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Constructor checks if the numerator fits in f64."
+        )]
+        {
+            self.numerator as f64 / self.denominator.get() as f64
         }
     }
 }
 
-impl TryFrom<u64> for F64Ge1 {
-    type Error = ();
-
-    /// Converts [`u64`] to [`F64Ge1`] if it can be represented exactly.
-    /// Returns an error if precision would be lost or the value is < 1.0.
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        PositiveF64::try_from(value)?.try_into()
-    }
+/// Whether `value` converts to an `f64` without rounding.
+#[must_use]
+const fn fits_in_f64(value: u64) -> bool {
+    value == 0 || (value >> value.trailing_zeros()) < (1 << f64::MANTISSA_DIGITS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
-pub struct NonNegativeRatio {
+pub struct NonNegativeU32Ratio {
     pub numerator: u32,
     pub denominator: NonZeroU32,
 }
 
-impl NonNegativeRatio {
+impl NonNegativeU32Ratio {
+    /// One whole: `1/1`.
+    pub const ONE: Self = Self::new(1, NonZeroU32::MIN);
+
     #[must_use]
     pub const fn new(numerator: u32, denominator: NonZeroU32) -> Self {
         Self {
@@ -232,6 +177,8 @@ impl NonNegativeRatio {
         }
     }
 
+    /// An approximation for display and statistics: protocol arithmetic uses
+    /// the numerator and the denominator.
     #[must_use]
     pub const fn as_f64(&self) -> f64 {
         self.numerator as f64 / self.denominator.get() as f64
@@ -240,38 +187,42 @@ impl NonNegativeRatio {
 
 /// A fraction strictly between 0 and 1: a proper fraction other than zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
-#[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
-pub struct ProperFraction(NonNegativeRatio);
+#[serde(try_from = "NonNegativeU64Ratio", into = "NonNegativeU64Ratio")]
+pub struct ProperU64Fraction(NonNegativeU64Ratio);
 
-impl ProperFraction {
+impl ProperU64Fraction {
     /// `numerator / denominator`, if it lies strictly between 0 and 1.
     #[must_use]
-    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
+    pub const fn new(numerator: u64, denominator: NonZeroU64) -> Option<Self> {
         if numerator == 0 || numerator >= denominator.get() {
             return None;
         }
-        Some(Self(NonNegativeRatio::new(numerator, denominator)))
+        if let Some(inner) = NonNegativeU64Ratio::new(numerator, denominator) {
+            Some(Self(inner))
+        } else {
+            None
+        }
     }
 
     #[must_use]
-    pub const fn get(self) -> NonNegativeRatio {
+    pub const fn get(self) -> NonNegativeU64Ratio {
         self.0
     }
 }
 
-impl Deref for ProperFraction {
-    type Target = NonNegativeRatio;
+impl Deref for ProperU64Fraction {
+    type Target = NonNegativeU64Ratio;
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl TryFrom<NonNegativeRatio> for ProperFraction {
+impl TryFrom<NonNegativeU64Ratio> for ProperU64Fraction {
     type Error = String;
 
-    fn try_from(ratio: NonNegativeRatio) -> Result<Self, Self::Error> {
-        let NonNegativeRatio {
+    fn try_from(ratio: NonNegativeU64Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU64Ratio {
             numerator,
             denominator,
         } = ratio;
@@ -280,38 +231,90 @@ impl TryFrom<NonNegativeRatio> for ProperFraction {
     }
 }
 
-impl From<ProperFraction> for NonNegativeRatio {
-    fn from(fraction: ProperFraction) -> Self {
+impl From<ProperU64Fraction> for NonNegativeU64Ratio {
+    fn from(fraction: ProperU64Fraction) -> Self {
+        fraction.0
+    }
+}
+
+/// A fraction strictly between 0 and 1: a proper fraction other than zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
+#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
+pub struct ProperU32Fraction(NonNegativeU32Ratio);
+
+impl ProperU32Fraction {
+    /// `numerator / denominator`, if it lies strictly between 0 and 1.
+    #[must_use]
+    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
+        if numerator == 0 || numerator >= denominator.get() {
+            return None;
+        }
+        Some(Self(NonNegativeU32Ratio::new(numerator, denominator)))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> NonNegativeU32Ratio {
+        self.0
+    }
+}
+
+impl Deref for ProperU32Fraction {
+    type Target = NonNegativeU32Ratio;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl TryFrom<NonNegativeU32Ratio> for ProperU32Fraction {
+    type Error = String;
+
+    fn try_from(ratio: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU32Ratio {
+            numerator,
+            denominator,
+        } = ratio;
+        Self::new(numerator, denominator)
+            .ok_or_else(|| format!("{numerator}/{denominator} must lie strictly between 0 and 1."))
+    }
+}
+
+impl From<ProperU32Fraction> for NonNegativeU32Ratio {
+    fn from(fraction: ProperU32Fraction) -> Self {
         fraction.0
     }
 }
 
 /// A ratio strictly above 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
-#[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
-pub struct PositiveRatio(NonNegativeRatio);
+#[serde(try_from = "NonNegativeU64Ratio", into = "NonNegativeU64Ratio")]
+pub struct PositiveU64Ratio(NonNegativeU64Ratio);
 
-impl PositiveRatio {
+impl PositiveU64Ratio {
     /// `numerator / denominator`, if it lies above 0.
     #[must_use]
-    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
+    pub const fn new(numerator: u64, denominator: NonZeroU64) -> Option<Self> {
         if numerator == 0 {
             return None;
         }
-        Some(Self(NonNegativeRatio::new(numerator, denominator)))
+        if let Some(inner) = NonNegativeU64Ratio::new(numerator, denominator) {
+            Some(Self(inner))
+        } else {
+            None
+        }
     }
 
     #[must_use]
-    pub const fn get(self) -> NonNegativeRatio {
+    pub const fn get(self) -> NonNegativeU64Ratio {
         self.0
     }
 }
 
-impl TryFrom<NonNegativeRatio> for PositiveRatio {
+impl TryFrom<NonNegativeU64Ratio> for PositiveU64Ratio {
     type Error = String;
 
-    fn try_from(ratio: NonNegativeRatio) -> Result<Self, Self::Error> {
-        let NonNegativeRatio {
+    fn try_from(ratio: NonNegativeU64Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU64Ratio {
             numerator,
             denominator,
         } = ratio;
@@ -320,8 +323,48 @@ impl TryFrom<NonNegativeRatio> for PositiveRatio {
     }
 }
 
-impl From<PositiveRatio> for NonNegativeRatio {
-    fn from(ratio: PositiveRatio) -> Self {
+impl From<PositiveU64Ratio> for NonNegativeU64Ratio {
+    fn from(ratio: PositiveU64Ratio) -> Self {
+        ratio.0
+    }
+}
+
+/// A ratio strictly above 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
+#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
+pub struct PositiveU32Ratio(NonNegativeU32Ratio);
+
+impl PositiveU32Ratio {
+    /// `numerator / denominator`, if it lies above 0.
+    #[must_use]
+    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
+        if numerator == 0 {
+            return None;
+        }
+        Some(Self(NonNegativeU32Ratio::new(numerator, denominator)))
+    }
+
+    #[must_use]
+    pub const fn get(self) -> NonNegativeU32Ratio {
+        self.0
+    }
+}
+
+impl TryFrom<NonNegativeU32Ratio> for PositiveU32Ratio {
+    type Error = String;
+
+    fn try_from(ratio: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU32Ratio {
+            numerator,
+            denominator,
+        } = ratio;
+        Self::new(numerator, denominator)
+            .ok_or_else(|| format!("{numerator}/{denominator} must lie above 0."))
+    }
+}
+
+impl From<PositiveU32Ratio> for NonNegativeU32Ratio {
+    fn from(ratio: PositiveU32Ratio) -> Self {
         ratio.0
     }
 }
@@ -329,7 +372,7 @@ impl From<PositiveRatio> for NonNegativeRatio {
 mod serde {
     use serde::Deserialize as _;
 
-    use crate::math::{F64Ge1, FiniteF64, NonNegativeF64, PositiveF64};
+    use crate::math::{FiniteF64, NonNegativeF64, PositiveF64};
 
     pub(super) fn deserialize<'de, Deserializer>(
         deserializer: Deserializer,
@@ -367,18 +410,6 @@ mod serde {
             .map_err(|()| serde::de::Error::custom("Deserialized f64 must be positive."))?;
         Ok(inner)
     }
-
-    pub(super) fn deserialize_ge1<'de, Deserializer>(
-        deserializer: Deserializer,
-    ) -> Result<PositiveF64, Deserializer::Error>
-    where
-        Deserializer: serde::Deserializer<'de>,
-    {
-        let inner = PositiveF64::deserialize(deserializer)?;
-        F64Ge1::try_from(inner)
-            .map_err(|()| serde::de::Error::custom("Deserialized f64 must be >= 1.0"))?;
-        Ok(inner)
-    }
 }
 
 #[cfg(test)]
@@ -392,15 +423,6 @@ mod tests {
         assert!(FiniteF64::try_from(-1.0).is_ok());
         assert!(FiniteF64::try_from(f64::INFINITY).is_err());
         assert!(FiniteF64::try_from(f64::NAN).is_err());
-    }
-
-    #[test]
-    fn finite_from_u64() {
-        assert!(FiniteF64::try_from(0u64).is_ok());
-        assert!(FiniteF64::try_from(1u64).is_ok());
-
-        assert!(FiniteF64::try_from(FiniteF64::MAX_REPRESENTABLE_U64).is_ok());
-        assert!(FiniteF64::try_from(FiniteF64::MAX_REPRESENTABLE_U64 + 1).is_err());
     }
 
     #[test]
@@ -419,27 +441,11 @@ mod tests {
     }
 
     #[test]
-    fn f64ge1_basic() {
-        assert!(F64Ge1::try_from(1.0).is_ok());
-        assert!(F64Ge1::try_from(2.0).is_ok());
-        assert!(F64Ge1::try_from(0.9).is_err());
-    }
-
-    #[test]
-    fn f64ge1_from_u64() {
-        assert!(F64Ge1::try_from(0u64).is_err());
-        assert!(F64Ge1::try_from(1u64).is_ok());
-        assert!(F64Ge1::try_from(2u64).is_ok());
-        assert!(F64Ge1::try_from(FiniteF64::MAX_REPRESENTABLE_U64).is_ok());
-        assert!(F64Ge1::try_from(FiniteF64::MAX_REPRESENTABLE_U64 + 1).is_err());
-    }
-
-    #[test]
     fn proper_fraction_basic() {
-        assert!(ProperFraction::new(1, 2.try_into().unwrap()).is_some());
-        assert!(ProperFraction::new(0, 2.try_into().unwrap()).is_none());
-        assert!(ProperFraction::new(2, 2.try_into().unwrap()).is_none());
-        assert!(ProperFraction::new(3, 2.try_into().unwrap()).is_none());
+        assert!(ProperU32Fraction::new(1, 2.try_into().unwrap()).is_some());
+        assert!(ProperU32Fraction::new(0, 2.try_into().unwrap()).is_none());
+        assert!(ProperU32Fraction::new(2, 2.try_into().unwrap()).is_none());
+        assert!(ProperU32Fraction::new(3, 2.try_into().unwrap()).is_none());
     }
 
     mod serde_tests {
@@ -460,12 +466,8 @@ mod tests {
             value: PositiveF64,
         }
         #[derive(Debug, Deserialize)]
-        struct Ge1 {
-            value: F64Ge1,
-        }
-        #[derive(Debug, Deserialize)]
         struct Fraction {
-            value: ProperFraction,
+            value: ProperU32Fraction,
         }
 
         #[test]
@@ -497,20 +499,12 @@ mod tests {
         }
 
         #[test]
-        fn deser_f64ge1() {
-            let ok: Ge1 = serde_json::from_str(r#"{"value": 1.0}"#).unwrap();
-            assert!((*ok.value - 1.0).abs() < f64::EPSILON);
-
-            assert!(serde_json::from_str::<F64Ge1>(r#"{"value": 1.1}"#).is_err());
-        }
-
-        #[test]
         fn deser_proper_fraction() {
             let ok: Fraction =
                 serde_json::from_str(r#"{"value": {"numerator": 1, "denominator": 8}}"#).unwrap();
             assert_eq!(
                 ok.value,
-                ProperFraction::new(1, 8.try_into().unwrap()).unwrap()
+                ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap()
             );
 
             for (numerator, denominator) in [(0, 8), (8, 8)] {

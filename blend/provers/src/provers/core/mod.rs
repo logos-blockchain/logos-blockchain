@@ -12,7 +12,10 @@ use lb_blend_proofs::{
 use lb_groth16::fr_to_bytes;
 use lb_key_management_system_keys::keys::UnsecuredEd25519Key;
 use lb_log_targets::blend;
-use lb_utils::tokio::{stream::BufferedOrdered, task::spawn};
+use lb_utils::{
+    num::LosslessFrom as _,
+    tokio::{stream::BufferedOrdered, task::spawn},
+};
 use tokio::time::Instant;
 
 use crate::{
@@ -66,7 +69,7 @@ where
                 settings.public_inputs,
                 proof_of_quota_generator,
                 starting_key_index,
-                buffer_size(settings.encapsulation_layers.get() as usize),
+                settings.encapsulation_layers.get(),
             )),
             settings: CoreProofsGeneratorSettings {
                 common: settings,

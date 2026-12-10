@@ -1,3 +1,5 @@
+use core::num::{NonZeroU64, NonZeroUsize};
+
 use lb_blend_membership::Membership;
 use lb_blend_message::{
     Error,
@@ -13,6 +15,7 @@ use lb_blend_message::{
 use lb_cryptarchia_engine::Epoch;
 use lb_key_management_system_keys::keys::X25519PrivateKey;
 use lb_log_targets::blend;
+use lb_utils::num::LosslessFrom as _;
 
 use crate::crypto::EncapsulatedMessageWithVerifiedPublicHeader;
 
@@ -36,11 +39,11 @@ const LOG_TARGET: &str = blend::processor::core_and_leader::RECEIVE;
 pub struct EpochCryptographicProcessor<ProofsVerifier> {
     /// The non-ephemeral encryption key (NEK) for decapsulating messages.
     non_ephemeral_encryption_key: X25519PrivateKey,
-    /// Index of the local node in the epoch's membership, `None` if the local
-    /// node is not a core node in it. The membership of an epoch does not
-    /// change, so this and the size below are resolved once, on construction.
-    local_node_index: Option<usize>,
-    membership_size: usize,
+    /// The local node's index in the epoch's membership and the membership's
+    /// size, `None` if the local node is not a core node in it. The membership
+    /// of an epoch does not change, so these are resolved once, on
+    /// construction.
+    proof_of_selection_inputs: Option<RequiredProofOfSelectionVerificationInputs>,
     proofs_verifier: ProofsVerifier,
     epoch: Epoch,
 }
@@ -68,8 +71,13 @@ where
     ) -> Self {
         Self {
             non_ephemeral_encryption_key,
-            local_node_index: membership.local_index(),
-            membership_size: membership.size(),
+            proof_of_selection_inputs: membership.local_index().map(|local_node_index| {
+                RequiredProofOfSelectionVerificationInputs {
+                    expected_node_index: local_node_index,
+                    total_membership_size: NonZeroUsize::try_from(membership.size())
+                        .expect("A membership that holds the local node is not empty."),
+                }
+            }),
             proofs_verifier: ProofsVerifier::new(public_info),
             epoch,
         }
@@ -79,15 +87,12 @@ where
         &self,
         message: EncapsulatedMessageWithVerifiedPublicHeader,
     ) -> Result<DecapsulationOutput, Error> {
-        let Some(local_node_index) = self.local_node_index else {
+        let Some(proof_of_selection_inputs) = &self.proof_of_selection_inputs else {
             return Err(Error::NotCoreNodeReceiver);
         };
         message.decapsulate(
             &self.non_ephemeral_encryption_key,
-            &RequiredProofOfSelectionVerificationInputs {
-                expected_node_index: local_node_index as u64,
-                total_membership_size: self.membership_size as u64,
-            },
+            proof_of_selection_inputs,
             &self.proofs_verifier,
         )
     }

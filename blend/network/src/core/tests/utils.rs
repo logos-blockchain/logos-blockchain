@@ -79,7 +79,7 @@ impl ProofsVerifier for TestProofsVerifier {
 }
 
 /// `ß_max` used by the test messages, matching the `BehaviourBuilder` default.
-const NUM_BLEND_LAYERS: u64 = 3;
+const NUM_BLEND_LAYERS: usize = 3;
 
 /// The size the test messages pad their payload bodies to, the size the
 /// `BehaviourBuilder`s set: the largest block proposal of an era that allows
@@ -273,7 +273,7 @@ fn generate_valid_inputs(epoch: Epoch) -> Vec<EncapsulationInput> {
 
 fn generate_distinct_inputs(epoch: Epoch, nonce: u64) -> Vec<EncapsulationInput> {
     repeat_with(UnsecuredEd25519Key::generate_with_chacha_rng)
-        .take(NUM_BLEND_LAYERS as usize)
+        .take(NUM_BLEND_LAYERS)
         .map(|recipient_signing_key| {
             let proofs = mock_blend_proof(epoch, nonce);
             EncapsulationInput::new(

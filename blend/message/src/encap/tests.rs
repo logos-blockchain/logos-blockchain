@@ -1,4 +1,4 @@
-use core::{convert::Infallible, num::NonZeroU64};
+use core::{convert::Infallible, num::NonZeroUsize};
 
 use lb_binary_codec::{
     bincode::{DeserializeOp as _, SerializeOp as _},
@@ -18,7 +18,7 @@ use crate::{
     encap::{
         MessageLayout, ProofsVerifier,
         decapsulated::DecapsulationOutput,
-        encapsulated::{EncapsulatedMessage, EncapsulatedPart},
+        encapsulated::EncapsulatedMessage,
         validated::{
             EncapsulatedMessageWithVerifiedPublicHeader, EncapsulatedMessageWithVerifiedSignature,
             RequiredProofOfSelectionVerificationInputs,
@@ -31,15 +31,22 @@ use crate::{
 /// The payload body size of the test messages.
 const PAYLOAD_BODY_SIZE: u16 = 64;
 
+/// `PoSel` inputs for the tests, whose verifiers ignore them.
+const PROOF_OF_SELECTION_INPUTS: RequiredProofOfSelectionVerificationInputs =
+    RequiredProofOfSelectionVerificationInputs {
+        expected_node_index: 0,
+        total_membership_size: NonZeroUsize::MIN,
+    };
+
 /// `content` padded to [`PAYLOAD_BODY_SIZE`].
 fn body(content: &[u8]) -> PaddedPayloadBody {
     PaddedPayloadBody::try_new(content, PAYLOAD_BODY_SIZE).unwrap()
 }
 
 /// The layout of a test message with `num_blend_layers` blending headers.
-fn layout(num_blend_layers: u64) -> MessageLayout {
+fn layout(num_blend_layers: usize) -> MessageLayout {
     MessageLayout {
-        num_blend_layers: NonZeroU64::new(num_blend_layers).unwrap(),
+        num_blend_layers: NonZeroUsize::new(num_blend_layers).unwrap(),
         payload_body_size: PAYLOAD_BODY_SIZE,
     }
 }
@@ -150,7 +157,7 @@ fn encapsulate_and_decapsulate() {
         .unwrap()
         .decapsulate(
             blend_node_enc_keys.last().unwrap(),
-            &RequiredProofOfSelectionVerificationInputs::default(),
+            &PROOF_OF_SELECTION_INPUTS,
             &verifier,
         )
         .unwrap()
@@ -166,7 +173,7 @@ fn encapsulate_and_decapsulate() {
             .unwrap()
             .decapsulate(
                 blend_node_enc_keys.last().unwrap(),
-                &RequiredProofOfSelectionVerificationInputs::default(),
+                &PROOF_OF_SELECTION_INPUTS,
                 &verifier,
             )
             .is_err()
@@ -182,7 +189,7 @@ fn encapsulate_and_decapsulate() {
         .unwrap()
         .decapsulate(
             blend_node_enc_keys.first().unwrap(),
-            &RequiredProofOfSelectionVerificationInputs::default(),
+            &PROOF_OF_SELECTION_INPUTS,
             &verifier,
         )
         .unwrap()
@@ -273,7 +280,7 @@ fn invalid_blend_header_proof_of_selection() {
 
     let validated_message_decapsulation_result = validated_message.decapsulate(
         blend_node_enc_keys.last().unwrap(),
-        &RequiredProofOfSelectionVerificationInputs::default(),
+        &PROOF_OF_SELECTION_INPUTS,
         &verifier,
     );
     assert!(matches!(
@@ -322,7 +329,7 @@ fn encapsulate_and_decapsulate_via_two_step_verification() {
     } = fully_verified
         .decapsulate(
             blend_node_enc_keys.last().unwrap(),
-            &RequiredProofOfSelectionVerificationInputs::default(),
+            &PROOF_OF_SELECTION_INPUTS,
             &verifier,
         )
         .unwrap()
@@ -338,7 +345,7 @@ fn encapsulate_and_decapsulate_via_two_step_verification() {
         .unwrap()
         .decapsulate(
             blend_node_enc_keys.first().unwrap(),
-            &RequiredProofOfSelectionVerificationInputs::default(),
+            &PROOF_OF_SELECTION_INPUTS,
             &verifier,
         )
         .unwrap()
@@ -369,7 +376,7 @@ fn more_inputs_than_layers_returns_error() {
             &inputs,
             PayloadType::BlockProposal,
             body(b"hello"),
-            3
+            3.try_into().unwrap()
         ),
         Err(Error::EncapsulationCountExceeded)
     ));
@@ -382,10 +389,10 @@ fn encapsulate_and_decapsulate_fewer_layers_than_maximum() {
     // the original payload, i.e. the filler must not disturb the shift-and-
     // reconstruct invariant that the per-layer signatures depend on.
     const PAYLOAD_BODY: &[u8] = b"hello";
-    const MAX_LAYERS: usize = 4;
+    const MAX_LAYERS: NonZeroUsize = NonZeroUsize::new(4).unwrap();
     let verifier = NeverFailingProofsVerifier;
 
-    for used_layers in 1..=MAX_LAYERS {
+    for used_layers in 1..=MAX_LAYERS.get() {
         let (inputs, blend_node_enc_keys) = generate_inputs(used_layers);
         let mut msg = EncapsulatedMessage::from(
             EncapsulatedMessageWithVerifiedPublicHeader::try_new(
@@ -412,11 +419,7 @@ fn encapsulate_and_decapsulate_fewer_layers_than_maximum() {
                 .clone()
                 .verify_public_header(&verifier)
                 .unwrap()
-                .decapsulate(
-                    key,
-                    &RequiredProofOfSelectionVerificationInputs::default(),
-                    &verifier,
-                )
+                .decapsulate(key, &PROOF_OF_SELECTION_INPUTS, &verifier)
                 .unwrap();
             match output {
                 DecapsulationOutput::Incompleted {
@@ -480,7 +483,7 @@ fn payload_body_round_trips_through_encapsulation() {
         .unwrap()
         .decapsulate(
             blend_node_enc_keys.first().unwrap(),
-            &RequiredProofOfSelectionVerificationInputs::default(),
+            &PROOF_OF_SELECTION_INPUTS,
             &verifier,
         )
         .unwrap()
@@ -502,40 +505,13 @@ fn filler_layers_are_not_reconstructable() {
                 &inputs,
                 PayloadType::BlockProposal,
                 body(b"hello"),
-                3,
+                3.try_into().unwrap(),
             )
             .unwrap(),
         )
         .encode()
     };
     assert_ne!(encode(), encode());
-}
-
-#[test]
-fn decapsulate_empty_private_headers_returns_error() {
-    let msg = {
-        let part = EncapsulatedPart::new_unchecked(
-            // Empty inputs
-            &[],
-            PayloadType::BlockProposal,
-            body(b"hello"),
-            // ...and no filler layers either, so the private header is empty.
-            0,
-        );
-        let verified_public_header = VerifiedPublicHeader::new(
-            VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
-            UnsecuredEd25519Key::generate_with_chacha_rng().public_key(),
-            [0u8; _].into(),
-        );
-        EncapsulatedMessageWithVerifiedPublicHeader::from_components(verified_public_header, part)
-    };
-    let result = msg.decapsulate(
-        // Dummy private key
-        &[0; _].into(),
-        &RequiredProofOfSelectionVerificationInputs::default(),
-        &NeverFailingProofsVerifier,
-    );
-    assert!(matches!(result, Err(Error::EmptyEncapsulationInputs)));
 }
 
 fn sample_message(num_layers: usize) -> EncapsulatedMessageWithVerifiedPublicHeader {
@@ -550,8 +526,8 @@ fn serialized_size_constants_match_wire_format() {
     // messages of varying layer counts and confirm the constant-derived length
     // matches the actual encoded length — this pins every size constant to the
     // real wire encoding.
-    for num_layers in 1..=4u64 {
-        let message = EncapsulatedMessage::from(sample_message(num_layers as usize));
+    for num_layers in 1..=4usize {
+        let message = EncapsulatedMessage::from(sample_message(num_layers));
 
         let actual_len = message.encode().len();
         let expected_len = message.encoded_length();
@@ -567,8 +543,8 @@ fn serialized_size_constants_match_wire_format() {
 fn encode_decode_round_trip() {
     // A message encoded to the wire format and decoded back with the expected
     // layer count reconstructs the original.
-    for num_layers in 1..=4u64 {
-        let message = EncapsulatedMessage::from(sample_message(num_layers as usize));
+    for num_layers in 1..=4usize {
+        let message = EncapsulatedMessage::from(sample_message(num_layers));
         let layout = layout(num_layers);
 
         let encoded = message.encode();
@@ -615,7 +591,7 @@ fn try_new_fully_encapsulated(
         inputs,
         payload_type,
         payload_body,
-        inputs.len(),
+        inputs.len().try_into().unwrap(),
     )
 }
 

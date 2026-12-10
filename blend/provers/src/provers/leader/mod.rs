@@ -16,7 +16,10 @@ use lb_cryptarchia_engine::Epoch;
 use lb_groth16::fr_to_bytes;
 use lb_key_management_system_keys::keys::UnsecuredEd25519Key;
 use lb_log_targets::{blend, diagnostic::BLEND_REACHABILITY};
-use lb_utils::tokio::{stream::BufferedOrdered, task::spawn_blocking};
+use lb_utils::{
+    num::LosslessFrom as _,
+    tokio::{stream::BufferedOrdered, task::spawn_blocking},
+};
 use tokio::time::Instant;
 
 use crate::{
@@ -65,7 +68,9 @@ impl LeaderProofsGenerator for RealLeaderProofsGenerator {
             proofs_stream: Box::pin(create_proof_stream(
                 settings.public_inputs,
                 winning_pol_info_stream,
-                buffer_size(settings.public_inputs.leader.message_quota.get() as usize),
+                buffer_size(usize::lossless_from(
+                    settings.public_inputs.leader.message_quota.get(),
+                )),
             )),
             settings,
         }
