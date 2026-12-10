@@ -4,11 +4,11 @@ use ark_ff::AdditiveGroup as _;
 use lb_binary_codec::canonical::{CodecFixtures, decode_fixture_hex};
 use lb_groth16::{CompressedGroth16Proof, Fr};
 use lb_key_management_system_keys::keys::{
-    Ed25519Signature, UnverifiedEd25519PublicKey, ZkSignature,
+    Ed25519Key, Ed25519Signature, UnverifiedEd25519PublicKey, ZkSignature,
 };
 
 use crate::mantle::{
-    NoteId,
+    NoteId, Op, OpProof,
     fixtures::{
         ops::op_values::{
             ALL_OPS_COLUMN_HEX, CHANNEL_CONFIG, CHANNEL_TRANSFER, CHANNEL_WITHDRAW,
@@ -29,8 +29,9 @@ use crate::mantle::{
         },
         transfer::TransferOp,
     },
+    traits::Hashable as _,
     transactions::{
-        SignedOps, TxList,
+        OpProofs, Ops, SignedOps, TxList,
         states::{Unverified, VerificationState},
     },
 };
@@ -38,6 +39,37 @@ use crate::mantle::{
 impl<State: VerificationState, Mode: VerificationMode> lb_binary_codec::canonical::sealed::Sealed
     for SignedOps<State, Mode>
 {
+}
+
+const SIGNED_INSCRIPTION_HEX: &str = concat!(
+    "1111111111111111111111111111111111111111111111111111111111111111", // fork digest
+    "01",                                                               // operation count
+    "11",                                                               // inscription discriminant
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // channel
+    "05000000",                                                         // payload length
+    "68656c6c6f",                                                       // payload
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", // parent
+    "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c", // signer
+    "8f88bb21e98b642d9407ec6d7502ba3e383d31e22e042c1427e999cc824e46a4", // signature
+    "887c4fa622d60790c3c4162eb51e3a06ba21ef6d389a37c6ad8f315e6b218206",
+);
+
+fn signed_inscription<State: VerificationState, Mode: VerificationMode>() -> SignedOps<State, Mode>
+{
+    let key = Ed25519Key::from_bytes(&[4; 32]);
+    let ops = Ops::new(
+        FORK_DIGEST,
+        [Op::ChannelInscribe(InscriptionOp {
+            channel_id: ChannelId::from([0xAA; 32]),
+            inscription: Inscription::new_unchecked(b"hello".to_vec()),
+            parent: MsgId::from([0xBB; 32]),
+            signer: key.public_key().into_unverified(),
+        })],
+    );
+    let proof = OpProof::Ed25519Sig(key.sign_payload(ops.hash().as_signing_bytes()));
+    SignedOps::<Unverified, Mode>::from_parts(ops, OpProofs::from([proof]))
+        .unwrap()
+        .into_state_trusted()
 }
 
 const TWO_OPS_HEX: &str = concat!(
@@ -157,6 +189,10 @@ impl<State: VerificationState, Mode: VerificationMode> lb_binary_codec::canonica
                 value: all_ops(),
                 bytes: Cow::Owned(decode_fixture_hex(&all_ops_hex())),
             },
+            lb_binary_codec::canonical::CodecFixture {
+                value: signed_inscription(),
+                bytes: Cow::Owned(decode_fixture_hex(SIGNED_INSCRIPTION_HEX)),
+            },
         ]
         .into()
     }
@@ -164,6 +200,9 @@ impl<State: VerificationState, Mode: VerificationMode> lb_binary_codec::canonica
 
 #[cfg(test)]
 mod tests {
+    use lb_binary_codec::canonical::{BinaryDecode as _, DecodeError, decode_fixture_hex};
+
+    use super::TWO_OPS_HEX;
     use crate::mantle::{
         ledger::verification_mode::StandardMode,
         transactions::{SignedOps, states::Unverified},
@@ -175,5 +214,21 @@ mod tests {
             SignedOps<Unverified, StandardMode>,
             _,
         >(|| u32::MAX);
+    }
+
+    #[test]
+    fn signed_operations_reject_truncated_proofs() {
+        let wire = decode_fixture_hex(TWO_OPS_HEX);
+        // Cut the transfer proof short, then cut the inscription signature
+        // short.
+        for missing in [65, 1] {
+            assert!(matches!(
+                SignedOps::<Unverified, StandardMode>::decode_all(
+                    &wire[..wire.len() - missing],
+                    &0
+                ),
+                Err(DecodeError::UnexpectedEnd { .. })
+            ));
+        }
     }
 }

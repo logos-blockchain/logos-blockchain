@@ -28,6 +28,7 @@ codec_fixtures!(
     Nonce,
     Self::new(Epoch::new(0), 0x1d) => "1d00000000000000",
     Self::new(Epoch::new(0x0102_0304), 0x0506_0708) => "0807060504030201",
+    Self::new(Epoch::new(u32::MAX), u32::MAX) => "ffffffffffffffff",
 );
 codec_fixtures!(
     DeclarationMessage,

@@ -149,11 +149,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use lb_binary_codec::canonical::assert_codec_fixtures_with;
+    use lb_binary_codec::canonical::{
+        BinaryDecode as _, CodecExamples as _, DecodeError, assert_codec_fixtures_with,
+    };
 
     use super::FIXTURE_LIMITS;
     use crate::{
-        block::Block,
+        block::{Block, BlockLimits, Proposal},
         mantle::{
             ledger::verification_mode::StandardMode,
             transactions::{SignedOps, states::Preverified},
@@ -169,5 +171,34 @@ mod tests {
                 (FIXTURE_LIMITS.max_transactions, u32::MAX),
             )
         });
+    }
+
+    #[test]
+    fn proposal_decoding_enforces_era_limits_on_uncles_and_references() {
+        let fixture = Proposal::fixtures().into_iter().next().unwrap();
+        let at_limit = BlockLimits {
+            max_uncles: 3,
+            max_transactions: 3,
+            ..FIXTURE_LIMITS
+        };
+        assert_eq!(
+            Proposal::decode_all(&fixture.bytes, &at_limit).unwrap(),
+            fixture.value,
+        );
+        for limits in [
+            BlockLimits {
+                max_uncles: 2,
+                ..at_limit
+            },
+            BlockLimits {
+                max_transactions: 2,
+                ..at_limit
+            },
+        ] {
+            assert!(matches!(
+                Proposal::decode_all(&fixture.bytes, &limits),
+                Err(DecodeError::LengthOutOfBounds { len: 3, max: 2, .. })
+            ));
+        }
     }
 }
