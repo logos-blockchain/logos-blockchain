@@ -535,15 +535,16 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     assert_eq!(recovery_blocks.blocks, []);
 }
 
-/// The chain must be recovered successfully from storage by skipping the uncle
-/// validation.
+/// A restart restores the chain of the tip when an entry of it names a fork
+/// block whose parent is older than the LIB.
 ///
 /// Build a chain:
 /// G -- B1 -- B2(uncles=[U1])
 ///    \
 ///      U1
-/// and recover the chain from the state persisted with `LIB = B1` and
-/// `tip = B2`, where `U1`'s parent `G` is older than LIB.
+/// and recover the chain from the state persisted with `LIB = B1`, the base of
+/// the nullifier store at `G`, and tips `B2` and `U1`, where `U1`'s parent `G`
+/// is older than LIB. `B2` is adopted again once `U1` is restored.
 #[tokio::test(flavor = "multi_thread")]
 async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     type Tx = SignedOps<Preverified, StandardMode>;
@@ -571,20 +572,35 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     )
     .unwrap();
     let (b1_id, b2_id, b2_slot) = (b1.header().id(), b2.header().id(), b2.header().slot());
+    let u1_id = u1.header().id();
 
-    // Before the restart: `B1` and `B2` are verified and stored.
+    // Before the restart: `B1`, `U1` and `B2` are verified and stored.
     let mut stored = genesis_cryptarchia(note);
-    for block in [b1.clone(), b2] {
+    for block in [b1.clone(), u1, b2] {
         verify_and_process_block(&mut stored, block, b2_slot, &relays, &new_block_tx, &lib_tx)
             .await
             .expect("the block should be valid before the restart");
     }
 
-    // The store was finalized at `B1` before the restart.
-    write_lib_state_at(&stored, &b1);
+    // The LIB moved to `B1` before the restart. `G` lies within its uncle
+    // window, so the base of the nullifier store stays at `G`.
+    stored
+        .ledger
+        .prune_with_lib_state(
+            b1_id,
+            &lb_cryptarchia_engine::PrunedBlocks::new(),
+            &LibInfo {
+                parent: GENESIS_ID.into(),
+                slot: b1.header().slot(),
+                length: 1,
+                uncles: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(stored.ledger.base(), HeaderId::from(GENESIS_ID));
     let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
-        tips: vec![b2_id],
+        tips: vec![b2_id, u1_id],
         tip_era: TipEra {
             slot: b2_slot,
             fork_digest: ForkDigest::from([0; 32]),
@@ -619,6 +635,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         &lib_tx,
     )
     .await;
+    assert_eq!(stored.tip(), b2_id);
     let initialized = initialized.expect("the chain should be recovered");
     assert!(!initialized.fell_back_to_lib);
     assert_eq!(initialized.cryptarchia.lib(), b1_id);
@@ -2326,7 +2343,7 @@ pub fn chain_with_fork_on(
     Note,
 ) {
     let genesis_id = GENESIS_ID.into();
-    let (secret_key, note) = note();
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
     let mut cryptarchia = genesis_cryptarchia_on(note, era_schedule);
 
     // Both extend the genesis, and the same key wins the same slot, so the
