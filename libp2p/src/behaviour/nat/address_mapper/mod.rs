@@ -336,6 +336,12 @@ where
     pub fn map_address(&mut self, address: Multiaddr) {
         self.state = State::mapping::<Mapper>(address, self.settings, true, 0);
     }
+
+    /// Drops any mapping that is active, in progress or waiting for a retry,
+    /// without reporting its outcome.
+    pub fn stop(&mut self) {
+        self.state = State::Idle(IdleState);
+    }
 }
 
 impl<Mapper> NetworkBehaviour for AddressMapperBehaviour<Mapper>

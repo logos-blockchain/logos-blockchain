@@ -375,6 +375,11 @@ where
                             "Gateway changed from {old_gateway:?} to {new_gateway:?}, triggering address re-mapping",
                         );
 
+                        // The mapping is the old gateway's: drop it before the
+                        // state machine reacts, so that no result of it reaches
+                        // the state machine after the change.
+                        self.address_mapper_behaviour.stop();
+
                         let local_address = self.gateway_facing_listen_address().cloned();
                         self.state_machine.on_event(
                             &address_mapper::Event::DefaultGatewayChanged {
