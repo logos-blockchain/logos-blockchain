@@ -416,6 +416,15 @@ impl<'u> ServiceState<'u> {
     }
 
     pub fn apply_block(&mut self, block: &WalletBlock) -> Result<(), WalletError> {
+        // Check the parent before recovering the child's voucher.
+        // An already-applied block can arrive after its parent's wallet
+        // state has been pruned.
+        if !self.wallet.has_processed_block(block.parent)
+            && !self.wallet.has_processed_block(block.id)
+        {
+            return Err(WalletError::UnknownBlock(block.parent));
+        }
+
         // Before the block is applied, which is when the wallet starts
         // tracking the path of a voucher it knows.
         if let Some((nf, id)) = self.voucher_lookahead.vouchers.remove(&block.voucher_cm) {
@@ -931,6 +940,46 @@ mod tests {
         state.add_next_known_voucher(cm, nf, "voucher-master".into());
         assert_eq!(state.next_new_voucher_index(), 6);
         assert_eq!(state.wallet().vouchers().count(), 2);
+    }
+
+    #[test]
+    fn a_block_with_an_unknown_parent_does_not_skip_earlier_vouchers() {
+        use std::sync::Arc;
+
+        use overwatch::services::state::ServiceState as _;
+
+        let settings = fresh_settings();
+        let genesis = HeaderId::from([0; 32]);
+        let ledger =
+            LedgerState::from_utxos([], &ledger_config(), 0, &ConsensusExcludedKeys::empty());
+        let (sender, _receiver) = tokio::sync::watch::channel(None);
+        let updater = StateUpdater::new(Arc::new(sender));
+        let recovery = RecoveryState::from_settings(&settings).unwrap();
+        let mut state = ServiceState::new(recovery, &settings, genesis, &ledger, &updater).unwrap();
+        fill_voucher_lookahead(&mut state);
+
+        let (parent_cm, parent_nf) = voucher(0);
+        let (child_cm, child_nf) = voucher(1);
+        let parent = block(1, genesis, parent_cm);
+        let child = block(2, parent.id, child_cm);
+
+        assert_eq!(
+            state.apply_block(&child),
+            Err(WalletError::UnknownBlock(parent.id))
+        );
+        assert_eq!(state.next_new_voucher_index(), 0);
+        assert_eq!(state.wallet().vouchers().count(), 0);
+
+        state.apply_block(&parent).unwrap();
+        state.apply_block(&child).unwrap();
+        assert_eq!(
+            state.wallet().get_voucher_by_nullifier(&parent_nf),
+            Some(&("voucher-master".into(), 0))
+        );
+        assert_eq!(
+            state.wallet().get_voucher_by_nullifier(&child_nf),
+            Some(&("voucher-master".into(), 1))
+        );
     }
 
     /// A saved state holds what the wallet tracks of the vouchers and none of
