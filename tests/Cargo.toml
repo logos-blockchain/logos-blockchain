@@ -28,7 +28,6 @@ axum                             = { features = ["http1", "json", "tokio"], work
 bincode                          = { workspace = true }
 blockchain-test-support          = { workspace = true }
 cucumber                         = { features = ["macros", "output-junit"], workspace = true }
-ed25519                          = { workspace = true }
 educe                            = { features = ["Default"], workspace = true }
 futures                          = { workspace = true }
 futures-util                     = { workspace = true }
