@@ -49,21 +49,6 @@ impl ChainSyncError {
     pub const fn new(peer: PeerId, kind: ChainSyncErrorKind) -> Self {
         Self { peer, kind }
     }
-
-    /// Whether a block response ended before its next frame could be read.
-    ///
-    /// Era-transition expiry drops the old response stream, which surfaces as
-    /// `UnexpectedEof`. Other packing, provider, and protocol errors are not
-    /// classified as transition interruptions.
-    #[must_use]
-    pub fn is_unexpected_response_eof(&self) -> bool {
-        matches!(
-            &self.kind,
-            ChainSyncErrorKind::PackingError(PackingError::Io(error))
-                | ChainSyncErrorKind::IoError(error)
-                if error.kind() == std::io::ErrorKind::UnexpectedEof
-        )
-    }
 }
 
 impl From<(PeerId, std::io::Error)> for ChainSyncError {
@@ -144,32 +129,5 @@ impl From<(PeerId, Elapsed)> for ChainSyncError {
             peer,
             kind: err.into(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{Error, ErrorKind};
-
-    use super::*;
-
-    #[test]
-    fn only_unexpected_response_eof_is_a_truncated_response() {
-        let packing_eof = ChainSyncError::from((
-            PeerId::random(),
-            PackingError::Io(Error::from(ErrorKind::UnexpectedEof)),
-        ));
-        let other_io = ChainSyncError::from((
-            PeerId::random(),
-            PackingError::Io(Error::from(ErrorKind::ConnectionReset)),
-        ));
-        let provider_error = ChainSyncError::new(
-            PeerId::random(),
-            ChainSyncErrorKind::BlockProviderError("rejected response".to_owned()),
-        );
-
-        assert!(packing_eof.is_unexpected_response_eof());
-        assert!(!other_io.is_unexpected_response_eof());
-        assert!(!provider_error.is_unexpected_response_eof());
     }
 }

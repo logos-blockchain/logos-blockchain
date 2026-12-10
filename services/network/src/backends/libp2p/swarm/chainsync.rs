@@ -7,22 +7,14 @@ use lb_libp2p::{
     },
 };
 use lb_log_targets::network_service;
-use lb_time::Era;
 use rand::SeedableRng;
-use tokio::sync::{broadcast::error::SendError, oneshot, watch};
+use tokio::sync::{broadcast::error::SendError, oneshot};
 
 use crate::{backends::libp2p::swarm::SwarmHandler, message::ChainSyncEvent};
 
 const LOG_TARGET: &str = network_service::backends::libp2p::CHAINSYNC;
 
 type SerialisedBlockStream = BoxedStream<Result<SerialisedBlock, ChainSyncError>>;
-
-/// Routing metadata captured when the swarm queues the request.
-pub struct ChainSyncDownload {
-    pub requested_era: Era,
-    pub chain_sync_era: watch::Receiver<Era>,
-    pub response: oneshot::Receiver<SerialisedBlockStream>,
-}
 
 pub enum ChainSyncCommand {
     EligiblePeers {
@@ -38,7 +30,7 @@ pub enum ChainSyncCommand {
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-        reply_sender: oneshot::Sender<ChainSyncDownload>,
+        reply_sender: oneshot::Sender<SerialisedBlockStream>,
     },
 }
 
@@ -85,24 +77,14 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
                 additional_blocks,
                 reply_sender,
             } => {
-                let (stream_sender, response) = oneshot::channel();
-                if reply_sender
-                    .send(ChainSyncDownload {
-                        requested_era: self.current_era,
-                        chain_sync_era: self.chain_sync_era.subscribe(),
-                        response,
-                    })
-                    .is_ok()
-                {
-                    self.swarm.request_blocks(
-                        peer,
-                        target_block,
-                        local_tip,
-                        latest_immutable_block,
-                        additional_blocks,
-                        stream_sender,
-                    );
-                }
+                self.swarm.request_blocks(
+                    peer,
+                    target_block,
+                    local_tip,
+                    latest_immutable_block,
+                    additional_blocks,
+                    reply_sender,
+                );
             }
         }
     }

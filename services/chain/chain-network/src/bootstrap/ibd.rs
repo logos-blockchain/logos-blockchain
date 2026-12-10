@@ -878,7 +878,7 @@ mod tests {
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
             _additional_blocks: AdditionalBlocks,
-        ) -> Result<crate::network::BlockDownload<Self::Block>, DynError> {
+        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             unimplemented!()
         }
 
@@ -888,7 +888,7 @@ mod tests {
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
             additional_blocks: AdditionalBlocks,
-        ) -> Result<crate::network::BlockDownload<Self::Block>, DynError> {
+        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             let mut known_blocks: HashSet<HeaderId> = additional_blocks.iter().copied().collect();
             known_blocks.insert(local_tip);
             known_blocks.insert(latest_immutable_block);
@@ -903,11 +903,7 @@ mod tests {
                 .into_iter()
                 .map(|b| Ok((b.id, b)))
                 .collect::<Vec<_>>();
-            Ok(crate::network::BlockDownload {
-                requested_era: Era::genesis(),
-                chain_sync_era: tokio::sync::watch::channel(Era::genesis()).1,
-                blocks: Box::new(tokio_stream::iter(items)),
-            })
+            Ok(Box::new(tokio_stream::iter(items)))
         }
     }
 

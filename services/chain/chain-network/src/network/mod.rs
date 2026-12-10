@@ -1,22 +1,27 @@
 pub mod adapters;
 
+use std::error::Error as _;
+
 use futures::Stream;
+use lb_binary_codec::canonical::DecodeError;
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Era;
-use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
+use lb_cryptarchia_sync::{AdditionalBlocks, ChainSyncError, ChainSyncErrorKind, TipResponse};
 use lb_network_service::{
     backends::NetworkBackend,
     message::{BackendNetworkMsg, ChainSyncEvent},
 };
 use overwatch::{DynError, services::relay::OutboundRelay};
-use tokio::sync::watch;
 
 pub(crate) type BoxedStream<T> = Box<dyn Stream<Item = T> + Send + Unpin>;
 
-pub struct BlockDownload<Block> {
-    pub requested_era: Era,
-    pub chain_sync_era: watch::Receiver<Era>,
-    pub blocks: BoxedStream<Result<(HeaderId, Block), DynError>>,
+pub fn is_recoverable_download_error(error: &DynError) -> bool {
+    !error.is::<DecodeError>()
+        && !matches!(
+            error.downcast_ref::<ChainSyncError>().map(|error| &error.kind),
+            Some(ChainSyncErrorKind::PackingError(error))
+                if !error.source().is_some_and(<dyn std::error::Error>::is::<std::io::Error>)
+        )
 }
 
 #[async_trait::async_trait]
@@ -57,7 +62,7 @@ pub trait NetworkAdapter<RuntimeServiceId> {
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BlockDownload<Self::Block>, DynError>;
+    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
 
     async fn request_blocks_from_peers(
         &self,
@@ -65,5 +70,5 @@ pub trait NetworkAdapter<RuntimeServiceId> {
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BlockDownload<Self::Block>, DynError>;
+    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
 }

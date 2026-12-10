@@ -2,7 +2,10 @@ use std::{
     collections::HashSet, fmt::Debug, hash::Hash, iter, marker::PhantomData, mem, time::Instant,
 };
 
-use futures::{FutureExt as _, TryStreamExt as _, future::select_ok, stream};
+use futures::{
+    TryStreamExt as _,
+    stream::{self, FuturesUnordered},
+};
 use lb_binary_codec::canonical::{BinaryDecode, DecodeError};
 use lb_core::{
     block::{Block, BlockLimits, Proposal},
@@ -33,12 +36,13 @@ use tokio_stream::{StreamExt as _, wrappers::errors::BroadcastStreamRecvError};
 
 use crate::{
     metrics,
-    network::{BlockDownload, BoxedStream, NetworkAdapter},
+    network::{BoxedStream, NetworkAdapter, is_recoverable_download_error},
 };
 
 type Relay<T, RuntimeServiceId> = OutboundRelay<BackendNetworkMsg<T, RuntimeServiceId>>;
 type BlockStreamItem<Tx> = Result<(HeaderId, Block<Tx>), DynError>;
 type FirstBlockResponse<Tx> = Result<Option<BlockStreamItem<Tx>>, DynError>;
+type BlockDownloadStream<Tx> = BoxedStream<BlockStreamItem<Tx>>;
 
 const LOG_TARGET: &str = chain::network::LIBP2P;
 
@@ -126,7 +130,7 @@ where
     Tx: Clone + Eq + Serialize,
 {
     // Requests a blocks stream from a single peer and validates the first item
-    // before this peer is considered a successful candidate by `select_ok`.
+    // before this peer is considered a successful download candidate.
     //
     // Behavior:
     // - If the first item is any error, returns `Err` so this peer is excluded
@@ -152,7 +156,7 @@ where
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BlockDownload<Block<Tx>>, DynError>
+    ) -> Result<BlockDownloadStream<Tx>, DynError>
     where
         Tx: SignedMantleTx<Preverified, StandardMode>
             + BinaryDecode<Context = u32>
@@ -165,7 +169,7 @@ where
             + Sync
             + 'static,
     {
-        let mut download = self
+        let mut stream = self
             .request_blocks_from_peer(
                 peer,
                 target_block,
@@ -175,12 +179,12 @@ where
             )
             .await?;
 
-        match Self::check_first_block_response_ready(download.blocks.next().await)? {
+        match Self::check_first_block_response_ready(stream.next().await)? {
             Some(first_item) => {
-                download.blocks = Box::new(tokio_stream::iter([first_item]).chain(download.blocks));
-                Ok(download)
+                let rebuilt = tokio_stream::iter([first_item]).chain(stream);
+                Ok(Box::new(rebuilt))
             }
-            None => Ok(download),
+            None => Ok(stream),
         }
     }
 
@@ -517,7 +521,7 @@ where
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BlockDownload<Self::Block>, DynError> {
+    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
         let additional_blocks_len = additional_blocks.len();
         tracing::debug!(
             target: LOG_TARGET,
@@ -542,10 +546,8 @@ where
         }
 
         let era_schedule = self.settings.era_schedule.clone();
-        let download = receiver.await?;
-        let stream = download
-            .response
-            .await?
+        let stream = receiver.await?;
+        let stream = stream
             .map_err(|e| Box::new(e) as DynError)
             .map(move |result| {
                 let bytes = result?;
@@ -554,11 +556,7 @@ where
                 Ok((block.header().id(), block))
             });
 
-        Ok(BlockDownload {
-            requested_era: download.requested_era,
-            chain_sync_era: download.chain_sync_era,
-            blocks: Box::new(stream),
-        })
+        Ok(Box::new(stream))
     }
 
     /// Attempts to open a stream of blocks from a locally known block to the
@@ -569,7 +567,7 @@ where
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BlockDownload<Self::Block>, DynError> {
+    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
         let connected_peers = Self::get_connected_peers(&self.network_relay).await?;
 
         let chainsync_peers = Self::get_chainsync_eligible_peers(&self.network_relay).await?;
@@ -611,32 +609,56 @@ where
             .into());
         }
 
-        let requests = peers_to_request
-            .into_iter()
-            .map(|peer| {
-                let additional_blocks = additional_blocks.clone();
-                async move {
-                    let stream = self
-                        .request_available_blocks_stream_from_peer(
-                            peer,
-                            target_block,
-                            local_tip,
-                            latest_immutable_block,
-                            additional_blocks,
-                        )
-                        .await?;
+        let requests = peers_to_request.into_iter().map(|peer| {
+            let additional_blocks = additional_blocks.clone();
+            async move {
+                let stream = self
+                    .request_available_blocks_stream_from_peer(
+                        peer,
+                        target_block,
+                        local_tip,
+                        latest_immutable_block,
+                        additional_blocks,
+                    )
+                    .await?;
 
-                    tracing::debug!(target: LOG_TARGET, "received a stream of orphan parents from peer: {peer}");
+                tracing::debug!(target: LOG_TARGET, "received a stream of orphan parents from peer: {peer}");
 
-                    Ok(stream)
-                }
-                .boxed()
-            })
-            .collect::<Vec<_>>();
+                Ok(stream)
+            }
+        });
 
-        // First peer with a validated first response wins
-        select_ok(requests).await.map(|(stream, _)| stream)
+        select_peer_download(requests).await
     }
+}
+
+async fn select_peer_download<Download, Request>(
+    requests: impl IntoIterator<Item = Request>,
+) -> Result<Download, DynError>
+where
+    Request: Future<Output = Result<Download, DynError>>,
+{
+    let mut requests: FuturesUnordered<_> = requests.into_iter().collect();
+    let mut failure = None;
+
+    while let Some(result) = requests.next().await {
+        match result {
+            Ok(download) => return Ok(download),
+            // A transient failure from any peer makes the overall attempt
+            // retryable if every peer fails.
+            Err(error)
+                if is_recoverable_download_error(&error)
+                    || failure
+                        .as_ref()
+                        .is_none_or(|previous| !is_recoverable_download_error(previous)) =>
+            {
+                failure = Some(error);
+            }
+            Err(_) => {}
+        }
+    }
+
+    Err(failure.unwrap_or_else(|| "no peer downloads were attempted".into()))
 }
 
 /// Selects peers to request blocks from.
@@ -701,9 +723,44 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{future::ready, io};
+
     use lb_cryptarchia_sync::{BlocksUnavailableReason, ChainSyncError, ChainSyncErrorKind};
 
     use super::*;
+
+    #[tokio::test]
+    async fn peer_download_preserves_transient_failure_among_malformed_responses() {
+        for transient_first in [true, false] {
+            let transient: DynError = io::Error::from(io::ErrorKind::TimedOut).into();
+            let malformed: DynError = DecodeError::unknown_discriminant::<u64>(0).into();
+            let errors = if transient_first {
+                [transient, malformed]
+            } else {
+                [malformed, transient]
+            };
+
+            let error = select_peer_download(errors.map(|error| ready(Err::<(), _>(error))))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().map(io::Error::kind),
+                Some(io::ErrorKind::TimedOut)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_download_keeps_success_and_all_malformed_outcomes() {
+        let malformed = || -> DynError { DecodeError::unknown_discriminant::<u64>(0).into() };
+        let result = select_peer_download([ready(Err(malformed())), ready(Ok(1))]).await;
+        assert_eq!(result.unwrap(), 1);
+
+        let error = select_peer_download([ready(Err::<(), _>(malformed()))])
+            .await
+            .unwrap_err();
+        assert!(!is_recoverable_download_error(&error));
+    }
 
     #[test]
     fn validate_first_block_response_rejects_block_not_found() {

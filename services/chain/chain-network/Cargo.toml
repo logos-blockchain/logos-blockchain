@@ -43,11 +43,11 @@ tracing-futures       = { workspace = true }
 
 [dev-dependencies]
 lb-core            = { workspace = true }
-lb-libp2p          = { workspace = true }
 lb-network-service = { workspace = true }
 lb-time            = { workspace = true }
 lb-utils           = { workspace = true }
 time               = { workspace = true }
+tokio              = { features = ["test-util"], workspace = true }
 
 [features]
 tokio-task-names = ["lb-utils/tokio-task-names"]

@@ -1,73 +1,12 @@
 //! The era events the clock brings about: an era starting, and the transition
 //! period it opens expiring.
 
-use std::{sync::Arc, time::Duration};
-
 use lb_time::{
     Era, Slot,
     era::{EraEntryView, EraSchedule},
 };
-use tokio::sync::watch;
 
 use crate::{EraEvent, EraTransitionEnd, SlotTick, TimeServiceEraSettings};
-
-/// The latest clock state, independent of a subscriber's event processing
-/// order.
-#[derive(Clone)]
-pub struct EraClock {
-    slots: watch::Receiver<SlotTick>,
-    schedule: Arc<EraSchedule<TimeServiceEraSettings>>,
-}
-
-impl EraClock {
-    #[must_use]
-    pub fn new(
-        slots: watch::Receiver<SlotTick>,
-        schedule: EraSchedule<TimeServiceEraSettings>,
-    ) -> Self {
-        Self {
-            slots,
-            schedule: Arc::new(schedule),
-        }
-    }
-
-    /// Identify an old protocol whose expiry is due or at most one tick away.
-    /// A truncated stream earlier in the grace period keeps its ordinary
-    /// handling.
-    #[must_use]
-    pub fn expiry_boundary(&self, era: Era) -> Option<(Slot, Duration)> {
-        let tick = *self.slots.borrow();
-        if tick.era <= era {
-            return None;
-        }
-        let next = self
-            .schedule
-            .get(Era::new(era.into_inner().checked_add(1)?))?;
-        let expiry = transition_expiry(&self.schedule, era, next)?;
-        // A transition with zero grace is reported on the tick after
-        // activation.
-        let first_expiry_tick = next.first_slot.into_inner().checked_add(1)?;
-        let expiry = expiry.max(Slot::new(first_expiry_tick));
-        (tick.slot.into_inner().saturating_add(1) >= expiry.into_inner())
-            .then_some((expiry, next.parameters.timing.slot_duration))
-    }
-
-    pub async fn wait_for_slot(&mut self, slot: Slot) -> bool {
-        self.slots.wait_for(|tick| tick.slot >= slot).await.is_ok()
-    }
-}
-
-fn transition_expiry(
-    schedule: &EraSchedule<TimeServiceEraSettings>,
-    era: Era,
-    next: EraEntryView<'_, TimeServiceEraSettings>,
-) -> Option<Slot> {
-    let old = schedule.get(era)?;
-    let grace = old
-        .parameters
-        .transition_period_in_slots_of(next.parameters)?;
-    Some(Slot::new(next.first_slot.into_inner().checked_add(grace)?))
-}
 
 /// The eras of the clock, followed from one slot tick to the next.
 pub struct EraTransitionsTracker<'schedule> {
@@ -136,12 +75,24 @@ impl<'schedule> EraTransitionsTracker<'schedule> {
     /// the next era that starts once `era`'s transition slots, at `era`'s slot
     /// duration, have elapsed since the next era started.
     fn transition_ending_slot(&self, era: Era) -> Slot {
+        let era_settings = self
+            .schedule
+            .get(era)
+            .expect("an era with a transition period is scheduled")
+            .parameters;
         let next_era_schedule = self
             .schedule
             .get(Era::new(era.into_inner().strict_add(1)))
             .expect("a transition period opens when the next era starts");
-        transition_expiry(self.schedule, era, next_era_schedule)
-            .expect("a scheduled transition period must fit in slots")
+        let transition_period_in_next_era_slots = era_settings
+            .transition_period_in_slots_of(next_era_schedule.parameters)
+            .expect("a transition period must fit in slots");
+        Slot::new(
+            next_era_schedule
+                .first_slot
+                .into_inner()
+                .strict_add(transition_period_in_next_era_slots),
+        )
     }
 }
 
@@ -175,19 +126,6 @@ mod tests {
             timing: *era.parameters,
             transition_slots: 30,
         })
-    }
-
-    #[test]
-    fn expiry_boundary_uses_the_successor_slot_duration() {
-        let (slots, receiver) = tokio::sync::watch::channel(tick(1, 115));
-        let clock = super::EraClock::new(receiver, schedule(Duration::from_secs(2)));
-        assert_eq!(clock.expiry_boundary(Era::genesis()), None);
-        slots.send_replace(tick(1, 116));
-        assert_eq!(
-            clock.expiry_boundary(Era::genesis()),
-            Some((Slot::new(117), Duration::from_secs(2))),
-        );
-        assert_eq!(clock.expiry_boundary(Era::new(1)), None);
     }
 
     fn tick(era: u16, slot: u64) -> SlotTick {

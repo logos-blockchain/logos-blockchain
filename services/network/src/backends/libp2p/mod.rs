@@ -21,7 +21,6 @@ pub use self::{
         PubSubCommand,
     },
     config::{Libp2pConfig, Libp2pEraConfig},
-    swarm::ChainSyncDownload,
 };
 use super::NetworkBackend;
 use crate::message::ChainSyncEvent;

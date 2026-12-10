@@ -411,10 +411,8 @@ where
         let mut incoming_proposals = network_adapter.proposals_stream().await?;
         let mut chainsync_events = network_adapter.chainsync_events_stream().await?;
 
-        let era_clock = time_service_api.subscribe_to_era_clock().await?;
         let mut orphan_downloader = Box::pin(OrphanBlocksDownloader::new_for_runtime_orphans(
             network_adapter.clone(),
-            era_clock,
             sync_config.orphan.max_orphan_cache_size,
             sync_config.orphan.max_rejected_cache_size,
         ));
