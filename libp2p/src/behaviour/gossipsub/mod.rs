@@ -89,9 +89,11 @@ fn gossipsub_message_size(
     .raw_protobuf_len()
 }
 
-/// Computes Blake2b-256 over the topic's byte length as a little-endian
-/// `u64`, the topic bytes, and the payload. Including the topic scopes
-/// deduplication to a single topic even though GossipSub shares its cache.
+/// Computes a topic-scoped message ID.
+///
+/// Blake2b-256 hashes the topic's byte length as a little-endian `u64`, the
+/// topic bytes, and the payload. `GossipSub` shares its deduplication cache
+/// across topics.
 #[must_use]
 pub fn compute_message_id(message: &gossipsub::Message) -> gossipsub::MessageId {
     let topic = message.topic.as_str().as_bytes();
