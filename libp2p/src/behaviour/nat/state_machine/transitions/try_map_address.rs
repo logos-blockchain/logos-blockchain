@@ -72,7 +72,7 @@ mod tests {
         transitions::fixtures::{
             ADDR, ADDR_1, all_events, autonat_ok, autonat_ok_address_mismatch,
             default_gateway_changed, mapping_failed, mapping_failed_address_mismatch, mapping_ok,
-            mapping_ok_address_mismatch,
+            mapping_ok_address_mismatch, mapping_ok_new_external_address,
         },
     };
 
@@ -183,6 +183,7 @@ mod tests {
         other_events.remove(&autonat_ok_address_mismatch());
         other_events.remove(&mapping_ok());
         other_events.remove(&mapping_ok_address_mismatch());
+        other_events.remove(&mapping_ok_new_external_address());
         other_events.remove(&mapping_failed());
         other_events.remove(&mapping_failed_address_mismatch());
         other_events.remove(&default_gateway_changed());
