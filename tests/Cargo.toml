@@ -14,13 +14,14 @@ version     = { workspace = true }
 workspace = true
 
 [dev-dependencies]
-divan       = { workspace = true }
-lb-core     = { features = ["test-utils"], workspace = true }
-lb-faucet   = { workspace = true }
-lb-groth16  = { workspace = true }
-lb-mmr      = { workspace = true }
-lb-utxotree = { workspace = true }
-serial_test = { workspace = true }
+divan         = { workspace = true }
+ed25519-dalek = { workspace = true }
+lb-core       = { features = ["test-utils"], workspace = true }
+lb-faucet     = { workspace = true }
+lb-groth16    = { workspace = true }
+lb-mmr        = { workspace = true }
+lb-utxotree   = { workspace = true }
+serial_test   = { workspace = true }
 
 [dependencies]
 async-trait                      = { workspace = true }
