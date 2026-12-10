@@ -129,17 +129,17 @@ mod tests {
             parameters.cryptarchia.gas_profile.sdp_active = Gas::from(max_gas_per_block);
         })
         .unwrap();
-        // 1,803 bytes with 4 uncles, then 16 per transaction: 65,531 bytes.
+        // 1,813 bytes with 4 uncles, then 16 per transaction: 65,525 bytes.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions = NonZero::new(3_983).unwrap();
+            parameters.cryptarchia.max_transactions = NonZero::new(3_982).unwrap();
         })
         .unwrap();
-        // 1,803 bytes with 4 uncles besides the transactions, in a response
+        // 1,813 bytes with 4 uncles besides the transactions, in a response
         // framed by 1 more: 16 MiB.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_412;
+            parameters.cryptarchia.max_transactions_size = 16_775_402;
         })
         .unwrap();
         // A block may hold a PoW reward claim and nothing more.
@@ -247,27 +247,27 @@ mod tests {
 
     #[test]
     fn a_largest_proposal_beyond_a_blend_payload_is_refused() {
-        // 1,803 bytes with 4 uncles, then 16 per transaction: 65,547 bytes.
+        // 1,813 bytes with 4 uncles, then 16 per transaction: 65,541 bytes.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions = NonZero::new(3_984).unwrap();
+            parameters.cryptarchia.max_transactions = NonZero::new(3_983).unwrap();
         });
         assert!(
-            reason.contains("65547 bytes with 4 uncles and 3984 transactions"),
+            reason.contains("65541 bytes with 4 uncles and 3983 transactions"),
             "{reason}"
         );
     }
 
     #[test]
     fn a_largest_block_beyond_a_chain_sync_message_is_refused() {
-        // 1,803 bytes with 4 uncles besides the transactions, in a response
+        // 1,813 bytes with 4 uncles besides the transactions, in a response
         // framed by 1 more: 16 MiB and a byte.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_413;
+            parameters.cryptarchia.max_transactions_size = 16_775_403;
         });
         assert!(
-            reason.contains("16777216 bytes with 4 uncles and 16775413 bytes of transactions"),
+            reason.contains("16777216 bytes with 4 uncles and 16775403 bytes of transactions"),
             "{reason}"
         );
     }

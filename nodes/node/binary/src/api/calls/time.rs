@@ -1,5 +1,5 @@
 use lb_api_common::{EraTiming, TimeInfo};
-use lb_core::era::ForkDigest;
+use lb_core::era::{ForkDigest, ForkFingerprint};
 use lb_time_service::TimeServiceMessage;
 
 use super::{Error, Handle, request};
@@ -16,6 +16,16 @@ pub async fn fork_digest_in_force(handle: &Handle) -> Result<ForkDigest, Error> 
         .get(usize::from(era.into_inner()))
         .copied()
         .ok_or_else(|| Error::internal(format!("The deployment has no era {}", era.into_inner())))
+}
+
+/// The fingerprint of the last fork of the deployment, whether or not its era
+/// has begun, which the blocks the node proposes carry.
+pub fn schedule_fingerprint(handle: &Handle) -> Result<ForkFingerprint, Error> {
+    handle
+        .fork_digests
+        .last()
+        .map(ForkDigest::fingerprint)
+        .ok_or_else(|| Error::internal("The deployment has no era"))
 }
 
 pub async fn info(handle: &Handle) -> Result<TimeInfo, Error> {

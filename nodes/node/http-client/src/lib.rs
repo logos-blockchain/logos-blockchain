@@ -31,7 +31,7 @@ use lb_api_common::{
 pub use lb_chain_broadcast_service::BlockInfo;
 pub use lb_chain_service::{ChainServiceInfo, CryptarchiaInfo, PhaseTag, Slot, State};
 use lb_core::{
-    era::ForkDigest,
+    era::{ForkDigest, ForkFingerprint},
     header::{ContentId, HeaderId},
     mantle::{
         SignedOps, channel::ChannelState, ledger::verification_mode::StandardMode,
@@ -67,6 +67,7 @@ pub struct ApiHeader {
     pub id: HeaderId,
     pub parent_block: HeaderId,
     pub slot: Slot,
+    pub schedule_fingerprint: ForkFingerprint,
     pub body_root: ContentId,
     pub proof_of_leadership: Groth16LeaderProof,
 }

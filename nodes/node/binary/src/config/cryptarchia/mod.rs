@@ -85,8 +85,11 @@ impl ServiceConfig {
     }
 
     /// The settings of the chain service and the leader: the user's, the
-    /// ledger config of every era of `eras`, which both share, and for the
-    /// leader the consensus-excluded keys of `genesis_block`.
+    /// ledger config of every era of `eras`, which both share, with the era's
+    /// fork digest for the chain service and its fork fingerprint for the
+    /// leader, the state each kept before the node stopped, in
+    /// `recovery_data`, and for the leader the consensus-excluded keys of
+    /// `genesis_block`.
     #[must_use]
     pub fn into_cryptarchia_services_settings(
         self,
@@ -98,7 +101,6 @@ impl ServiceConfig {
         lb_chain_leader_service::LeaderSettings,
     ) {
         let user = self.user;
-        let era_schedule = Arc::new(eras.map(|era| ledger_config_for_era(era.parameters)));
         let chain_service_settings = lb_chain_service::CryptarchiaSettings {
             bootstrap: lb_chain_service::BootstrapConfig {
                 force_bootstrap: user.service.bootstrap.force_bootstrap,
@@ -128,7 +130,12 @@ impl ServiceConfig {
             },
         };
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
-            era_schedule,
+            era_schedule: Arc::new(eras.map(|era| {
+                (
+                    ledger_config_for_era(era.parameters),
+                    era.parameters.fork_digest.fingerprint(),
+                )
+            })),
             consensus_excluded_keys: genesis_block
                 .genesis_tx()
                 .genesis_parameters()
@@ -137,6 +144,7 @@ impl ServiceConfig {
                 funding_pk: user.leader.wallet.funding_pk,
                 max_tx_fee: user.leader.wallet.max_tx_fee,
             },
+            recovery_data: recovery_data.clone(),
         };
         (chain_service_settings, chain_leader_settings)
     }
