@@ -6,17 +6,18 @@ repos:
         # We're running `fmt` with `--all` and `pass_filenames: false` to format the entire workspace at once.
         # Otherwise, `pre-commit` passes staged files one by one, which can lead to inconsistent results
         # due to, presumably, the lack of full workspace context.
-        entry: cargo +nightly-2026-09-26 fmt
+        entry: cargo +nightly-2026-09-26 fmt --all
         pass_filenames: false
       - id: clippy
         name: cargo clippy
         args:
-          ["--all", "--all-targets", "--all-features", "--", "-D", "warnings"]
+          ["--locked", "--workspace", "--all-targets", "--all-features", "--config", "build.warnings='deny'"]
         pass_filenames: false
   - repo: https://github.com/EmbarkStudios/cargo-deny
     rev: bca0dde53651ee946720e4540b5ce2610bec8f06 # 0.20.2
     hooks:
       - id: cargo-deny
+        entry: env CARGO_BUILD_WARNINGS=deny cargo-deny
         args:
           - --locked
           - --config
@@ -25,9 +26,10 @@ repos:
           - --hide-inclusion-graph
           - --show-stats
   - repo: https://github.com/bnjbvr/cargo-machete
-    rev: 78beac95c8fd7c25bdfb194415128523e41512d5 # 0.19.1
+    rev: 431e75731b681a69a4cfdeb1315b505778bb5c70 # 0.10.1
     hooks:
       - id: cargo-machete
+        args: ["--with-metadata"]
   - repo: local
     hooks:
       # Taplo runs through a local script instead of `ComPWA/taplo-pre-commit` because that hook installs an outdated
@@ -49,3 +51,9 @@ repos:
         name: cargo hack clippy
         entry: ./hooks/cargo-hack.sh
         stages: [manual]
+      - id: workspace-deps
+        name: workspace dependency policies
+        language: script
+        entry: ./scripts/check-workspace-dependency-policies.sh
+        files: Cargo\.toml$
+        pass_filenames: false
