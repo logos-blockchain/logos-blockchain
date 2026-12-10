@@ -40,6 +40,7 @@ impl ServiceConfig {
                     tips_fetch_min_delay: network.bootstrap.ibd.tips_fetch_min_delay,
                     tips_fetch_max_delay: network.bootstrap.ibd.tips_fetch_max_delay,
                     round_delay: network.bootstrap.ibd.round_delay,
+                    tip_download_max_attempts: network.bootstrap.ibd.tip_download_max_attempts,
                 },
             },
             network: LibP2pAdapterSettings {

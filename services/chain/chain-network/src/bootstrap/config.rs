@@ -27,4 +27,6 @@ where
     pub tips_fetch_max_delay: Duration,
     /// Delay between IBD rounds.
     pub round_delay: Duration,
+    /// Number of rounds a tip may stay unsynced before IBD gives up on it.
+    pub tip_download_max_attempts: usize,
 }

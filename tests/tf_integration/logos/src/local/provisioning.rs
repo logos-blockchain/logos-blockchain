@@ -820,6 +820,7 @@ fn build_cryptarchia_user_config(
                     tips_fetch_min_delay: Duration::from_millis(250),
                     tips_fetch_max_delay: Duration::from_secs(1),
                     round_delay: Duration::from_secs(1),
+                    tip_download_max_attempts: 10,
                 },
             },
             network: network::NetworkConfig {
