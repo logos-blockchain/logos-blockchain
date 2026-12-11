@@ -845,6 +845,7 @@ fn build_cryptarchia_user_config(
                     state_recording_interval: Duration::from_mins(1),
                 },
                 prolonged_bootstrap_period: consensus.prolonged_bootstrap_period,
+                ..service::BootstrapConfig::default()
             },
             sync: service::SyncConfig {
                 block_provider: service::BlockProviderConfig {

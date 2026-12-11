@@ -543,7 +543,7 @@ impl Cryptarchia {
         let outcome = self.try_apply_block_with_state_retention(&block)?;
         self.prune_ledger_states(outcome.pruned_blocks.all());
         if self.is_bootstrapping() {
-            self.keep_recent_ledger_states();
+            self.keep_recent_ledger_states(tests::TEST_MAX_FORKS_WITH_STATES_IN_MEMORY);
         }
         Ok((
             outcome.pruned_blocks,
@@ -673,13 +673,16 @@ impl Cryptarchia {
     }
 
     /// Keeps in memory only the ledger states of the LIB, and of the blocks
-    /// from every tip down to its LIB candidate.
+    /// from the local tip and at most `max_forks` other tips down to their
+    /// LIB candidates.
+    /// The states of the other forks are rebuilt from stored blocks when
+    /// needed.
     ///
     /// It is for the Bootstrapping mode, in which the LIB does not move.
-    pub(crate) fn keep_recent_ledger_states(&mut self) {
+    pub(crate) fn keep_recent_ledger_states(&mut self, max_forks: usize) {
         debug_assert!(self.is_bootstrapping());
 
-        let mut blocks = self.consensus.blocks_down_to_lib_candidates();
+        let mut blocks = self.consensus.blocks_down_to_lib_candidates(max_forks);
         blocks.insert(self.lib());
         self.ledger.retain_states(&blocks);
     }
@@ -912,7 +915,7 @@ where
             sync_blocks_provider,
             slot_timer,
             state_recording_timer,
-            bootstrap_config.prolonged_bootstrap_period,
+            bootstrap_config,
         );
 
         if fell_back_to_lib {
@@ -1183,6 +1186,7 @@ where
                 new_block_subscription_sender,
                 lib_subscription_sender,
                 None,
+                bootstrap_config.max_forks_with_states_in_memory,
             )
             .await
             .inspect_err(|error| {
