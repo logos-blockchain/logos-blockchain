@@ -92,11 +92,7 @@ pub async fn get_new_blocks_with_tx_ids_stream(
             id: tx.hash(),
             tx: tx.clone(),
         });
-        Block::reconstruct(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            transactions,
-        )
+        Block::reconstruct(block.header().clone(), block.uncles().clone(), transactions)
     }))
 }
 

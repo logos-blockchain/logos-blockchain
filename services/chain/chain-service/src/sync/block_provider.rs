@@ -553,7 +553,7 @@ mod tests {
 
     use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
     use lb_core::{
-        block::{Block, BlockTransactions, UncleHeaders},
+        block::{Block, BlockTransactions, Uncles},
         era::ForkFingerprint,
         events::Events,
         mantle::{
@@ -883,7 +883,7 @@ mod tests {
                 prev_header,
                 slot,
                 ForkFingerprint::new([0; 2]),
-                UncleHeaders::empty(),
+                Uncles::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),
                 u32::MAX,

@@ -2,7 +2,7 @@
 
 use lb_binary_codec::canonical::BinaryDecode;
 use lb_core::{
-    block::{Block, BlockTransactions, UncleHeaders, verify_header_statelessly},
+    block::{Block, BlockTransactions, Uncles, verify_header_statelessly},
     header::{Header, HeaderId},
     mantle::{
         TxHash,
@@ -15,17 +15,14 @@ use lb_ledger::{LedgerError, PreparedUpdate, VerifiedUpdate};
 use lb_storage_service::api::StorageApi;
 use overwatch::DynError;
 
-use crate::{
-    Cryptarchia, Error,
-    uncle::{StatelessVerifiedUncleHeaders, VerifiedUncleHeaders},
-};
+use crate::{Cryptarchia, Error};
 
 /// A header that passed Block Header Verification, with the uncles it was
 /// verified with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedBlockHeader {
     header: Header,
-    uncle_headers: VerifiedUncleHeaders,
+    uncles: Uncles,
 }
 
 impl VerifiedBlockHeader {
@@ -35,8 +32,8 @@ impl VerifiedBlockHeader {
     }
 
     #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        self.uncle_headers.as_uncle_headers()
+    pub const fn uncles(&self) -> &Uncles {
+        &self.uncles
     }
 }
 
@@ -50,18 +47,18 @@ impl VerifiedBlockHeader {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatelessVerifiedBlockHeader {
     header: Header,
-    uncle_headers: StatelessVerifiedUncleHeaders,
+    uncles: Uncles,
 }
 
 impl StatelessVerifiedBlockHeader {
-    /// Checks `header` and `uncle_headers` against the block tree of
-    /// `cryptarchia` at `current_slot`.
+    /// Checks `header` with `uncles` against the block tree of `cryptarchia`
+    /// at `current_slot`.
     ///
     /// Returns [`Error::AlreadyApplied`] without checking it, if the block is
     /// already applied.
     pub(crate) fn new(
         header: Header,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
         cryptarchia: &Cryptarchia,
         current_slot: Slot,
     ) -> Result<Self, Error> {
@@ -85,30 +82,20 @@ impl StatelessVerifiedBlockHeader {
         }
 
         verify_header_statelessly(&header, parent.slot()).map_err(Error::InvalidHeader)?;
+        cryptarchia.verify_uncle_count(&header, &uncles)?;
 
-        let uncle_headers =
-            StatelessVerifiedUncleHeaders::new(&header, uncle_headers, cryptarchia)?;
-
-        Ok(Self {
-            header,
-            uncle_headers,
-        })
+        Ok(Self { header, uncles })
     }
 
-    /// The blocks whose ledger states [`Self::verify`] reads.
-    pub(crate) fn required_ledger_states(&self) -> impl Iterator<Item = HeaderId> + '_ {
-        self.uncle_headers
-            .required_ledger_states()
-            .chain([self.header.parent()])
+    #[must_use]
+    pub(crate) const fn header(&self) -> &Header {
+        &self.header
     }
 
-    /// Verifies the proofs of leadership of the block and of its uncles
-    /// against the ledger of `cryptarchia`.
+    /// Verifies the proof of leadership of the block against the ledger state
+    /// of its parent in `cryptarchia`.
     pub(crate) fn verify(self, cryptarchia: &Cryptarchia) -> Result<VerifiedBlockHeader, Error> {
-        let Self {
-            header,
-            uncle_headers,
-        } = self;
+        let Self { header, uncles } = self;
 
         let public_inputs = cryptarchia
             .ledger
@@ -126,12 +113,7 @@ impl StatelessVerifiedBlockHeader {
             return Err(Error::InvalidLeaderProof);
         }
 
-        let uncle_headers = uncle_headers.verify(cryptarchia)?;
-
-        Ok(VerifiedBlockHeader {
-            header,
-            uncle_headers,
-        })
+        Ok(VerifiedBlockHeader { header, uncles })
     }
 }
 
@@ -157,14 +139,10 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
     where
         Tx: Hashable<Hash = TxHash>,
     {
-        Block::validate_body_root(
-            &header.header,
-            header.uncle_headers.as_uncle_headers(),
-            &transactions,
-        )?;
+        Block::validate_body_root(&header.header, &header.uncles, &transactions)?;
         Ok(Self(Block::reconstruct(
             header.header,
-            header.uncle_headers.into_uncle_headers(),
+            header.uncles,
             transactions,
         )))
     }
@@ -182,8 +160,8 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
     }
 
     #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        self.0.uncle_headers()
+    pub const fn uncles(&self) -> &Uncles {
+        self.0.uncles()
     }
 
     pub fn transactions_iter(&self) -> impl ExactSizeIterator<Item = &Tx> + '_ {
@@ -207,7 +185,7 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
                 &leader_proof.entropy(),
                 leader_proof.reward_commitment(),
                 leader_proof.reward_value(),
-                &self.uncle_headers().slots(),
+                &self.uncles().slots(),
                 self.transactions_iter().cloned(),
             )
             .map_err(|e| match e {

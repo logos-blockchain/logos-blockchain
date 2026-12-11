@@ -170,7 +170,7 @@ impl Header {
     pub fn genesis(tx: &GenesisTx) -> Self {
         Self::new(
             HeaderId([0; 32]),
-            crate::block::body_root(&crate::block::UncleHeaders::empty(), &[tx]),
+            crate::block::body_root(&crate::block::Uncles::empty(), &[tx]),
             Slot::genesis(),
             ForkFingerprint::GENESIS,
             Groth16LeaderProof::genesis(),
@@ -580,9 +580,10 @@ fn schedule_fingerprint_follows_the_slot_and_round_trips() {
 /// - **one tx per op kind**: a block whose transactions each carry a single
 ///   operation, one per distinct mantle [`Op`] variant; for it we print every
 ///   leaf (`tx_hash`) and the resulting tx root;
-/// - **`body_root` without uncles**: over an empty `uncle_headers` list and the
+/// - **`body_root` without uncles**: over an empty `uncles` list and the
 ///   previous tx root;
-/// - **`body_root` with uncles**: the same tx root over two uncle headers;
+/// - **`body_root` with uncles**: the same tx root over two uncle entries,
+///   naming two headers;
 /// - **`HeaderId`**: a header reusing the `body_root` without uncles, with a
 ///   fixed parent, slot, schedule fingerprint and a deterministic genesis proof
 ///   of leadership, for which we print the inputs and the resulting `HeaderId`.
@@ -591,9 +592,10 @@ fn schedule_fingerprint_follows_the_slot_and_round_trips() {
 /// leaves)`, where the Merkle tree pads the leaf set to the next power of two
 /// with all-zero leaves and hashes inner nodes as `blake2b256(left || right)`.
 ///
-/// `body_root = blake2b256( b"BODY_ROOT_V1" || uncle_headers ||
-/// transactions_root )`, where `uncle_headers` is the list encoding: a 1-byte
-/// little-endian element count followed by that many fixed 274-byte entries.
+/// `body_root = blake2b256( b"BODY_ROOT_V1" || uncles ||
+/// transactions_root )`, where `uncles` is the list encoding: a 1-byte
+/// little-endian element count followed by that many fixed 40-byte entries,
+/// each a block ID and a little-endian slot.
 ///
 /// `HeaderId (block_id) = blake2b256( b"BLOCK_ID_V1" || parent_block (32B) ||
 /// slot_le (8B) || schedule_fingerprint (2B) || body_root (32B) ||
@@ -612,7 +614,7 @@ mod body_root_test_vectors {
 
     use super::*;
     use crate::{
-        block::UncleHeaders,
+        block::{UncleReference, Uncles},
         mantle::{
             fixtures::ops::op_values::FORK_DIGEST,
             traits::{Hashable, hashable},
@@ -643,7 +645,7 @@ mod body_root_test_vectors {
     ];
 
     /// The specification's `uncle_headers[0]` and `uncle_headers[1]`, the
-    /// encodings of `uncle(0x66)` and `uncle(0x77)`.
+    /// encodings of `uncle_header(0x66)` and `uncle_header(0x77)`.
     const SPEC_UNCLE_HEADERS: [&str; 2] = [
         concat!(
             "6600000000000000",
@@ -687,11 +689,11 @@ mod body_root_test_vectors {
         }
     }
 
-    /// An uncle whose header is built from `byte`, but for its schedule
-    /// fingerprint: the two bytes that follow `byte`, neither a palindrome nor
-    /// a match for the runs around it, so that a fingerprint written at the
-    /// wrong offset or in the wrong order changes the vector.
-    fn uncle(byte: u8) -> Header {
+    /// A header built from `byte`, but for its schedule fingerprint: the two
+    /// bytes that follow `byte`, neither a palindrome nor a match for the runs
+    /// around it, so that a fingerprint written at the wrong offset or in the
+    /// wrong order changes the vector.
+    fn uncle_header(byte: u8) -> Header {
         Header::new(
             HeaderId([byte; 32]),
             ContentId([byte; 32]),
@@ -718,6 +720,12 @@ mod body_root_test_vectors {
         )
     }
 
+    /// The entry of the header [`uncle_header`] builds from `byte`.
+    fn uncle(byte: u8) -> UncleReference {
+        let header = uncle_header(byte);
+        UncleReference::new(header.id(), header.slot())
+    }
+
     /// Generates (and prints) the `body_root` / `HeaderId` test vectors.
     /// Ignored by default so it never runs under `cargo test --all-features`;
     /// invoke explicitly with `--ignored --nocapture` to regenerate the
@@ -729,9 +737,7 @@ mod body_root_test_vectors {
         println!(
             "transactions_root = Merkle( blake2b256(b\"MANTLE_TXHASH_V1\" || tx_bytes) leaves )"
         );
-        println!(
-            "body_root  = blake2b256( b\"BODY_ROOT_V1\" || uncle_headers || transactions_root )"
-        );
+        println!("body_root  = blake2b256( b\"BODY_ROOT_V1\" || uncles || transactions_root )");
         println!(
             "block_id   = blake2b256( b\"BLOCK_ID_V1\" || parent_block || slot_le || \
              schedule_fingerprint || body_root || reward_commitment || reward_value_le || \
@@ -771,24 +777,23 @@ mod body_root_test_vectors {
 
         // 3. `body_root` over vector 2's transactions and no uncles. This is
         //    the value vector 5's header carries.
-        let body_root = crate::block::body_root(&UncleHeaders::empty(), &txs);
+        let body_root = crate::block::body_root(&Uncles::empty(), &txs);
         println!("================================================================");
         println!("vector 3  : body_root without uncles, over vector 2's transactions");
-        println!("{:20}: 00 (empty list)", "uncle_headers");
+        println!("{:20}: 00 (empty list)", "uncles");
         println!("{:20}: {}", "body_root", hex::encode(body_root.0));
 
-        // 4. The same transactions with two carried uncles. Nothing downstream
+        // 4. The same transactions with two uncle entries. Nothing downstream
         //    consumes this vector; it is here so that another implementation
-        //    can check its `uncle_headers` encoding.
-        let uncles =
-            UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
+        //    can check its `uncles` encoding.
+        let uncles = Uncles::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         println!("================================================================");
         println!("vector 4  : body_root with 2 uncles, over vector 2's transactions");
         println!("{:20}: {:02x}", "uncle_count", uncles.len());
         for (index, uncle) in uncles.iter().enumerate() {
             println!(
                 "{:20}: {}",
-                format!("uncle_headers[{index}]"),
+                format!("uncles[{index}]"),
                 hex::encode(uncle.encode_to_vec())
             );
         }
@@ -855,7 +860,7 @@ mod body_root_test_vectors {
     #[test]
     fn header_encoding_matches_the_spec_vectors() {
         for (byte, spec) in [0x66, 0x77].into_iter().zip(SPEC_UNCLE_HEADERS) {
-            let header = uncle(byte);
+            let header = uncle_header(byte);
             assert_eq!(hex::encode(header.encode_to_vec()), spec);
             assert_eq!(
                 Header::decode_all(&hex::decode(spec).unwrap(), &()).unwrap(),
@@ -864,6 +869,8 @@ mod body_root_test_vectors {
         }
     }
 
+    /// The two-entry vector is checked from the specification's entry bytes in
+    /// `block::tests::body_root_matches_the_two_entry_vector`.
     #[test]
     fn body_root_matches_the_spec_vectors() {
         let txs: Vec<LeafTx> = SPEC_LEAVES
@@ -875,14 +882,8 @@ mod body_root_test_vectors {
             "8725387724b3777c48ee176f774a14e6e73c95059c53dbf37cff174f654262a4"
         );
         assert_eq!(
-            hex::encode(crate::block::body_root(&UncleHeaders::empty(), &txs).0),
+            hex::encode(crate::block::body_root(&Uncles::empty(), &txs).0),
             "4287950a06e4729b6e312124f9843dd3799a47fa0ddd6e37434d4a340b715b48"
-        );
-        let uncles =
-            UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
-        assert_eq!(
-            hex::encode(crate::block::body_root(&uncles, &txs).0),
-            "2a0dda44208b7bb89e4157e63268f8508b1b80ee072290b1c28f5f4b1adf190f"
         );
     }
 
@@ -900,14 +901,13 @@ mod body_root_test_vectors {
             "e866ea12df660b0a6d74e5e8da07e2103970c524fde791295ff11dc7f9124648"
         );
         assert_eq!(
-            hex::encode(crate::block::body_root(&UncleHeaders::empty(), &txs).0),
+            hex::encode(crate::block::body_root(&Uncles::empty(), &txs).0),
             "7771f3628978b382ec26956746f5125af4359abb0f90601b762a4374f742f0f9"
         );
-        let uncles =
-            UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
+        let uncles = Uncles::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         assert_eq!(
             hex::encode(crate::block::body_root(&uncles, &txs).0),
-            "3747d986ef3003c0b5b00811d39e359f5429d11697d4a7b8c74d0c50c5870485"
+            "1cc1dc00b20dbef782866cc97c5f35b0fa3ae89f9a461a717b0d6f1ac6883d25"
         );
     }
 }

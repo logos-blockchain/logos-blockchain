@@ -12,7 +12,7 @@ use lb_binary_codec::{
 };
 use lb_chain_service::{ConsensusMsg, CryptarchiaInfo, PhaseTag, Query, Slot, State};
 use lb_core::{
-    block::{BlockTransactions, UncleHeaders},
+    block::{BlockTransactions, Uncles},
     era::{AcceptedForkDigests, ForkFingerprint},
     events::{BlockEvent, Event},
     mantle::{
@@ -917,7 +917,7 @@ fn create_block(parent: HeaderId, slot: u64) -> Block<TestTx> {
         parent,
         Slot::new(slot),
         ForkFingerprint::new([0; 2]),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         Groth16LeaderProof::genesis(),
         BlockTransactions::empty(),
         u32::MAX,

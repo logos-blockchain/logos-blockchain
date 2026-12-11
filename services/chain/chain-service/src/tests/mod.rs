@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use lb_binary_codec::canonical::BinaryEncode as _;
 use lb_core::{
     block::{
-        Block, BlockTransactions, HeaderError, TxInBlock, UncleHeaders, body_root,
+        Block, BlockTransactions, HeaderError, TxInBlock, UncleReference, Uncles, body_root,
         genesis::{GenesisBlock, GenesisBlockBuilder},
     },
     crypto::ZkHasher,
@@ -122,7 +122,7 @@ fn bootstrapping_chain_of_three_blocks() -> (Cryptarchia, Vec<(Slot, HeaderId)>)
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .expect("should find a winning slot");
 
@@ -319,7 +319,7 @@ async fn get_block_ids_from_memory_and_storage() {
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .unwrap();
         verify_and_process_block(
@@ -372,7 +372,7 @@ async fn get_block_ids_from_memory_and_storage() {
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .unwrap();
         verify_and_process_block(
@@ -475,7 +475,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         &note,
         secret_key,
         u1.header().slot().strict_add(1.into()),
-        UncleHeaders::try_new(vec![signed_header(&u1)], 4).unwrap(),
+        Uncles::try_new(vec![uncle_entry(&u1)], 4).unwrap(),
     )
     .unwrap();
     let (b1_id, b2_id, b2_slot) = (b1.header().id(), b2.header().id(), b2.header().slot());
@@ -591,7 +591,7 @@ fn a_block_is_valid_whatever_schedule_fingerprint_it_carries() {
             &aged_path,
             Slot::new(1),
             schedule_fingerprint,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             BlockTransactions::empty(),
             0,
         )
@@ -617,7 +617,7 @@ fn unknown_parent_is_reported_missing() {
         &note,
         secret_key,
         b1.header().slot().strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
 
@@ -640,7 +640,7 @@ fn header_of_applied_block_is_reported_already_applied() {
 
     let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
-        block.uncle_headers().clone(),
+        block.uncles().clone(),
         &cryptarchia,
         slot,
     );
@@ -659,7 +659,7 @@ fn header_not_newer_than_its_parent_is_rejected() {
         b1.header().id(),
         b1.header().slot(),
         u1.header().schedule_fingerprint(),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         u1.header().leader_proof().clone(),
         BlockTransactions::empty(),
         u32::MAX,
@@ -668,7 +668,7 @@ fn header_not_newer_than_its_parent_is_rejected() {
 
     let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
-        block.uncle_headers().clone(),
+        block.uncles().clone(),
         &cryptarchia,
         block.header().slot(),
     );
@@ -679,7 +679,7 @@ fn header_not_newer_than_its_parent_is_rejected() {
 }
 
 /// The checks that need no ledger state pass without the ledger state of the
-/// parent, and tell that the remaining checks read it.
+/// parent.
 #[test]
 fn stateless_checks_need_no_ledger_state() {
     let (mut cryptarchia, block) = test_chain_with_next_block();
@@ -688,15 +688,11 @@ fn stateless_checks_need_no_ledger_state() {
 
     let header = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
-        block.uncle_headers().clone(),
+        block.uncles().clone(),
         &cryptarchia,
         block.header().slot(),
     )
     .expect("the checks should pass without the ledger state of the parent");
-    assert_eq!(
-        header.required_ledger_states().collect::<Vec<_>>(),
-        vec![parent]
-    );
 
     assert!(matches!(
         header.verify(&cryptarchia),
@@ -713,7 +709,7 @@ fn transactions_not_committed_to_are_rejected() {
     let paths = commitment_paths(&[note]);
     let header = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
-        block.uncle_headers().clone(),
+        block.uncles().clone(),
         &cryptarchia,
         block.header().slot(),
     )
@@ -767,7 +763,7 @@ async fn get_block_ids_past_recovered_lib() {
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .unwrap();
         slot = block.header().slot().strict_add(1.into());
@@ -1150,7 +1146,7 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![tx1.clone()], u16::MAX).unwrap(),
     )
     .unwrap();
@@ -1164,7 +1160,7 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
         secret_key,
         &paths[0],
         f1.header().slot().strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![tx2.clone()], u16::MAX).unwrap(),
     )
     .unwrap();
@@ -1177,7 +1173,7 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![tx1.clone(), tx3.clone()], u16::MAX).unwrap(),
     )
     .unwrap();
@@ -1242,7 +1238,7 @@ fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
         secret_key,
         &commitment_paths(&[note])[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![transfer_tx_with_fake_sig(&note, &fake_key)], u16::MAX)
             .unwrap(),
     )
@@ -1286,7 +1282,7 @@ fn a_copy_failing_an_operation_proof_leaves_the_genuine_block_applicable() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![burn_tx(&funding_note, funding_key, &paths[1])],
             u16::MAX,
@@ -1302,7 +1298,7 @@ fn a_copy_failing_an_operation_proof_leaves_the_genuine_block_applicable() {
     ))]);
     let copy: Block<SignedOps<Preverified, StandardMode>> = Block::reconstruct(
         block.header().clone(),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![
                 SignedOps::from_parts(
@@ -1395,7 +1391,7 @@ fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![channel_config_tx(
                 &create_note,
@@ -1429,7 +1425,7 @@ fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
         secret_key,
         &paths[0],
         parent_slot.strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![update_tx(&[&channel_keys[0]])], u16::MAX).unwrap(),
     )
     .expect("should find a winning slot");
@@ -1438,7 +1434,7 @@ fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
 
     let copy: Block<SignedOps<Preverified, StandardMode>> = Block::reconstruct(
         block.header().clone(),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![update_tx(&[&channel_keys[0], &channel_keys[1]])],
             u16::MAX,
@@ -1482,7 +1478,7 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .expect("should find a winning slot");
     let header = block.header();
@@ -1490,7 +1486,7 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
     let check = |header: &Header, current_slot: Slot| {
         StatelessVerifiedBlockHeader::new(
             header.clone(),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             &cryptarchia,
             current_slot,
         )
@@ -1580,7 +1576,7 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
             &note,
             secret_key,
             tip.slot().strict_add(1.into()),
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .unwrap();
         apply_block(&mut cryptarchia, block, &relays, &new_block_tx, &lib_tx).await;
@@ -1616,7 +1612,7 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
         &note,
         secret_key,
         cryptarchia.tip_branch().slot().strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
     let (f4_id, f4_slot) = (f4.header().id(), f4.header().slot());
@@ -1634,7 +1630,7 @@ async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
         &note,
         secret_key,
         f4_slot.strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
     apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
@@ -1816,7 +1812,7 @@ fn test_chain_with_next_block() -> (Cryptarchia, Block<SignedOps<Preverified, St
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
 
@@ -1902,15 +1898,6 @@ pub fn single_consensus_era(
 #[must_use]
 pub fn ledger_config(security_param: NonZero<u32>) -> lb_ledger::Config {
     ledger_config_with_uncles(security_param, 12, 4)
-}
-
-/// [`ledger_config`] with `W`, the uncle reference window in blocks.
-#[must_use]
-pub fn ledger_config_with_uncle_reference_window(
-    security_param: NonZero<u32>,
-    uncle_reference_window_in_block: u32,
-) -> lb_ledger::Config {
-    ledger_config_with_uncles(security_param, uncle_reference_window_in_block, 4)
 }
 
 /// [`ledger_config`], with blocks carrying at most `max_uncles` uncles.
@@ -2073,7 +2060,7 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
         &aged_path,
         Slot::new(1),
         SCHEDULE_FINGERPRINT,
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::empty(),
         1,
     )
@@ -2082,7 +2069,7 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
 
     StatelessVerifiedBlockHeader::new(
         block.header().clone(),
-        block.uncle_headers().clone(),
+        block.uncles().clone(),
         &cryptarchia,
         slot,
     )
@@ -2106,7 +2093,7 @@ pub fn try_build_block(
     note: &Note,
     secret_key: Fr,
     start_slot: Slot,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
     // The reward key of the block is returned with it: its header does not show it.
 ) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
     // The aged path of the note of a one note genesis.
@@ -2120,7 +2107,7 @@ pub fn try_build_block(
         secret_key,
         &aged_path,
         start_slot,
-        uncle_headers,
+        uncles,
         BlockTransactions::empty(),
     )
 }
@@ -2134,7 +2121,7 @@ pub fn try_build_block_with_transactions(
     secret_key: Fr,
     aged_path: &MerklePath,
     start_slot: Slot,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
     transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
     // The reward key of the block is returned with it: its header does not show it.
 ) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
@@ -2146,7 +2133,7 @@ pub fn try_build_block_with_transactions(
         aged_path,
         start_slot,
         SCHEDULE_FINGERPRINT,
-        uncle_headers,
+        uncles,
         transactions,
         0,
     )
@@ -2157,7 +2144,7 @@ fn computed_reward_value(
     cryptarchia: &Cryptarchia,
     parent: HeaderId,
     slot: Slot,
-    uncle_headers: &UncleHeaders,
+    uncles: &Uncles,
     transactions: &BlockTransactions<SignedOps<Preverified, StandardMode>>,
 ) -> Value {
     let eras = cryptarchia.ledger.era_schedule();
@@ -2166,7 +2153,7 @@ fn computed_reward_value(
         .state(&parent)
         .expect("the parent of the block is applied")
         .clone()
-        .try_apply_proposal_header::<HeaderId>(slot, &uncle_headers.slots(), eras)
+        .try_apply_proposal_header::<HeaderId>(slot, &uncles.slots(), eras)
         .and_then(|(state, _)| {
             state.try_apply_block_transactions::<_, HeaderId>(eras, transactions.iter().cloned())
         })
@@ -2185,7 +2172,7 @@ fn build_block_paying(
     aged_path: &MerklePath,
     start_slot: Slot,
     schedule_fingerprint: ForkFingerprint,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
     transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
     excess_reward: Value,
 ) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
@@ -2212,13 +2199,8 @@ fn build_block_paying(
         // reward commitments, and so distinct IDs.
         let reward_key = ZkPublicKey::new(Fr::from(rand::rng().next_u64()));
         let reward = Note::new(
-            computed_reward_value(
-                cryptarchia,
-                parent,
-                slot.into(),
-                &uncle_headers,
-                &transactions,
-            ) + excess_reward,
+            computed_reward_value(cryptarchia, parent, slot.into(), &uncles, &transactions)
+                + excess_reward,
             Fr::from(rand::rng().next_u64()),
             reward_key,
         );
@@ -2241,7 +2223,7 @@ fn build_block_paying(
             &parent,
             slot.into(),
             schedule_fingerprint,
-            &body_root(&uncle_headers, transactions.as_slice()),
+            &body_root(&uncles, transactions.as_slice()),
             &reward.commitment(),
             reward.value,
             &unbound.entropy_contribution(),
@@ -2252,7 +2234,7 @@ fn build_block_paying(
             parent,
             slot.into(),
             schedule_fingerprint,
-            uncle_headers,
+            uncles,
             proof,
             transactions,
             config_for_slot(cryptarchia.ledger.era_schedule(), slot.into()).max_transactions_size,
@@ -2302,7 +2284,7 @@ pub fn chain_with_fork_on(
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
     let (b1, _) = try_build_block(
@@ -2311,7 +2293,7 @@ pub fn chain_with_fork_on(
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
     let b1_header_slot = b1.header().slot();
@@ -2412,8 +2394,8 @@ pub fn commitment_paths(notes: &[Note]) -> Vec<MerklePath> {
     paths
 }
 
-pub fn signed_header(block: &Block<SignedOps<Preverified, StandardMode>>) -> Header {
-    block.header().clone()
+pub fn uncle_entry(block: &Block<SignedOps<Preverified, StandardMode>>) -> UncleReference {
+    UncleReference::new(block.header().id(), block.header().slot())
 }
 
 // A note under a random secret key, so that the notes of one test differ.
@@ -2537,7 +2519,7 @@ async fn spends_across_a_restart(height: usize, online: bool) {
             leader_key,
             &paths[0],
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             BlockTransactions::try_new(vec![spend(i)], u16::MAX).unwrap(),
         )
         .unwrap();
@@ -2562,7 +2544,7 @@ async fn spends_across_a_restart(height: usize, online: bool) {
             leader_key,
             &paths[0],
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             BlockTransactions::try_new(vec![tx], u16::MAX).unwrap(),
         )
         .unwrap()
