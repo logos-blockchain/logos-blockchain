@@ -210,6 +210,24 @@ mod tests {
     }
 
     #[test]
+    fn a_core_quota_past_the_poq_circuit_is_refused_at_the_longest_epochs() {
+        // 765·⌊2,808,083 · 4,293,568,058⌋ = 2^63 + 26,902 slots of 2 seconds:
+        // an epoch below 2^64 slots, whose duration in seconds is not. Its
+        // 2^63 + 26,902 rounds shared by 2 nodes give a quota of
+        // 2^62 + 13,451.
+        let mut parameters = parameters_with_epoch(2_808_083, 4_293_568_058, [255, 255, 255]);
+        parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
+        let reason = parameters.validate(None).unwrap_err().to_string();
+        assert!(
+            reason.contains(
+                "The core quota of a network of 2 nodes must fit the `PoQ` circuit: value \
+                 4611686018427401355 does not fit in 20 bits"
+            ),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn a_genesis_density_window_without_slots_is_refused() {
         // ⌊k/4f⌋ = ⌊1/2⌋.
         let reason = rejection(|parameters| {
