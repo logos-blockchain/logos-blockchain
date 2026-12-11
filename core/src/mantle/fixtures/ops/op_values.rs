@@ -22,7 +22,10 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
-            zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
+            zk_channel::{
+                create::ZkChannelCreateOp, deposit::ZkChannelDepositOp,
+                inscribe::ZkChannelInscribeOp,
+            },
         },
         zk_channel::{ZkChannelConfig, ZkChannelVerificationKey},
     },
@@ -210,3 +213,18 @@ pub static ZK_CHANNEL_INSCRIBE: LazyLock<ZkChannelInscribeOp> =
 
 /// The payload of the `ZK_CHANNEL_INSCRIBE` vector of Mantle.
 pub const ZK_CHANNEL_INSCRIBE_PAYLOAD_HEX: &str = "4444444444444444444444444444444444444444444444444444444444444444100000007a6f6e652d696e736372697074696f6e4545454545454545454545454545454545454545454545454545454545454545d9bf2148748a85c89da5aad8ee0b0fc2d105fd39d41a4c796536354f0ae2900c";
+
+/// The `ZK_CHANNEL_DEPOSIT` vector of Mantle.
+pub static ZK_CHANNEL_DEPOSIT: LazyLock<ZkChannelDepositOp> =
+    LazyLock::new(|| ZkChannelDepositOp {
+        zk_channel: ChannelId::from([0x46u8; 32]),
+        inputs: [NoteNullifier(Fr::from(0x47u64))].into(),
+        commitment_merkle_root: Fr::from(0x48u64),
+        excess_value: 0x49,
+        value: 0x4a,
+        intent: Fr::from(0x4bu64),
+        inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
+    });
+
+/// The payload of the `ZK_CHANNEL_DEPOSIT` vector of Mantle.
+pub const ZK_CHANNEL_DEPOSIT_PAYLOAD_HEX: &str = "4646464646464646464646464646464646464646464646464646464646464646014700000000000000000000000000000000000000000000000000000000000000480000000000000000000000000000000000000000000000000000000000000049000000000000004a000000000000004b00000000000000000000000000000000000000000000000000000000000000180000007a6f6e652d6465706f7369742d696e736372697074696f6e";

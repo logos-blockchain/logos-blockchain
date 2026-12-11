@@ -179,6 +179,15 @@ fn op_effects<'a>(
             }),
             Vec::new(),
         ),
+        // the value waits in the ZK channel until a step mints it
+        Op::ZkChannelDeposit(deposit) => (
+            Some(Spend::InSet {
+                note_set: NoteSetIndex::Ledger,
+                nullifiers: &deposit.inputs,
+                commitment_merkle_root: deposit.commitment_merkle_root,
+            }),
+            Vec::new(),
+        ),
         // the SDP set has no buffer
         Op::SDPDeclare(declare) => (
             Some(Spend::InSet {

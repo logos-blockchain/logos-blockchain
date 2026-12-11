@@ -20,6 +20,7 @@ use crate::mantle::{
         transfer::{TransferOp, TransferValidationContext},
         zk_channel::{
             create::{ZkChannelCreateOp, ZkChannelCreateValidationContext},
+            deposit::{ZkChannelDepositOp, ZkChannelDepositValidationContext},
             inscribe::{
                 ZkChannelInscribeOp, ZkChannelInscribePreverificationContext,
                 ZkChannelInscribeValidationContext,
@@ -51,6 +52,7 @@ pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     ClaimPowReward(SignedOperation<ClaimPowRewardOp, State, Mode>),
     ZkChannelCreate(SignedOperation<ZkChannelCreateOp, State, Mode>),
     ZkChannelInscribe(SignedOperation<ZkChannelInscribeOp, State, Mode>),
+    ZkChannelDeposit(SignedOperation<ZkChannelDepositOp, State, Mode>),
 }
 
 impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
@@ -68,6 +70,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ClaimPowReward(signed_operation) => signed_operation.operation().into(),
             Self::ZkChannelCreate(signed_operation) => signed_operation.operation().into(),
             Self::ZkChannelInscribe(signed_operation) => signed_operation.operation().into(),
+            Self::ZkChannelDeposit(signed_operation) => signed_operation.operation().into(),
         }
     }
 
@@ -85,6 +88,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ClaimPowReward(signed_operation) => signed_operation.proof().into(),
             Self::ZkChannelCreate(signed_operation) => signed_operation.proof().into(),
             Self::ZkChannelInscribe(signed_operation) => signed_operation.proof().into(),
+            Self::ZkChannelDeposit(signed_operation) => signed_operation.proof().into(),
         }
     }
 
@@ -111,6 +115,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ClaimPowReward(signed_operation) => signed_operation.into_state().into(),
             Self::ZkChannelCreate(signed_operation) => signed_operation.into_state().into(),
             Self::ZkChannelInscribe(signed_operation) => signed_operation.into_state().into(),
+            Self::ZkChannelDeposit(signed_operation) => signed_operation.into_state().into(),
         }
     }
 }
@@ -164,6 +169,10 @@ impl SignedOp<Unverified, StandardMode> {
                 .map(SignedOp::from)
                 .map_err(VerificationError::ClaimPowRewardError),
             Self::ZkChannelCreate(op) => op
+                .into_preverified(&())
+                .map(SignedOp::from)
+                .map_err(VerificationError::ChannelVerificationError),
+            Self::ZkChannelDeposit(op) => op
                 .into_preverified(&())
                 .map(SignedOp::from)
                 .map_err(VerificationError::ChannelVerificationError),
@@ -340,6 +349,18 @@ impl SignedOp<Preverified, StandardMode> {
                     .map(Into::into)
                     .map_err(map_verify_failure)
             }
+            Self::ZkChannelDeposit(op) => {
+                let context = ZkChannelDepositValidationContext {
+                    channels: helper.get_channels(),
+                    note_sets: helper.get_note_sets(),
+                    tx_notes: helper.get_tx_notes(),
+                    block_number: helper.get_block_number(),
+                    tx_hash_view,
+                };
+                op.into_verified_deferred(&context, deferred_proofs)
+                    .map(Into::into)
+                    .map_err(map_verify_failure)
+            }
             Self::ZkChannelInscribe(op) => {
                 let context = ZkChannelInscribeValidationContext {
                     channels: helper.get_channels(),
@@ -379,6 +400,7 @@ impl_from_signed_operation! {
     ClaimPowRewardOp => ClaimPowReward,
     ZkChannelCreateOp => ZkChannelCreate,
     ZkChannelInscribeOp => ZkChannelInscribe,
+    ZkChannelDepositOp => ZkChannelDeposit,
 }
 
 macro_rules! impl_try_from_op_and_proof {
@@ -417,6 +439,7 @@ impl_try_from_op_and_proof! {
     ClaimPowReward => ClaimPowRewardOp,
     ZkChannelCreate => ZkChannelCreateOp,
     ZkChannelInscribe => ZkChannelInscribeOp,
+    ZkChannelDeposit => ZkChannelDepositOp,
 }
 
 #[cfg(test)]

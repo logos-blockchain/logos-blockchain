@@ -296,10 +296,16 @@ mod serde_deposits {
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils {
-    use super::{ZkChannelConfig, ZkChannelVerificationKey};
+    use lb_cryptarchia_engine::Slot;
+    use lb_groth16::Fr;
+
+    use super::{ZkChannelConfig, ZkChannelKey, ZkChannelVerificationKey, ZkData};
     pub use crate::mantle::fixtures::ops::op_values::ZK_CHANNEL_KEY_HEX as SAMPLE_KEY_HEX;
     use crate::mantle::{
-        fixtures::ops::op_values::ZK_CHANNEL_KEY, ops::channel::VerifiedChannelKeys,
+        channel::Channels,
+        fixtures::ops::op_values::ZK_CHANNEL_KEY,
+        note_set::NoteSets,
+        ops::channel::{ChannelId, MsgId, VerifiedChannelKeys},
     };
 
     /// A configuration with `keys` as its sequencers, a posting timeframe and
@@ -312,6 +318,29 @@ pub mod test_utils {
             posting_timeout: 1.into(),
             verification_key: sample_key(),
         }
+    }
+
+    /// Creates the ZK channel `zk_channel_id` at slot 0, with `config`,
+    /// `parent` as its tip and a state root of 0.
+    #[must_use]
+    pub fn create_zk_channel(
+        channels: Channels,
+        note_sets: NoteSets,
+        zk_channel_id: ChannelId,
+        parent: MsgId,
+        config: &ZkChannelConfig,
+    ) -> (Channels, NoteSets) {
+        let key =
+            ZkChannelKey::new(config.verification_key.clone()).expect("a valid ZK channel key");
+        let zk_channel = ZkData::new(key, Fr::from(0u64), config.root());
+        channels.create_zk_channel(
+            zk_channel_id,
+            Slot::from(0u64),
+            parent,
+            config,
+            zk_channel,
+            note_sets,
+        )
     }
 
     /// The key of the ZK channel vectors of Mantle.

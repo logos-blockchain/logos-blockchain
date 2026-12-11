@@ -23,10 +23,11 @@ use lb_core::{
             transfer::TransferError,
             zk_channel::{
                 create::{ZkChannelCreateExecutionContext, ZkChannelCreateOp},
+                deposit::{ZkChannelDepositExecutionContext, ZkChannelDepositOp},
                 inscribe::{ZkChannelInscribeExecutionContext, ZkChannelInscribeOp},
             },
         },
-        transactions::{GenesisDeclarations, states::Verified},
+        transactions::{GenesisDeclarations, hash::TxHash, states::Verified},
     },
 };
 use lb_cryptarchia_engine::Slot;
@@ -285,6 +286,29 @@ impl LedgerState {
         self.channels = result.channels;
 
         Ok((self, events))
+    }
+
+    pub fn try_apply_zk_channel_deposit(
+        mut self,
+        deposit_op: SignedOperation<ZkChannelDepositOp, Verified, StandardMode>,
+        note_sets: NoteSets,
+        tx_notes: &mut TxNoteState,
+        tx_hash: TxHash,
+    ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let (result, events) = deposit_op
+            .execute(ZkChannelDepositExecutionContext {
+                channels: self.channels,
+                note_sets,
+                tx_notes,
+                tx_hash,
+            })
+            .map_err(|(_signed_operation, error)| error)
+            .inspect_err(
+                |err| error!(target: LOG_TARGET, %err, "failed to deposit into a ZK channel"),
+            )?;
+        self.channels = result.channels;
+
+        Ok((self, result.note_sets, events))
     }
 
     pub fn try_apply_sdp_declaration(

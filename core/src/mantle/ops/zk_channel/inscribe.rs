@@ -206,7 +206,6 @@ impl<Mode: VerificationMode> ExecutableOperation
 
 #[cfg(test)]
 mod tests {
-    use lb_groth16::Fr;
     use lb_key_management_system_keys::keys::Ed25519Key;
 
     use super::*;
@@ -216,10 +215,7 @@ mod tests {
         gas::test_utils::{FixedThresholds, GAS_PROFILE},
         note_set::NoteSets,
         ops::channel::{GENESIS_CHANNEL_ID, UnverifiedChannelKeys, VerifiedChannelKeys},
-        zk_channel::{
-            ZkChannelKey,
-            test_utils::{sample_config, sample_key},
-        },
+        zk_channel::test_utils::{create_zk_channel, sample_config},
     };
 
     const SEQUENCER: [u8; 32] = [15; 32];
@@ -250,18 +246,12 @@ mod tests {
     fn channels_with(keys: VerifiedChannelKeys) -> Channels {
         let operation = operation();
         let config = sample_config(keys);
-        let zk_channel = ZkData::new(
-            ZkChannelKey::new(sample_key()).unwrap(),
-            Fr::from(0u64),
-            config.root(),
-        );
-        let (channels, note_sets) = Channels::new().create_zk_channel(
+        let (channels, note_sets) = create_zk_channel(
+            Channels::new(),
+            NoteSets::new(),
             operation.zk_channel,
-            Slot::from(0u64),
             operation.parent,
             &config,
-            zk_channel,
-            NoteSets::new(),
         );
         let keys = UnverifiedChannelKeys::new_unchecked(vec![operation.signer.into_unverified()]);
         channels
