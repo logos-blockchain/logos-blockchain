@@ -7,6 +7,7 @@ pub mod config;
 pub mod cryptarchia;
 mod gas_and_fees;
 mod intent;
+mod lib_checkpoint;
 pub mod mantle;
 pub mod nullifier_storage;
 mod update;
@@ -21,6 +22,7 @@ pub use cryptarchia::EpochState;
 use cryptarchia::LedgerState as CryptarchiaLedger;
 pub use gas_and_fees::GasAndFees;
 pub use intent::{Intent, IntentStatus};
+use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 use lb_core::{
     block::BlockNumber,
     crypto::Hash as BlockHash,
@@ -57,13 +59,18 @@ use lb_core::{
 use lb_cryptarchia_engine::{Epoch, PrunedBlocks, Slot, UncleSlots};
 use lb_groth16::Fr;
 use lb_imt::store::BlockId;
-use lb_kv_store::{Bytes, DynKvStore};
+use lb_kv_store::{Bytes, DynKvStore, KvStore as _, WriteBatch};
 use lb_log_targets::{diagnostic::BLEND_REACHABILITY, ledger};
+use lib_checkpoint::{
+    CHECKPOINT_KEY, apply_pending_changes, restore_pending_records, seed_pending_records,
+    without_pending_records,
+};
 use mantle::LedgerState as MantleLedger;
 use nullifier_storage::{
-    LIB_STATE_KEY, NullifierStorage, PrunedVersions, attach_state, move_state,
+    NullifierStorage, PrunedVersions, attach_state, move_state, storage_error,
 };
-use rpds::{HashTrieMapSync, HashTrieSetSync};
+use rpds::{HashTrieMapSync, HashTrieSetSync, QueueSync};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
 use crate::{
@@ -281,7 +288,7 @@ fn block_id<Id: Into<BlockHash>>(id: Id) -> BlockId {
 ///
 /// Written by [`Ledger::new_with_lib_state`] and
 /// [`Ledger::prune_with_lib_state`], read by [`Ledger::restore`].
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LibState<Id, Info> {
     pub lib: Id,
     pub state: LedgerState,
@@ -289,7 +296,7 @@ pub struct LibState<Id, Info> {
 }
 
 // Serializes as a [`LibState`] without cloning its fields.
-#[derive(serde::Serialize)]
+#[derive(Serialize)]
 #[serde(rename = "LibState")]
 struct LibStateRef<'a, Id, Info> {
     lib: &'a Id,
@@ -297,13 +304,19 @@ struct LibStateRef<'a, Id, Info> {
     info: &'a Info,
 }
 
-fn encode_lib_state<Id: serde::Serialize, Info: serde::Serialize>(
+fn encode_lib_state<Id: Serialize, Info: Serialize>(
     lib: &Id,
     state: &LedgerState,
     info: &Info,
 ) -> Result<Bytes, LedgerError<Id>> {
-    lb_binary_codec::bincode::SerializeOp::to_bytes(&LibStateRef { lib, state, info })
-        .map_err(|error| LedgerError::LibState(error.to_string()))
+    let state = without_pending_records(state);
+    LibStateRef {
+        lib,
+        state: &state,
+        info,
+    }
+    .to_bytes()
+    .map_err(|error| LedgerError::LibState(error.to_string()))
 }
 
 /// A ledger rebuilt from the LIB state saved in its DB (see
@@ -328,6 +341,8 @@ pub struct Ledger<Id: Eq + Hash> {
     era_schedule: Arc<EraScheduledConfig>,
     storage: NullifierStorage,
     pending_pruning: PendingPruning<Id>,
+    // The pending record entries match the finalized base in storage.
+    checkpoint_matches_base: bool,
 }
 
 // Consensus reports each pruned block once. Keep its storage work until the
@@ -397,14 +412,14 @@ where
 
     /// Like [`Self::new`], and also saves the [`LibState`] with `info`, in the
     /// same write as the base.
-    pub fn new_with_lib_state<Info: serde::Serialize>(
+    pub fn new_with_lib_state<Info: Serialize>(
         id: Id,
         state: LedgerState,
         era_schedule: Arc<EraScheduledConfig>,
         info: &Info,
     ) -> Result<Self, LedgerError<Id>>
     where
-        Id: Into<BlockHash> + serde::Serialize,
+        Id: Into<BlockHash> + Serialize,
     {
         Self::with_lib(id, state, era_schedule, |id, state| {
             encode_lib_state(id, state, info).map(Some)
@@ -417,22 +432,26 @@ where
     /// The caller then applies the blocks above the LIB again with
     /// [`Self::commit_update`], which reuses what they already wrote, and calls
     /// [`Self::discard_lost_blocks`] to delete what other blocks wrote.
-    pub fn restore<Info: serde::de::DeserializeOwned>(
+    pub fn restore<Info: DeserializeOwned>(
         store: &DynKvStore,
         era_schedule: Arc<EraScheduledConfig>,
     ) -> Result<Option<Restored<Id, Info>>, LedgerError<Id>>
     where
-        Id: Into<BlockHash> + serde::de::DeserializeOwned,
+        Id: Into<BlockHash> + DeserializeOwned,
     {
-        let Some(bytes) = NullifierStorage::read_lib_state(store)? else {
+        let Some(bytes) = store.get(CHECKPOINT_KEY).map_err(storage_error)? else {
             return Ok(None);
         };
-        let LibState { lib, state, info } =
-            <LibState<Id, Info> as lb_binary_codec::bincode::DeserializeOp>::from_bytes(&bytes)
-                .map_err(|error| LedgerError::LibState(error.to_string()))?;
-        let mut state = state;
+        let LibState {
+            lib,
+            mut state,
+            info,
+        } = LibState::<Id, Info>::from_bytes(&bytes)
+            .map_err(|error| LedgerError::LibState(error.to_string()))?;
+        restore_pending_records(store, &mut state)?;
         state.cryptarchia_ledger = attach_state(state.cryptarchia_ledger, store)?;
-        let ledger = Self::with_lib(lib, state, era_schedule, |_, _| Ok(None))?;
+        let mut ledger = Self::with_lib(lib, state, era_schedule, |_, _| Ok(None))?;
+        ledger.checkpoint_matches_base = true;
         Ok(Some(Restored { ledger, lib, info }))
     }
 
@@ -461,19 +480,24 @@ where
         let storage = NullifierStorage::new(Arc::clone(state.latest_note_sets().store()));
         let (base, mut batch) = storage.finalize_base(block_id(id), state.cryptarchia_ledger)?;
         state.cryptarchia_ledger = base;
-        if let Some(bytes) = lib_state_bytes(&id, &state)? {
-            batch.put(Bytes::from_static(LIB_STATE_KEY), bytes);
+        let checkpoint = lib_state_bytes(&id, &state)?;
+        let checkpoint_matches_base = checkpoint.is_some();
+        if let Some(bytes) = checkpoint {
+            seed_pending_records(&state, &mut batch)?;
+            batch.put(Bytes::from_static(CHECKPOINT_KEY), bytes);
         }
         storage.write(batch)?;
         storage.collect_garbage(
             &state.cryptarchia_ledger,
             std::iter::once(&state.cryptarchia_ledger),
         )?;
+        state.mantle_ledger.pending_zk_changes = QueueSync::new_sync();
         Ok(Self {
             states: HashTrieMapSync::new_sync().insert(id, state),
             era_schedule,
             storage,
             pending_pruning: PendingPruning::new(),
+            checkpoint_matches_base,
         })
     }
 
@@ -604,14 +628,14 @@ where
 
     /// Like [`Self::prune`], and also saves the [`LibState`] of `lib`
     /// with `info`, in the same write that moves the base to `lib`.
-    pub fn prune_with_lib_state<Info: serde::Serialize>(
+    pub fn prune_with_lib_state<Info: Serialize>(
         &mut self,
         lib: Id,
         pruned: &PrunedBlocks<Id>,
         info: &Info,
     ) -> Result<usize, LedgerError<Id>>
     where
-        Id: Into<BlockHash> + serde::Serialize,
+        Id: Into<BlockHash> + Serialize,
     {
         self.prune_inner(lib, pruned, |lib, state| {
             encode_lib_state(lib, state, info).map(Some)
@@ -659,17 +683,22 @@ where
                 immutable: &immutable,
             },
         )?;
-        let lib_state = LedgerState {
+        let mut lib_state = LedgerState {
             cryptarchia_ledger: lib_ledger,
             ..lib_state
         };
-        if let Some(bytes) = lib_state_bytes(&lib, &lib_state)? {
-            batch.put(Bytes::from_static(LIB_STATE_KEY), bytes);
+        let checkpoint = lib_state_bytes(&lib, &lib_state)?;
+        let wrote_checkpoint = checkpoint.is_some();
+        if let Some(bytes) = checkpoint {
+            self.stage_checkpoint_records(&lib_state, &mut batch)?;
+            batch.put(Bytes::from_static(CHECKPOINT_KEY), bytes);
         }
         self.storage.write(batch)?;
 
         // Registry releases and the LIB state have committed. Later rebase or
         // GC failures must not leave this completed work pending.
+        self.checkpoint_matches_base = wrote_checkpoint;
+        lib_state.mantle_ledger.pending_zk_changes = QueueSync::new_sync();
         let completed = replace(&mut self.pending_pruning, PendingPruning::new());
         let mut removed = 0usize;
         for block in completed.stale.iter().chain(completed.immutable.iter()) {
@@ -691,6 +720,31 @@ where
             self.states.values().map(|state| &state.cryptarchia_ledger),
         )?;
         Ok(removed)
+    }
+
+    fn stage_checkpoint_records(
+        &self,
+        lib_state: &LedgerState,
+        batch: &mut WriteBatch,
+    ) -> Result<(), LedgerError<Id>> {
+        if !self.checkpoint_matches_base {
+            return seed_pending_records(lib_state, batch);
+        }
+
+        // This includes canonical blocks retained after a failed write. The
+        // previous saved LIB has an empty journal.
+        let mut changed: Vec<_> = self
+            .pending_pruning
+            .immutable
+            .iter()
+            .filter_map(|id| self.states.get(id))
+            .filter(|state| !state.mantle_ledger.pending_zk_changes.is_empty())
+            .collect();
+        changed.sort_unstable_by_key(|state| state.block_number);
+        let changes = changed
+            .into_iter()
+            .flat_map(|state| &state.mantle_ledger.pending_zk_changes);
+        apply_pending_changes(self.storage.store(), changes, batch)
     }
 }
 
@@ -1788,8 +1842,8 @@ mod tests {
                 states::{Preverified, Unverified},
             },
             zk_channel::{
-                STF_PUBLIC_INPUTS, StfProof, StfPublicInputs, ZkChannelVerificationKey,
-                test_utils::sample_config,
+                PendingDeposit, STF_PUBLIC_INPUTS, StfProof, StfPublicInputs,
+                ZkChannelVerificationKey, test_utils::sample_config,
             },
         },
         proofs::{
@@ -1815,6 +1869,7 @@ mod tests {
             apply_and_add_utxo, apply_and_add_utxo_and_declaration, declaration_in_snapshot,
             ledger, note, note_with_sk, update_ledger,
         },
+        lib_checkpoint::PendingChange,
         mantle::sdp::test_utils::generate_activity_proof,
         test_utils::{FORK_DIGEST, schedule, single_era},
     };
@@ -3710,6 +3765,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The test follows the full deposit, inscription, and proof sequence"
+    )]
     fn zk_channel_prove_mints_a_deposit_under_a_valid_stf_proof() {
         let test_config = config();
         let eras = single_era(test_config.clone());
@@ -3793,6 +3852,27 @@ mod tests {
         deferred.verify().unwrap();
 
         assert_eq!(balance, 0);
+        assert_eq!(
+            state
+                .mantle_ledger
+                .pending_zk_changes
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            [
+                PendingChange::Inscription(create.zk_channel, Some((inscription.op_id(), slot))),
+                PendingChange::Deposit(
+                    create.zk_channel,
+                    deposit.op_id(),
+                    Some(PendingDeposit {
+                        value: deposit.value,
+                        intent: deposit.intent,
+                    }),
+                ),
+                PendingChange::Deposit(create.zk_channel, deposit.op_id(), None),
+                PendingChange::Inscription(create.zk_channel, None),
+            ],
+        );
         let zk_channel = &state
             .mantle_ledger
             .channels()
