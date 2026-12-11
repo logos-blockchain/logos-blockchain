@@ -68,6 +68,11 @@ pub enum ApiError {
     /// the proofs, so only the received copy is invalid, not the block.
     #[error("Invalid Operation proof in block {0}")]
     InvalidOperationProof(HeaderId),
+    /// The block forks from the chain of the latest immutable block too far
+    /// before that block (rule 7 of Block Header Validation). This depends on
+    /// the latest immutable block of this node, not on the block alone.
+    #[error("Block {0} forks too far before the latest immutable block")]
+    OutsideUncleWindow(HeaderId),
     /// The header comes with more uncles than the era of its slot allows.
     #[error("Invalid uncles: {0}")]
     InvalidUncles(String),
@@ -636,6 +641,20 @@ where
         Ok(())
     }
 
+    /// Record that `broadcast` holds for `block`, a block of the tree: the
+    /// node received a proposal with its header on the broadcasting channel,
+    /// or sent one there. Nothing is recorded for a block outside the tree.
+    pub async fn mark_broadcast(&self, block: HeaderId) -> Result<(), ApiError> {
+        self.relay
+            .send(ConsensusMsg::MarkBroadcast(block))
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending MarkBroadcast"))
+            })?;
+
+        Ok(())
+    }
+
     /// Wait until the chain becomes the Online mode.
     /// For details, see [`Query::SubscribeChainOnline`].
     pub async fn wait_until_chain_becomes_online(&self) -> Result<(), ApiError> {
@@ -681,6 +700,7 @@ impl From<crate::Error> for ApiError {
             crate::Error::InvalidHeader(err) => Self::InvalidHeader(err.to_string()),
             crate::Error::InvalidSlot { parent, block } => Self::InvalidSlot { parent, block },
             crate::Error::InvalidLeaderProof => Self::InvalidLeaderProof,
+            crate::Error::OutsideUncleWindow(id) => Self::OutsideUncleWindow(id),
             err @ crate::Error::TooManyUncles { .. } => Self::InvalidUncles(err.to_string()),
             err => Self::Unexpected(format!("Failure while applying block: {err:?}")),
         }

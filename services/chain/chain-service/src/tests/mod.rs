@@ -601,6 +601,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
         tips: vec![b2_id, u1_id],
+        broadcast: Vec::new(),
         tip_era: TipEra {
             slot: b2_slot,
             fork_digest: ForkDigest::from([0; 32]),
@@ -693,6 +694,7 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
     let recovery_state = CryptarchiaConsensusState {
         tip,
         tips: vec![tip],
+        broadcast: Vec::new(),
         tip_era: TipEra {
             slot: chain.tip_branch().slot(),
             fork_digest: ForkDigest::from([0; 32]),
@@ -742,8 +744,47 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
     }
 }
 
+/// Rule 7 refuses a block 120 slots (`W·f⁻¹`) or more before the LIB as
+/// outside the uncle window, even once its parent is pruned, instead of
+/// reporting its parent missing.
+///
+/// G -- B1 -- B2(LIB) -- B3
+///        \
+///         X
+#[test]
+fn block_too_far_before_the_lib_is_outside_the_uncle_window() {
+    let (secret_key, note) = note();
+    let (mut chain, _) =
+        genesis_cryptarchia_on(note, single_era(ledger_config(NonZero::<u32>::MIN))).online();
+    let build = |chain: &Cryptarchia, parent, slot: Slot| {
+        try_build_block(chain, parent, &note, secret_key, slot, Uncles::empty())
+            .unwrap()
+            .0
+    };
+    let apply = |chain: &mut Cryptarchia, parent, slot: Slot| {
+        let block = build(chain, parent, slot);
+        let (id, slot) = (block.header().id(), block.header().slot());
+        chain.try_apply_block(block, slot).unwrap();
+        (id, slot)
+    };
+
+    let (b1, b1_slot) = apply(&mut chain, GENESIS_ID.into(), Slot::new(1));
+    let x = build(&chain, b1, b1_slot.strict_add(1.into()));
+    let x_id = x.header().id();
+    let (b2, b2_slot) = apply(&mut chain, b1, x.header().slot().strict_add(120.into()));
+    let (_, b3_slot) = apply(&mut chain, b2, b2_slot.strict_add(1.into()));
+    assert_eq!(chain.lib(), b2);
+    assert!(!chain.has_block(&b1));
+
+    assert!(matches!(
+        chain.verify_block(x, b3_slot),
+        Err(Error::OutsideUncleWindow(id)) if id == x_id
+    ));
+}
+
 /// A restart rebuilds the block tree: an ancestor of the LIB above the base of
-/// the nullifier store, and a fork from it, come back with their ledger states.
+/// the nullifier store, and a fork from it, come back with their ledger states
+/// and whether `broadcast` holds for them.
 /// A block applied after the restart on that fork reads the fork's own past, as
 /// on a node that did not restart.
 ///
@@ -863,6 +904,7 @@ async fn restart_keeps_the_tree_within_the_window() {
     .await;
     let f_state = chain.ledger.state(&f).unwrap().clone();
     assert_eq!(spent(&f_state), [true, false, false]);
+    assert!(chain.consensus.mark_broadcast(f));
     let saved = CryptarchiaConsensusState::from_cryptarchia_and_unpruned_blocks(
         &chain,
         HashSet::new(),
@@ -915,6 +957,8 @@ async fn restart_keeps_the_tree_within_the_window() {
     assert_eq!(restored.ledger.base(), base);
     assert!(restored.has_block(&p));
     assert!(!restored.has_block(&c));
+    assert!(restored.consensus.is_broadcast(&f));
+    assert!(!restored.consensus.is_broadcast(&p));
     let restored_f_state = restored.ledger.state(&f).expect("the fork is replayed");
     assert_eq!(restored_f_state, &f_state);
     assert_eq!(spent(restored_f_state), spent(&f_state));
@@ -1076,6 +1120,7 @@ async fn get_block_ids_past_recovered_lib() {
     let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
         tips: vec![b2_id],
+        broadcast: Vec::new(),
         tip_era: TipEra {
             slot: b2.header().slot(),
             fork_digest: ForkDigest::from([0; 32]),

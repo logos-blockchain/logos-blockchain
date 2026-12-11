@@ -154,6 +154,7 @@ where
                         self.reject_apply_block_msg(reply_channel);
                     }
                     ConsensusMsg::ChainSync(event) => reject_chain_sync_event(event).await,
+                    ConsensusMsg::MarkBroadcast(block) => self.mark_broadcast(block),
                     ConsensusMsg::IbdCompleted => {
                         info!(target: LOG_TARGET, "Initial Block Download has been skipped during {:?} phase", self.phase);
                         ibd_skipped = true;

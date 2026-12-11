@@ -131,6 +131,10 @@ pub enum Error {
     ParentIdNotFound(HeaderId),
     #[error("Awaiting genesis time")]
     AwaitingGenesisTime,
+    #[error(
+        "Block {0} forks from the chain of the latest immutable block too far before that block"
+    )]
+    OutsideUncleWindow(HeaderId),
     #[error("Block carries {count} uncles, more than the {max} its era allows")]
     TooManyUncles { count: usize, max: u8 },
     #[error("Batch deferred proof verification error: {0}")]
@@ -192,6 +196,10 @@ pub enum ConsensusMsg<Tx> {
     /// Notification from chain-network that Initial Block Download has
     /// completed.
     IbdCompleted,
+    /// Records that `broadcast` holds for a block of the tree: the node
+    /// received a proposal with its header on the broadcasting channel, or
+    /// sent one there.
+    MarkBroadcast(HeaderId),
 }
 
 impl<Tx> From<Query> for ConsensusMsg<Tx> {
@@ -678,6 +686,9 @@ impl Cryptarchia {
                     parent,
                     info: Box::new(self.info()),
                 },
+                lb_cryptarchia_engine::Error::OutsideUncleWindow(id) => {
+                    Error::OutsideUncleWindow(id)
+                }
                 err => Error::Consensus(err),
             })?;
 
@@ -1423,14 +1434,11 @@ where
         let n_blocks = blocks.len();
 
         // Phase 2: Apply each block, parents first.
-        let mut tip_chain = HashSet::new();
-        if !fell_back_to_lib {
-            let mut current = recovery_state.tip;
-            while let Some(block) = blocks.iter().find(|block| block.header().id() == current) {
-                tip_chain.insert(current);
-                current = block.header().parent();
-            }
-        }
+        let tip_chain = if fell_back_to_lib {
+            HashSet::new()
+        } else {
+            chain_of(recovery_state.tip, &blocks)
+        };
         for (i, block) in blocks.into_iter().enumerate() {
             let block_id = block.header().id();
             match process_block(
@@ -1452,6 +1460,10 @@ where
                 }
             }
             debug!(target: LOG_TARGET, "{}/{} blocks applied during initialization", i + 1, n_blocks);
+        }
+
+        for &block in &recovery_state.broadcast {
+            cryptarchia.consensus.mark_broadcast(block);
         }
 
         // What the blocks not replayed wrote in the nullifier store: forks lost
@@ -1527,4 +1539,15 @@ where
             engine_state(genesis_id),
         )
     }
+}
+
+/// The blocks of `blocks` on the chain of `tip`.
+fn chain_of<Tx>(tip: HeaderId, blocks: &[BlockWithVerifiedHeader<Tx>]) -> HashSet<HeaderId> {
+    let mut chain = HashSet::new();
+    let mut current = tip;
+    while let Some(block) = blocks.iter().find(|block| block.header().id() == current) {
+        chain.insert(current);
+        current = block.header().parent();
+    }
+    chain
 }

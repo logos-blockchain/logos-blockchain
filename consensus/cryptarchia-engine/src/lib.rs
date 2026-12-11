@@ -195,6 +195,10 @@ where
     /// For each block missing from the tree, the blocks with an entry that
     /// names it.
     missing_uncles: HashTrieMapSync<Id, HashTrieSetSync<Id>>,
+    /// The blocks of the tree for which `broadcast` holds: the node received
+    /// a proposal with the block's header on the broadcasting channel, or sent
+    /// one there.
+    broadcast: HashTrieSetSync<Id>,
 }
 
 impl<Id> PartialEq for Branches<Id>
@@ -281,6 +285,7 @@ where
             tips,
             lib,
             missing_uncles: HashTrieMapSync::new_sync(),
+            broadcast: HashTrieSetSync::new_sync(),
         }
     }
 
@@ -327,10 +332,11 @@ where
     }
 
     /// Removes `id` from the tree, with the entries of it that wait for a
-    /// missing block.
+    /// missing block and whether `broadcast` holds for it.
     fn remove_block(&mut self, id: &Id) -> Option<Branch<Id>> {
         let branch = self.branches.get(id)?.clone();
         self.branches.remove_mut(id);
+        self.broadcast.remove_mut(id);
         for (entry, status) in &branch.uncles {
             if *status == UncleStatus::Missing {
                 self.forget_missing_uncle(entry.id, id);
@@ -790,6 +796,17 @@ where
         })
     }
 
+    /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
+    /// It cannot if it lies `w(LIB)` or more slots before the LIB, whatever its
+    /// parent, as its fork point with the LIB is no later than it.
+    #[must_use]
+    pub fn admits_block_at(&self, slot: Slot) -> bool {
+        let lib = self.lib_branch();
+        slot.into_inner()
+            .saturating_add(self.widest_uncle_window(lib.slot))
+            > lib.slot.into_inner()
+    }
+
     /// Whether a block that forks from the chain of the LIB at `fork_point`
     /// lies on a fork that no further block can extend: `fork_point` is not
     /// the LIB and lies `w(LIB)` or more slots before it.
@@ -1079,6 +1096,27 @@ where
 
     pub fn lib_branch(&self) -> &Branch<Id> {
         &self.branches.branches[&self.lib()]
+    }
+
+    /// Records that `broadcast` holds for `block`. Returns whether `block` is
+    /// in the tree and was not recorded before.
+    pub fn mark_broadcast(&mut self, block: Id) -> bool {
+        if !self.branches.branches.contains_key(&block) || self.is_broadcast(&block) {
+            return false;
+        }
+        self.branches.broadcast.insert_mut(block);
+        true
+    }
+
+    /// Whether `broadcast` holds for `block`.
+    #[must_use]
+    pub fn is_broadcast(&self, block: &Id) -> bool {
+        self.branches.broadcast.contains(block)
+    }
+
+    /// The blocks of the tree for which `broadcast` holds.
+    pub fn broadcast_blocks(&self) -> impl Iterator<Item = &Id> + '_ {
+        self.branches.broadcast.iter()
     }
 
     /// The oldest block of the tree: the oldest ancestor of the LIB it keeps,
@@ -2100,6 +2138,34 @@ pub mod tests {
     }
 
     #[test]
+    fn broadcast_is_recorded_for_blocks_of_the_tree_until_they_are_pruned() {
+        // A window of 10 slots and k=1, block `i` at slot `i`.
+        // b0 - b1 - ... - b12
+        //       \
+        //        b100
+        let mut cryptarchia =
+            create_canonical_chain(13.try_into().unwrap(), Some(config_with_window(1, 1)));
+        cryptarchia
+            .receive_block(hash(&100u64), hash(&1u64), 2.into(), &[])
+            .unwrap();
+
+        assert!(!cryptarchia.mark_broadcast(hash(&200u64)));
+        assert!(cryptarchia.mark_broadcast(hash(&100u64)));
+        assert!(!cryptarchia.mark_broadcast(hash(&100u64)));
+        assert!(cryptarchia.mark_broadcast(hash(&12u64)));
+        assert!(cryptarchia.is_broadcast(&hash(&100u64)));
+        assert!(!cryptarchia.is_broadcast(&hash(&11u64)));
+
+        // The LIB moves to b11, and the fork from b1 is pruned.
+        let (cryptarchia, pruned_blocks) = cryptarchia.online();
+        assert!(pruned_blocks.stale_blocks.contains(&hash(&100u64)));
+        assert_eq!(
+            cryptarchia.broadcast_blocks().copied().collect::<Vec<_>>(),
+            [hash(&12u64)]
+        );
+    }
+
+    #[test]
     fn rule_7_refuses_a_block_forking_too_far_before_the_lib() {
         // A window of 10 slots and k=50, so that the LIB stays at b0.
         // b0(LIB) - b1 - ... - b19
@@ -2112,6 +2178,8 @@ pub mod tests {
         let b2 = cryptarchia.branches.get(&hash(&2u64)).unwrap().clone();
         assert!(!cryptarchia.admits_child_of(&b1));
         assert!(cryptarchia.admits_child_of(&b2));
+        assert!(!cryptarchia.admits_block_at(1.into()));
+        assert!(cryptarchia.admits_block_at(2.into()));
 
         assert_eq!(
             cryptarchia

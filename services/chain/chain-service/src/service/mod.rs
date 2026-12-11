@@ -825,6 +825,16 @@ where
             .expect("at most as many uncles as the era allows are selected")
     }
 
+    /// Records that `broadcast` holds for `block`, and persists it if it is
+    /// new.
+    pub(crate) fn mark_broadcast(&mut self, block: HeaderId) {
+        if self.cryptarchia.consensus.mark_broadcast(block) {
+            self.record_recovery_state();
+        } else {
+            debug!(target: LOG_TARGET, ?block, "broadcast not recorded: block already recorded or not in the tree");
+        }
+    }
+
     /// Record the current service state.
     fn record_recovery_state(&self) {
         persist_recovery_state(

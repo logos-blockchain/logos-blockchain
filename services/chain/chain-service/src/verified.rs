@@ -28,10 +28,8 @@ impl VerifiedBlockHeader {
     /// Verifies `header` with `uncles` against the block tree and the ledger
     /// of `cryptarchia` at `current_slot`.
     ///
-    /// This checks the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
-    /// as well as the rules that need the header alone.
-    /// Rule 8 (Block is a descendant of LIB) is implied by Rule 7, since all
-    /// forks deeper than LIB are pruned.
+    /// This checks the rules 4 to 8 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
+    /// the number of uncles, and the rules that need the header alone.
     pub(crate) fn new(
         header: Header,
         uncles: Uncles,
@@ -40,16 +38,17 @@ impl VerifiedBlockHeader {
     ) -> Result<Self, Error> {
         verify_header_alone(&header).map_err(Error::InvalidHeader)?;
 
-        if cryptarchia
-            .consensus
-            .branches()
-            .get(&header.parent())
-            .is_none()
-        {
+        let Some(parent) = cryptarchia.consensus.branches().get(&header.parent()) else {
+            if !cryptarchia.consensus.admits_block_at(header.slot()) {
+                return Err(Error::OutsideUncleWindow(header.id()));
+            }
             return Err(Error::ParentMissing {
                 parent: header.parent(),
                 info: Box::new(cryptarchia.info()),
             });
+        };
+        if !cryptarchia.consensus.admits_child_of(parent) {
+            return Err(Error::OutsideUncleWindow(header.id()));
         }
 
         if header.slot() > current_slot {

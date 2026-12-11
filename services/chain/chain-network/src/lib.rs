@@ -750,6 +750,9 @@ fn is_at_or_before_lib(block_slot: Slot, lib_slot: Slot) -> bool {
 ///
 /// Other apply errors (e.g. validation failures surfaced as
 /// `ApiError::Unexpected`) are treated as terminal for the orphan pipeline.
+/// So is `OutsideUncleWindow`: the block can never pass rule 7 again, as its
+/// fork point with the LIB is fixed, the LIB only moves forward and `w(LIB)`
+/// never grows when it does.
 const fn is_recoverable_apply_error(err: &Error) -> bool {
     matches!(
         err,
@@ -1197,6 +1200,7 @@ mod tests {
                 parent: Slot::new(1),
                 block: Slot::new(1),
             },
+            ApiError::OutsideUncleWindow(HeaderId::from([0; 32])),
             ApiError::Unexpected(String::new()),
         ] {
             assert!(!is_recoverable_apply_error(&Error::Cryptarchia(err)));
