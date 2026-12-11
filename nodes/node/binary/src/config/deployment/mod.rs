@@ -464,6 +464,25 @@ mod tests {
     }
 
     #[test]
+    fn a_deployment_with_a_blend_base_difficulty_below_2_to_the_16_fails_to_load() {
+        let mut deployment = serde_yaml::to_value(DeploymentSettings::default()).unwrap();
+        let base_difficulty = ["cryptarchia", "pow_config", "blend", "base_difficulty"]
+            .into_iter()
+            .fold(&mut deployment["eras"][0], |value, key| {
+                value.get_mut(key).unwrap()
+            });
+        *base_difficulty = Value::from(238u32);
+        let reason = serde_yaml::from_value::<DeploymentSettings>(deployment)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason
+                .contains("Era 0: The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, p/2^238"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn every_era_survives_a_round_trip_through_yaml() {
         // Not pinned to values: the default deployment changes at every
         // genesis ceremony. What must hold is that the digests depend only on
