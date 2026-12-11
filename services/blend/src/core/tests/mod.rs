@@ -1036,7 +1036,10 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     .await;
 }
 
-async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> {
+async fn transition_to_new_epoch_with_secret(
+    secret_epoch: Epoch,
+    secret_nonce: ZkHash,
+) -> Vec<Epoch> {
     let (overwatch_handle, _overwatch_cmd_receiver, state_updater, _state_receiver) =
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let epoch = 0.into();
@@ -1077,7 +1080,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
     let secret_info = PolEpochInfo {
         epoch: secret_epoch,
         state: PolEpochState {
-            nonce: ZkHash::ZERO,
+            nonce: secret_nonce,
             eligible_aged: ZkHash::ZERO,
             lottery_0: ZkHash::ZERO,
             lottery_1: ZkHash::ZERO,
@@ -1131,17 +1134,30 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
 async fn test_handle_epoch_event_applies_matching_secret_to_new_generator() {
     // Secret for the new epoch (1) is applied to the new generator.
     assert_eq!(
-        transition_to_new_epoch_with_secret(1.into()).await,
+        transition_to_new_epoch_with_secret(1.into(), ZkHash::ZERO).await,
         vec![Epoch::new(1)],
         "secret matching the new epoch must be applied to the new generator"
     );
 
     // Secret for a non-matching epoch (5) must not be applied.
     assert!(
-        transition_to_new_epoch_with_secret(5.into())
+        transition_to_new_epoch_with_secret(5.into(), ZkHash::ZERO)
             .await
             .is_empty(),
         "secret for a non-matching epoch must not be applied to the new generator"
+    );
+}
+
+/// Secret `PoL` info for the new epoch whose state differs from the epoch's
+/// public leadership inputs, as when the chain moved between the two being
+/// read, must not be applied: its winning slots cannot prove leadership quota.
+#[test_log::test(tokio::test)]
+async fn test_handle_epoch_event_skips_secret_of_another_state() {
+    assert!(
+        transition_to_new_epoch_with_secret(1.into(), ZkHash::ONE)
+            .await
+            .is_empty(),
+        "secret whose state differs from the public inputs must not be applied"
     );
 }
 

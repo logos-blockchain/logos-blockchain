@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use backends::BlendBackend;
-use diagnostics::log_pol_state_handoff;
+use diagnostics::check_pol_state_handoff;
 use dispatcher::PayloadDispatcher;
 use futures::{
     FutureExt as _, Stream, StreamExt as _,
@@ -1469,15 +1469,16 @@ fn apply_or_hold_secret_pol_info<NodeId, CorePoQGenerator, ProofsGenerator, Proo
 {
     if current_epoch.epoch_info().epoch == pol_secret_info.epoch {
         // Apply now: move the winning-slot stream into the current processor.
-        log_pol_state_handoff(
+        if check_pol_state_handoff(
             &pol_secret_info,
             current_epoch.epoch_info().epoch,
             &current_epoch.epoch_info().poq_leadership_public_inputs,
-        );
-        current_epoch.crypto_processor_mut().set_epoch_private(
-            pol_secret_info.winning_pol_info_stream,
-            pol_secret_info.epoch,
-        );
+        ) {
+            current_epoch.crypto_processor_mut().set_epoch_private(
+                pol_secret_info.winning_pol_info_stream,
+                pol_secret_info.epoch,
+            );
+        }
         *latest_secret_pol_info = None;
     } else {
         // Belongs to an upcoming epoch: keep it to seed that epoch's processor
@@ -1939,15 +1940,16 @@ where
                 let current_secret_info = current_secret_info
                     .take()
                     .expect("Secret PoL info presence checked above.");
-                log_pol_state_handoff(
+                if check_pol_state_handoff(
                     &current_secret_info,
                     new_epoch_info.epoch,
                     &new_epoch_info.poq_leadership_public_inputs,
-                );
-                new_processor.set_epoch_private(
-                    current_secret_info.winning_pol_info_stream,
-                    new_epoch_info.epoch,
-                );
+                ) {
+                    new_processor.set_epoch_private(
+                        current_secret_info.winning_pol_info_stream,
+                        new_epoch_info.epoch,
+                    );
+                }
             }
 
             let (new_scheduler, old_scheduler) = current_scheduler

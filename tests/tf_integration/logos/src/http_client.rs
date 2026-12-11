@@ -51,6 +51,12 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
+/// How long a `PoW` claim request may take. The node proves one `ZkTransfer`
+/// per four claims, so a batch the size of a Blend payload holds a couple of
+/// dozen proofs. A request that gives up early is no cheaper: the node still
+/// builds and publishes that claim, and a retry queues another one behind it.
+const POW_CLAIM_TIMEOUT: Duration = Duration::from_mins(2);
+
 #[derive(Clone)]
 pub struct NodeHttpClient {
     base_url: Url,
@@ -473,13 +479,13 @@ impl NodeHttpClient {
         let request_url = Self::join_path(&self.base_url, POW_CLAIM)?;
         let body = PowClaimRequestBody { claim_address };
 
-        let response: PowClaimResponseBody = self
-            .with_timeout(
-                "PoW claim request",
-                self.http_client
-                    .post::<PowClaimRequestBody, PowClaimResponseBody>(request_url, &body),
-            )
-            .await?;
+        let response: PowClaimResponseBody = Self::with_timeout_of(
+            "PoW claim request",
+            POW_CLAIM_TIMEOUT,
+            self.http_client
+                .post::<PowClaimRequestBody, PowClaimResponseBody>(request_url, &body),
+        )
+        .await?;
 
         Ok(response.tx_hash)
     }
@@ -543,11 +549,25 @@ impl NodeHttpClient {
         .await
     }
 
-    async fn with_timeout<T, F>(&self, operation_name: &str, operation: F) -> Result<T, Error>
+    fn with_timeout<T, F>(
+        &self,
+        operation_name: &str,
+        operation: F,
+    ) -> impl Future<Output = Result<T, Error>>
     where
         F: Future<Output = Result<T, Error>>,
     {
-        let operation_timeout = self.timeout;
+        Self::with_timeout_of(operation_name, self.timeout, operation)
+    }
+
+    async fn with_timeout_of<T, F>(
+        operation_name: &str,
+        operation_timeout: Duration,
+        operation: F,
+    ) -> Result<T, Error>
+    where
+        F: Future<Output = Result<T, Error>>,
+    {
         timeout(operation_timeout, operation)
             .await
             .unwrap_or_else(|_| {

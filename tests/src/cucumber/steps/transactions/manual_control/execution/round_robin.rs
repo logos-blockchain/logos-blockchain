@@ -309,12 +309,14 @@ pub(super) async fn execute_continuous_round_robin(
             cycle + 1
         );
 
+        // Each wallet funds its split with one transaction: the change of the
+        // previous cycle can hold most of its value and still be on its way.
         refresh_round_robin_sender_cache_entries(
             world,
             step,
             &wallet_names,
             coin_split_outputs as u64 * coin_split_value,
-            WalletSendReadiness::TotalValueOnly,
+            WalletSendReadiness::SingleTransaction,
             &mut available_utxos,
             &used_input_note_ids,
         )

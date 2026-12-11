@@ -7,6 +7,7 @@ use std::{
 use lb_core::mantle::notes::NoteNullifier;
 use lb_key_management_system_service::keys::UnsecuredZkKey;
 use lb_wallet::OwnedNote;
+use lb_zktransfer::MAX_INPUTS;
 use tokio::time::sleep;
 use tracing::{info, warn};
 
@@ -461,9 +462,13 @@ where
         let mut eligible_outputs = 0usize;
         let mut eligible_value = 0u64;
 
+        // Largest first, so a readiness that only counts the inputs of one
+        // transaction counts the notes that transaction would spend.
         for utxo in fresh_available_utxos
             .iter()
+            .rev()
             .filter(|utxo| utxo.note.value >= min_value_per_transaction)
+            .take(readiness.max_inputs())
         {
             eligible_outputs += 1;
             eligible_value += utxo.note.value;
@@ -549,6 +554,11 @@ pub enum WalletSendReadiness {
         min_value_per_transaction: u64,
     },
     TotalValueOnly,
+    /// The value available to a single transaction: what the largest
+    /// `MAX_INPUTS` notes hold, as a `ZkTransfer` spends no more notes than
+    /// that. The total value of the wallet can cover a transaction its notes
+    /// cannot fund, while change it is waiting for is not spendable yet.
+    SingleTransaction,
 }
 
 impl WalletSendReadiness {
@@ -560,7 +570,17 @@ impl WalletSendReadiness {
                 min_required_outputs,
                 min_value_per_transaction,
             } => (*min_required_outputs, *min_value_per_transaction),
-            Self::TotalValueOnly => (1, 1),
+            Self::TotalValueOnly | Self::SingleTransaction => (1, 1),
+        }
+    }
+
+    /// How many of the eligible notes, the largest first, count towards the
+    /// required value.
+    #[must_use]
+    pub const fn max_inputs(&self) -> usize {
+        match self {
+            Self::EligibleUtxoBatch { .. } | Self::TotalValueOnly => usize::MAX,
+            Self::SingleTransaction => MAX_INPUTS,
         }
     }
 }
