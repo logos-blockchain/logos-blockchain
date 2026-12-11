@@ -42,9 +42,9 @@ pub struct BlendLayerProof {
 #[derive(Debug, Clone)]
 pub struct ProofsGeneratorSettings {
     pub local_node_index: Option<usize>,
-    pub membership_size: usize,
+    pub membership_size: NonZeroUSize,
     pub public_inputs: PoQVerificationInputsMinusSigningKey,
-    pub encapsulation_layers: NonZeroU64,
+    pub encapsulation_layers: NonZeroUSize,
     pub epoch: Epoch,
     pub pow_mining_pool: Arc<ThreadPool>,
 }

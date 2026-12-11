@@ -4,6 +4,8 @@
 //!
 //! Shared by every bounded collection codec, so they all agree on the format.
 
+use lb_utils::num::LosslessFrom as _;
+
 use super::{BinaryDecode as _, BinaryEncode as _, DecodeError};
 
 /// The largest `MAX` a length prefix encodes.
@@ -88,12 +90,9 @@ pub(super) fn decode_length_prefix<const MAX_LENGTH: usize>(
     match length_prefix_width::<MAX_LENGTH>() {
         NOfBytes::One => u8::decode(input, &()).map(|(rest, len)| (rest, usize::from(len))),
         NOfBytes::Two => u16::decode(input, &()).map(|(rest, len)| (rest, usize::from(len))),
-        NOfBytes::Four => u32::decode(input, &()).map(|(rest, len)| {
-            (
-                rest,
-                len.try_into().expect("usize should be able to hold u32"),
-            )
-        }),
+        NOfBytes::Four => {
+            u32::decode(input, &()).map(|(rest, len)| (rest, usize::lossless_from(len)))
+        }
     }
 }
 

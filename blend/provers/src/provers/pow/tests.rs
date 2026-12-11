@@ -31,7 +31,7 @@ fn settings(pow_overrides: Option<PowInputs>) -> ProofsGeneratorSettings {
 
     ProofsGeneratorSettings {
         local_node_index: None,
-        membership_size: 1,
+        membership_size: 1.try_into().unwrap(),
         public_inputs,
         // Deliberately more encapsulations than one solution's quota covers:
         // a message spanning several solutions is the generator's business,
@@ -69,7 +69,7 @@ async fn proof_generation() {
                 // Membership of 1 -> only a single index can be included
                 expected_node_index: 0,
                 key_nullifier: verified_proof_of_quota.key_nullifier(),
-                total_membership_size: 1,
+                total_membership_size: 1.try_into().unwrap(),
             })
             .unwrap();
 

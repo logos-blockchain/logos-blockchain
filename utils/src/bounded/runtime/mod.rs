@@ -16,6 +16,9 @@
 //! so a value encodes the same under any maximum, and serde, which has no
 //! maximum to give, reads a value under the type's largest.
 
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("Only 64-bit targets are supported.");
+
 use core::{
     fmt::{self, Display, Formatter},
     marker::PhantomData,
@@ -23,7 +26,10 @@ use core::{
 
 use serde::{Serialize, Serializer};
 
-use crate::bounded::{BoundedError, BoundedLen};
+use crate::{
+    bounded::{BoundedError, BoundedLen},
+    num::LosslessFrom as _,
+};
 
 pub mod resizable;
 pub use resizable::{ResizableRuntimeBounded, ResizableRuntimeBoundedVec};
@@ -60,8 +66,23 @@ impl RuntimeMax for u32 {
     const MAX: Self = Self::MAX;
 
     fn to_usize(self) -> usize {
-        self.try_into()
-            .expect("usize should be able to hold u32 on this platform")
+        usize::lossless_from(self)
+    }
+}
+
+impl RuntimeMax for u64 {
+    const MAX: Self = Self::MAX;
+
+    fn to_usize(self) -> usize {
+        usize::lossless_from(self)
+    }
+}
+
+impl RuntimeMax for usize {
+    const MAX: Self = Self::MAX;
+
+    fn to_usize(self) -> usize {
+        self
     }
 }
 

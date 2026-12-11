@@ -94,6 +94,7 @@ impl<T> SerdeOp for T where T: SerializeOp + DeserializeOp {}
 
 #[cfg(test)]
 mod tests {
+    use lb_utils::num::LosslessFrom as _;
     use serde::Serialize;
 
     use super::*;
@@ -140,7 +141,7 @@ mod tests {
         let tmp = String::from("test");
         let size = tmp.bytes_size().unwrap();
         let serialized = tmp.to_bytes().unwrap();
-        assert_eq!(size as usize, serialized.len());
+        assert_eq!(size, u64::lossless_from(serialized.len()));
     }
 
     #[test]

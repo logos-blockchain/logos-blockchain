@@ -1,5 +1,5 @@
 use core::{hash::Hash, mem};
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use lb_blend_membership::Membership;
 use lb_blend_message::{
@@ -8,6 +8,7 @@ use lb_blend_message::{
 };
 use lb_cryptarchia_engine::Epoch;
 use lb_log_targets::blend;
+use lb_utils::num::LosslessFrom as _;
 use rayon::ThreadPool;
 
 use crate::{
@@ -62,6 +63,9 @@ impl PartialDraws {
 pub struct EpochCryptographicProcessor<NodeId, ProofsGenerator> {
     message_layout: MessageLayout,
     membership: Membership<NodeId>,
+    /// The size of `membership`, resolved once on construction: the membership
+    /// of an epoch does not change.
+    membership_size: NonZeroUSize,
     proofs_generator: ProofsGenerator,
     epoch: Epoch,
     partial_draws: PartialDraws,
@@ -86,9 +90,12 @@ where
         epoch: Epoch,
         pow_mining_pool: Arc<ThreadPool>,
     ) -> Self {
+        let membership_size = NonZeroUSize::new(membership.size()).expect(
+            "Blend builds a processor only for a membership of at least the minimum network size, which is not zero.",
+        );
         let generator_settings = ProofsGeneratorSettings {
             local_node_index: membership.local_index(),
-            membership_size: membership.size(),
+            membership_size,
             public_inputs: public_info,
             encapsulation_layers: message_layout.num_blend_layers,
             epoch,
@@ -97,6 +104,7 @@ where
         Self {
             message_layout,
             membership,
+            membership_size,
             proofs_generator: ProofsGenerator::new(generator_settings, winning_pol_info_stream),
             epoch,
             partial_draws: PartialDraws::default(),
@@ -163,7 +171,7 @@ where
     /// can go out under fewer real layers. Returns `None` only when not one
     /// proof is available.
     async fn next_proofs_for(&mut self, payload_type: PayloadType) -> Option<Vec<BlendLayerProof>> {
-        let encapsulations = self.message_layout.num_blend_layers.get() as usize;
+        let encapsulations = self.message_layout.num_blend_layers.get();
         while self.partial_draws.for_type(payload_type).len() < encapsulations
             && let Some(layer_proof) = self.next_proof_for(payload_type).await
         {
@@ -191,15 +199,13 @@ where
         validated_payload: PaddedPayloadBody,
         proofs: Vec<BlendLayerProof>,
     ) -> EncapsulatedMessageWithVerifiedPublicHeader {
-        let membership_size = self.membership.size();
         let proofs_and_signing_keys = proofs
             .into_iter()
             // Collect remote (or local) index info for each PoSel.
             .map(|proof| {
                 let expected_index = proof
-                    .proof_of_selection
-                    .expected_index(membership_size)
-                    .expect("Node index should exist.");
+                        .proof_of_selection
+                        .expected_index(self.membership_size);
                 (proof, expected_index)
             })
             .enumerate()
@@ -236,7 +242,7 @@ where
             &inputs,
             payload_type.into(),
             validated_payload,
-            self.message_layout.num_blend_layers.get() as usize,
+            self.message_layout.num_blend_layers,
         )
         .expect("Number of encapsulation inputs is in `1..=num_blend_layers`.")
     }

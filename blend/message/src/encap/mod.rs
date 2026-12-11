@@ -1,10 +1,11 @@
-use core::num::{NonZeroU64, NonZeroUsize};
+use core::num::NonZeroUsize;
 
 use lb_blend_proofs::{
     quota::{ProofOfQuota, VerifiedProofOfQuota},
     selection::{ProofOfSelection, VerifiedProofOfSelection, inputs::VerifyInputs},
 };
 use lb_key_management_system_keys::keys::Ed25519PublicKey;
+use lb_utils::num::LosslessFrom as _;
 
 use crate::{
     crypto::proofs::PoQVerificationInputsMinusSigningKey,
@@ -52,7 +53,7 @@ pub trait ProofsVerifier {
 /// the messages of an epoch have the same size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MessageLayout {
-    pub num_blend_layers: NonZeroU64,
+    pub num_blend_layers: NonZeroUsize,
     pub payload_body_size: u16,
 }
 
@@ -65,9 +66,8 @@ pub fn encapsulated_message_encoded_size(
         payload_body_size,
     }: MessageLayout,
 ) -> NonZeroUsize {
-    let blending_headers = usize::try_from(num_blend_layers.get())
-        .ok()
-        .and_then(|layers| BLENDING_HEADER_ENCODED_SIZE.checked_mul(layers))
+    let blending_headers = BLENDING_HEADER_ENCODED_SIZE
+        .checked_mul(num_blend_layers.get())
         .expect("The encoded size of the blending headers must not overflow.");
     let total = PUBLIC_HEADER_ENCODED_SIZE
         .checked_add(blending_headers)
@@ -80,7 +80,7 @@ pub fn encapsulated_message_encoded_size(
 
 #[cfg(test)]
 mod encoded_size_tests {
-    use core::num::NonZeroU64;
+    use core::num::NonZeroUsize;
 
     use lb_binary_codec::canonical::BinaryEncode as _;
     use lb_blend_proofs::{
@@ -101,7 +101,7 @@ mod encoded_size_tests {
 
     const PAYLOAD_BODY_SIZE: u16 = 64;
 
-    fn encapsulated_message(layers: usize, payload_body: &[u8]) -> EncapsulatedMessage {
+    fn encapsulated_message(layers: NonZeroUsize, payload_body: &[u8]) -> EncapsulatedMessage {
         let recipient = UnsecuredEd25519Key::from_bytes(&[1u8; 32]);
         let input = EncapsulationInput::new(
             UnsecuredEd25519Key::generate_with_chacha_rng(),
@@ -121,18 +121,18 @@ mod encoded_size_tests {
         .into()
     }
 
-    fn layout(layers: u64) -> MessageLayout {
+    fn layout(layers: usize) -> MessageLayout {
         MessageLayout {
-            num_blend_layers: NonZeroU64::new(layers).unwrap(),
+            num_blend_layers: NonZeroUsize::new(layers).unwrap(),
             payload_body_size: PAYLOAD_BODY_SIZE,
         }
     }
 
     #[test]
     fn a_message_encodes_to_exactly_the_size_its_layout_implies() {
-        for layers in 1..=3u64 {
+        for layers in 1..=3usize {
             assert_eq!(
-                encapsulated_message(usize::try_from(layers).unwrap(), b"payload").encoded_length(),
+                encapsulated_message(layers.try_into().unwrap(), b"payload").encoded_length(),
                 encapsulated_message_encoded_size(layout(layers)).get(),
                 "A {layers}-layer message did not encode to the size its layout implies"
             );

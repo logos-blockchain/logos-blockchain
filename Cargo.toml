@@ -402,9 +402,6 @@ wildcard_enum_match_arm           = { level = "allow" }
 arithmetic_side_effects            = { level = "allow" }
 as_conversions                     = { level = "allow" }
 assertions_on_result_states        = { level = "allow" }
-cast_possible_truncation           = { level = "allow" }
-cast_precision_loss                = { level = "allow" }
-cast_sign_loss                     = { level = "allow" }
 definition_in_module_root          = { level = "allow" }
 doc_paragraphs_missing_punctuation = { level = "allow" }
 error_impl_error                   = { level = "allow" }
