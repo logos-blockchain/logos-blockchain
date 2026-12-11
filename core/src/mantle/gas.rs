@@ -53,6 +53,16 @@ impl BinaryEncode for Gas {
 
 codec_fixtures!(Gas, encode_only, Gas::new(0x0807_0605_0403_0201) => "0102030405060708");
 
+/// `EXECUTION_ZK_CHANNEL_KEY_GAS`: checking the points of a ZK channel key, its
+/// pairing `e(alpha, beta)` and the config root of its configuration.
+///
+/// Held at 1 and out of the era profile until it is measured (#4369).
+pub const ZK_CHANNEL_KEY_GAS: Gas = Gas::new(1);
+/// `EXECUTION_ZK_CHANNEL_PROOF_GAS`: verifying the STF proof of a step, with
+/// its eight public inputs. Held at 1 and out of the era profile until it is
+/// measured (#4369).
+pub const ZK_CHANNEL_PROOF_GAS: Gas = Gas::new(1);
+
 /// The Execution Gas of an era: the base cost of each Operation, in opcode
 /// order, and the measured components of RFC-506 an Operation and a
 /// transaction add to them for what they carry.

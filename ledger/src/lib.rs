@@ -1569,6 +1569,16 @@ impl LedgerState {
                     self.cryptarchia_ledger.update_note_sets(result.note_sets);
                 tx_events.extend(events);
             }
+            SignedOp::ZkChannelCreate(signed_operation) => {
+                let (result, note_sets, events) = self.mantle_ledger.try_apply_zk_channel_create(
+                    signed_operation,
+                    self.cryptarchia_ledger.latest_note_sets().clone(),
+                    self.cryptarchia_ledger.slot,
+                )?;
+                self.mantle_ledger = result;
+                self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
+                tx_events.extend(events);
+            }
         }
 
         Ok((self, balance, tx_events))
@@ -1707,6 +1717,7 @@ mod tests {
         block::genesis::GenesisBlockBuilder,
         mantle::{
             GenesisTime, Op, OpProof, SignedOps,
+            channel::ChannelKind,
             gas::TxGasCalculator as _,
             note_set::{
                 CommitmentMmr, NoteSet, NoteSetIndex, NoteSetUpdate, TxBuffer, TxNoteState,
@@ -1717,7 +1728,7 @@ mod tests {
                 derive_note_nullifier,
             },
             ops::{
-                ChannelInscribeProof, OpId as _, SignedOperation, ZkAndEd25519Proof,
+                ChannelInscribeProof, NoOpProof, OpId as _, SignedOperation, ZkAndEd25519Proof,
                 ZkTransferProof,
                 channel::{
                     ChannelId, GENESIS_CHANNEL_ID, MsgId,
@@ -1729,6 +1740,7 @@ mod tests {
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},
                 transfer::{TransferError, TransferOp, test_utils::prove_transfer},
+                zk_channel::create::ZkChannelCreateOp,
             },
             traits::Hashable as _,
             transactions::{
@@ -1736,6 +1748,7 @@ mod tests {
                 hash::TxHashView,
                 states::{Preverified, Unverified},
             },
+            zk_channel::test_utils::sample_config,
         },
         proofs::{
             channel_multi_sig_proof::{ChannelMultiSigProof, IndexedSignatures},
@@ -3391,6 +3404,79 @@ mod tests {
                 .err(),
             refused
         );
+    }
+
+    /// A ZK channel under `[0x40; 32]`, continuing `[0x3f; 32]`, with one
+    /// sequencer.
+    fn zk_channel_create() -> ZkChannelCreateOp {
+        ZkChannelCreateOp {
+            zk_channel: ChannelId::from([0x40; 32]),
+            parent: MsgId::from([0x3f; 32]),
+            config: sample_config([Ed25519Key::from_bytes(&[0x41; 32]).public_key()].into()),
+            state_root: Fr::from(0x43u64),
+        }
+    }
+
+    fn zk_channel_create_tx(operation: ZkChannelCreateOp) -> SignedOps<Preverified, StandardMode> {
+        let ops = Ops::new(
+            FORK_DIGEST,
+            TxList::new_unchecked(vec![Op::ZkChannelCreate(operation)]),
+        );
+        let proofs = OpProofs::new_unchecked(vec![OpProof::None(NoOpProof)]);
+        SignedOps::from_parts(ops, proofs)
+            .unwrap()
+            .preverify()
+            .unwrap()
+    }
+
+    #[test]
+    fn zk_channel_create_creates_a_zk_channel_under_a_free_id_only() {
+        let test_config = config();
+        let eras = single_era(test_config.clone());
+        let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
+        let operation = zk_channel_create();
+
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zk_channel_create_tx(operation.clone()))
+            .unwrap();
+        let zk_channel = state
+            .mantle_ledger
+            .channels()
+            .channel_state(&operation.zk_channel)
+            .unwrap();
+        assert_eq!(zk_channel.kind(), ChannelKind::ZkChannel);
+        assert_eq!(zk_channel.data().tip_message, operation.parent);
+        assert!(
+            state
+                .latest_note_sets()
+                .channel(&operation.zk_channel)
+                .is_some()
+        );
+
+        // Neither a second ZK channel nor a channel can take the id.
+        assert!(matches!(
+            state.clone().try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zk_channel_create_tx(operation.clone())
+            ),
+            Err(LedgerError::VerificationError(
+                VerificationError::ChannelVerificationError(
+                    mantle::channel::Error::AlreadyExists { .. }
+                )
+            ))
+        ));
+        let (signing_key, _) = create_test_keys();
+        assert!(matches!(
+            state.try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                create_genesis_config_tx(default_channel(operation.zk_channel, &signing_key)),
+            ),
+            Err(LedgerError::VerificationError(
+                VerificationError::ChannelVerificationError(
+                    mantle::channel::Error::WrongKind { .. }
+                )
+            ))
+        ));
     }
 
     #[test]
@@ -6371,10 +6457,7 @@ mod tests {
     mod pow {
         use std::num::NonZeroU64;
 
-        use lb_core::mantle::ops::{
-            NoOpProof,
-            pow::{ClaimPowRewardError, ClaimPowRewardOp, PowTarget},
-        };
+        use lb_core::mantle::ops::pow::{ClaimPowRewardError, ClaimPowRewardOp, PowTarget};
 
         use super::*;
         use crate::config::RewardPoWConfig;

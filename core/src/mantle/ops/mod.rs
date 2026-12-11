@@ -15,6 +15,7 @@ pub mod signed_op;
 pub mod signed_op_error;
 pub mod signed_operation;
 pub mod transfer;
+pub mod zk_channel;
 pub mod zk_transfer;
 
 use std::sync::LazyLock;
@@ -74,7 +75,8 @@ mod mantle_test_vectors {
             fixtures::ops::op_values::{
                 ALL_OPS_COLUMN_HEX, CHANNEL_CONFIG, CHANNEL_WITHDRAW, CLAIM_POW_REWARD, DEPOSIT,
                 FORK_DIGEST, FORK_DIGEST_HEX, INSCRIPTION, SDP_ACTIVE, SDP_DECLARE, SDP_WITHDRAW,
-                SDP_WITHDRAW_PAYLOAD_HEX, TRANSFER,
+                SDP_WITHDRAW_PAYLOAD_HEX, TRANSFER, ZK_CHANNEL_CREATE,
+                ZK_CHANNEL_CREATE_PAYLOAD_HEX,
             },
             ledger::ProvableOperation as _,
             traits::Hashable as _,
@@ -318,6 +320,18 @@ mod mantle_test_vectors {
         assert_eq!(
             hex::encode(op_id_from_payload(&payload)),
             "22cfc077d947c544eada3e018542be63f726bda60c96f64477518eee62d88009"
+        );
+    }
+
+    #[test]
+    fn zk_channel_create_op_id_matches_the_spec_vector() {
+        assert_eq!(
+            hex::encode(ZK_CHANNEL_CREATE.op_bytes()),
+            ZK_CHANNEL_CREATE_PAYLOAD_HEX
+        );
+        assert_eq!(
+            hex::encode(ZK_CHANNEL_CREATE.op_id()),
+            "f78eebd3aceccfda41d1510ebb216932c0cfa0900d39edcdbfcab8092d9f913b"
         );
     }
 
