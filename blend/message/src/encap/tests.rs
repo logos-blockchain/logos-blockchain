@@ -165,6 +165,7 @@ fn encapsulate_and_decapsulate() {
     else {
         panic!("Expected an incompleted message");
     };
+    let msg = EncapsulatedMessage::from(*msg);
 
     // We cannot decapsulate with an invalid private key,
     // which we already used for the first decapsulation.
@@ -337,6 +338,7 @@ fn encapsulate_and_decapsulate_via_two_step_verification() {
     else {
         panic!("Expected an incompleted message");
     };
+    let msg = EncapsulatedMessage::from(*msg);
 
     let DecapsulationOutput::Completed {
         fully_decapsulated_message,
@@ -432,7 +434,7 @@ fn encapsulate_and_decapsulate_fewer_layers_than_maximum() {
                     ..
                 } => {
                     assert_ne!(hop, 0, "the innermost layer should complete the message");
-                    msg = *remaining_encapsulated_message;
+                    msg = (*remaining_encapsulated_message).into();
                 }
                 DecapsulationOutput::Completed {
                     fully_decapsulated_message,
@@ -546,7 +548,7 @@ fn blending_header_differences_change_at_every_hop() {
                 blocks_xor(&released, index - 1)
             );
         }
-        received = *remaining_encapsulated_message;
+        received = (*remaining_encapsulated_message).into();
     }
 }
 

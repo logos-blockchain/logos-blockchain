@@ -572,6 +572,20 @@ impl<CorePoQGenerator> CoreLeaderAndPowProofsGenerator<CorePoQGenerator>
 #[derive(Debug, Clone)]
 pub struct MockProofsVerifier(ZkHash);
 
+thread_local! {
+    /// The number of proofs of quota every [`MockProofsVerifier`] of this
+    /// thread has verified.
+    static POQ_VERIFICATIONS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+impl MockProofsVerifier {
+    /// Returns the number of proofs of quota verified on this thread since the
+    /// last call, and resets it.
+    pub fn take_poq_verifications() -> u64 {
+        POQ_VERIFICATIONS.with(|count| count.replace(0))
+    }
+}
+
 impl ProofsVerifier for MockProofsVerifier {
     type Error = ();
 
@@ -584,6 +598,7 @@ impl ProofsVerifier for MockProofsVerifier {
         proof: ProofOfQuota,
         _signing_key: &Ed25519PublicKey,
     ) -> Result<VerifiedProofOfQuota, Self::Error> {
+        POQ_VERIFICATIONS.with(|count| count.set(count.get() + 1));
         let expected_proof = epoch_based_dummy_proofs(self.0).proof_of_quota;
         if proof == expected_proof {
             Ok(expected_proof)
@@ -606,7 +621,7 @@ impl ProofsVerifier for MockProofsVerifier {
     }
 }
 
-fn epoch_based_dummy_proofs(epoch: ZkHash) -> BlendLayerProof {
+pub fn epoch_based_dummy_proofs(epoch: ZkHash) -> BlendLayerProof {
     let epoch_bytes = fr_to_bytes(&epoch);
     BlendLayerProof {
         proof_of_quota: VerifiedProofOfQuota::from_bytes_unchecked({

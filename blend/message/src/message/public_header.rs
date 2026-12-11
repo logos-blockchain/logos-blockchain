@@ -60,16 +60,6 @@ impl PublicHeader {
         }
     }
 
-    pub fn verify_proof_of_quota<Verifier>(&self, verifier: &Verifier) -> Result<(), Error>
-    where
-        Verifier: ProofsVerifier,
-    {
-        verifier
-            .verify_proof_of_quota(self.proof_of_quota, &self.signing_pubkey)
-            .map_err(|_| Error::ProofOfQuotaVerificationFailed(quota::Error::InvalidProof))?;
-        Ok(())
-    }
-
     pub const fn signing_pubkey(&self) -> &Ed25519PublicKey {
         &self.signing_pubkey
     }

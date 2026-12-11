@@ -29,7 +29,7 @@ use crate::{
         BlendingHeader, Payload, PublicHeader,
         blending_header::BLENDING_HEADER_ENCODED_SIZE,
         payload::{PAYLOAD_HEADER_SIZE, PaddedPayloadBody, payload_encoded_size},
-        public_header::VerifiedPublicHeader,
+        public_header::{PublicHeaderWithVerifiedSignature, VerifiedPublicHeader},
     },
 };
 
@@ -223,7 +223,7 @@ impl EncapsulatedPart {
             } => {
                 let decapsulated_payload =
                     self.payload.decapsulate(&mut key.cipher(domains::PAYLOAD));
-                verify_intermediate_reconstructed_public_header(
+                let public_header = verify_intermediate_reconstructed_public_header(
                     &public_header,
                     &encapsulated_private_header,
                     &decapsulated_payload,
@@ -289,21 +289,22 @@ impl BinaryDecode for EncapsulatedPart {
 ///
 /// Verification includes everything that is verified in
 /// [`verify_last_reconstructed_public_header`], plus the `PoQ` of the
-/// reconstructed header.
+/// reconstructed header. The verified header is returned, so that processing
+/// does not verify it again.
 fn verify_intermediate_reconstructed_public_header<Verifier>(
     public_header: &PublicHeader,
     private_header: &EncapsulatedPrivateHeader,
     payload: &EncapsulatedPayload,
     verifier: &Verifier,
-) -> Result<(), Error>
+) -> Result<VerifiedPublicHeader, Error>
 where
     Verifier: ProofsVerifier,
 {
-    verify_last_reconstructed_public_header(public_header, private_header, payload)?;
+    let public_header =
+        verify_last_reconstructed_public_header(public_header, private_header, payload)?;
     // Verify the proof of quota in the reconstructed public header
     tracing::trace!(target: LOG_TARGET, "Verifying proof of quota of intermediate reconstructed public header.");
-    public_header.verify_proof_of_quota(verifier)?;
-    Ok(())
+    public_header.verify_proof_of_quota(verifier)
 }
 
 /// Verify the public header reconstructed when decapsulating the last private
@@ -316,10 +317,9 @@ fn verify_last_reconstructed_public_header(
     public_header: &PublicHeader,
     private_header: &EncapsulatedPrivateHeader,
     payload: &EncapsulatedPayload,
-) -> Result<(), Error> {
+) -> Result<PublicHeaderWithVerifiedSignature, Error> {
     // Verify the signature in the reconstructed public header
-    public_header.verify_signature(&signing_body(private_header, payload))?;
-    Ok(())
+    public_header.verify_signature(&signing_body(private_header, payload))
 }
 
 /// Returns the body that should be signed: the canonical encodings of the

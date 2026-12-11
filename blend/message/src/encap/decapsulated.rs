@@ -2,16 +2,21 @@ use lb_blend_proofs::selection::VerifiedProofOfSelection;
 
 use crate::{
     PayloadType,
-    encap::encapsulated::{EncapsulatedMessage, EncapsulatedPart, EncapsulatedPrivateHeader},
-    message::{Payload, PublicHeader},
+    encap::{
+        encapsulated::{EncapsulatedPart, EncapsulatedPrivateHeader},
+        validated::EncapsulatedMessageWithVerifiedPublicHeader,
+    },
+    message::{Payload, PublicHeader, public_header::VerifiedPublicHeader},
     reward::BlendingToken,
 };
 
-/// The output of [`EncapsulatedMessage::decapsulate`]
+/// The output of [`EncapsulatedMessageWithVerifiedPublicHeader::decapsulate`]
 #[derive(Clone)]
 pub enum DecapsulationOutput {
     Incompleted {
-        remaining_encapsulated_message: Box<EncapsulatedMessage>,
+        /// The message of the next layer. Decapsulation verified its public
+        /// header: the signature and the proof of quota.
+        remaining_encapsulated_message: Box<EncapsulatedMessageWithVerifiedPublicHeader>,
         blending_token: BlendingToken,
     },
     Completed {
@@ -25,8 +30,8 @@ pub(super) enum PartDecapsulationOutput {
     Incompleted {
         // Encapsulated part of the next layer.
         encapsulated_part: EncapsulatedPart,
-        // Public (unverified) header of the next layer.
-        public_header: Box<PublicHeader>,
+        // Verified public header of the next layer.
+        public_header: Box<VerifiedPublicHeader>,
         // Verified PoSel of the current layer.
         verified_proof_of_selection: VerifiedProofOfSelection,
     },
