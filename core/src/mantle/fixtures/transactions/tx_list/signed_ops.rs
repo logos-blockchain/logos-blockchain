@@ -3,9 +3,12 @@ use std::borrow::Cow;
 use ark_ff::AdditiveGroup as _;
 use lb_binary_codec::canonical::{CodecFixtures, decode_fixture_hex};
 use lb_groth16::{CompressedGroth16Proof, Fr};
-use lb_key_management_system_keys::keys::{Ed25519Signature, UnverifiedEd25519PublicKey};
+use lb_key_management_system_keys::keys::{
+    Ed25519Key, Ed25519Signature, UnverifiedEd25519PublicKey,
+};
 
 use crate::mantle::{
+    Op, OpProof,
     fixtures::{
         ops::op_values::{
             ALL_OPS_COLUMN_HEX, CHANNEL_CONFIG, CHANNEL_WITHDRAW, CLAIM_POW_REWARD, DEPOSIT,
@@ -27,8 +30,9 @@ use crate::mantle::{
         },
         transfer::TransferOp,
     },
+    traits::Hashable as _,
     transactions::{
-        SignedOps, TxList,
+        OpProofs, Ops, SignedOps, TxList,
         states::{Unverified, VerificationState},
     },
 };
@@ -36,6 +40,41 @@ use crate::mantle::{
 impl<State: VerificationState, Mode: VerificationMode> lb_binary_codec::canonical::sealed::Sealed
     for SignedOps<State, Mode>
 {
+}
+
+const SIGNED_INSCRIPTION_HEX: &str = concat!(
+    "1111111111111111111111111111111111111111111111111111111111111111", // fork digest
+    "01",                                                               // operation count
+    "11",                                                               // inscription discriminant
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // channel
+    "05000000",                                                         // payload length
+    "68656c6c6f",                                                       // payload
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", // parent
+    "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c", // signer
+    "0000",                                                             // no mini-blocks
+    "792ef3ce43ed5872656c85944909a7d9a4d0c429cba489ec207efdba7459c69a", // signature
+    "73f38bdb757d074ee13dbeb99fe17cbace7b56b0c565e3d3528b5bc29d198706",
+);
+
+fn signed_inscription<State: VerificationState, Mode: VerificationMode>() -> SignedOps<State, Mode>
+{
+    let key = Ed25519Key::from_bytes(&[4; 32]);
+    let ops = Ops::new(
+        FORK_DIGEST,
+        [Op::ChannelInscribe(InscriptionOp {
+            channel_id: ChannelId::from([0xAA; 32]),
+            inscription: Inscription::new_unchecked(b"hello".to_vec()),
+            parent: MsgId::from([0xBB; 32]),
+            signer: key.public_key().into_unverified(),
+            mini_blocks: MiniBlocks::default(),
+        })],
+    );
+    let proof = OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(
+        key.sign_payload(ops.hash().as_signing_bytes()),
+    ));
+    SignedOps::<Unverified, Mode>::from_parts(ops, OpProofs::from([proof]))
+        .unwrap()
+        .into_state_trusted()
 }
 
 const TWO_OPS_HEX: &str = concat!(
@@ -172,6 +211,10 @@ impl<State: VerificationState, Mode: VerificationMode> lb_binary_codec::canonica
                 value: all_ops(),
                 bytes: Cow::Owned(decode_fixture_hex(&all_ops_hex())),
             },
+            lb_binary_codec::canonical::CodecFixture {
+                value: signed_inscription(),
+                bytes: Cow::Owned(decode_fixture_hex(SIGNED_INSCRIPTION_HEX)),
+            },
         ]
         .into()
     }
@@ -179,6 +222,9 @@ impl<State: VerificationState, Mode: VerificationMode> lb_binary_codec::canonica
 
 #[cfg(test)]
 mod tests {
+    use lb_binary_codec::canonical::{BinaryDecode as _, DecodeError, decode_fixture_hex};
+
+    use super::TWO_OPS_HEX;
     use crate::mantle::{
         ledger::verification_mode::StandardMode,
         transactions::{SignedOps, states::Unverified},
@@ -190,5 +236,21 @@ mod tests {
             SignedOps<Unverified, StandardMode>,
             _,
         >(|| u32::MAX);
+    }
+
+    #[test]
+    fn signed_operations_reject_truncated_proofs() {
+        let wire = decode_fixture_hex(TWO_OPS_HEX);
+        // Cut the transfer proof short, then cut the inscription signature
+        // short.
+        for missing in [65, 1] {
+            assert!(matches!(
+                SignedOps::<Unverified, StandardMode>::decode_all(
+                    &wire[..wire.len() - missing],
+                    &0
+                ),
+                Err(DecodeError::UnexpectedEnd { .. })
+            ));
+        }
     }
 }

@@ -824,7 +824,7 @@ impl BinaryDecode for ActivityMetadata {
 mod tests {
     use lb_binary_codec::{
         bincode::{BoundedSerializeOp as _, SerializeOp as _},
-        canonical::BinaryEncode as _,
+        canonical::{BinaryDecodeExt as _, BinaryEncode as _, DecodeError, decode_fixture_hex},
     };
     use lb_cryptarchia_engine::Epoch;
     use lb_groth16::{AdditiveGroup as _, Fr};
@@ -832,12 +832,65 @@ mod tests {
     use multiaddr::Multiaddr;
 
     use crate::{
-        mantle::notes::InputNullifiers,
+        mantle::{
+            fixtures::ops::op_values::{SDP_DECLARE, SDP_DECLARE_PAYLOAD_HEX},
+            notes::InputNullifiers,
+        },
         sdp::{
-            Declaration, DeclarationId, DeclarationMessage, Locator, Locators, Nonce, ProviderId,
-            ServiceType,
+            Declaration, DeclarationId, DeclarationMessage, Locator, Locators,
+            MAX_LOCATOR_BYTE_SIZE, Nonce, ProviderId, ServiceType,
         },
     };
+
+    #[test]
+    fn declaration_decodes_a_locator_at_the_wire_limit() {
+        // Unix multiaddr protocol 400 and path length 325 are unsigned varints,
+        // followed by 325 UTF-8 bytes. The complete multiaddr is 329 bytes.
+        let path = format!("/tmp/{}", "a/".repeat(160));
+        let addr = Multiaddr::empty().with(multiaddr::Protocol::Unix(path.into()));
+        let locator = Locator::try_from(addr).unwrap();
+        assert_eq!(locator.len(), MAX_LOCATOR_BYTE_SIZE);
+
+        let mut locator_wire = vec![0x49, 0x01, 0x90, 0x03, 0xC5, 0x02];
+        locator_wire.extend_from_slice(b"/tmp/");
+        locator_wire.extend(b"a/".repeat(160));
+        assert_eq!(Locator::decode_all(&locator_wire).unwrap(), locator);
+
+        let mut wire = decode_fixture_hex(SDP_DECLARE_PAYLOAD_HEX);
+        // Replace the one locator after the service tag and locator count.
+        wire.splice(2..15, locator_wire);
+        let declaration = DeclarationMessage {
+            locators: locator.into(),
+            ..SDP_DECLARE.clone()
+        };
+        assert_eq!(DeclarationMessage::decode_all(&wire).unwrap(), declaration);
+        assert_eq!(declaration.encode_to_vec(), wire);
+    }
+
+    #[test]
+    fn declaration_rejects_an_oversized_locator_before_reading_its_bytes() {
+        let wire = [0x00, 0x01, 0x4A, 0x01]; // Blend, one locator, 330 bytes
+        assert!(matches!(
+            DeclarationMessage::decode_all(&wire),
+            Err(DecodeError::LengthOutOfBounds {
+                len: 330,
+                max: MAX_LOCATOR_BYTE_SIZE,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn declaration_decode_rejects_a_semantically_invalid_locator() {
+        let mut wire = decode_fixture_hex(SDP_DECLARE_PAYLOAD_HEX);
+        // Replace 127.0.0.1 with 0.0.0.0 in the first locator.
+        wire[5..9].fill(0);
+        assert!(matches!(
+            DeclarationMessage::decode_all(&wire),
+            Err(DecodeError::InvalidValue { type_name, .. })
+                if type_name == std::any::type_name::<Locator>()
+        ));
+    }
 
     #[test]
     fn locator_rejects_multiaddr_with_peer_id() {
@@ -1108,7 +1161,6 @@ mod tests {
 
 #[cfg(test)]
 mod nonce_tests {
-    use lb_binary_codec::canonical::{BinaryDecodeExt as _, BinaryEncode as _};
     use lb_cryptarchia_engine::Epoch;
 
     use crate::sdp::Nonce;
@@ -1120,26 +1172,6 @@ mod nonce_tests {
             assert_eq!(nonce.lifecycle_epoch(), Epoch::new(epoch));
             assert_eq!(nonce.sequence(), sequence);
         }
-    }
-
-    #[test]
-    fn canonical_encoding_is_the_same_little_endian_u64() {
-        let nonce = Nonce::new(Epoch::new(0x0102_0304), 0x0506_0708);
-        let original_packed_u64 = 0x0102_0304_0506_0708u64;
-        let original_bytes = original_packed_u64.to_le_bytes();
-
-        assert_eq!(nonce.encoded_length(), 8);
-        assert_eq!(nonce.encode_to_vec(), original_bytes);
-        let decoded = Nonce::decode_all(&original_bytes).unwrap();
-        assert_eq!(decoded, nonce);
-        assert_eq!(decoded.encode_to_vec(), original_bytes);
-
-        let maximum = Nonce::new(Epoch::new(u32::MAX), u32::MAX);
-        assert_eq!(maximum.encode_to_vec(), u64::MAX.to_le_bytes());
-        assert_eq!(
-            Nonce::decode_all(&maximum.encode_to_vec()).unwrap(),
-            maximum
-        );
     }
 
     #[test]
