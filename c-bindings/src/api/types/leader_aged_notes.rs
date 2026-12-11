@@ -2,18 +2,37 @@ use std::ptr;
 
 use lb_core::mantle::note_set::NoteSetIndex;
 
-use crate::api::types::{
-    hash::{HeaderId, NoteCommitment},
-    value::Value,
+use crate::{
+    api::types::{
+        hash::{HeaderId, NoteCommitment},
+        value::Value,
+    },
+    errors::{OperationStatus, OperationStatusCode},
 };
 
-/// The kind of a note set.
+/// The kind of note set.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteSetKind {
-    Ledger,
-    Sdp,
-    Channel,
+    Ledger = 0,
+    Sdp = 1,
+    Channel = 2,
+}
+
+impl TryFrom<u32> for NoteSetKind {
+    type Error = OperationStatus;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Ledger),
+            1 => Ok(Self::Sdp),
+            2 => Ok(Self::Channel),
+            unknown => Err(OperationStatus::error(
+                OperationStatusCode::ValidationError,
+                format!("Unknown note set kind {unknown}."),
+            )),
+        }
+    }
 }
 
 /// A note set of the ledger: the ledger set, the SDP set or the set of a
@@ -85,5 +104,30 @@ impl Default for LeaderAgedNotes {
             len: 0,
             total_value: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::errors::free_operation_status;
+
+    #[test]
+    fn note_set_kind_from_its_discriminant() {
+        for (value, kind) in [
+            (0, NoteSetKind::Ledger),
+            (1, NoteSetKind::Sdp),
+            (2, NoteSetKind::Channel),
+        ] {
+            assert_eq!(NoteSetKind::try_from(value).unwrap(), kind);
+        }
+    }
+
+    #[test]
+    fn note_set_kind_refuses_an_unknown_discriminant() {
+        let error = NoteSetKind::try_from(3).unwrap_err();
+
+        assert_eq!(error.code, OperationStatusCode::ValidationError);
+        unsafe { free_operation_status(error) };
     }
 }

@@ -12,6 +12,7 @@ use lb_core::{
     header::HeaderId as CoreHeaderId,
     mantle::{
         Note, TxHash,
+        note_set::NoteSetIndex,
         ops::channel::{ChannelId, deposit::Metadata, inscribe::Inscription},
         traits::Hashable as _,
     },
@@ -29,7 +30,7 @@ use crate::{
     api::types::{
         hash::{Hash, HeaderId},
         known_addresses::KnownAddresses,
-        leader_aged_notes::{LeaderAgedNote, LeaderAgedNotes},
+        leader_aged_notes::{LeaderAgedNote, LeaderAgedNotes, NoteSetKind},
         value::Value,
         wallet_notes::{WalletNote, WalletNotes},
     },
@@ -669,6 +670,171 @@ pub(crate) unsafe fn parse_public_key(pointer: *const u8) -> StatusResult<ZkPubl
     })
 }
 
+/// Parses a 32-byte little-endian buffer into a note nonce.
+///
+/// Bytes that don't encode a canonical field element are rejected.
+///
+/// # Safety
+///
+/// `pointer` must be non-null and point to at least 32 readable bytes.
+unsafe fn parse_nonce(pointer: *const u8) -> StatusResult<Fr> {
+    let bytes = unsafe { std::slice::from_raw_parts(pointer, 32) };
+    fr_from_bytes(bytes).map_err(|error| {
+        OperationStatus::error(
+            OperationStatusCode::DynError,
+            format!("Invalid nonce: {error:?}"),
+        )
+    })
+}
+
+/// Arguments for [`import_note`].
+#[repr(C)]
+pub struct ImportNoteArguments {
+    /// The value of the note.
+    pub value: u64,
+    /// The 32-byte nonce of the note, which [`transfer_funds`] returns to the
+    /// sender as `recipient_note_nonce`.
+    pub nonce: *const u8,
+    /// The 32-byte public key the note is paid to.
+    /// The key must belong to this node's wallet.
+    pub public_key: *const u8,
+    /// Optional pointer to the 32-byte staking key of the note.
+    /// If null, it is `public_key`, as in every note [`transfer_funds`]
+    /// creates.
+    pub optional_stake_public_key: *const u8,
+    /// The kind of the note set holding the note, a [`NoteSetKind`] value:
+    /// `Ledger` for a note [`transfer_funds`] creates.
+    pub note_set_kind: u32,
+    /// The 32-byte ID of the channel holding the note.
+    /// Required if `note_set_kind` is `Channel`, ignored otherwise.
+    pub channel_id: *const u8,
+}
+
+impl ImportNoteArguments {
+    /// Validates that all required pointers are non-null.
+    fn validate(&self) -> Result<(), OperationStatus> {
+        if self.nonce.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ImportNote contains a null `nonce` pointer.",
+            ));
+        }
+        if self.public_key.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ImportNote contains a null `public_key` pointer.",
+            ));
+        }
+        if self.note_set_kind == NoteSetKind::Channel as u32 && self.channel_id.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ImportNote contains a null `channel_id` pointer.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The note the arguments describe.
+    ///
+    /// Its staking key is `public_key` unless `optional_stake_public_key` is
+    /// given.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::validate`] must have passed, and every non-null pointer must
+    /// point to at least 32 readable bytes.
+    unsafe fn note(&self) -> StatusResult<Note> {
+        let nonce = unsafe { parse_nonce(self.nonce) }?;
+        let public_key = unsafe { parse_public_key(self.public_key) }?;
+        let mut note = Note::new(self.value, nonce, public_key);
+        if !self.optional_stake_public_key.is_null() {
+            note.stake_public_key = unsafe { parse_public_key(self.optional_stake_public_key) }?;
+        }
+        Ok(note)
+    }
+
+    /// The note set holding the note.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::validate`] must have passed, and `channel_id`, when read, must
+    /// point to at least 32 readable bytes.
+    unsafe fn note_set(&self) -> StatusResult<NoteSetIndex> {
+        Ok(match NoteSetKind::try_from(self.note_set_kind)? {
+            NoteSetKind::Ledger => NoteSetIndex::Ledger,
+            NoteSetKind::Sdp => NoteSetIndex::Sdp,
+            NoteSetKind::Channel => {
+                let channel_id = unsafe { *self.channel_id.cast::<[u8; 32]>() };
+                NoteSetIndex::Channel(ChannelId::from(channel_id))
+            }
+        })
+    }
+}
+
+/// Imports a note into the node's wallet.
+///
+/// This is a synchronous wrapper around [`wallet::import_note`].
+///
+/// # Arguments
+///
+/// - `node`: A [`LogosBlockchainNode`] instance.
+/// - `note`: The note to import.
+/// - `note_set`: The note set holding the note.
+///
+/// # Returns
+///
+/// `Ok(())` on success, or an [`OperationStatus`] error on failure.
+pub(crate) fn import_note_sync(
+    node: &LogosBlockchainNode,
+    note: Note,
+    note_set: NoteSetIndex,
+) -> StatusResult<()> {
+    node.call(
+        "Failed to import the note",
+        wallet::import_note(node.get_overwatch_handle(), note, note_set),
+    )
+}
+
+/// Imports a note paid to this node's wallet by a transaction it did not build.
+///
+/// The wallet adopts the note when it applies the block that creates it, so
+/// the note **must be imported before that block**. Importing it later also
+/// succeeds, but the wallet does not see the note. Success doesn't mean that
+/// the note exists.
+///
+/// # Arguments
+///
+/// - `node`: A non-null pointer to a [`LogosBlockchainNode`] instance.
+/// - `arguments`: A non-null pointer to an [`ImportNoteArguments`].
+///
+/// # Returns
+///
+/// [`OperationStatus::OK`] once the wallet stored the note, or an
+/// [`OperationStatus`] error on failure, such as a `public_key` that isn't one
+/// of the wallet.
+///
+/// # Safety
+///
+/// This function is unsafe because it dereferences raw pointers. The caller
+/// must ensure that all pointers are valid.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn import_note(
+    node: *const LogosBlockchainNode,
+    arguments: *const ImportNoteArguments,
+) -> OperationStatus {
+    return_error_if_null_pointer!(node);
+    return_error_if_null_pointer!(arguments);
+    let arguments = unsafe { &*arguments };
+    unwrap_or_return_error!(arguments.validate());
+    let note = unwrap_or_return_error!(unsafe { arguments.note() });
+    let note_set = unwrap_or_return_error!(unsafe { arguments.note_set() });
+
+    let node = unsafe { &*node };
+    unwrap_or_return_error!(import_note_sync(node, note, note_set));
+    OperationStatus::OK
+}
+
 pub type FfiChannelDepositResult = FfiStatusResult<Hash>;
 
 /// Arguments for [`channel_deposit`].
@@ -1264,4 +1430,163 @@ pub unsafe extern "C" fn submit_signed_transaction(
     ));
 
     FfiSubmitTransactionResult::ok(transaction_hash)
+}
+
+#[cfg(test)]
+mod import_note_tests {
+    use super::*;
+    use crate::errors::free_operation_status;
+
+    const CHANNEL_ID: [u8; 32] = [7; 32];
+
+    fn bytes(value: u64) -> [u8; 32] {
+        fr_to_bytes(&Fr::from(value))
+    }
+
+    fn import_note_arguments(
+        nonce: &[u8; 32],
+        public_key: &[u8; 32],
+        stake_public_key: Option<&[u8; 32]>,
+        note_set_kind: u32,
+    ) -> ImportNoteArguments {
+        ImportNoteArguments {
+            value: 5,
+            nonce: nonce.as_ptr(),
+            public_key: public_key.as_ptr(),
+            optional_stake_public_key: stake_public_key.map_or(ptr::null(), |key| key.as_ptr()),
+            note_set_kind,
+            channel_id: CHANNEL_ID.as_ptr(),
+        }
+    }
+
+    #[test]
+    fn note_stakes_with_its_public_key_by_default() {
+        let (nonce, public_key) = (bytes(1), bytes(2));
+        let arguments =
+            import_note_arguments(&nonce, &public_key, None, NoteSetKind::Ledger as u32);
+
+        let note = unsafe { arguments.note() }.unwrap();
+
+        let public_key = ZkPublicKey::new(Fr::from(2u64));
+        assert_eq!(
+            note,
+            Note {
+                value: 5,
+                nonce: Fr::from(1u64),
+                public_key,
+                stake_public_key: public_key,
+            }
+        );
+    }
+
+    #[test]
+    fn note_stakes_with_the_given_stake_public_key() {
+        let (nonce, public_key, stake_public_key) = (bytes(1), bytes(2), bytes(3));
+        let arguments = import_note_arguments(
+            &nonce,
+            &public_key,
+            Some(&stake_public_key),
+            NoteSetKind::Ledger as u32,
+        );
+
+        let note = unsafe { arguments.note() }.unwrap();
+
+        assert_eq!(note.public_key, ZkPublicKey::new(Fr::from(2u64)));
+        assert_eq!(note.stake_public_key, ZkPublicKey::new(Fr::from(3u64)));
+    }
+
+    #[test]
+    fn note_set_follows_the_note_set_kind() {
+        let (nonce, public_key) = (bytes(1), bytes(2));
+        for (kind, note_set) in [
+            (NoteSetKind::Ledger, NoteSetIndex::Ledger),
+            (NoteSetKind::Sdp, NoteSetIndex::Sdp),
+            (
+                NoteSetKind::Channel,
+                NoteSetIndex::Channel(ChannelId::from(CHANNEL_ID)),
+            ),
+        ] {
+            let arguments = import_note_arguments(&nonce, &public_key, None, kind as u32);
+
+            assert_eq!(unsafe { arguments.note_set() }.unwrap(), note_set);
+        }
+    }
+
+    #[test]
+    fn parse_nonce_reads_a_canonical_field_element() {
+        let nonce = bytes(1);
+
+        assert_eq!(
+            unsafe { parse_nonce(nonce.as_ptr()) }.unwrap(),
+            Fr::from(1u64)
+        );
+    }
+
+    #[test]
+    fn parse_nonce_refuses_a_non_canonical_field_element() {
+        let nonce = [0xFF; 32];
+
+        let error = unsafe { parse_nonce(nonce.as_ptr()) }.unwrap_err();
+
+        assert_eq!(error.code, OperationStatusCode::DynError);
+        unsafe { free_operation_status(error) };
+    }
+
+    #[test]
+    fn validate_accepts_a_null_channel_id_outside_a_channel() {
+        let (nonce, public_key) = (bytes(1), bytes(2));
+        let mut arguments =
+            import_note_arguments(&nonce, &public_key, None, NoteSetKind::Ledger as u32);
+        arguments.channel_id = ptr::null();
+
+        assert!(arguments.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_accepts_a_channel_with_its_channel_id() {
+        let (nonce, public_key) = (bytes(1), bytes(2));
+        let arguments =
+            import_note_arguments(&nonce, &public_key, None, NoteSetKind::Channel as u32);
+
+        assert!(arguments.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_refuses_a_null_nonce() {
+        let (nonce, public_key) = (bytes(1), bytes(2));
+        let mut arguments =
+            import_note_arguments(&nonce, &public_key, None, NoteSetKind::Ledger as u32);
+        arguments.nonce = ptr::null();
+
+        let error = arguments.validate().unwrap_err();
+
+        assert_eq!(error.code, OperationStatusCode::NullPointer);
+        unsafe { free_operation_status(error) };
+    }
+
+    #[test]
+    fn validate_refuses_a_null_public_key() {
+        let (nonce, public_key) = (bytes(1), bytes(2));
+        let mut arguments =
+            import_note_arguments(&nonce, &public_key, None, NoteSetKind::Ledger as u32);
+        arguments.public_key = ptr::null();
+
+        let error = arguments.validate().unwrap_err();
+
+        assert_eq!(error.code, OperationStatusCode::NullPointer);
+        unsafe { free_operation_status(error) };
+    }
+
+    #[test]
+    fn validate_refuses_a_channel_without_its_channel_id() {
+        let (nonce, public_key) = (bytes(1), bytes(2));
+        let mut arguments =
+            import_note_arguments(&nonce, &public_key, None, NoteSetKind::Channel as u32);
+        arguments.channel_id = ptr::null();
+
+        let error = arguments.validate().unwrap_err();
+
+        assert_eq!(error.code, OperationStatusCode::NullPointer);
+        unsafe { free_operation_status(error) };
+    }
 }

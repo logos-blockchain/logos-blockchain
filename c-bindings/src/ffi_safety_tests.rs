@@ -71,14 +71,16 @@ use crate::{
         },
         time::{free_time_info, get_time_info},
         types::{
-            known_addresses::KnownAddresses, leader_aged_notes::LeaderAgedNotes,
+            known_addresses::KnownAddresses,
+            leader_aged_notes::{LeaderAgedNotes, NoteSetKind},
             wallet_notes::WalletNotes,
         },
         wallet::{
-            ChannelDepositArguments, TransferFundsArguments, ZkChannelDepositArguments,
-            channel_deposit, free_known_addresses, free_leader_aged_notes, free_wallet_notes,
-            get_balance, get_known_addresses, get_leader_aged_notes, get_wallet_notes,
-            submit_signed_transaction, transfer_funds, wallet_fund_tx, zk_channel_deposit,
+            ChannelDepositArguments, ImportNoteArguments, TransferFundsArguments,
+            ZkChannelDepositArguments, channel_deposit, free_known_addresses,
+            free_leader_aged_notes, free_wallet_notes, get_balance, get_known_addresses,
+            get_leader_aged_notes, get_wallet_notes, import_note, submit_signed_transaction,
+            transfer_funds, wallet_fund_tx, zk_channel_deposit,
         },
     },
     errors::free_operation_status,
@@ -237,6 +239,7 @@ mod no_node {
             assert_eq!(code(get_wallet_notes(node, id.as_ptr(), ptr::null())), np);
             assert_eq!(code(get_leader_aged_notes(node, ptr::null())), np);
             assert_eq!(code(transfer_funds(node, ptr::null())), np);
+            assert_eq!(code(import_note(node, ptr::null())), np);
             assert_eq!(code(channel_deposit(node, ptr::null())), np);
             assert_eq!(code(zk_channel_deposit(node, ptr::null())), np);
             assert_eq!(code(wallet_fund_tx(node, s)), np);
@@ -935,6 +938,54 @@ mod with_node {
             );
             transfer(key.as_ptr(), funding.as_ptr(), 1, key.as_ptr(), 1);
             transfer(key.as_ptr(), funding.as_ptr(), 1, key.as_ptr(), u64::MAX);
+
+            let import = |nonce: *const u8,
+                          public_key: *const u8,
+                          stake_public_key: *const u8,
+                          note_set_kind: u32,
+                          channel_id: *const u8| {
+                let arguments = ImportNoteArguments {
+                    value: 1,
+                    nonce,
+                    public_key,
+                    optional_stake_public_key: stake_public_key,
+                    note_set_kind,
+                    channel_id,
+                };
+                log("import_note", import_note(node, &raw const arguments))
+            };
+            let null = ptr::null();
+            let ledger = NoteSetKind::Ledger as u32;
+            let channel = NoteSetKind::Channel as u32;
+            assert_eq!(import(null, key.as_ptr(), null, ledger, null), np);
+            assert_eq!(import(zero.as_ptr(), null, null, ledger, null), np);
+            assert_eq!(import(zero.as_ptr(), key.as_ptr(), null, channel, null), np);
+            assert_eq!(
+                import(zero.as_ptr(), key.as_ptr(), null, u32::MAX, null),
+                OperationStatusCode::ValidationError
+            );
+            for (nonce, public_key, stake_public_key) in [
+                (invalid_key.as_ptr(), key.as_ptr(), null),
+                (zero.as_ptr(), invalid_key.as_ptr(), null),
+                (zero.as_ptr(), key.as_ptr(), invalid_key.as_ptr()),
+            ] {
+                assert_eq!(
+                    import(nonce, public_key, stake_public_key, ledger, null),
+                    OperationStatusCode::DynError
+                );
+            }
+            assert_eq!(
+                import(zero.as_ptr(), zero.as_ptr(), null, ledger, null),
+                OperationStatusCode::ServiceError
+            );
+            if first_address.is_some() {
+                for (note_set_kind, channel_id) in [(ledger, null), (channel, zero.as_ptr())] {
+                    assert_eq!(
+                        import(zero.as_ptr(), key.as_ptr(), null, note_set_kind, channel_id),
+                        OperationStatusCode::Ok
+                    );
+                }
+            }
 
             let metadata = [1u8, 2, 3];
             let deposit = |channel: *const u8,
