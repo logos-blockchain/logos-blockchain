@@ -1265,6 +1265,13 @@ pub mod tests {
 
     #[must_use]
     pub fn config() -> Config {
+        config_with_window(12)
+    }
+
+    /// [`config`] with the uncle window `W = window`: at `f = 1/10`,
+    /// `10·window` slots.
+    #[must_use]
+    pub fn config_with_window(window: u32) -> Config {
         let mut service_params = std::collections::HashMap::new();
         service_params.insert(
             ServiceType::BlendNetwork,
@@ -1282,7 +1289,7 @@ pub mod tests {
             NonZero::new(1).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().expect("1 > 0"),
-            12,
+            window,
             4,
         );
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());

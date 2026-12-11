@@ -10,10 +10,11 @@
 //!   blocks are written under it, in one batch with the registry entry and the
 //!   list of the note sets the block wrote to.
 //! - **Pruning** ([`NullifierStorage::prune`]), once the LIB advances, in one
-//!   batch: the note sets of the new LIB become the finalized base of the
-//!   store, everything the blocks of the pruned stale forks wrote is deleted
-//!   from the sets they listed, and the versions of the pruned blocks and of
-//!   the LIB are forgotten.
+//!   batch: the note sets of the new base, the newest canonical block at least
+//!   `w(LIB)` slots before the LIB (see [`crate::Ledger`]), become the
+//!   finalized base of the store, everything the blocks of the pruned stale
+//!   forks wrote is deleted from the sets they listed, and the versions of the
+//!   base and of the blocks below it are forgotten.
 //! - **Garbage collection** ([`NullifierStorage::collect_garbage`]), right
 //!   after: the nodes the finalized blocks replaced are deleted once no state
 //!   still kept reads them. See [`retention_floors`].
@@ -23,10 +24,10 @@
 //! stake distribution freeze. They are all canonical states once their block is
 //! final, the snapshots reading the store below its finalized base.
 //!
-//! Each time the base moves to a new LIB, the [`crate::LibState`] (the LIB and
+//! Each time the LIB advances, the [`crate::LibState`] (the LIB, the base and
 //! its ledger state) may also be written under [`LIB_STATE_KEY`], in the same
-//! atomic write. A restart reads it to start from the LIB, so it always matches
-//! the trees in the DB, whenever the node stops.
+//! atomic write. A restart reads it to start from the base, so it always
+//! matches the trees in the DB, whenever the node stops.
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -66,11 +67,11 @@ pub struct NullifierStorage {
 
 /// The blocks [`NullifierStorage::prune`] removes from the store.
 pub struct PrunedVersions<'a> {
-    /// The blocks of the forks that diverged below the new LIB: everything
+    /// The blocks of the forks that diverged below the new base: everything
     /// they wrote is deleted.
     pub stale: &'a [BlockId],
-    /// The canonical blocks below the new LIB: their nodes stay, read by the
-    /// LIB and its descendants, and only their versions are forgotten.
+    /// The canonical blocks below the new base: their nodes stay, read by the
+    /// base and its descendants, and only their versions are forgotten.
     pub immutable: &'a [BlockId],
 }
 
@@ -209,22 +210,22 @@ impl NullifierStorage {
         Ok((state, batch))
     }
 
-    /// Makes `lib`, the state of block `lib_id`, the finalized base of the
+    /// Makes `base`, the state of block `base_id`, the finalized base of the
     /// store, and removes the `pruned` blocks, in one batch. A stale block's
     /// writes are deleted from the note sets it recorded at its commit, so the
     /// states of the stale forks are not needed. Every state kept
-    /// afterwards must be `lib`, one of its descendants, or one of their epoch
-    /// snapshots: the others read a base that is not theirs.
+    /// afterwards must be `base`, one of its descendants, or one of their
+    /// epoch snapshots: the others read a base that is not theirs.
     ///
     /// Returns the batch doing it all, for the caller to write.
     pub fn prune(
         &self,
-        lib_id: BlockId,
-        lib: CryptarchiaLedger,
+        base_id: BlockId,
+        base: CryptarchiaLedger,
         pruned: &PrunedVersions<'_>,
     ) -> Result<(CryptarchiaLedger, WriteBatch), NoteSetError> {
         let mut batch = WriteBatch::new();
-        let lib = finalize_state(lib, lib_id, &mut batch)?;
+        let base = finalize_state(base, base_id, &mut batch)?;
         for block_id in pruned.stale {
             if let Some(version) = self.versions.lookup(*block_id)? {
                 batch.append(NoteSets::discard_writes(
@@ -235,10 +236,10 @@ impl NullifierStorage {
             }
             self.release(*block_id, &mut batch)?;
         }
-        for block_id in pruned.immutable.iter().chain(std::iter::once(&lib_id)) {
+        for block_id in pruned.immutable.iter().chain(std::iter::once(&base_id)) {
             self.release(*block_id, &mut batch)?;
         }
-        Ok((lib, batch))
+        Ok((base, batch))
     }
 
     /// Deletes the nodes and forgets the version of every block that still has
@@ -270,19 +271,19 @@ impl NullifierStorage {
         Ok(discarded)
     }
 
-    /// Deletes the nodes the finalized blocks of `lib` replaced that no state
-    /// of `kept` reads anymore, `kept` holding `lib` and every state the ledger
-    /// keeps.
+    /// Deletes the nodes the finalized blocks of `base` replaced that no state
+    /// of `kept` reads anymore, `kept` holding `base` and every state the
+    /// ledger keeps.
     pub fn collect_garbage<'a>(
         &self,
-        lib: &CryptarchiaLedger,
+        base: &CryptarchiaLedger,
         kept: impl IntoIterator<Item = &'a CryptarchiaLedger>,
     ) -> Result<(), NoteSetError> {
         let floors = retention_floors(kept);
         let mut batch = WriteBatch::new();
-        // Only the sets of the LIB have a finalized base, and so replaced nodes
+        // Only the sets of the base are finalized, and so have replaced nodes
         // waiting for the collection.
-        for (index, _) in lib.note_sets.nullifier_lens() {
+        for (index, _) in base.note_sets.nullifier_lens() {
             if let Some(floor) = floors.get(&index) {
                 batch.append(NoteSets::collect_garbage(&self.store, index, *floor)?);
             }
@@ -297,13 +298,13 @@ impl NullifierStorage {
 /// The collection deletes the nodes a finalized block replaced once every
 /// state is at least as long as the tree after that block: such a state reads
 /// the nodes that replaced them instead. A tree only grows along a chain, and a
-/// state is a descendant of the LIB or the LIB itself, so the floor is the
-/// length of the oldest tree still read: usually the epoch snapshot of the LIB,
-/// taken up to an epoch below it, which leader proofs read.
+/// state is a descendant of the base or the base itself, so the floor is the
+/// length of the oldest tree still read: usually the epoch snapshot of the
+/// base, taken up to an epoch below it, which leader proofs read.
 ///
-/// The floor is computed from every kept state, not from the LIB alone, so
+/// The floor is computed from every kept state, not from the base alone, so
 /// that it does not depend on the snapshots of the descendants being at least
-/// as long as those of the LIB. A set a state does not hold yet, a channel set
+/// as long as those of the base. A set a state does not hold yet, a channel set
 /// created after its snapshot was taken, does not bound the floor of that set.
 pub fn retention_floors<'a>(
     kept: impl IntoIterator<Item = &'a CryptarchiaLedger>,
@@ -322,8 +323,8 @@ pub fn retention_floors<'a>(
     floors
 }
 
-/// Connects the note sets of `state`, read from a saved LIB state, to the trees
-/// in `store`. The trees of `state` itself must be the base of `store`.
+/// Connects the note sets of `state`, read from a saved base state, to the
+/// trees in `store`. The trees of `state` itself must be the base of `store`.
 pub fn attach_state(
     state: CryptarchiaLedger,
     store: &DynKvStore,
@@ -447,7 +448,7 @@ mod tests {
     use lb_cryptarchia_engine::{Cryptarchia, PrunedBlocks, Slot, State, UncleSlots};
     use lb_groth16::Fr;
     use lb_imt::{
-        IndexedMerkleTree, LeafIndex,
+        IndexedMerkleTree, LeafIndex, NullifierLeaf,
         store::{NodeKey, StaleKey},
     };
     use lb_kv_store::{ErasedKv, KvEntry, KvStore, MemKv, StoreError};
@@ -456,7 +457,7 @@ mod tests {
     use super::*;
     use crate::{
         Ledger, LedgerState, LibState, Restored,
-        cryptarchia::tests::{config, genesis_parameters},
+        cryptarchia::tests::{config, config_with_window, genesis_parameters},
         test_utils::single_era,
         update::BatchVerifiedUpdate,
     };
@@ -667,6 +668,8 @@ mod tests {
     ) -> BatchVerifiedUpdate<Id> {
         let mut state = ledger.state(&parent).unwrap().clone();
         state.block_number += 1;
+        // the slot the consensus receives the block at (see `extend_with`)
+        state.cryptarchia_ledger.slot = Slot::from(u64::from(id[0]));
         let mut state = amend(state);
         let mut note_sets = state.cryptarchia_ledger.note_sets.clone();
         for (index, nullifiers) in spent {
@@ -681,8 +684,18 @@ mod tests {
     }
 
     impl Chain {
+        // A chain with no uncle window, whose base is the LIB.
         fn new() -> Self {
-            Self::with_store(ErasedKv::into_dyn(MemKv::new()))
+            Self::with_window(0)
+        }
+
+        // A chain whose uncle window spans `10·window` slots, a block per slot.
+        fn with_window(window: u32) -> Self {
+            Self::with_config(
+                ErasedKv::into_dyn(MemKv::new()),
+                PendingWithdrawals::new(),
+                window,
+            )
         }
 
         fn with_store(store: DynKvStore) -> Self {
@@ -693,7 +706,15 @@ mod tests {
             store: DynKvStore,
             pending_withdrawals: PendingWithdrawals,
         ) -> Self {
-            let config = config();
+            Self::with_config(store, pending_withdrawals, 0)
+        }
+
+        fn with_config(
+            store: DynKvStore,
+            pending_withdrawals: PendingWithdrawals,
+            window: u32,
+        ) -> Self {
+            let config = config_with_window(window);
             // a genesis state is built in memory, then moved to the store
             let mut state = LedgerState::from_notes([], &config, &genesis_parameters());
             state.cryptarchia_ledger.pending_withdrawals = pending_withdrawals;
@@ -954,7 +975,7 @@ mod tests {
         assert_eq!(persisted.lib, lib);
         assert_eq!(
             persisted
-                .state
+                .base_state
                 .cryptarchia_ledger
                 .pending_withdrawals
                 .iter()
@@ -966,8 +987,9 @@ mod tests {
 
         let expected_snapshot = LibState {
             lib,
-            state: chain.ledger.state(&lib).unwrap().clone(),
             info: lib[0],
+            base: lib,
+            base_state: chain.ledger.state(&lib).unwrap().clone(),
         };
         assert_eq!(
             persisted_bytes,
@@ -1658,5 +1680,163 @@ mod tests {
             retention_floors([chain.state(&b3), chain.state(&b2)])[&LEDGER_SET],
             1
         );
+    }
+
+    // The block of slot `slot` in a chain with a block per slot from genesis.
+    const fn at_slot(slot: u64) -> Id {
+        #[expect(clippy::cast_possible_truncation, reason = "test chains are short")]
+        [slot as u8; 32]
+    }
+
+    // The leaves of the set `index` of `state` read back from the store, and
+    // match its oracle.
+    fn check_leaves(name: &str, state: &CryptarchiaLedger, oracle: &Oracle) {
+        let leaves = state
+            .note_sets
+            .get(LEDGER_SET)
+            .unwrap()
+            .nullifiers()
+            .leaves()
+            .unwrap();
+        let expected: Vec<NullifierLeaf> = (0..oracle.len() as u64)
+            .map(|index| *oracle.leaf(index).unwrap())
+            .collect();
+        assert_eq!(leaves, expected, "leaves of {name}");
+    }
+
+    #[test]
+    fn test_the_base_trails_the_lib_by_the_uncle_window() {
+        // `W = 1` at `f = 1/10`: a window of 10 slots, with a block per slot.
+        let mut chain = Chain::with_window(1);
+        let mut tip = GENESIS;
+        for n in 1..=30 {
+            tip = chain.extend(tip, &[n * 10]);
+            let lib = chain.engine.lib();
+            let lib_slot = u64::from(lib[0]);
+            let base = chain.ledger.base();
+            // `sl + w = sl(LIB)`: the newest canonical block that far below it
+            assert_eq!(base, at_slot(lib_slot.saturating_sub(10)), "LIB {lib_slot}");
+            assert!(
+                chain
+                    .state(&base)
+                    .note_sets
+                    .get(LEDGER_SET)
+                    .unwrap()
+                    .nullifiers()
+                    .is_finalized()
+            );
+            // `sl + w = sl(LIB) + 1`: kept above the base
+            if lib_slot >= 9 {
+                assert!(chain.ledger.state(&at_slot(lib_slot - 9)).is_some());
+            }
+            // `sl + w = sl(LIB) - 1`: below the base, dropped
+            if lib_slot >= 11 {
+                assert!(chain.ledger.state(&at_slot(lib_slot - 11)).is_none());
+            }
+            let saved = LibState::<Id, u8>::from_bytes(
+                &NullifierStorage::read_lib_state(&chain.store)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!((saved.lib, saved.base), (lib, base));
+            assert_eq!(saved.base_state, *chain.ledger.state(&base).unwrap());
+        }
+        assert!(u64::from(chain.ledger.base()[0]) > 10, "the base moved");
+        chain.check(&PROBES);
+    }
+
+    #[test]
+    fn test_a_fork_below_the_lib_reads_its_own_past() {
+        const FORK_PROBES: [u64; 10] = [3, 5, 101, 115, 116, 117, 118, 119, 124, 500];
+        // A window of 10 slots, with a block per slot.
+        let mut chain = Chain::with_window(1);
+        let mut tip = GENESIS;
+        for n in 1..=20 {
+            tip = chain.extend(tip, &[100 + n]);
+        }
+        let split = at_slot(15);
+        assert!(
+            chain.engine.lib()[0] > split[0],
+            "the split is below the LIB"
+        );
+        let base = chain.ledger.base();
+        assert!(base[0] < split[0], "the split is above the base");
+        // On its own past, the fork spends what the canonical chain spent after
+        // the split.
+        let fork = chain.commit(split, &[(LEDGER_SET, &[116, 117, 3])], |state| state);
+        for n in 21..=24 {
+            tip = chain.extend(tip, &[100 + n]);
+        }
+        assert!(chain.ledger.base()[0] > base[0], "the base moved");
+        assert!(chain.ledger.base()[0] < split[0]);
+        // Applied after the base moved and the garbage was collected.
+        let child = chain.commit(fork, &[(LEDGER_SET, &[118, 5])], |state| state);
+        for block in [fork, child] {
+            let name = format!("fork block {}", block[0]);
+            check_set(
+                &name,
+                chain.state(&block).note_sets.get(LEDGER_SET).unwrap(),
+                &chain.oracles[&block][&LEDGER_SET],
+                &FORK_PROBES,
+            );
+            check_leaves(
+                &name,
+                chain.state(&block),
+                &chain.oracles[&block][&LEDGER_SET],
+            );
+        }
+        chain.check(&FORK_PROBES);
+    }
+
+    #[test]
+    fn test_restart_restores_the_base_and_the_states_above_it() {
+        // A window of 10 slots, with a block per slot.
+        let mut chain = Chain::with_window(1);
+        let mut tip = GENESIS;
+        for n in 1..=20 {
+            tip = chain.extend(tip, &[100 + n]);
+        }
+        let (lib, base) = (chain.engine.lib(), chain.ledger.base());
+        assert_ne!(base, lib);
+
+        let Restored {
+            mut ledger,
+            lib: restored_lib,
+            info,
+        } = chain.restore();
+        assert_eq!((restored_lib, info, ledger.base()), (lib, lib[0], base));
+        let replay = |ledger: &mut Ledger<Id>, id: Id, immutable: bool| {
+            let Applied { parent, spent } = chain.applied[&id].clone();
+            let update = build(ledger, id, parent, &spent, |state| state);
+            if immutable {
+                ledger.commit_immutable_update(update).unwrap();
+            } else {
+                ledger.commit_update(update).unwrap();
+            }
+            assert_eq!(
+                ledger.state(&id).unwrap().cryptarchia_ledger,
+                *chain.state(&id),
+                "block {}",
+                id[0]
+            );
+        };
+        for id in chain.path(base, lib) {
+            replay(&mut ledger, id, true);
+        }
+        for id in chain.path(lib, tip) {
+            replay(&mut ledger, id, false);
+        }
+        assert_eq!(ledger.discard_lost_blocks().unwrap(), 0);
+
+        // The restored ledger moves its base as the original did.
+        chain.ledger = ledger;
+        for n in 21..=30 {
+            tip = chain.extend(tip, &[100 + n]);
+        }
+        let lib_slot = u64::from(chain.engine.lib()[0]);
+        assert_eq!(chain.ledger.base(), at_slot(lib_slot - 10));
+        assert!(chain.ledger.state(&at_slot(lib_slot - 11)).is_none());
+        chain.check(&PROBES);
     }
 }

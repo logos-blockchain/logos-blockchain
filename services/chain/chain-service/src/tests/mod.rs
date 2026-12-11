@@ -97,7 +97,7 @@ fn bootstrapping_chain_of_three_blocks() -> (Cryptarchia, Vec<(Slot, HeaderId)>)
     let k = NonZero::<u32>::new(1).unwrap();
     let config = ledger_config(k);
 
-    let (secret_key, note) = note();
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
     let genesis_id: HeaderId = [0; 32].into();
     let mut cryptarchia = Cryptarchia::from_genesis(
         genesis_id,
@@ -157,9 +157,11 @@ fn cryptarchia_switch_to_online() {
         HashSet::from([&block_ids[0], &block_ids[1]])
     );
 
-    // Check the ledger states of immutable blocks have been pruned
-    assert!(cryptarchia.ledger.state(&block_ids[0]).is_none());
-    assert!(cryptarchia.ledger.state(&block_ids[1]).is_none());
+    // The uncle window of the LIB, 120 slots, still reaches the immutable
+    // blocks: the base of the nullifier store stays at genesis, and their
+    // states are kept.
+    assert_eq!(cryptarchia.ledger.base(), block_ids[0]);
+    assert!(cryptarchia.ledger.state(&block_ids[1]).is_some());
 }
 
 /// An immutable index write as the storage received it.
@@ -526,6 +528,105 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     assert!(!initialized.fell_back_to_lib);
     assert_eq!(initialized.cryptarchia.lib(), b1_id);
     assert_eq!(initialized.cryptarchia.tip(), b2_id);
+}
+
+/// A restart restores the base of the nullifier store, applies the canonical
+/// blocks from the base to the LIB on the ledger alone, then the blocks above
+/// the LIB, and comes back with the same states.
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    // Room for every block this test broadcasts: nothing reads them.
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(100);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    // `k = 1`, and `W = 3` at `f = 1/10`: a window of 30 slots.
+    let era_schedule = single_era(ledger_config_with_uncles(NonZero::<u32>::MIN, 3, 4));
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let (mut chain, _) = genesis_cryptarchia_on(note, Arc::clone(&era_schedule)).online();
+    let mut blocks = Vec::new();
+    let mut tip = HeaderId::from(GENESIS_ID);
+    let mut next_slot = Slot::new(1);
+    for _ in 0..12 {
+        let (block, _) =
+            try_build_block(&chain, tip, &note, secret_key, next_slot, Uncles::empty()).unwrap();
+        let slot = block.header().slot();
+        (tip, next_slot) = (block.header().id(), slot.strict_add(1.into()));
+        blocks.push(block.clone());
+        verify_and_process_block(&mut chain, block, slot, &relays, &new_block_tx, &lib_tx)
+            .await
+            .expect("the block should be valid");
+    }
+    let (lib, base) = (chain.lib(), chain.ledger.base());
+    let lib_slot = chain.lib_branch().slot().into_inner();
+    // The newest block at least 30 slots before the LIB.
+    let expected_base = blocks
+        .iter()
+        .rev()
+        .find(|block| block.header().slot().into_inner() + 30 <= lib_slot)
+        .expect("the LIB is more than 30 slots above the first block");
+    assert_eq!(base, expected_base.header().id());
+    assert_ne!(base, lib);
+
+    let recovery_state = CryptarchiaConsensusState {
+        tip,
+        tip_era: TipEra {
+            slot: chain.tip_branch().slot(),
+            fork_digest: ForkDigest::from([0; 32]),
+        },
+        lib,
+        lib_block_length: chain.lib_branch().length(),
+        lib_block_slot: lib_slot.into(),
+        lib_block_uncle_slots: UncleSlots::default(),
+        genesis_id: GENESIS_ID.into(),
+        storage_blocks_to_remove: HashSet::new(),
+        immutable_blocks_to_index: BTreeMap::new(),
+        last_engine_state: None,
+    };
+    let restored = CryptarchiaConsensus::<
+        Tx,
+        SystemTimeBackend,
+        MemKv,
+        TestRuntimeServiceId,
+    >::initialize_cryptarchia(
+        &recovery_state,
+        chain.ledger.store(),
+        &genesis_block_with(&[note]).into(),
+        &BootstrapConfig {
+            prolonged_bootstrap_period: std::time::Duration::ZERO,
+            force_bootstrap: false,
+            offline_grace_period: OfflineGracePeriodConfig::default(),
+        },
+        era_schedule,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the chain should be recovered")
+    .cryptarchia;
+
+    assert_eq!((restored.lib(), restored.tip()), (lib, tip));
+    assert_eq!(restored.ledger.base(), base);
+    for block in &blocks {
+        let id = block.header().id();
+        assert_eq!(
+            restored.ledger.state(&id),
+            chain.ledger.state(&id),
+            "the state of the block of slot {}",
+            block.header().slot().into_inner()
+        );
+    }
 }
 
 /// A block from the network must still be rejected if its slot is ahead of the
@@ -2064,7 +2165,12 @@ pub fn uncle_entry(block: &Block<SignedOps<Preverified, StandardMode>>) -> Uncle
 
 // A note under a random secret key, so that the notes of one test differ.
 pub fn note() -> (Fr, Note) {
-    let secret_key = Fr::from(rand::rng().next_u64());
+    note_with_key(Fr::from(rand::rng().next_u64()))
+}
+
+// A note under `secret_key`. A test whose result depends on the slots its
+// leader wins takes a fixed key, so that it wins the same slots on every run.
+pub fn note_with_key(secret_key: Fr) -> (Fr, Note) {
     // 10_000 LOGOS, enough to pay a transfer at the genesis gas prices.
     let note = Note::new(
         10_000_000_000_000,

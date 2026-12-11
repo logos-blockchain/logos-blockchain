@@ -980,7 +980,7 @@ pub mod tests {
     use lb_utils::math::ProperFraction;
 
     use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
-    use crate::{Config, EraSchedule, ReorgedBlocks, State};
+    use crate::{Config, EraSchedule, ReorgedBlocks, State, widest_uncle_window};
 
     /// The most uncles a block may reference in the tests' eras.
     pub const TEST_MAX_UNCLES: u8 = 4;
@@ -1036,6 +1036,18 @@ pub mod tests {
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().expect("1 > 0"),
             12,
+            TEST_MAX_UNCLES,
+        )
+    }
+
+    /// [`config_with`] with `W = window`: at `f = 1/10`, `10·window` slots.
+    #[must_use]
+    pub fn config_with_window(security_param: u32, window: u32) -> Config {
+        Config::new(
+            NonZero::new(security_param).unwrap(),
+            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            1f64.try_into().expect("1 > 0"),
+            window,
             TEST_MAX_UNCLES,
         )
     }
@@ -1822,6 +1834,39 @@ pub mod tests {
         assert_eq!(
             pruned_blocks.immutable_blocks,
             [(7.into(), hash(&7u64))].into(),
+        );
+    }
+
+    #[test]
+    fn the_widest_uncle_window_covers_the_later_eras() {
+        // 10 slots in era 0, 30 from slot 50 in era 1.
+        let widening = schedule(
+            50,
+            config_with_window(10, 1),
+            [(1, config_with_window(10, 3))],
+        );
+        assert_eq!(
+            widest_uncle_window(&widening, 10.into(), |config| config),
+            30
+        );
+        assert_eq!(
+            widest_uncle_window(&widening, 60.into(), |config| config),
+            30
+        );
+
+        // 30 slots in era 0, 10 from slot 50 in era 1.
+        let narrowing = schedule(
+            50,
+            config_with_window(10, 3),
+            [(1, config_with_window(10, 1))],
+        );
+        assert_eq!(
+            widest_uncle_window(&narrowing, 10.into(), |config| config),
+            30
+        );
+        assert_eq!(
+            widest_uncle_window(&narrowing, 60.into(), |config| config),
+            10
         );
     }
 }

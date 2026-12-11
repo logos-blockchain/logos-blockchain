@@ -480,8 +480,9 @@ impl Cryptarchia {
         ))
     }
 
-    /// Creates the chain from a LIB state read from the nullifier DB, with
-    /// that LIB as its only block (see [`lb_ledger::Ledger::restore`]).
+    /// Creates the chain from a LIB state read from the nullifier DB: the
+    /// consensus with the LIB as its only block, and the ledger with the base
+    /// of the DB as its only state (see [`lb_ledger::Ledger::restore`]).
     #[must_use]
     pub fn from_restored(
         restored: Restored<HeaderId, LibInfo>,
@@ -694,6 +695,35 @@ impl Cryptarchia {
         })
     }
 
+    /// Applies `block`, a canonical block between the base of the nullifier DB
+    /// and the LIB, on the ledger alone, after a restart (see
+    /// [`lb_ledger::Ledger::restore`]).
+    fn replay_immutable_block<Tx>(
+        &mut self,
+        block: &BlockWithVerifiedHeader<Tx>,
+    ) -> Result<(), Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        let header = block.header();
+        let leader_proof = header.leader_proof();
+        let update = self
+            .ledger
+            .prepare_update(
+                header.id(),
+                header.parent(),
+                header.slot(),
+                &leader_proof.entropy(),
+                leader_proof.reward_commitment(),
+                leader_proof.reward_value(),
+                &block.uncles().slots(),
+                block.transactions_iter().cloned(),
+            )?
+            .verify_batch_proofs()?;
+        self.ledger.commit_immutable_update(update)?;
+        Ok(())
+    }
+
     fn epoch_state_for_slot(&self, slot: Slot) -> Result<EpochState, Error> {
         Ok(self.epoch_state_for_slot_with_source(slot)?.epoch_state)
     }
@@ -721,14 +751,13 @@ impl Cryptarchia {
         })
     }
 
-    /// Remove the ledger states associated with blocks that have been pruned by
-    /// the [`lb_cryptarchia_engine::Cryptarchia`], making the state of the
-    /// current LIB the finalized base of the nullifier trees.
+    /// Prunes the ledger states of the `pruned_blocks` and of the canonical
+    /// blocks the uncle window no longer reaches, moves the base of the
+    /// nullifier DB up behind the LIB (see [`lb_ledger::Ledger::prune`]), and
+    /// saves the LIB state.
     ///
     /// Details on which blocks are pruned can be found in the
     /// [`lb_cryptarchia_engine::Cryptarchia::receive_block`].
-    /// Prunes the ledger states of the `pruned_blocks`, moves the base of the
-    /// nullifier DB to the LIB, and saves the LIB state.
     pub(crate) fn prune_ledger_states(&mut self, pruned_blocks: &PrunedBlocks<HeaderId>) {
         let info = LibInfo::of(self.lib_branch());
         match self
@@ -1247,6 +1276,24 @@ where
             );
         }
 
+        // The canonical blocks in (base, LIB], applied again on the ledger
+        // alone: the consensus starts from the LIB. Without them the LIB has no
+        // state, so a missing block fails the recovery.
+        let base = cryptarchia.ledger.base();
+        if base != lib_id {
+            let blocks =
+                Self::load_recovery_blocks_from_storage(lib_id, base, relays.storage().clone())
+                    .await?;
+            info!(
+                target: LOG_TARGET, ?base, lib = ?lib_id,
+                "replaying {} stored blocks from the base of the nullifier store to the LIB",
+                blocks.len()
+            );
+            for block in &blocks {
+                cryptarchia.replay_immutable_block(block)?;
+            }
+        }
+
         // Stream the already applied state.
         let init_tip = cryptarchia.tip_branch();
         let init_event = {
@@ -1324,7 +1371,8 @@ where
     }
 
     /// Creates [`Cryptarchia`] from the LIB state saved in the nullifier DB,
-    /// with that LIB as its only block. The LIB in `recovery_state` may be
+    /// with that LIB as the only block of the consensus and the base of the DB
+    /// as the only state of the ledger. The LIB in `recovery_state` may be
     /// older, since it is saved on a timer, and the DB may have deleted
     /// its trees.
     ///
