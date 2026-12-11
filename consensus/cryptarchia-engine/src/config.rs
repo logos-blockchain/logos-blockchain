@@ -246,20 +246,34 @@ mod tests {
         assert_eq!(config.stake_inference_learning_rate(), learning_rate(1, 10));
     }
 
-    /// `k = 12` and `f = 1/75`: `k/f` is 900 and `k/4f` is 225, which a double
-    /// makes 899.9999999999999 and 224.99999999999997, and their floors 899 and
-    /// 224.
+    /// Settings whose `k/f` and `k/4f` a double falls short of, so that its
+    /// floor loses a slot: 899.9999999999999 and 224.99999999999997 at
+    /// `k = 12` and `f = 1/75`, and 196559.99999999997 and 49139.99999999999
+    /// at the `k = 2160` and `f = 1/91` of the total stake inference.
     #[test]
     fn the_base_period_and_s_gen_are_exact() {
-        let config = Config::new(
-            NonZero::new(12).unwrap(),
-            ProperFraction::new(1, 75.try_into().unwrap()).unwrap(),
-            learning_rate(1, 10),
-            12,
-            4,
-        );
-        assert_eq!(config.base_period_length(), NonZero::new(900).unwrap());
-        assert_eq!(config.s_gen(), NonZero::new(225).unwrap());
+        for (security_param, f_inverse, base_period, s_gen) in
+            [(12, 75, 900, 225), (2160, 91, 196_560, 49_140)]
+        {
+            let config = Config::new(
+                NonZero::new(security_param).unwrap(),
+                ProperFraction::new(1, f_inverse.try_into().unwrap()).unwrap(),
+                learning_rate(1, 10),
+                12,
+                4,
+            );
+
+            assert_eq!(
+                config.base_period_length(),
+                NonZero::new(base_period).unwrap(),
+                "k={security_param}, f=1/{f_inverse}"
+            );
+            assert_eq!(
+                config.s_gen(),
+                NonZero::new(s_gen).unwrap(),
+                "k={security_param}, f=1/{f_inverse}"
+            );
+        }
     }
 
     #[test]
