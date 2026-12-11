@@ -1,6 +1,8 @@
 //! The state of a ZK channel (Mantle ZK channels): its configuration, the
 //! verification key of its STF proofs and what it holds between steps.
 
+mod pending_inscriptions;
+
 use std::{fmt, sync::Arc};
 
 use ark_ff::PrimeField as _;
@@ -11,6 +13,7 @@ use lb_groth16::{
     Groth16PreparedVerificationKey, Groth16Proof, Groth16VerificationKey, groth16_verify,
     serde::serde_fr,
 };
+pub use pending_inscriptions::PendingInscriptions;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
@@ -384,7 +387,7 @@ pub struct ZkData {
     pub deposits: rpds::HashTrieMapSync<Hash, PendingDeposit>,
     /// The `op_id` and the block slot of each unproven inscription, oldest
     /// first.
-    pub unproven: rpds::QueueSync<(Hash, Slot)>,
+    pub unproven: PendingInscriptions,
 }
 
 impl ZkData {
@@ -396,7 +399,7 @@ impl ZkData {
             state_root,
             config_root,
             deposits: rpds::HashTrieMapSync::new_sync(),
-            unproven: rpds::Queue::new_sync(),
+            unproven: PendingInscriptions::default(),
         }
     }
 }

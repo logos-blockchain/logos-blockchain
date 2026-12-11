@@ -23,6 +23,8 @@ use cryptarchia::LedgerState as CryptarchiaLedger;
 pub use gas_and_fees::GasAndFees;
 pub use intent::{Intent, IntentStatus};
 use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
+#[cfg(any(test, feature = "test-utils"))]
+use lb_core::mantle::ops::channel::withdraw::PendingWithdrawals;
 use lb_core::{
     block::BlockNumber,
     crypto::Hash as BlockHash,
@@ -38,10 +40,7 @@ use lb_core::{
         notes::{self, NoteCommitment},
         ops::{
             OpRef, SignedOp,
-            channel::{
-                deposit::DepositExecutionContext,
-                withdraw::{PendingWithdrawals, WithdrawExecutionContext},
-            },
+            channel::{deposit::DepositExecutionContext, withdraw::WithdrawExecutionContext},
             pow::ClaimPoWRewardExecutionContext,
             sdp::{SDPActiveOp, SDPDeclareOp},
         },
@@ -1854,7 +1853,7 @@ mod tests {
     };
     use lb_groth16::{
         AdditiveGroup as _, CompressedGroth16Proof, Field as _,
-        test_utils::{sum_square_prove, sum_square_setup},
+        test_utils::{TestProvingKey, sum_square_prove, sum_square_setup},
     };
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey, ZkKey,
@@ -3764,6 +3763,35 @@ mod tests {
         );
     }
 
+    fn zk_channel_prove_tx(
+        state_root: Fr,
+        config_root: Fr,
+        step: &ZkChannelProveOp,
+        inscription_slot: Slot,
+        proving_key: &TestProvingKey,
+    ) -> SignedOps<Preverified, StandardMode> {
+        let ops = Ops::new(FORK_DIGEST, [Op::ZkChannelProve(step.clone())]);
+        let public = StfPublicInputs {
+            state_root,
+            next_state_root: step.state_root,
+            config_root,
+            next_config_root: config_root,
+            inscription_id: step.msg(),
+            inscription_slot,
+            stf_slot: step.stf_slot,
+            tx_hash: ops.hash().to_fr(),
+        };
+        let stf_proof = sum_square_prove(proving_key, public.to_array(), 5);
+        let proof = ZkChannelProveProof {
+            transfer_proofs: Vec::new(),
+            stf_proof: StfProof::new(CompressedGroth16Proof::try_from(&stf_proof).unwrap()),
+        };
+        SignedOps::from_parts(ops, OpProofs::from([OpProof::ZkChannelProve(proof)]))
+            .unwrap()
+            .preverify()
+            .unwrap()
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -3824,27 +3852,13 @@ mod tests {
             stf_slot: slot,
             next_config: None,
         };
-        let ops = Ops::new(FORK_DIGEST, [Op::ZkChannelProve(step.clone())]);
-        let config_root = create.config.root();
-        let public = StfPublicInputs {
-            state_root: create.state_root,
-            next_state_root: step.state_root,
-            config_root,
-            next_config_root: config_root,
-            inscription_id: step.msg(),
-            inscription_slot: slot,
-            stf_slot: slot,
-            tx_hash: ops.hash().to_fr(),
-        };
-        let stf_proof = sum_square_prove(&stf_proving_key, public.to_array(), 5);
-        let proof = ZkChannelProveProof {
-            transfer_proofs: Vec::new(),
-            stf_proof: StfProof::new(CompressedGroth16Proof::try_from(&stf_proof).unwrap()),
-        };
-        let tx = SignedOps::from_parts(ops, OpProofs::from([OpProof::ZkChannelProve(proof)]))
-            .unwrap()
-            .preverify()
-            .unwrap();
+        let tx = zk_channel_prove_tx(
+            create.state_root,
+            create.config.root(),
+            &step,
+            slot,
+            &stf_proving_key,
+        );
 
         let (state, balance, _, _, deferred) = state
             .try_apply_tx_operations::<_, HeaderId>(&eras, tx)
@@ -3894,6 +3908,127 @@ mod tests {
                 .unwrap()
                 .frontier_root()
         );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The regression follows the live backlog through rejection, checkpoint, and restore"
+    )]
+    fn zk_channel_fifo_advances_after_restore_and_survives_late_fee_rejection() {
+        const BACKLOG: usize = 128;
+
+        let config = config();
+        let eras = Arc::new(single_era(config.clone()));
+        let state = LedgerState::from_notes([note()], &config, &genesis_parameters());
+        let (signing_key, _) = create_test_keys();
+        let (stf_key, proving_key) = sum_square_setup::<STF_PUBLIC_INPUTS>(3);
+        let mut create = zk_channel_create();
+        create.config.keys = signing_key.public_key().into();
+        create.config.verification_key = ZkChannelVerificationKey::try_from(&stf_key).unwrap();
+        let channel_id = create.zk_channel;
+        let (mut state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zk_channel_create_tx(create.clone()))
+            .unwrap();
+        let data = |state: &LedgerState| {
+            state
+                .mantle_ledger
+                .channels()
+                .zk_channel_data(channel_id)
+                .unwrap()
+                .zk_state
+                .clone()
+        };
+        let slot = state.slot();
+        let mut tip = create.parent;
+        let mut pending = Vec::new();
+        for index in 0..BACKLOG {
+            let inscription = ZkChannelInscribeOp {
+                zk_channel: channel_id,
+                inscription: Inscription::new_unchecked(index.to_be_bytes().to_vec()),
+                parent: tip,
+                signer: signing_key.public_key(),
+            };
+            tip = inscription.id();
+            pending.push((inscription.op_id(), slot));
+            (state, ..) = state
+                .try_apply_tx_operations::<_, HeaderId>(
+                    &eras,
+                    zk_channel_inscribe_tx(inscription, &signing_key),
+                )
+                .unwrap();
+        }
+
+        let step = ZkChannelProveOp {
+            zk_channel: channel_id,
+            inscription_id: pending[0].0,
+            deposits: [].into(),
+            transfers: [].into(),
+            state_root: Fr::from(99u64),
+            stf_slot: slot,
+            next_config: None,
+        };
+        let tx = zk_channel_prove_tx(
+            create.state_root,
+            create.config.root(),
+            &step,
+            slot,
+            &proving_key,
+        );
+        for _ in 0..4 {
+            assert!(matches!(
+                state
+                    .clone()
+                    .try_apply_transaction::<_, HeaderId>(&eras, &tx),
+                Err(LedgerError::InsufficientBalance)
+            ));
+            assert!(data(&state).unproven.iter().eq(&pending));
+        }
+
+        let note_sets = state
+            .latest_note_sets()
+            .clone()
+            .end_block(0, config.root_window)
+            .unwrap();
+        let store = Arc::clone(note_sets.store());
+        state.cryptarchia_ledger = state.cryptarchia_ledger.with_genesis_note_sets(note_sets);
+        let checkpoint = [1u8; 32];
+        Ledger::new_with_lib_state(checkpoint, state, Arc::clone(&eras), &()).unwrap();
+        let restored = Ledger::<HeaderId>::restore::<()>(&store, Arc::clone(&eras))
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.lib, checkpoint);
+        let restored_state = restored.ledger.state(&checkpoint).unwrap();
+        assert!(data(restored_state).unproven.iter().eq(&pending));
+
+        let live_slot = Slot::from(1u64);
+        let inscription = ZkChannelInscribeOp {
+            zk_channel: channel_id,
+            inscription: Inscription::new_unchecked(b"after restore".to_vec()),
+            parent: tip,
+            signer: signing_key.public_key(),
+        };
+        pending.push((inscription.op_id(), live_slot));
+        let (parent, _) = restored_state
+            .clone()
+            .try_apply_header::<HeaderId>(live_slot, &Fr::ZERO, &UncleSlots::default(), &eras)
+            .unwrap();
+        let (parent, ..) = parent
+            .try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zk_channel_inscribe_tx(inscription, &signing_key),
+            )
+            .unwrap();
+
+        // The same STF step succeeds when applying its operations alone.
+        let (advanced, balance, _, _, deferred) = parent
+            .try_apply_tx_operations::<_, HeaderId>(&eras, tx)
+            .unwrap();
+        deferred.verify().unwrap();
+        assert_eq!(balance, 0);
+        assert_eq!(data(&advanced).state_root, step.state_root);
+        assert!(data(&advanced).unproven.iter().eq(&pending[1..]));
+        assert!(data(restored_state).unproven.iter().eq(&pending[..BACKLOG]));
     }
 
     #[test]

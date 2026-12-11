@@ -12,12 +12,12 @@ use lb_core::{
     mantle::{
         channel::{ChannelState, ZkChannelData},
         ops::channel::ChannelId,
-        zk_channel::PendingDeposit,
+        zk_channel::{PendingDeposit, PendingInscriptions},
     },
 };
 use lb_cryptarchia_engine::Slot;
 use lb_kv_store::{Bytes, DynKvStore, KvStore as _, WriteBatch};
-use rpds::{HashTrieMapSync, QueueSync};
+use rpds::HashTrieMapSync;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{LedgerError, LedgerState, nullifier_storage::storage_error};
@@ -63,7 +63,7 @@ pub fn without_pending_records(state: &LedgerState) -> LedgerState {
         {
             let mut channel = channel.clone();
             channel.zk_state.deposits = HashTrieMapSync::new_sync();
-            channel.zk_state.unproven = QueueSync::new_sync();
+            channel.zk_state.unproven = PendingInscriptions::default();
             channels
                 .channels
                 .insert_mut(*id, ChannelState::ZkChannel(channel));
@@ -91,7 +91,7 @@ pub fn seed_pending_records<Id>(
                 )?;
             }
             let mut range = 0..0;
-            for inscription in &channel.zk_state.unproven {
+            for inscription in channel.zk_state.unproven.iter() {
                 push_inscription(batch, id, &mut range, inscription)?;
             }
             if !range.is_empty() {
@@ -194,8 +194,8 @@ fn restore_channel<Id>(
     }
     let prefix = channel_prefix(INSCRIPTIONS, channel);
     let mut range = read_inscription_range(store, channel)?;
-    // Queue's FromIterator fills its outgoing list, so the first dequeue
-    // after restore removes the head in constant time.
+    // Validate the persisted positions in order and rebuild the live FIFO
+    // using its own positions.
     data.zk_state.unproven = store
         .scan_prefix(&prefix)
         .map_err(storage_error)?

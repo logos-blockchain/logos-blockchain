@@ -198,3 +198,42 @@ fn bench_decode_mantle_transaction(bencher: Bencher<'_, '_>, size: usize) {
         ))
     });
 }
+
+mod zk_fifo {
+    use divan::{Bencher, bench as benchmark, black_box};
+    use lb_cryptarchia_engine::Slot;
+    use logos_blockchain_core::{crypto::Hash, mantle::zk_channel::PendingInscriptions};
+    use rpds::QueueSync;
+
+    const BACKLOGS: &[u64] = &[64, 1024, 16384, 65536];
+
+    fn inscription(index: u64) -> (Hash, Slot) {
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&index.to_be_bytes());
+        (id, Slot::from(index))
+    }
+
+    #[benchmark(args = BACKLOGS)]
+    fn before_queue_sync(bencher: Bencher<'_, '_>, backlog: u64) {
+        let mut parent = QueueSync::new_sync();
+        for index in 0..backlog {
+            parent = parent.enqueue(inscription(index));
+        }
+        bencher.bench_local(|| {
+            black_box(parent.peek());
+            drop(black_box(parent.dequeue().unwrap()));
+        });
+    }
+
+    #[benchmark(args = BACKLOGS)]
+    fn after_pending_inscriptions(bencher: Bencher<'_, '_>, backlog: u64) {
+        let mut parent = PendingInscriptions::default();
+        for index in 0..backlog {
+            parent = parent.enqueue(inscription(index));
+        }
+        bencher.bench_local(|| {
+            black_box(parent.peek());
+            drop(black_box(parent.dequeue().unwrap()));
+        });
+    }
+}
