@@ -210,8 +210,8 @@ mod tests {
     }
 
     #[test]
-    fn a_core_quota_past_the_poq_circuit_is_refused_at_the_longest_epochs() {
-        // 765·⌊2,808,083 · 4,293,568,058⌋ = 2^63 + 26,902 slots of 2 seconds:
+    fn a_core_quota_past_the_poq_circuit_is_refused_when_the_epoch_outlasts_2_to_the_64_seconds() {
+        // 765 · 2,808,083 · 4,293,568,058 = 2^63 + 26,902 slots of 2 seconds:
         // an epoch below 2^64 slots, whose duration in seconds is not. Its
         // 2^63 + 26,902 rounds shared by 2 nodes give a quota of
         // 2^62 + 13,451.
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn an_epoch_length_of_2_to_the_64_is_refused() {
-        // 4·⌊2^31 · 2^31⌋ = 2^64, which a saturating product would report as
+        // 4 · 2^31 · 2^31 = 2^64, which a saturating product would report as
         // 2^64 − 1, an epoch length below the bound.
         let reason = parameters_with_epoch(1 << 31, 1 << 31, [1, 1, 2])
             .validate(None)
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn an_epoch_length_of_2_to_the_64_minus_1_is_accepted() {
-        // 255·⌊1,722,007,169 · 42,009,217⌋ = 2^64 − 1. Only the cryptarchia
+        // 255 · 1,722,007,169 · 42,009,217 = 2^64 − 1. Only the cryptarchia
         // section is checked: Blend's core quota refuses an epoch this long.
         parameters_with_epoch(1_722_007_169, 42_009_217, [85, 85, 85])
             .cryptarchia
