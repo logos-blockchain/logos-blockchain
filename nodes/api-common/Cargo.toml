@@ -21,7 +21,6 @@ serde_with                    = { features = ["macros"], workspace = true }
 time                          = { features = ["serde-well-known"], workspace = true }
 url                           = { workspace = true }
 utoipa                        = { features = ["macros"], workspace = true }
-validator                     = { features = ["derive"], workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

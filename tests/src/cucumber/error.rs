@@ -54,8 +54,6 @@ pub enum StepError {
     #[error("background task cancelled")]
     BackgroundTaskCancelled,
     #[error(transparent)]
-    ParseError(#[from] strum::ParseError),
-    #[error(transparent)]
     ReqwestError(#[from] reqwest::Error),
     #[error(transparent)]
     CommonHttpError(#[from] lb_common_http_client::Error),

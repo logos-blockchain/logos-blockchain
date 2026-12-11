@@ -15,7 +15,7 @@ use tracing::Level;
 
 use crate::{
     UserConfig,
-    cli::{CliArgs, InitArgs, build_run_config_from_env},
+    cli::{CliArgs, InitArgs, build_run_config, build_run_config_from_env},
     config::{
         DeploymentSettings, RequiredValues as ConfigRequiredValues,
         blend::{
@@ -535,6 +535,37 @@ fn standalone_deployment_config_deserializes() {
         "standalone deployment config should deserialize via loader, got: {:?}",
         parsed.err()
     );
+}
+
+// Parsing the arguments also reads the override flags' environment variables,
+// which `build_run_config_from_env_applies_environment_overrides` sets while
+// it runs.
+#[test]
+#[serial_test::serial]
+fn standalone_configs_pass_check_config() {
+    use clap::Parser as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let user_config_path = dir.path().join("standalone-node-config.yaml");
+    // Copy the config so that in case of a migration run on load, the original
+    // is not modified.
+    std::fs::copy(
+        repo_file("../standalone-node-config.yaml"),
+        &user_config_path,
+    )
+    .unwrap();
+    let deployment_path = repo_file("../standalone-deployment-config.yaml");
+
+    let args = CliArgs::try_parse_from([
+        "logos-blockchain-node",
+        user_config_path.to_str().unwrap(),
+        "--check-config",
+        "--deployment",
+        deployment_path.to_str().unwrap(),
+    ])
+    .unwrap();
+    let user_config = UserConfig::load(args.user_config_path()).unwrap();
+    build_run_config(user_config, args).unwrap();
 }
 
 #[test]

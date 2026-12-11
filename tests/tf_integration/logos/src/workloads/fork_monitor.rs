@@ -315,7 +315,7 @@ fn propagation_budget(
         .div_f64(parameters.cryptarchia.slot_activation_coeff.as_f64());
 
     let blend_latency =
-        if blend_network_size < parameters.blend.common.minimum_network_size.into_inner() {
+        if blend_network_size < u64::from(parameters.blend.common.minimum_network_size) {
             Duration::ZERO
         } else {
             deployment.genesis_blend_round_duration().saturating_mul(

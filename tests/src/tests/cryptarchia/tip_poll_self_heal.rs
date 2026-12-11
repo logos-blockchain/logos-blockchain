@@ -2,38 +2,45 @@
 //! forks when publishing proposals to the blend network doesn't work
 //! for some reason.
 //!
-//! The four nodes are spawned from a node binary built with
-//! `--features testing-disable-proposal-publish`, which disables publishing
-//! block proposals to the blend network while keep self-applying them to the
-//! local chain.
+//! Each node signs for Blend with a fresh key that no declaration lists, so it
+//! runs Blend in edge mode, and no node runs the declared core nodes. An edge
+//! node hands its proposals only to core nodes, never routing one through
+//! itself as a core node can, and with `abstain_on_failure` it drops the ones
+//! it couldn't deliver instead of broadcasting them. No proposal leaves the
+//! node that made it.
 //!
-//! With that feature on, each node grow their local chain with blocks proposed
-//! by themselves, until the watchdog triggers catch-up downloads.
+//! Each node therefore grows its local chain with blocks proposed by itself,
+//! until the watchdog triggers catch-up downloads.
 //! This test confirms that all nodes eventually converge on a common tip
 //! through the watchdog's tip-polling and catch-up downloads.
 //!
 //! Run locally:
 //!
 //! ```text
-//! cargo build -p logos-blockchain-node --release \
-//!   --features testing-disable-proposal-publish
+//! cargo build -p logos-blockchain-node --release
 //! LOGOS_BLOCKCHAIN_NODE_BIN=$(pwd)/target/release/logos-blockchain-node \
-//!   cargo test -p logos-blockchain-tests --features tip-poll-self-heal \
+//!   cargo test -p logos-blockchain-tests \
 //!   --test test_cryptarchia_tip_poll_self_heal -- --nocapture
 //! ```
 
 use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use futures::stream::{self, StreamExt as _};
+use lb_core::sdp::ServiceType;
+use lb_key_management_system_service::keys::{Ed25519Key, Key};
 use lb_node::config::RunConfig;
 use lb_testing_framework::{DeploymentBuilder, LbcEnv, TopologyConfig as TfTopologyConfig};
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
-    common::manual_cluster::{
-        LocalManualClusterHarnessBase, ManualNodeLayout, start_local_manual_cluster_with_layout,
+    common::{
+        key_id_for_preload_backend,
+        manual_cluster::{
+            LocalManualClusterHarnessBase, ManualNodeLayout, start_local_manual_cluster_with_layout,
+        },
     },
     cucumber::defaults::E2E_ARTIFACTS_DIR,
 };
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serial_test::serial;
 use testing_framework_core::scenario::{DynError, StartedNode};
 
@@ -42,9 +49,12 @@ use testing_framework_core::scenario::{DynError, StartedNode};
 async fn silent_cluster_converges_via_tip_poll() {
     let (_base, nodes) = start_silent_cluster("silent_cluster_converges_via_tip_poll").await;
     wait_for_tip_convergence(&nodes, Duration::from_mins(10)).await;
+    assert_no_blend_core_node(&nodes).await;
 }
 
 const NODE_COUNT: usize = 4;
+/// Longer than the test runs: its epochs last 100 one-second slots.
+const BLEND_INACTIVITY_PERIOD_IN_EPOCHS: u32 = 100;
 
 async fn start_silent_cluster(
     test_name: &str,
@@ -77,8 +87,37 @@ fn config(mut config: RunConfig) -> RunConfig {
                 NonNegativeRatio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
+            // Below the minimum network size, Blend broadcasts proposals
+            // directly instead of running in edge mode.
+            let minimum_network_size =
+                NonZeroU64::from(parameters.blend.common.minimum_network_size);
+            assert!(
+                minimum_network_size.get() <= NODE_COUNT.try_into().unwrap(),
+                "edge mode needs {minimum_network_size} declared Blend nodes, more than the \
+                 cluster's {NODE_COUNT}",
+            );
+            // No node uses a declared Blend key, so nothing reports activity
+            // for the declarations, which would then expire mid-test.
+            parameters.cryptarchia.sdp_config.service_params[ServiceType::BlendNetwork as usize]
+                .inactivity_period = BLEND_INACTIVITY_PERIOD_IN_EPOCHS.try_into().unwrap();
         })
         .expect("The changed deployment must be valid.");
+    // A Blend signing key that no declaration lists puts the node in edge mode.
+    let blend_signing_key = Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng)));
+    let blend_signing_key_id = key_id_for_preload_backend(&blend_signing_key);
+    config
+        .user
+        .kms
+        .backend
+        .keys
+        .insert(blend_signing_key_id.clone(), blend_signing_key);
+    config
+        .user
+        .blend
+        .set_non_ephemeral_signing_key_id(blend_signing_key_id);
+    // We disable the fallback so we can test the watchdog's tip-polling and
+    // catch-up downloads.
+    config.user.blend.abstain_on_failure = true;
     config
         .user
         .cryptarchia
@@ -157,4 +196,23 @@ async fn collect_infos(
             .map(|info| info.cryptarchia_info)
             .collect()
     })
+}
+
+/// A node in Blend core mode could route a proposal through itself alone and
+/// broadcast it, so the nodes could converge without the watchdog. The API
+/// reports edge and broadcast mode alike; the minimum network size check in
+/// [`config`] rules broadcast mode out.
+async fn assert_no_blend_core_node(nodes: &[StartedNode<LbcEnv>]) {
+    for (index, node) in nodes.iter().enumerate() {
+        let info = node
+            .client
+            .blend_info()
+            .await
+            .expect("the Blend info request should succeed")
+            .unwrap_or_else(|| panic!("node {index} reports no Blend network info"));
+        assert!(
+            info.core_info.is_none(),
+            "node {index} runs Blend in core mode"
+        );
+    }
 }

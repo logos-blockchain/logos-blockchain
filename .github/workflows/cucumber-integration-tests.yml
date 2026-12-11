@@ -102,26 +102,20 @@ jobs:
           peer-label: ${{ matrix.platform.peer_label }}
           job-name-prefix: Run cucumber integration tests
 
-      # Build release binaries for the cucumber tests.
-      - name: Build binaries for cucumber tests
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        run: >-
-          cargo build --locked --profile ci-release
-          -p logos-blockchain-node -p blockchain-test-interop
-          --bin logos-blockchain-node --bin cucumber-external-smoke
-
-      - name: Build cucumber runners
+      # One build for the node, the external smoke runner and the Cucumber runner: with one profile and one feature
+      # resolution, the node crate compiles once.
+      - name: Build binaries and Cucumber runner
         id: runners
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         shell: bash
-        env:
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: |
           set -euo pipefail
 
-          cargo test --locked --no-run --message-format=json-render-diagnostics \
-            -p logos-blockchain-tests \
-            --features cucumber --test cucumber > "$RUNNER_TEMP/cucumber-runners.json"
+          cargo build --locked --profile ci-release --message-format=json-render-diagnostics \
+            -p logos-blockchain-node -p blockchain-test-interop -p logos-blockchain-tests \
+            --features logos-blockchain-tests/cucumber \
+            --bin logos-blockchain-node --bin cucumber-external-smoke --test cucumber \
+            > "$RUNNER_TEMP/cucumber-runners.json"
 
           for runner in tests=tests; do
             jq -r --arg name "${runner%%=*}" --arg manifest "$GITHUB_WORKSPACE/${runner#*=}/Cargo.toml" '
@@ -187,6 +181,7 @@ jobs:
         uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@era_boundaries"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: era-boundaries
           artifact_subdir: "Happy-path era boundaries"
           max_concurrent_scenarios: "1"

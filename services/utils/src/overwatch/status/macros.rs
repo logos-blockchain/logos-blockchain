@@ -146,7 +146,7 @@ mod tests {
 
     use async_trait::async_trait;
     use overwatch::{
-        DynError, OpaqueServiceResourcesHandle,
+        DynError, OpaqueServiceResourcesHandle, derive_services,
         overwatch::{Overwatch, OverwatchRunner, Shutdown},
         services::{
             ServiceCore, ServiceData,
@@ -154,7 +154,6 @@ mod tests {
             status::{ServiceStatus, WaitForError, WaitPolicy},
         },
     };
-    use overwatch_derive::derive_services;
     use tokio::{
         runtime::Handle,
         sync::{Notify, watch},

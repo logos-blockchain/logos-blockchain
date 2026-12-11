@@ -17,13 +17,10 @@ use testing_framework_runner_k8s::{
 use thiserror::Error;
 use tracing::debug;
 
-use super::{K8S_FULLNAME_OVERRIDE, build_runtime_spec};
-use crate::{
-    LbcEnv,
-    constants::{DEFAULT_ASSETS_STACK_DIR, cfgsync_port},
-    deployment_artifacts::add_shared_deployment_file,
-    internal::DeploymentPlan,
-};
+use super::{K8S_FULLNAME_OVERRIDE, build_runtime_spec, cfgsync_port};
+use crate::{LbcEnv, deployment_artifacts::add_shared_deployment_file, internal::DeploymentPlan};
+
+const DEFAULT_ASSETS_STACK_DIR: &str = "tests/tf_integration/logos/assets/runtime";
 
 pub struct K8sAssets {
     pub release_bundle: HelmReleaseBundle,

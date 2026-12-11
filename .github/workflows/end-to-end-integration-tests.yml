@@ -47,7 +47,7 @@ jobs:
       # Heavy Rust e2e tests become less stable when nextest oversubscribes the
       # self-hosted runners. Keep these lanes single-job to reduce retries.
       E2E_NEXTEST_JOBS: 1
-      LOGOS_BLOCKCHAIN_NODE_BIN: ${{ github.workspace }}/target/release/logos-blockchain-node
+      LOGOS_BLOCKCHAIN_NODE_BIN: ${{ github.workspace }}/target/ci-release/logos-blockchain-node
       PEER_SUCCEEDED: "false"
 
     steps:
@@ -104,56 +104,16 @@ jobs:
           peer-label: ${{ matrix.platform.peer_label }}
           job-name-prefix: Run end-to-end integration tests
 
-      # Build the testing-featured node binary required by mantle_sdp.
-      - name: Build testing binary for mantle_sdp
+      # Build the node binary the tests run. The `ci-release` profile skips the release profile's fat LTO.
+      - name: Build node binary
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        run: cargo build --locked --release -p logos-blockchain-node --features testing
+        run: cargo build --locked --profile ci-release -p logos-blockchain-node
         env:
           CARGO_INCREMENTAL: 0  # Disable incremental compilation
 
       - *check_peer_success
 
-      # Run the isolated SDP ops target that requires the testing-featured node binary.
-      - name: End-to-end integration tests - mantle_sdp
-        id: mantle_sdp_end_to_end
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        timeout-minutes: 90
-        env:
-          USE_LOCAL_HOST_NTP_TIME_CONFIG: true # Ensure tests use local NTP server for time sync
-        run: cargo nextest run --locked --jobs "$E2E_NEXTEST_JOBS" --retries 2 -p logos-blockchain-tests --features mantle-sdp --test test_mantle_sdp_ops --test test_mantle_sdp_blend --no-fail-fast
-
-      - *check_peer_success
-
-      # Build the testing-featured node binary required by tip_poll_self_heal.
-      - name: Build testing binary for tip_poll_self_heal
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        run: cargo build --locked --release -p logos-blockchain-node --features testing-disable-proposal-publish
-        env:
-          CARGO_INCREMENTAL: 0  # Disable incremental compilation
-
-      - *check_peer_success
-
-      # Run the isolated tip-poll self-heal test that requires the testing-featured node binary.
-      - name: End-to-end integration tests - tip_poll_self_heal
-        id: tip_poll_self_heal_end_to_end
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        timeout-minutes: 90
-        env:
-          USE_LOCAL_HOST_NTP_TIME_CONFIG: true # Ensure tests use local NTP server for time sync
-        run: cargo nextest run --locked --jobs "$E2E_NEXTEST_JOBS" --retries 2 -p logos-blockchain-tests --features tip-poll-self-heal --test test_cryptarchia_tip_poll_self_heal --no-fail-fast
-
-      - *check_peer_success
-
-      # Build release binaries for the remaining end-to-end tests.
-      - name: Build binaries for remaining end-to-end tests
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        run: cargo build --locked --release --all
-        env:
-          CARGO_INCREMENTAL: 0  # Disable incremental compilation
-
-      - *check_peer_success
-
-      # Run the remaining end-to-end integration tests using cargo-nextest for better performance and reliability
+      # Run the end-to-end integration tests using cargo-nextest for better performance and reliability
       - name: End-to-end integration tests
         id: end_to_end
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
@@ -165,7 +125,7 @@ jobs:
         run: cargo nextest run --locked --jobs "$E2E_NEXTEST_JOBS" --retries 2 -p logos-blockchain-tests --no-fail-fast
 
       - name: Upload integration tests results on failure
-        if: ${{ failure() && (steps.mantle_sdp_end_to_end.conclusion == 'failure' || steps.tip_poll_self_heal_end_to_end.conclusion == 'failure' || steps.end_to_end.conclusion == 'failure') }}
+        if: ${{ failure() && steps.end_to_end.conclusion == 'failure' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: integration-test-artifacts-${{ runner.os }}-${{ github.sha }}

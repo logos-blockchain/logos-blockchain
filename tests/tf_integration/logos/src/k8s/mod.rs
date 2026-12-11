@@ -10,26 +10,50 @@ use async_trait::async_trait;
 use lb_libp2p::Protocol;
 use reqwest::Url;
 use testing_framework_core::{cfgsync::build_node_artifact_override, scenario::DynError};
+pub use testing_framework_runner_k8s::ManualClusterError as K8sManualClusterError;
 use testing_framework_runner_k8s::{
     K8sDeployEnv, NodeGroup, NodePortValues, NodeValues, PortSpecs, SharedServiceFileSpec,
     SharedServiceSpec, wait::NodeConfigPorts,
 };
 
-use super::{
-    LbcEnv,
-    constants::cfgsync_port,
-    image::{resolve_k8s_bootstrap_image, resolve_k8s_node_image},
-};
+use super::{LbcEnv, constants::DEFAULT_CFGSYNC_PORT, image::remote_image};
 use crate::{
     env as tf_env,
     internal::{DeploymentPlan, NodePlan},
 };
+
+pub type LbcK8sManualCluster = testing_framework_runner_k8s::ManualCluster<LbcEnv>;
 
 const K8S_FULLNAME_OVERRIDE: &str = "logos-runner";
 const LOGOS_RUNNER_MOUNT_PATH: &str = "/etc/logos";
 const LOGOS_K8S_NODE_IMAGE_PULL_POLICY: &str = "LOGOS_BLOCKCHAIN_K8S_NODE_IMAGE_PULL_POLICY";
 const LOGOS_K8S_BOOTSTRAP_IMAGE_PULL_POLICY: &str =
     "LOGOS_BLOCKCHAIN_K8S_BOOTSTRAP_IMAGE_PULL_POLICY";
+const LOGOS_K8S_NODE_IMAGE: &str = "LOGOS_BLOCKCHAIN_K8S_NODE_IMAGE";
+const LOGOS_K8S_BOOTSTRAP_IMAGE: &str = "LOGOS_BLOCKCHAIN_K8S_BOOTSTRAP_IMAGE";
+const DEFAULT_LOCAL_K8S_NODE_IMAGE: &str = "logos-blockchain-node-testing:local";
+const DEFAULT_LOCAL_K8S_BOOTSTRAP_IMAGE: &str = "logos-blockchain-cfgsync-testing:local";
+
+/// An image for the cluster, and whether it is the default image built
+/// locally rather than one named in the environment.
+struct ResolvedImage {
+    name: String,
+    local: bool,
+}
+
+fn resolve_image(key: &str, default_local_image: &str) -> ResolvedImage {
+    remote_image(key).map_or_else(
+        || ResolvedImage {
+            name: default_local_image.to_owned(),
+            local: true,
+        },
+        |name| ResolvedImage { name, local: false },
+    )
+}
+
+fn cfgsync_port() -> u16 {
+    tf_env::logos_blockchain_cfgsync_port().unwrap_or(DEFAULT_CFGSYNC_PORT)
+}
 
 #[async_trait]
 impl K8sDeployEnv for LbcEnv {
@@ -117,8 +141,9 @@ fn build_runtime_spec(
         "scripts/run_logos_node.sh",
     );
 
-    let node_image = resolve_k8s_node_image();
-    let bootstrap_image = resolve_k8s_bootstrap_image();
+    let node_image = resolve_image(LOGOS_K8S_NODE_IMAGE, DEFAULT_LOCAL_K8S_NODE_IMAGE);
+    let bootstrap_image =
+        resolve_image(LOGOS_K8S_BOOTSTRAP_IMAGE, DEFAULT_LOCAL_K8S_BOOTSTRAP_IMAGE);
     let default_pull_policy = tf_env::logos_blockchain_testnet_image_pull_policy();
     let node_image_pull_policy = resolve_image_pull_policy(
         LOGOS_K8S_NODE_IMAGE_PULL_POLICY,
@@ -166,11 +191,7 @@ fn build_runtime_spec(
     }
 }
 
-fn resolve_image_pull_policy(
-    key: &str,
-    image: &super::image::ResolvedImage,
-    fallback: Option<String>,
-) -> String {
+fn resolve_image_pull_policy(key: &str, image: &ResolvedImage, fallback: Option<String>) -> String {
     env::var(key).ok().or(fallback).unwrap_or_else(|| {
         if image.local {
             "Never".into()

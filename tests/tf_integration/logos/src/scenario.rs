@@ -27,7 +27,6 @@ use testing_framework_core::{
     },
 };
 use testing_framework_runner_compose::ComposeProvisioner;
-use testing_framework_runner_k8s::K8sClusterProvisioner;
 use testing_framework_runner_local::ManualCluster;
 
 use crate::{
@@ -48,7 +47,6 @@ const DEFAULT_PAYLOAD_BYTES: usize = 128;
 pub type ScenarioBuilderWith = ScenarioBuilder;
 
 pub type LbcManualCluster = ManualCluster<LbcEnv>;
-pub type LbcK8sManualCluster = testing_framework_runner_k8s::ManualCluster<LbcEnv>;
 
 /// Scenario over the application host environment hosting the Logos cluster.
 pub type LbcScenario = Scenario<AppHostEnv>;
@@ -127,6 +125,7 @@ pub enum LbcClusterBackend {
     #[default]
     Local,
     Compose,
+    #[cfg(feature = "k8s")]
     K8s,
 }
 
@@ -223,7 +222,10 @@ impl ScenarioBuilder {
         match backend {
             LbcClusterBackend::Local => inner.with_app(app),
             LbcClusterBackend::Compose => inner.with_app_using(app, ComposeProvisioner::default()),
-            LbcClusterBackend::K8s => inner.with_app_using(app, K8sClusterProvisioner),
+            #[cfg(feature = "k8s")]
+            LbcClusterBackend::K8s => {
+                inner.with_app_using(app, testing_framework_runner_k8s::K8sClusterProvisioner)
+            }
         }
         .build()
     }

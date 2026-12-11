@@ -9,7 +9,6 @@ use lb_blend_service::settings::{EraTimingSettings, max_data_message_delay_in_ro
 use lb_core::blend::core_quota;
 use lb_ledger::mantle::sdp::rewards::blend::RewardsParameters;
 use lb_utils::math::{NonNegativeRatio, PositiveRatio};
-use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -280,18 +279,33 @@ pub struct CommonSettings {
     pub data_replication_factor: u64,
 }
 
-#[nutype(
-    validate(greater_or_equal = 2),
-    derive(Serialize, Deserialize, Debug, Clone, Copy)
-)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "u64", into = "u64")]
 pub struct MinimumNetworkSize(u64);
 
+impl TryFrom<u64> for MinimumNetworkSize {
+    type Error = String;
+
+    fn try_from(size: u64) -> Result<Self, Self::Error> {
+        if size >= 2 {
+            Ok(Self(size))
+        } else {
+            Err(format!(
+                "The minimum network size, {size}, must be at least 2."
+            ))
+        }
+    }
+}
+
+impl From<MinimumNetworkSize> for u64 {
+    fn from(size: MinimumNetworkSize) -> Self {
+        size.0
+    }
+}
+
 impl From<MinimumNetworkSize> for NonZeroU64 {
-    fn from(value: MinimumNetworkSize) -> Self {
-        value
-            .into_inner()
-            .try_into()
-            .expect("Minimum network size is at least 2, which is > than 0.")
+    fn from(size: MinimumNetworkSize) -> Self {
+        Self::new(size.0).expect("Minimum network size is at least 2, which is > than 0.")
     }
 }
 

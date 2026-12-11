@@ -39,7 +39,6 @@ thiserror                     = { workspace = true }
 time                          = { workspace = true }
 tokio                         = { workspace = true }
 tracing                       = { workspace = true }
-tracing-futures               = { features = ["std-future"], workspace = true }
 utoipa                        = { features = ["macros"], optional = true, workspace = true }
 
 [dev-dependencies]

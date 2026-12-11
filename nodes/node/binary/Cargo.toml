@@ -13,9 +13,9 @@ version     = { workspace = true }
 workspace = true
 
 [dependencies]
+anyhow                           = { workspace = true }
 async-trait                      = { workspace = true }
-clap                             = { features = ["derive", "env", "help", "std", "string"], workspace = true }
-color-eyre                       = { workspace = true }
+clap                             = { features = ["default", "derive", "env", "string", "wrap_help"], workspace = true }
 dhat                             = { optional = true, workspace = true }
 futures                          = { workspace = true }
 hex                              = { workspace = true }
@@ -55,7 +55,6 @@ lb-wallet                        = { workspace = true }
 lb-wallet-service                = { workspace = true }
 libp2p                           = { features = ["autonat", "gossipsub", "identify", "kad", "macros"], workspace = true }
 num-bigint                       = { workspace = true }
-nutype                           = { features = ["serde"], workspace = true }
 overwatch                        = { workspace = true }
 rand                             = { features = ["sys_rng"], workspace = true }
 regex                            = { features = ["std"], workspace = true }
@@ -64,7 +63,6 @@ serde                            = { workspace = true }
 serde_json                       = { workspace = true }
 serde_with                       = { workspace = true }
 serde_yaml                       = { workspace = true }
-strum                            = { workspace = true }
 thiserror                        = { workspace = true }
 tokio                            = { workspace = true }
 tokio-stream                     = { workspace = true }
@@ -81,7 +79,6 @@ axum       = { features = ["http1", "http2", "json", "matched-path", "query", "t
 time       = { workspace = true }
 tower      = { features = ["limit"], workspace = true }
 tower-http = { features = ["cors", "limit", "timeout", "trace"], workspace = true }
-validator  = { features = ["derive"], workspace = true }
 
 # Jemalloc
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
@@ -95,16 +92,14 @@ serial_test      = { workspace = true }
 tempfile         = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]
-pprof = { features = ["criterion", "flamegraph", "protobuf-codec"], optional = true, workspace = true }
+pprof = { features = ["flamegraph", "protobuf-codec"], optional = true, workspace = true }
 
 [features]
 dhat-heap = ["dep:dhat"]
 jemalloc  = ["dep:tikv-jemallocator"]
 # Existing broad profiling feature. Keep this as an umbrella feature for
 # backwards compatibility: HTTP pprof + tokio-console support.
-profiling                        = ["dep:pprof", "tokio-console"]
-testing                          = ["lb-key-management-system-service/unsafe"]
-testing-disable-proposal-publish = ["lb-chain-leader-service/testing-disable-proposal-publish"]
+profiling = ["dep:pprof", "tokio-console"]
 
 # Tokio task/resource profiling via tokio-console.
 #

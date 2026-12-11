@@ -26,12 +26,12 @@ jobs:
           - os: bladerunner-macos
             label: self-hosted-macos
         # The node's feature combinations take about as long as every other crate's together, so they are split
-        # across two jobs.
+        # across two jobs. `dhat-heap` replaces jemalloc as the allocator, so the two are not checked together.
         shard:
           - name: node-1-of-2
-            selection: --package logos-blockchain-node --partition 1/2
+            selection: --package logos-blockchain-node --partition 1/2 --mutually-exclusive-features dhat-heap,jemalloc
           - name: node-2-of-2
-            selection: --package logos-blockchain-node --partition 2/2
+            selection: --package logos-blockchain-node --partition 2/2 --mutually-exclusive-features dhat-heap,jemalloc
           - name: other-crates
             selection: --workspace --exclude logos-blockchain-node
     runs-on: ${{ matrix.platform.os }}

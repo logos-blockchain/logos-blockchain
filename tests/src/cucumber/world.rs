@@ -30,7 +30,7 @@ use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_libp2p::{Multiaddr, PeerId};
 use lb_node::config::RunConfig;
 use lb_testing_framework::{
-    LbcClusterBackend, LbcEnv, LbcK8sManualCluster, LbcScenario, NodeHttpClient, ScenarioBuilder,
+    LbcClusterBackend, LbcEnv, LbcScenario, NodeHttpClient, ScenarioBuilder,
     ScenarioBuilderExt as _,
     configs::{
         deployment::{
@@ -67,6 +67,7 @@ use crate::{
         deployment::{LocalDeployment, LocalImplementation, runtime_info::NodeRuntimeInfoSource},
         error::{StepError, StepResult},
         fee_reserve::{SCENARIO_FEE_ACCOUNT_NAME, ScenarioFeeState},
+        k8s,
         steps::{
             nodes::{BlendRelayRegistry, restore_all_blend_reachability},
             tokio_console::profile::TokioConsoleProfile,
@@ -314,7 +315,7 @@ pub struct ClusterState {
 
     /// Manual: Optional k8s manual cluster instance for scenarios that use the
     /// k8s deployer.
-    pub k8s_manual_cluster: Option<LbcK8sManualCluster>,
+    pub k8s_manual_cluster: Option<k8s::ManualCluster>,
     /// Manual: Pending manual-cluster build recipe used to rebuild the local
     /// cluster when deployment-shape steps change before any nodes start.
     pub manual_cluster_spec: Option<ManualClusterSpec>,
@@ -1581,7 +1582,7 @@ impl CucumberWorld {
             .with_backend(match expected {
                 DeployerKind::Local => LbcClusterBackend::Local,
                 DeployerKind::Compose => LbcClusterBackend::Compose,
-                DeployerKind::K8s => LbcClusterBackend::K8s,
+                DeployerKind::K8s => k8s::cluster_backend(),
             });
 
         builder = builder.with_run_duration(Duration::from_secs(duration_secs));

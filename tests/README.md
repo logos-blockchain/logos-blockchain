@@ -60,11 +60,11 @@ Where tests involve spawning node binaries locally, the testing framework uses
 LOGOS_BLOCKCHAIN_NODE_BIN=/path/to/logos-blockchain-node cargo test ...
 ```
 
-If `LOGOS_BLOCKCHAIN_NODE_BIN` is not set, local runs build the testing-featured
-release binary automatically:
+If `LOGOS_BLOCKCHAIN_NODE_BIN` is not set, local runs build the release binary
+automatically:
 
 ```bash
-cargo build --locked --release -p logos-blockchain-node --features testing
+cargo build --locked --release -p logos-blockchain-node
 ```
 
 CI expects `target/release/logos-blockchain-node` to already exist, or
@@ -75,8 +75,8 @@ Managed Tokio-console builds use a compiler wrapper to enable `--cfg
 tokio_unstable` for dependencies as well as the node. The wrapper composes
 wrappers supplied through `RUSTC_WRAPPER` or `CARGO_BUILD_RUSTC_WRAPPER`, but
 overrides `build.rustc-wrapper` in Cargo configuration files. To use a custom
-Cargo-configured wrapper, prebuild the node with the `testing,tokio-console`
-features and `--cfg tokio_unstable`, then provide its path through
+Cargo-configured wrapper, prebuild the node with the `tokio-console` feature
+and `--cfg tokio_unstable`, then provide its path through
 `LOGOS_BLOCKCHAIN_NODE_BIN`.
 
 ### 1. Run a specific test

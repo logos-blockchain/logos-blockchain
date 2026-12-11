@@ -145,7 +145,7 @@ pub fn e2e_deployment_settings_with_genesis_block(
         &EraDeclarations::new_genesis(EraRuleset::V1(v1::Parameters {
             blend: BlendDeploymentSettings {
                 common: BlendCommonSettings {
-                    minimum_network_size: MinimumNetworkSize::try_new(MINIMUM_BLEND_NETWORK_SIZE)
+                    minimum_network_size: MinimumNetworkSize::try_from(MINIMUM_BLEND_NETWORK_SIZE)
                         .expect("Minimum network size cannot be less than 2."),
                     num_blend_layers: NonZeroU64::try_from(NUM_BLEND_LAYERS)
                         .expect("Number of blend layers cannot be zero."),

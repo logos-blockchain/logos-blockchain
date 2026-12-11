@@ -200,6 +200,7 @@ impl EpochState {
 ///
 /// NOTE: Most collection fields in this struct should use `rpds`
 /// since we keep a copy of this state for each block.
+#[serde_with::serde_as]
 #[derive(Educe, serde::Serialize, serde::Deserialize)]
 #[educe(Clone, PartialEq)]
 pub struct LedgerState {
@@ -222,7 +223,7 @@ pub struct LedgerState {
     #[educe(PartialEq(ignore))]
     block_density: BlockDensity,
     // rolling fee window of 120 blocks, used to derive block rewards
-    #[serde(with = "serde_arrays")]
+    #[serde_as(as = "[_; WINDOW_SIZE]")]
     fee_window: [GasCost; WINDOW_SIZE],
     // Smoothed Average Execution Gas used up to the last block
     average_execution_gas: Gas,

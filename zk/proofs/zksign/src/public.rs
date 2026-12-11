@@ -1,6 +1,6 @@
 use lb_groth16::{AdditiveGroup as _, Fr, Groth16Input, Groth16InputDeser};
 use serde::Deserialize;
-use serde_big_array::BigArray;
+use serde_with::serde_as;
 
 #[derive(Clone, Debug)]
 pub struct ZkSignVerifierInputs {
@@ -17,9 +17,10 @@ impl ZkSignVerifierInputs {
     }
 }
 
+#[serde_as]
 #[derive(Deserialize)]
 #[serde(transparent)]
-pub struct ZkSignVerifierInputsJson(#[serde(with = "BigArray")] [Groth16InputDeser; 33]);
+pub struct ZkSignVerifierInputsJson(#[serde_as(as = "[_; 33]")] [Groth16InputDeser; 33]);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ZkSignVerifierInputsJsonTryFromError {
