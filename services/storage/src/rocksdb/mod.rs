@@ -7,12 +7,14 @@ use std::{
     num::NonZeroUsize,
     ops::RangeInclusive,
     path::PathBuf,
-    pin::Pin,
     sync::Arc,
 };
 
 use bytes::{Bytes, BytesMut};
-use futures::{Stream, StreamExt as _, stream};
+use futures::{
+    StreamExt as _,
+    stream::{self, BoxStream},
+};
 pub(crate) use handlers::handle_request;
 use lb_core::{header, header::HeaderId, mantle::TxHash};
 use lb_cryptarchia_engine::Slot;
@@ -249,46 +251,46 @@ impl RocksBackend {
 
     /// The stream reads when first polled, on the blocking pool rather than on
     /// the task polling it. All in one go, as mempool views can be large and
-    /// a leader has only a slot to read them.
+    /// a leader has only a slot to read them. Missing keys are skipped. Read
+    /// failures are yielded in place of their values.
     pub fn get_transactions(
         &self,
         tx_hashes: Vec<TxHash>,
-    ) -> Pin<Box<dyn Stream<Item = Bytes> + Send>> {
+    ) -> BoxStream<'static, Result<Bytes, String>> {
         if tx_hashes.is_empty() {
             return Box::pin(stream::empty());
         }
 
         let backend = self.clone();
         let transactions = async move {
-            spawn_blocking(
+            match spawn_blocking(
                 "logos/storage/rocksdb-get-transactions-blocking",
                 move || backend.load_transactions(&tx_hashes),
             )
             .await
-            .expect("Failed to join the blocking task")
+            {
+                Ok(transactions) => transactions,
+                Err(error) => vec![Err(format!("Failed to join transaction read: {error}"))],
+            }
         };
 
         Box::pin(stream::once(transactions).flat_map(stream::iter))
     }
 
-    fn load_transactions(&self, tx_hashes: &[TxHash]) -> Vec<Bytes> {
+    fn load_transactions(&self, tx_hashes: &[TxHash]) -> Vec<Result<Bytes, String>> {
         tx_hashes
             .iter()
             .filter_map(|&tx_hash| {
                 let key: Bytes = tx_hash.into();
                 match self.load(&key) {
-                    Ok(Some(tx)) => Some(tx),
+                    Ok(Some(tx)) => Some(Ok(tx)),
                     Ok(None) => {
                         tracing::debug!(target: LOG_TARGET, "Transaction not found: {tx_hash:?}");
                         None
                     }
-                    Err(e) => {
-                        tracing::error!(
-                            target: LOG_TARGET,
-                            "Database error loading transaction {tx_hash:?}: {e:?}",
-                        );
-                        None
-                    }
+                    Err(error) => Some(Err(format!(
+                        "Database error loading transaction {tx_hash:?}: {error}"
+                    ))),
                 }
             })
             .collect()

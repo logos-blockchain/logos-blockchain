@@ -137,11 +137,21 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
 
     /// Reads the block `id` from `storage`, without verifying it, since this
     /// node verified the block before storing it.
-    pub(crate) async fn load_stored(storage: &StorageApi<Tx>, id: &HeaderId) -> Option<Self>
+    pub(crate) async fn load_stored(
+        storage: &StorageApi<Tx>,
+        id: &HeaderId,
+    ) -> Result<Option<Self>, Error>
     where
         Tx: BinaryDecode<Context = u32> + Hashable<Hash = TxHash> + StorageSize,
     {
-        storage.get_block(id).await.map(Self)
+        storage
+            .try_get_block(id)
+            .await
+            .map(|block| block.map(Self))
+            .map_err(|source| Error::StorageRead {
+                context: format!("Failed to load block {id}"),
+                source,
+            })
     }
 
     /// Takes `block` as verified without verifying it, for tests that need a
