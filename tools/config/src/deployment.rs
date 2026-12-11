@@ -220,11 +220,12 @@ pub fn e2e_deployment_settings_with_genesis_block(
                         threshold: MIN_STAKE_THRESHOLD,
                     },
                 },
-                learning_rate: PositiveRatio::new(
+                learning_rate: NonNegativeRatio::new(
                     LEARNING_RATE_NUMERATOR,
                     NonZero::new(LEARNING_RATE_DENOMINATOR).unwrap(),
                 )
-                .expect("The e2e learning rate is above 0."),
+                .try_into()
+                .expect("The e2e learning rate is valid."),
                 pow_config: v1::cryptarchia::PoWConfig {
                     blend: v1::cryptarchia::BlendPoWConfig {
                         base_difficulty: ModulusShift::new::<BLEND_POW_BASE_DIFFICULTY_EXPONENT>(),

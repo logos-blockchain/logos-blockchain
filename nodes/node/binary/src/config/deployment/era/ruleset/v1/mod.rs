@@ -57,7 +57,10 @@ mod tests {
     use lb_pow_service::single_claim_tx_size;
     use lb_utils::math::NonNegativeRatio;
 
-    use super::{Parameters, cryptarchia::SlotActivationCoeff};
+    use super::{
+        Parameters,
+        cryptarchia::{LearningRate, SlotActivationCoeff},
+    };
     use crate::config::{DeploymentSettings, deployment::InvalidDeployment};
 
     fn parameters() -> Parameters {
@@ -103,6 +106,23 @@ mod tests {
         }
         for (numerator, denominator) in [(1, 1001), (999, 1000)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_learning_rate_is_above_0_and_at_most_2() {
+        for (numerator, denominator) in [(0, 1), (3, 1), (5, 2)] {
+            assert!(LearningRate::try_from(ratio(numerator, denominator)).is_err());
+        }
+        // The last case holds the bound to `u64`: `2 · 3_000_000_000` is past
+        // a `u32`, so comparing the parts as `u32` refuses this valid rate.
+        for (numerator, denominator) in [
+            (1, 1_000_000),
+            (1, 2),
+            (2, 1),
+            (4_000_000_000, 3_000_000_000),
+        ] {
+            assert!(LearningRate::try_from(ratio(numerator, denominator)).is_ok());
         }
     }
 

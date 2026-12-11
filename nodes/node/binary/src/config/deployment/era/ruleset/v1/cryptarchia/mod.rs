@@ -36,7 +36,7 @@ pub struct Settings {
     pub epoch_config: EpochConfig,
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
-    pub learning_rate: PositiveRatio,
+    pub learning_rate: LearningRate,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.
@@ -261,7 +261,7 @@ impl Settings {
         ConsensusConfig::new(
             self.security_param,
             self.slot_activation_coeff.get(),
-            self.learning_rate,
+            self.learning_rate.get(),
             self.uncle_reference_window_in_block,
             self.max_uncles,
         )
@@ -312,6 +312,47 @@ impl TryFrom<NonNegativeRatio> for SlotActivationCoeff {
 impl From<SlotActivationCoeff> for NonNegativeRatio {
     fn from(coeff: SlotActivationCoeff) -> Self {
         coeff.0.get()
+    }
+}
+
+/// `beta`, the learning rate of the total stake inference.
+///
+/// Above 0, so that the inference can change the estimate, and at most 2, the
+/// largest learning rate the stability condition of its analysis holds for at
+/// every `f`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
+pub struct LearningRate(PositiveRatio);
+
+impl LearningRate {
+    #[must_use]
+    pub const fn get(self) -> PositiveRatio {
+        self.0
+    }
+}
+
+impl TryFrom<NonNegativeRatio> for LearningRate {
+    type Error = String;
+
+    fn try_from(rate: NonNegativeRatio) -> Result<Self, Self::Error> {
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = rate;
+        PositiveRatio::new(numerator, denominator)
+            .filter(|_| u64::from(numerator) <= 2 * u64::from(denominator.get()))
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "The learning rate {numerator}/{denominator} must be above 0 and at most 2."
+                )
+            })
+    }
+}
+
+impl From<LearningRate> for NonNegativeRatio {
+    fn from(rate: LearningRate) -> Self {
+        rate.0.get()
     }
 }
 
