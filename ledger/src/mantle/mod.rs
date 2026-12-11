@@ -5,9 +5,10 @@ pub mod sdp;
 
 use std::ops::RangeInclusive;
 
+use educe::Educe;
 use lb_core::{
     crypto::Hash,
-    events::TxEvent,
+    events::{TxEvent, TxEventPayload},
     mantle::{
         ledger::verification_mode::{GenesisMode, StandardMode},
         note_set::{NoteSets, TxNoteState},
@@ -29,16 +30,20 @@ use lb_core::{
             },
         },
         transactions::{GenesisDeclarations, hash::TxHash, states::Verified},
+        zk_channel::PendingDeposit,
     },
 };
 use lb_cryptarchia_engine::Slot;
 use lb_log_targets::ledger;
+use rpds::QueueSync;
 use sdp::Error as SdpLedgerError;
+use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use crate::{
     Config, EpochState,
     config::{EraScheduledConfig, config_for_epoch, pow_slot_windows},
+    lib_checkpoint::PendingChange,
     mantle::sdp::HeaderEffect,
 };
 
@@ -75,11 +80,16 @@ impl Error {
 ///
 /// NOTE: Most collection fields in this struct should use `rpds`
 /// since we keep a copy of this state for each block.
-#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Educe, Serialize, Deserialize)]
+#[educe(PartialEq)]
 pub struct LedgerState {
     channels: channel::Channels,
     pub sdp: sdp::SdpLedger,
     pub pow: pow::PowState,
+    // Storage bookkeeping for this block, separate from its ledger contents.
+    #[serde(skip)]
+    #[educe(PartialEq(ignore))]
+    pub(super) pending_zk_changes: QueueSync<PendingChange>,
 }
 
 impl LedgerState {
@@ -98,6 +108,7 @@ impl LedgerState {
                 epoch_slots,
             ),
             pow: pow::PowState::from_reward_pool_and_config(pow_reward_pool, config),
+            pending_zk_changes: QueueSync::new_sync(),
         }
     }
 
@@ -130,6 +141,7 @@ impl LedgerState {
                 channels,
                 sdp,
                 pow: pow::PowState::from_reward_pool_and_config(pow_reward_pool, config),
+                pending_zk_changes: QueueSync::new_sync(),
             },
             note_sets,
             tx_events,
@@ -174,6 +186,7 @@ impl LedgerState {
         epoch_state: &EpochState,
         eras: &EraScheduledConfig,
     ) -> Result<(Self, HeaderEffect), Error> {
+        self.pending_zk_changes = QueueSync::new_sync();
         let last_config = config_for_epoch(eras, last_epoch_state.epoch);
         let config = config_for_epoch(eras, epoch_state.epoch);
         let epoch_slots = eras.starting_slot_for_epoch(epoch_state.epoch)
@@ -275,6 +288,7 @@ impl LedgerState {
         inscribe_op: SignedOperation<ZkChannelInscribeOp, Verified, StandardMode>,
         block_slot: Slot,
     ) -> Result<(Self, Vec<TxEvent>), Error> {
+        let channel = inscribe_op.operation().zk_channel;
         let (result, events) = inscribe_op
             .execute(ZkChannelInscribeExecutionContext {
                 channels: self.channels,
@@ -286,6 +300,12 @@ impl LedgerState {
             )?;
         self.channels = result.channels;
 
+        let tip = self.channels.zk_channel_data(channel)?.base.tip_message;
+        self.pending_zk_changes
+            .enqueue_mut(PendingChange::Inscription(
+                channel,
+                Some((tip.into(), block_slot)),
+            ));
         Ok((self, events))
     }
 
@@ -309,6 +329,21 @@ impl LedgerState {
             )?;
         self.channels = result.channels;
 
+        for event in &events {
+            if let TxEventPayload::ZkChannelDeposit {
+                zk_channel,
+                value,
+                intent,
+                ..
+            } = event.payload
+            {
+                self.pending_zk_changes.enqueue_mut(PendingChange::Deposit(
+                    zk_channel,
+                    event.op_id,
+                    Some(PendingDeposit { value, intent }),
+                ));
+            }
+        }
         Ok((self, result.note_sets, events))
     }
 
@@ -319,6 +354,16 @@ impl LedgerState {
         tx_notes: &mut TxNoteState,
         block_slot: Slot,
     ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let operation = prove_op.operation();
+        for id in operation.deposits.iter() {
+            self.pending_zk_changes.enqueue_mut(PendingChange::Deposit(
+                operation.zk_channel,
+                *id,
+                None,
+            ));
+        }
+        self.pending_zk_changes
+            .enqueue_mut(PendingChange::Inscription(operation.zk_channel, None));
         let (result, events) = prove_op
             .execute(ZkChannelProveExecutionContext {
                 channels: self.channels,

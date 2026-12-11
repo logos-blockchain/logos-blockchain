@@ -23,17 +23,16 @@
 //! stake distribution freeze. They are all canonical states once their block is
 //! final, the snapshots reading the store below its finalized base.
 //!
-//! Each time the base moves to a new LIB, the [`crate::LibState`] (the LIB and
-//! its ledger state) may also be written under [`LIB_STATE_KEY`], in the same
-//! atomic write. A restart reads it to start from the LIB, so it always matches
-//! the trees in the DB, whenever the node stops.
+//! A LIB checkpoint and its pending ZK channel records may also be written
+//! in the same atomic write. A restart reads them to start from the LIB, so
+//! they always match the trees in the DB, whenever the node stops.
 
 use std::{collections::HashMap, sync::Arc};
 
 use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 use lb_core::mantle::note_set::{CommittedSets, NoteSetError, NoteSetIndex, NoteSets};
 use lb_imt::store::{BlockId, ImtError, Version, VersionRegistry};
-use lb_kv_store::{Bytes, DynKvStore, KvStore as _, Prefixed, WriteBatch};
+use lb_kv_store::{Bytes, DynKvStore, KvStore as _, Prefixed, StoreError, WriteBatch};
 
 use crate::cryptarchia::LedgerState as CryptarchiaLedger;
 
@@ -49,10 +48,6 @@ pub const WRITTEN_NAMESPACE: &[u8] = b"W";
 fn written_key(version: Version) -> Vec<u8> {
     version.0.to_be_bytes().to_vec()
 }
-
-/// The key of the saved [`crate::LibState`]. It differs from the first byte of
-/// every other key.
-pub const LIB_STATE_KEY: &[u8] = b"A";
 
 /// The store of the nullifier trees of a ledger, and the versions of its
 /// committed blocks.
@@ -95,11 +90,6 @@ impl NullifierStorage {
     /// Writes `batch` in the store, atomically.
     pub fn write(&self, batch: WriteBatch) -> Result<(), NoteSetError> {
         write(&self.store, batch)
-    }
-
-    /// The [`crate::LibState`] saved with the last move of the base, if any.
-    pub fn read_lib_state(store: &DynKvStore) -> Result<Option<Bytes>, NoteSetError> {
-        store.get(LIB_STATE_KEY).map_err(storage_error)
     }
 
     /// Deletes everything in `store`. Used when `store` has no LIB state, so
@@ -371,7 +361,7 @@ const fn held_note_sets(state: &CryptarchiaLedger) -> [&NoteSets; 3] {
     ]
 }
 
-fn storage_error(error: lb_kv_store::StoreError) -> NoteSetError {
+pub(super) fn storage_error(error: StoreError) -> NoteSetError {
     NoteSetError::Imt(ImtError::Storage(Arc::new(error)))
 }
 
@@ -427,6 +417,8 @@ fn finalize_state(
 
 #[cfg(test)]
 mod tests {
+    mod zk_channel_checkpoint;
+
     use std::{
         io::Error as IoError,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -436,11 +428,16 @@ mod tests {
         crypto::ZkHasher,
         events::Events,
         mantle::{
+            channel::ChannelState,
             note_set::{CommitmentMmr, NoteSet, note_set_namespace},
             notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
             ops::channel::{
-                ChannelId,
+                ChannelId, MsgId,
                 withdraw::{PendingWithdrawal, PendingWithdrawals},
+            },
+            zk_channel::{
+                PendingDeposit,
+                test_utils::{create_zk_channel, sample_config},
             },
         },
     };
@@ -450,13 +447,16 @@ mod tests {
         IndexedMerkleTree, LeafIndex,
         store::{NodeKey, StaleKey},
     };
-    use lb_kv_store::{ErasedKv, KvEntry, KvStore, MemKv, StoreError};
+    use lb_key_management_system_keys::keys::Ed25519Key;
+    use lb_kv_store::{ErasedKv, KvEntry, KvStore, MemKv, WriteOp};
+    use rpds::QueueSync;
     use serde::{Serialize, Serializer};
 
     use super::*;
     use crate::{
         Ledger, LedgerState, LibState, Restored,
         cryptarchia::tests::{config, genesis_parameters},
+        lib_checkpoint::{CHECKPOINT_KEY, PENDING_PREFIX, PendingChange},
         test_utils::single_era,
         update::BatchVerifiedUpdate,
     };
@@ -488,6 +488,7 @@ mod tests {
         fail_write: AtomicBool,
         fail_read_after_write: AtomicBool,
         fail_read: AtomicBool,
+        pending_writes: AtomicUsize,
     }
 
     impl FailingStore {
@@ -497,6 +498,7 @@ mod tests {
                 fail_write: AtomicBool::new(false),
                 fail_read_after_write: AtomicBool::new(false),
                 fail_read: AtomicBool::new(false),
+                pending_writes: AtomicUsize::new(0),
             }
         }
 
@@ -540,7 +542,21 @@ mod tests {
                     "injected pruning write failure",
                 )));
             }
+            let pending_writes = batch
+                .ops()
+                .iter()
+                .filter(|op| {
+                    match op {
+                        WriteOp::Put(entry) => &entry.key,
+                        WriteOp::Delete { key } => key,
+                        WriteOp::DeletePrefix { prefix } => prefix,
+                    }
+                    .starts_with(PENDING_PREFIX)
+                })
+                .count();
             self.inner.write_batch(batch)?;
+            self.pending_writes
+                .fetch_add(pending_writes, Ordering::Relaxed);
             if self.fail_read_after_write.swap(false, Ordering::Relaxed) {
                 self.fail_read.store(true, Ordering::Relaxed);
             }
@@ -667,6 +683,7 @@ mod tests {
     ) -> BatchVerifiedUpdate<Id> {
         let mut state = ledger.state(&parent).unwrap().clone();
         state.block_number += 1;
+        state.mantle_ledger.pending_zk_changes = QueueSync::new_sync();
         let mut state = amend(state);
         let mut note_sets = state.cryptarchia_ledger.note_sets.clone();
         for (index, nullifiers) in spent {
@@ -693,10 +710,16 @@ mod tests {
             store: DynKvStore,
             pending_withdrawals: PendingWithdrawals,
         ) -> Self {
+            Self::with_genesis(store, |mut state| {
+                state.cryptarchia_ledger.pending_withdrawals = pending_withdrawals;
+                state
+            })
+        }
+
+        fn with_genesis(store: DynKvStore, amend: impl FnOnce(LedgerState) -> LedgerState) -> Self {
             let config = config();
             // a genesis state is built in memory, then moved to the store
-            let mut state = LedgerState::from_notes([], &config, &genesis_parameters());
-            state.cryptarchia_ledger.pending_withdrawals = pending_withdrawals;
+            let state = amend(LedgerState::from_notes([], &config, &genesis_parameters()));
             let state = state.with_nullifier_store(&store).unwrap();
             let eras = single_era(config);
             let engine = Cryptarchia::from_genesis(
@@ -739,6 +762,30 @@ mod tests {
 
         fn extend(&mut self, parent: Id, nullifiers: &[u64]) -> Id {
             self.extend_with(parent, &[(LEDGER_SET, nullifiers)], |state| state)
+        }
+
+        // Drives consensus to a chosen checkpoint without writing it.
+        fn advance_to_lib(&mut self, mut parent: Id, target: Id) -> (Id, PrunedBlocks<Id>) {
+            let mut pruned = PrunedBlocks::new();
+            let mut tip = target;
+            for _ in 0..32 {
+                let (newly_pruned, _) = self
+                    .engine
+                    .receive_block(
+                        tip,
+                        parent,
+                        Slot::from(u64::from(tip[0])),
+                        UncleSlots::default(),
+                    )
+                    .unwrap();
+                pruned.extend(&newly_pruned);
+                if self.engine.lib() == target {
+                    return (tip, pruned);
+                }
+                parent = tip;
+                tip = self.commit(tip, &[], |state| state);
+            }
+            panic!("LIB failed to advance to {target:?}");
         }
 
         // Applies a block on `parent`: `amend` to its state, then the spending
@@ -856,6 +903,224 @@ mod tests {
             })
     }
 
+    fn pending_id(index: u64) -> [u8; 32] {
+        let mut id = [0; 32];
+        // Use the reverse of posting order to catch ordering by op ID.
+        id[..8].copy_from_slice(&(!index).to_be_bytes());
+        id
+    }
+
+    fn pending_deposit(index: u64) -> PendingDeposit {
+        PendingDeposit {
+            value: index,
+            intent: fr(index * 3),
+        }
+    }
+
+    fn pending_inscription(index: u64) -> ([u8; 32], Slot) {
+        (pending_id(index), Slot::from(index / 2))
+    }
+
+    fn add_pending(index: u64) -> [PendingChange; 2] {
+        [
+            PendingChange::Deposit(channel(3), pending_id(index), Some(pending_deposit(index))),
+            PendingChange::Inscription(channel(3), Some(pending_inscription(index))),
+        ]
+    }
+
+    // Injects a block's resulting channel state and its journal together.
+    fn edit_zk_pending(
+        mut state: LedgerState,
+        changes: impl IntoIterator<Item = PendingChange>,
+    ) -> LedgerState {
+        let mut channels = state.mantle_ledger.channels().clone();
+        let Some(ChannelState::ZkChannel(data)) = channels.channels.get_mut(&channel(3)) else {
+            panic!("missing ZK channel");
+        };
+        for change in changes {
+            match &change {
+                PendingChange::Deposit(_, id, Some(deposit)) => {
+                    data.zk_state.deposits.insert_mut(*id, *deposit);
+                }
+                PendingChange::Deposit(_, id, None) => {
+                    assert!(data.zk_state.deposits.remove_mut(id));
+                }
+                PendingChange::Inscription(_, Some(inscription)) => {
+                    data.zk_state.unproven.enqueue_mut(*inscription);
+                }
+                PendingChange::Inscription(_, None) => {
+                    assert!(data.zk_state.unproven.dequeue_mut());
+                }
+            }
+            state.mantle_ledger.pending_zk_changes.enqueue_mut(change);
+        }
+        state.mantle_ledger = state.mantle_ledger.update_channels(channels);
+        state
+    }
+
+    fn with_zk_pending(mut state: LedgerState, backlog: u64) -> LedgerState {
+        let keys = Ed25519Key::from_bytes(&[3; 32]).public_key().into();
+        let (channels, note_sets) = create_zk_channel(
+            state.mantle_ledger.channels().clone(),
+            state.latest_note_sets().clone(),
+            channel(3),
+            MsgId::root(),
+            &sample_config(keys),
+        );
+        state.cryptarchia_ledger = state
+            .cryptarchia_ledger
+            .with_genesis_note_sets(note_sets.end_block(0, config().root_window).unwrap());
+        state.mantle_ledger = state.mantle_ledger.update_channels(channels);
+        edit_zk_pending(state, (1..=backlog).flat_map(add_pending))
+    }
+
+    fn assert_zk_pending(
+        chain: &Chain,
+        lib: Id,
+        deposits: impl IntoIterator<Item = u64>,
+        inscriptions: impl IntoIterator<Item = u64>,
+    ) {
+        let restored = chain.restore();
+        assert_eq!(restored.lib, lib);
+        assert_eq!(restored.info, lib[0]);
+        assert_zk_pending_records(
+            restored.ledger.state(&lib).unwrap(),
+            deposits
+                .into_iter()
+                .map(|i| (pending_id(i), pending_deposit(i))),
+            inscriptions.into_iter().map(pending_inscription),
+        );
+    }
+
+    fn assert_zk_pending_records(
+        state: &LedgerState,
+        deposits: impl IntoIterator<Item = (Id, PendingDeposit)>,
+        inscriptions: impl IntoIterator<Item = (Id, Slot)>,
+    ) {
+        let data = &state
+            .mantle_ledger
+            .channels()
+            .zk_channel_data(channel(3))
+            .unwrap()
+            .zk_state;
+        let deposits = deposits.into_iter().collect::<HashMap<_, _>>();
+        assert_eq!(data.deposits.size(), deposits.len());
+        for (id, deposit) in deposits {
+            assert_eq!(data.deposits.get(&id), Some(&deposit));
+        }
+        let mut unproven = data.unproven.clone();
+        for inscription in inscriptions {
+            assert_eq!(unproven.peek(), Some(&inscription));
+            unproven = unproven.dequeue().unwrap();
+        }
+        assert!(unproven.is_empty());
+    }
+
+    #[test]
+    fn zk_channel_checkpoint_bytes_stay_constant_for_an_unchanged_backlog() {
+        let checkpoint_size = |backlog| {
+            let backing = Arc::new(FailingStore::new());
+            let store = ErasedKv::into_dyn(Arc::clone(&backing));
+            let mut chain = Chain::with_genesis(store, |state| with_zk_pending(state, backlog));
+            let writes = backing.pending_writes.load(Ordering::Relaxed);
+            assert_eq!(writes, 2 * backlog as usize + 2);
+            chain.ledger = chain.restore().ledger;
+            let lib = chain.commit(GENESIS, &[], |state| state);
+            let (_, pruned) = chain.advance_to_lib(GENESIS, lib);
+            chain
+                .ledger
+                .prune_with_lib_state(lib, &pruned, &lib[0])
+                .unwrap();
+            assert_eq!(backing.pending_writes.load(Ordering::Relaxed), writes);
+            assert_zk_pending(&chain, lib, 1..=backlog, 1..=backlog);
+            chain.store.get(CHECKPOINT_KEY).unwrap().unwrap().len()
+        };
+        assert_eq!(checkpoint_size(1), checkpoint_size(1024));
+    }
+
+    #[test]
+    fn zk_channel_checkpoint_restores_a_drained_inscription_queue() {
+        let store = ErasedKv::into_dyn(MemKv::new());
+        let mut chain = Chain::with_genesis(store, |state| with_zk_pending(state, 1));
+        let lib = chain.commit(GENESIS, &[], |state| {
+            edit_zk_pending(state, [PendingChange::Inscription(channel(3), None)])
+        });
+        let (_, pruned) = chain.advance_to_lib(GENESIS, lib);
+        chain
+            .ledger
+            .prune_with_lib_state(lib, &pruned, &lib[0])
+            .unwrap();
+        assert_zk_pending(&chain, lib, [1], []);
+    }
+
+    #[test]
+    fn zk_channel_checkpoint_restores_fifo_and_retries_at_a_newer_lib() {
+        let backing = Arc::new(FailingStore::new());
+        let store = ErasedKv::into_dyn(Arc::clone(&backing));
+        let mut chain = Chain::with_genesis(store, |state| with_zk_pending(state, 3));
+        let added = chain.commit(GENESIS, &[], |state| {
+            edit_zk_pending(state, (4..=5).flat_map(add_pending))
+        });
+        let (tip, pruned) = chain.advance_to_lib(GENESIS, added);
+        chain
+            .ledger
+            .prune_with_lib_state(added, &pruned, &added[0])
+            .unwrap();
+        assert_zk_pending(&chain, added, 1..=5, 1..=5);
+
+        let consumed = chain.commit(tip, &[], |state| {
+            edit_zk_pending(
+                state,
+                [
+                    PendingChange::Deposit(channel(3), pending_id(2), None),
+                    PendingChange::Deposit(channel(3), pending_id(4), None),
+                    PendingChange::Inscription(channel(3), None),
+                ],
+            )
+        });
+        let (tip, pruned) = chain.advance_to_lib(tip, consumed);
+        let writes = backing.pending_writes.load(Ordering::Relaxed);
+        backing.fail_next_write();
+        assert!(
+            chain
+                .ledger
+                .prune_with_lib_state(consumed, &pruned, &consumed[0])
+                .is_err()
+        );
+        assert_eq!(backing.pending_writes.load(Ordering::Relaxed), writes);
+        assert_zk_pending(&chain, added, 1..=5, 1..=5);
+
+        chain.ledger = chain.ledger.clone();
+        let newer = chain.commit(tip, &[], |state| {
+            edit_zk_pending(
+                state,
+                add_pending(6)
+                    .into_iter()
+                    .chain([PendingChange::Inscription(channel(3), None)]),
+            )
+        });
+        let (_, pruned) = chain.advance_to_lib(tip, newer);
+        chain
+            .ledger
+            .prune_with_lib_state(newer, &pruned, &newer[0])
+            .unwrap();
+        assert_eq!(backing.pending_writes.load(Ordering::Relaxed) - writes, 7);
+        assert_zk_pending(&chain, newer, [1, 3, 5, 6], 3..=6);
+    }
+
+    #[test]
+    fn zk_channel_checkpoint_initializes_on_a_fresh_store() {
+        let store = ErasedKv::into_dyn(MemKv::new());
+        assert!(
+            Ledger::<Id>::restore::<u8>(&store, Arc::new(single_era(config())))
+                .unwrap()
+                .is_none()
+        );
+        let chain = Chain::with_genesis(store, |state| with_zk_pending(state, 3));
+        assert!(chain.store.get(CHECKPOINT_KEY).unwrap().is_some());
+        assert_zk_pending(&chain, GENESIS, 1..=3, 1..=3);
+    }
+
     #[test]
     fn test_chain_reads_as_the_oracle_while_the_lib_advances() {
         let mut chain = Chain::new();
@@ -947,7 +1212,9 @@ mod tests {
             "re-pruning the same finalized LIB must not rewrite its snapshot"
         );
 
-        let persisted_bytes = NullifierStorage::read_lib_state(&chain.store)
+        let persisted_bytes = chain
+            .store
+            .get(CHECKPOINT_KEY)
             .unwrap()
             .expect("the finalized LIB snapshot is persisted");
         let persisted = LibState::<Id, u8>::from_bytes(&persisted_bytes).unwrap();
@@ -1350,7 +1617,7 @@ mod tests {
             .unwrap();
         assert!(pruned.stale_blocks().any(|block| *block == fork));
         let lib = chain.engine.lib();
-        let saved_lib = NullifierStorage::read_lib_state(&chain.store).unwrap();
+        let saved_lib = chain.store.get(CHECKPOINT_KEY).unwrap();
 
         failing.fail_next_write();
         assert!(
@@ -1359,10 +1626,7 @@ mod tests {
                 .prune_with_lib_state(lib, &pruned, &lib[0])
                 .is_err()
         );
-        assert_eq!(
-            NullifierStorage::read_lib_state(&chain.store).unwrap(),
-            saved_lib
-        );
+        assert_eq!(chain.store.get(CHECKPOINT_KEY).unwrap(), saved_lib);
         assert!(chain.ledger.state(&fork).is_some());
         assert!(chain.written(LEDGER_SET, fork_version) > 0);
 
