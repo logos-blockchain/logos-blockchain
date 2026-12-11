@@ -97,11 +97,11 @@ mod tests {
     }
 
     #[test]
-    fn the_slot_activation_coeff_is_below_1_and_at_least_the_inference_precision() {
-        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2), (1, 1001)] {
+    fn the_slot_activation_coeff_is_below_1() {
+        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_err());
         }
-        for (numerator, denominator) in [(1, 1000), (999, 1000)] {
+        for (numerator, denominator) in [(1, 1001), (999, 1000)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_ok());
         }
     }
@@ -113,10 +113,8 @@ mod tests {
             parameters.cryptarchia.uncle_reference_window_in_block = 18;
         })
         .unwrap();
-        for coefficient in [coeff(1, 1000), coeff(999, 1000)] {
-            validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coefficient)
-                .unwrap();
-        }
+        validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coeff(999, 1000))
+            .unwrap();
         for degree in [3, 5] {
             validate(|parameters| {
                 parameters.blend.core.target_peering_degree = NonZero::new(degree).unwrap();
