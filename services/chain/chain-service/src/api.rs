@@ -23,8 +23,8 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::{
     AppliedBlock, BlendRewards, BlendStatus, BlockWithVerifiedHeader, ChainServiceInfo,
-    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LibUpdate, ProcessedBlockEvent, Query,
-    VerifiedBlockHeader,
+    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LibUpdate, MissingUncle, MissingUncles,
+    ProcessedBlockEvent, Query, VerifiedBlockHeader,
 };
 
 pub trait CryptarchiaServiceData:
@@ -641,18 +641,90 @@ where
         Ok(())
     }
 
+    /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
+    pub async fn admits_block_at(&self, slot: Slot) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(
+                Query::AdmitsBlockAt {
+                    slot,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending AdmitsBlockAt"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving AdmitsBlockAt"))
+        })
+    }
+
+    /// The missing uncles to download, as Downloading Uncles defines.
+    pub async fn missing_uncles(&self) -> Result<MissingUncles, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(Query::MissingUncles { reply_channel }.into())
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending MissingUncles"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving MissingUncles"))
+        })
+    }
+
+    /// Whether a download of `entry.uncle` stops before it adds `candidate`,
+    /// which extends `candidate_parent` at `candidate_slot`: `outside_window`
+    /// of Downloading Uncles.
+    pub async fn uncle_download_stops(
+        &self,
+        entry: &MissingUncle,
+        candidate: HeaderId,
+        candidate_parent: HeaderId,
+        candidate_slot: Slot,
+    ) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(
+                Query::UncleDownloadStops {
+                    block: entry.block,
+                    uncle: entry.uncle,
+                    candidate,
+                    candidate_parent,
+                    candidate_slot,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending UncleDownloadStops"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving UncleDownloadStops"))
+        })
+    }
+
     /// Record that `broadcast` holds for `block`, a block of the tree: the
     /// node received a proposal with its header on the broadcasting channel,
     /// or sent one there. Nothing is recorded for a block outside the tree.
-    pub async fn mark_broadcast(&self, block: HeaderId) -> Result<(), ApiError> {
+    /// Returns whether `block` is in the tree.
+    pub async fn mark_broadcast(&self, block: HeaderId) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
         self.relay
-            .send(ConsensusMsg::MarkBroadcast(block))
+            .send(ConsensusMsg::MarkBroadcast {
+                block,
+                reply_channel,
+            })
             .await
             .map_err(|error| {
                 ApiError::CommsFailure(format!("{error} while sending MarkBroadcast"))
             })?;
-
-        Ok(())
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving MarkBroadcast"))
+        })
     }
 
     /// Wait until the chain becomes the Online mode.

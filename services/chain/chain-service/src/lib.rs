@@ -198,8 +198,11 @@ pub enum ConsensusMsg<Tx> {
     IbdCompleted,
     /// Records that `broadcast` holds for a block of the tree: the node
     /// received a proposal with its header on the broadcasting channel, or
-    /// sent one there.
-    MarkBroadcast(HeaderId),
+    /// sent one there. Replies whether the block is in the tree.
+    MarkBroadcast {
+        block: HeaderId,
+        reply_channel: oneshot::Sender<bool>,
+    },
 }
 
 impl<Tx> From<Query> for ConsensusMsg<Tx> {
@@ -300,6 +303,25 @@ pub enum Query {
         slot: Slot,
         reply_channel: oneshot::Sender<Uncles>,
     },
+    /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
+    AdmitsBlockAt {
+        slot: Slot,
+        reply_channel: oneshot::Sender<bool>,
+    },
+    /// Returns the missing uncles to download, as Downloading Uncles defines.
+    MissingUncles {
+        reply_channel: oneshot::Sender<MissingUncles>,
+    },
+    /// Whether a download of `uncle`, an entry of `block`, stops before it
+    /// adds `candidate`: `outside_window` of Downloading Uncles.
+    UncleDownloadStops {
+        block: HeaderId,
+        uncle: UncleEntry<HeaderId>,
+        candidate: HeaderId,
+        candidate_parent: HeaderId,
+        candidate_slot: Slot,
+        reply_channel: oneshot::Sender<bool>,
+    },
     /// Subscribe to be notified when the chain becomes online mode.
     /// Since chain never goes back after entering online,
     /// the notification is delivered at most once.
@@ -307,6 +329,35 @@ pub enum Query {
     SubscribeChainOnline {
         sender: oneshot::Sender<watch::Receiver<bool>>,
     },
+}
+
+/// The missing uncles to download, as Downloading Uncles defines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingUncles {
+    /// The block the fork choice rule would select if every chain containing
+    /// the LIB were adoptable.
+    pub best_tip: HeaderId,
+    pub lib: HeaderId,
+    /// The entries to download, in the order to download them.
+    pub entries: Vec<MissingUncle>,
+}
+
+/// An entry whose uncle is missing, with the block that holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingUncle {
+    pub block: HeaderId,
+    pub block_parent: HeaderId,
+    /// The lottery win of `block`.
+    pub lottery_win: LotteryWin,
+    pub uncle: UncleEntry<HeaderId>,
+}
+
+/// A lottery win: the slot and the entropy contribution that the blocks of
+/// one win share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LotteryWin {
+    pub slot: Slot,
+    pub entropy: lb_groth16::Fr,
 }
 
 pub(crate) type HeaderIdStream =

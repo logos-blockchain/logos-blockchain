@@ -47,7 +47,7 @@ where
     /// Maximum number of orphans to queue
     max_pending_orphans: NonZeroUsize,
     /// Negative cache of block IDs the orphan pipeline should skip
-    /// (known-invalid or older-than-LIB).
+    /// (known-invalid or outside the uncle window).
     rejected_blocks: RejectedBlocks,
     /// Waker to notify when new work is available
     waker: Option<Waker>,

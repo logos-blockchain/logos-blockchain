@@ -48,8 +48,8 @@ use tracing::{debug, error, info, instrument, trace, warn};
 use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
     ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
-    Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query,
-    TryApplyBlockOutcome, metrics,
+    Error, LOG_TARGET, LibUpdate, LotteryWin, MissingUncle, MissingUncles, ProcessedBlockEvent,
+    PrunedBlocksInfo, Query, TryApplyBlockOutcome, metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
@@ -744,6 +744,101 @@ where
                         error!(target: LOG_TARGET, "Could not subscribe to new block channel");
                     });
             }
+            Query::AdmitsBlockAt {
+                slot,
+                reply_channel,
+            } => {
+                reply_channel
+                    .send(self.cryptarchia.consensus.admits_block_at(slot))
+                    .unwrap_or_else(|_| {
+                        error!(target: LOG_TARGET, "Could not send whether rule 7 admits a slot through channel");
+                    });
+            }
+            Query::MissingUncles { reply_channel } => {
+                let missing_uncles = self.missing_uncles();
+                self.pending_queries.push(Box::pin(async move {
+                    reply_channel
+                        .send(missing_uncles.await)
+                        .unwrap_or_else(|_| {
+                            error!(target: LOG_TARGET, "Could not send the missing uncles through channel");
+                        });
+                }));
+            }
+            Query::UncleDownloadStops {
+                block,
+                uncle,
+                candidate,
+                candidate_parent,
+                candidate_slot,
+                reply_channel,
+            } => {
+                reply_channel
+                    .send(self.cryptarchia.consensus.uncle_download_stops(
+                        &block,
+                        &uncle,
+                        &candidate,
+                        &candidate_parent,
+                        candidate_slot,
+                    ))
+                    .unwrap_or_else(|_| {
+                        error!(target: LOG_TARGET, "Could not send whether an uncle download stops through channel");
+                    });
+            }
+        }
+    }
+
+    /// The missing uncles of the engine, each with the parent and the lottery
+    /// win of its block. An entry whose block cannot be read from storage is
+    /// left out.
+    /// The missing uncles, as the tree holds them now. The lottery wins of
+    /// their blocks are read from storage in the returned future.
+    fn missing_uncles(&self) -> impl Future<Output = MissingUncles> + Send + 'static {
+        let consensus = &self.cryptarchia.consensus;
+        let missing = consensus
+            .missing_uncles()
+            .into_iter()
+            .map(|(block, uncle)| {
+                let block_parent = consensus
+                    .branches()
+                    .get(&block)
+                    .expect("a block with a missing uncle is in the tree")
+                    .parent();
+                (block, block_parent, uncle)
+            })
+            .collect::<Vec<_>>();
+        let (best_tip, lib) = (consensus.best_tip().id(), consensus.lib());
+        let storage = self.relays.storage().clone();
+        async move {
+            let mut wins = HashMap::new();
+            let mut entries = Vec::new();
+            for (block, block_parent, uncle) in missing {
+                let lottery_win = if let Some(win) = wins.get(&block) {
+                    *win
+                } else {
+                    let Ok(Some(stored)) = storage.try_get_block(&block).await else {
+                        warn!(target: LOG_TARGET, ?block, "could not read a block with a missing uncle from storage");
+                        continue;
+                    };
+                    let header = stored.header();
+                    let win = LotteryWin {
+                        slot: header.slot(),
+                        entropy: header.leader_proof().entropy(),
+                    };
+                    wins.insert(block, win);
+                    win
+                };
+                entries.push(MissingUncle {
+                    block,
+                    block_parent,
+                    lottery_win,
+                    uncle,
+                });
+            }
+            MissingUncles {
+                best_tip,
+                lib,
+                entries,
+            }
         }
     }
 
@@ -826,13 +921,18 @@ where
     }
 
     /// Records that `broadcast` holds for `block`, and persists it if it is
-    /// new.
-    pub(crate) fn mark_broadcast(&mut self, block: HeaderId) {
+    /// new. Replies whether `block` is in the tree.
+    pub(crate) fn mark_broadcast(&mut self, block: HeaderId, reply_channel: oneshot::Sender<bool>) {
         if self.cryptarchia.consensus.mark_broadcast(block) {
             self.record_recovery_state();
         } else {
             debug!(target: LOG_TARGET, ?block, "broadcast not recorded: block already recorded or not in the tree");
         }
+        reply_channel
+            .send(self.cryptarchia.has_block(&block))
+            .unwrap_or_else(|_| {
+                error!(target: LOG_TARGET, "Could not send whether a broadcast block is in the tree through channel");
+            });
     }
 
     /// Record the current service state.

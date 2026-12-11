@@ -537,6 +537,7 @@ where
                         reward,
                         &wallet_api,
                         &chain_network_api,
+                        &cryptarchia_api,
                         &blend_adapter,
                     )
                 },
@@ -957,6 +958,7 @@ where
         reward: Note,
         wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
         chain_network_api: &ChainNetworkServiceApi<ChainNetwork>,
+        cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
         blend_adapter: &BlendAdapter<BlendService>,
     ) {
         if let Err(e) = wallet_api.track_leader_reward(reward).await {
@@ -976,7 +978,14 @@ where
         if cfg!(feature = "testing-disable-proposal-publish") {
             tracing::warn!(target: LOG_TARGET, "proposal publishing is disabled by the `testing-disable-proposal-publish` feature");
         } else {
-            blend_adapter.publish_proposal(block.to_proposal()).await;
+            let block_id = block.header().id();
+            // The block is sent on the broadcasting channel once Blend takes
+            // it.
+            if blend_adapter.publish_proposal(block.to_proposal()).await
+                && let Err(e) = cryptarchia_api.mark_broadcast(block_id).await
+            {
+                error!(target: LOG_TARGET, "Failed to record that our own proposed block {block_id:?} was broadcast: {e:?}");
+            }
         }
 
         metrics::consensus_proposals_created_local();

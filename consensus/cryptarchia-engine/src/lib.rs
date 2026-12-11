@@ -931,6 +931,48 @@ where
         missing
     }
 
+    /// `outside_window` of Downloading Uncles: whether a download of `uncle`,
+    /// an entry of `block`, stops before it adds `candidate`, which extends
+    /// `candidate_parent` at `candidate_slot`.
+    ///
+    /// A block of the tree never stops it. Otherwise it stops if
+    /// `candidate_parent` is not in the tree, if the fork point of
+    /// `candidate_parent` with `block` lies more than `W·f⁻¹` slots before
+    /// `block`, with the `W` and `f` of the era of the slot of `block`, or if
+    /// `candidate` is not the uncle and its slot is not before the uncle's.
+    #[must_use]
+    pub fn uncle_download_stops(
+        &self,
+        block: &Id,
+        uncle: &UncleEntry<Id>,
+        candidate: &Id,
+        candidate_parent: &Id,
+        candidate_slot: Slot,
+    ) -> bool {
+        if self.branches.get(candidate).is_some() {
+            return false;
+        }
+        let (Some(parent), Some(block)) = (
+            self.branches.get(candidate_parent),
+            self.branches.get(block),
+        ) else {
+            return true;
+        };
+        let window = self
+            .era_schedule
+            .at_slot(block.slot)
+            .parameters
+            .uncle_reference_window_in_slot();
+        let beyond_window = self.branches.lca(parent, block).is_none_or(|fork_point| {
+            block
+                .slot
+                .into_inner()
+                .saturating_sub(fork_point.slot.into_inner())
+                > window
+        });
+        beyond_window || (candidate_slot >= uncle.slot && *candidate != uncle.id)
+    }
+
     /// The tips of the tree whose chain contains the LIB.
     fn tips_from_lib(&self) -> impl Iterator<Item = &Branch<Id>> + '_ {
         let lib = self.lib_branch();
@@ -2866,6 +2908,39 @@ mod uncle_tests {
             engine.missing_uncles(),
             [(p1, entry(m1, 1)), (p2, entry(m3, 3)), (r1, entry(m6, 3))]
         );
+    }
+
+    #[test]
+    fn uncle_download_stops_outside_the_window_of_the_uncle() {
+        // A window of 5 slots.
+        // g(0) - b1(1) - b2(2) - b3(3) - a(8, uncles=[u at 5])
+        let [g, b1, b2, b3, a] = [0u64, 1, 2, 3, 4];
+        let [uncle, inside, late, far, absent] = [10u64, 11, 12, 13, 99];
+        let engine = build_tree_with_uncle_slots(
+            5,
+            g,
+            [
+                (b1, g, 1.into(), Vec::new()),
+                (b2, b1, 2.into(), Vec::new()),
+                (b3, b2, 3.into(), Vec::new()),
+                (a, b3, 8.into(), vec![entry(uncle, 5)]),
+            ],
+        );
+        let stops = |candidate, parent, slot: u64| {
+            engine.uncle_download_stops(&a, &entry(uncle, 5), &candidate, &parent, slot.into())
+        };
+
+        // The fork point b3 lies 5 slots before a: within the window.
+        assert!(!stops(inside, b3, 4));
+        assert!(!stops(uncle, b3, 5));
+        // Not the uncle, and not before its slot.
+        assert!(stops(late, b3, 5));
+        // The fork point b2 lies 6 slots before a.
+        assert!(stops(far, b2, 4));
+        // The parent is not in the tree.
+        assert!(stops(inside, absent, 4));
+        // A block of the tree never stops the download.
+        assert!(!stops(b2, b1, 2));
     }
 
     fn config(uncle_reference_window_in_slot: u32) -> Config {
