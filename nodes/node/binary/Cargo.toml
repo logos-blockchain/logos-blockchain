@@ -66,6 +66,7 @@ serde_json                       = { workspace = true }
 serde_with                       = { workspace = true }
 serde_yaml                       = { workspace = true }
 strum                            = { workspace = true }
+tempfile                         = { workspace = true }
 thiserror                        = { workspace = true }
 tokio                            = { workspace = true }
 tokio-stream                     = { workspace = true }
@@ -95,7 +96,6 @@ lb-core          = { features = ["test-utils"], workspace = true }
 rand             = { workspace = true }
 serde_urlencoded = { workspace = true }
 serial_test      = { workspace = true }
-tempfile         = { workspace = true }
 
 [target.'cfg(not(windows))'.dependencies]
 pprof = { features = ["criterion", "flamegraph", "protobuf-codec"], optional = true, workspace = true }

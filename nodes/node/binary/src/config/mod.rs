@@ -137,24 +137,30 @@ pub struct RequiredValues {
 }
 
 impl UserConfig {
-    /// Loads the user config at `path`. When the keystore (`keystore.yaml`
-    /// next to it, or `kms.keystore`) exists, the node identity, the key ids,
-    /// `wallet` and `kms` are populated from it and the config only overrides
-    /// them; without one the config has to be complete.
+    /// Loads the user config at `path`.
     ///
-    /// A config of an earlier release is upgraded to the current format: the
-    /// original is kept as `<config>.<version>.bak` and the upgraded config
-    /// written in its place.
+    /// If a keystore exists (`keystore.yaml` next to the config, or
+    /// `kms.keystore`), the node identity, the key ids, `wallet` and `kms`
+    /// come from it, and the config only overrides them. Without a
+    /// keystore, the config must be complete.
+    ///
+    /// It also upgrades old files:
+    /// 1. Config: an old config is rewritten in the current format. The
+    ///    original is kept as `<config>.<version>.bak`.
+    /// 2. Keystore: out-of-date public keys are updated.
     pub fn load(path: &Path) -> Result<Self> {
         let mut overrides = match deserialize_value_at_path(path, OnUnknownKeys::Fail)? {
             Value::Null => Value::Mapping(Mapping::new()),
             overrides => overrides,
         };
-        let (_, keystore) = Self::keystore(path, &overrides)?;
+        let (keystore_path, keystore) = Self::keystore(path, &overrides)?;
         let upgraded_from = migrations::upgrade(&mut overrides, keystore.as_ref())?;
         let config = Self::load_overrides(path, overrides)?;
         if let Some(from) = upgraded_from {
             config.save_upgraded(path, from);
+        }
+        if let Some(keystore) = keystore {
+            Self::refresh_keystore(keystore, &keystore_path);
         }
         Ok(config)
     }
@@ -172,6 +178,22 @@ impl UserConfig {
             .then(|| Keystore::load(&keystore_path))
             .transpose()?;
         Ok((keystore_path, keystore))
+    }
+
+    /// Updates the public keys of the keystore at `path`, if they are out of
+    /// date.
+    ///
+    /// A failure only prints a warning, since the node does not read them.
+    fn refresh_keystore(mut keystore: Keystore, path: &Path) {
+        match keystore.refresh(path) {
+            Ok(true) => eprintln!("Updated the public keys of keystore {}.", path.display()),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "Warning: the public keys of keystore {} are out of date and could not be \
+                 updated: {error}",
+                path.display(),
+            ),
+        }
     }
 
     fn load_overrides(path: &Path, overrides: Value) -> Result<Self> {
