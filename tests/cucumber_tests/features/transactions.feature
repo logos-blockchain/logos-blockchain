@@ -263,8 +263,8 @@ Feature: Transactions
     When wallet "WALLET_1A" has 24 or more spendable outputs in 240 seconds
     And I send 12 transactions of 1000 LOGOS each from wallet "WALLET_1A" to wallet "WALLET_2A"
     When wallet "WALLET_2A" has 12 or more outputs in 240 seconds
-    # All outputs accounted for
-    When wallet "WALLET_1A" has 150000 or less LOGOS in 180 seconds
+    # All outputs accounted for: 4 x 45000 less the 12 x 1000 sent, less the fees
+    When wallet "WALLET_1A" has 168000 or less LOGOS in 180 seconds
     When wallet "WALLET_1A" has 0 or less encumbered outputs in 60 seconds
     Then I stop all nodes
 
@@ -331,10 +331,12 @@ Feature: Transactions
     And wallet "WALLET_2A" has 3 or more outputs in 10 seconds
     And wallet "WALLET_4A" has 3 or more outputs in 10 seconds
     And wallet "WALLET_5A" has 3 or more outputs in 10 seconds
-    When wallet "WALLET_1A" has 7000 or less LOGOS in 10 seconds
-    And wallet "WALLET_2A" has 7000 or less LOGOS in 10 seconds
-    And wallet "WALLET_4A" has 7000 or less LOGOS in 10 seconds
-    And wallet "WALLET_5A" has 7000 or less LOGOS in 10 seconds
+    # 2 x 6000 less the 700 burnt, less the fees: the 700 each wallet sends its
+    # partner comes back from the partner
+    When wallet "WALLET_1A" has 11300 or less LOGOS in 10 seconds
+    And wallet "WALLET_2A" has 11300 or less LOGOS in 10 seconds
+    And wallet "WALLET_4A" has 11300 or less LOGOS in 10 seconds
+    And wallet "WALLET_5A" has 11300 or less LOGOS in 10 seconds
     Then I stop all nodes
 
   @transactions_ci
