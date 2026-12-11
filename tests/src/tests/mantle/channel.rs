@@ -44,9 +44,12 @@ use lb_testing_framework::{
 };
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
-    common::manual_cluster::{
-        ManualNodeLayout, api_url, get_wallet_balance, start_local_manual_cluster_with_layout,
-        wait_for_nodes_height, wait_for_spendable,
+    common::{
+        mantle_channel::{channel_creation_op, channel_creation_proof},
+        manual_cluster::{
+            ManualNodeLayout, api_url, get_wallet_balance, start_local_manual_cluster_with_layout,
+            wait_for_nodes_height, wait_for_spendable,
+        },
     },
     cucumber::defaults::E2E_ARTIFACTS_DIR,
 };
@@ -113,7 +116,7 @@ async fn channel_deposit() {
     // inscription and deposit txs and then query their events via the HTTP API.
     let mut block_stream = validator.client.blocks_stream().await.unwrap();
 
-    // The null channel of the genesis inscription has no note set, so the
+    // The genesis channel of the genesis inscription has no note set, so the
     // deposit goes to a channel this test creates.
     let (channel_id, _, inscription_change) =
         create_channel(&validator.client, &mut block_stream, funding_pk).await;
@@ -765,8 +768,9 @@ where
     })
 }
 
-// Creates a channel with an inscription the node's wallet funds from
-// `funding_pk` and returns the channel, its tip, and the funding change.
+// Creates a channel with its first configuration and inscribes its first
+// message, in a transaction the node's wallet funds from `funding_pk`, and
+// returns the channel, its tip, and the funding change.
 async fn create_channel(
     node: &NodeHttpClient,
     block_stream: &mut (impl futures::Stream<Item = ProcessedBlockEvent> + Unpin),
@@ -783,6 +787,8 @@ async fn create_channel(
     };
     let tip = inscription.id();
     let tx_builder = MantleTxBuilder::new()
+        .push_op(channel_creation_op(channel_id, &signing_key))
+        .expect("channel creation op should fit")
         .push_op(Op::ChannelInscribe(inscription))
         .expect("inscription op should fit");
     let WalletFundResponseBody {
@@ -809,6 +815,7 @@ async fn create_channel(
         .expect("fee transfer should return change");
     let tx_hash = ops.hash();
     let op_proofs = OpProofs::from([
+        channel_creation_proof(),
         OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(
             signing_key.sign_payload(tx_hash.as_signing_bytes()),
         )),

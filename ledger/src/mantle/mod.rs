@@ -106,7 +106,8 @@ impl LedgerState {
     ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
         let mut tx_events = Vec::new();
 
-        let (channels, events) = channel::Channels::from_genesis(signed_operation_inscriptions)?;
+        let (channels, note_sets, events) =
+            channel::Channels::from_genesis(signed_operation_inscriptions, note_sets)?;
         tx_events.extend(events);
 
         let (sdp, note_sets, events) = sdp::SdpLedger::from_genesis(

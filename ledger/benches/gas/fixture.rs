@@ -13,20 +13,19 @@ use lb_core::{
     era::{AcceptedForkDigests, ForkDigest},
     mantle::{
         GenesisParameters, GenesisTime, Op, OpProof, SignedOps,
+        channel::{SlotTimeframe, SlotTimeout},
         gas::{Gas, GasProfile},
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
         notes::{self, NoteCommitment, NoteNullifier},
         ops::{
             ChannelInscribeProof, NoOpProof,
-            channel::{
-                ChannelId, MsgId,
-                inscribe::{Inscription, InscriptionOp, MiniBlocks},
-            },
+            channel::{ChannelId, MsgId, config::ChannelConfigOp},
         },
         traits::Hashable as _,
         transactions::{GasPrices, OpProofs, Ops, TxList, states::Preverified},
     },
+    proofs::channel_multi_sig_proof::ChannelMultiSigProof,
     sdp::{MinStake, ServiceParameters, ServiceType},
 };
 use lb_cryptarchia_engine::{EpochConfig, Slot};
@@ -111,8 +110,25 @@ fn fresh(count: usize, salt: u64, kind: u128) -> impl Iterator<Item = Fr> {
     })
 }
 
+/// The first configuration of `channel`, which creates it with the key of
+/// `key` as its only accredited key. Only a `CHANNEL_CONFIG` creates a channel.
+pub fn channel_creation(channel: ChannelId, key: &Ed25519Key) -> Op {
+    Op::ChannelConfig(
+        ChannelConfigOp::new(
+            channel,
+            MsgId::root(),
+            key.public_key().into(),
+            SlotTimeframe::from(0u32),
+            SlotTimeout::from(0u32),
+            NonZero::<u16>::MIN,
+        )
+        .expect("one key reaches a threshold of one"),
+    )
+}
+
 /// Signs `ops` with `key` for every inscription, and gives every other
-/// Operation an empty proof.
+/// Operation an empty proof: a channel that does not exist yet accredits no
+/// key, so its creation carries no signature.
 pub fn signed(ops: Vec<Op>, key: &Ed25519Key) -> SignedOps<Preverified, StandardMode> {
     let ops = Ops::new(FORK_DIGEST, TxList::new_unchecked(ops));
     let tx_hash = ops.hash();
@@ -122,6 +138,7 @@ pub fn signed(ops: Vec<Op>, key: &Ed25519Key) -> SignedOps<Preverified, Standard
             Op::ChannelInscribe(_) => OpProof::ChannelInscribe(
                 ChannelInscribeProof::without_steps(key.sign_payload(tx_hash.as_signing_bytes())),
             ),
+            Op::ChannelConfig(_) => OpProof::ChannelMultiSigProof(ChannelMultiSigProof::empty()),
             _ => OpProof::None(NoOpProof),
         })
         .collect();
@@ -155,14 +172,11 @@ fn build() -> Fixture {
     let state = LedgerState::from_notes(genesis_notes, parameters(&config), &genesis_parameters())
         .with_gas_prices(&GasPrices::new(0, 0));
 
-    let create_channel = Op::ChannelInscribe(InscriptionOp {
-        channel_id: channel,
-        inscription: Inscription::new_unchecked(vec![0]),
-        parent: MsgId::root(),
-        signer: channel_key.public_key().into_unverified(),
-        mini_blocks: MiniBlocks::default(),
-    });
-    let state = apply(state, &config, &signed(vec![create_channel], &channel_key));
+    let state = apply(
+        state,
+        &config,
+        &signed(vec![channel_creation(channel, &channel_key)], &channel_key),
+    );
 
     let channel_set = state
         .mantle_ledger()

@@ -31,7 +31,9 @@ pub type UnverifiedChannelKeys = ChannelKeys<UnverifiedEd25519PublicKey>;
 pub struct ChannelId([u8; 32]);
 serde_bytes_newtype!(ChannelId, 32);
 
-pub const NULL_CHANNEL_ID: ChannelId = ChannelId([0; 32]);
+/// The genesis channel, `GENESIS_CHANNEL` in the spec: the channel of the
+/// genesis inscriptions, which only Genesis inscribes.
+pub const GENESIS_CHANNEL_ID: ChannelId = ChannelId([0; 32]);
 
 /// The identifier a holder binds the `ZkTransfer` of its step to: the
 /// BLAKE2b-256 hash, under `dst`, of the channel and of the encoded step,

@@ -464,7 +464,7 @@ pub mod test_utils {
 
     use crate::mantle::{
         Op,
-        channel::{ChannelState, SlotTimeframe, SlotTimeout},
+        channel::{ChannelData, SlotTimeframe, SlotTimeout},
         fixtures::ops::op_values::FORK_DIGEST,
         ops::channel::{
             MsgId, UnverifiedChannelKeys,
@@ -492,14 +492,14 @@ pub mod test_utils {
     // TODO: The generated channels are bare. We should add more realistic
     // channel states for testing.
     #[must_use]
-    pub fn make_channel_state(accredited_keys: Option<UnverifiedChannelKeys>) -> ChannelState {
+    pub fn make_channel_state(accredited_keys: Option<UnverifiedChannelKeys>) -> ChannelData {
         let keys = accredited_keys.unwrap_or_else(|| {
             [Ed25519Key::from_bytes(&[0; 32])
                 .public_key()
                 .into_unverified()]
             .into()
         });
-        ChannelState {
+        ChannelData {
             accredited_keys: Arc::new(keys),
             configuration_threshold: 0,
 
@@ -528,7 +528,7 @@ mod tests {
 
     use crate::mantle::{
         Op, OpProof, SignedOps, VerificationError,
-        channel::{Channels, Error as ChannelError},
+        channel::{ChannelState, Channels, Error as ChannelError},
         fixtures::ops::op_values::FORK_DIGEST,
         gas::{TxGasCalculator as _, test_utils::GAS_PROFILE},
         ledger::verification_mode::StandardMode,
@@ -714,8 +714,11 @@ mod tests {
         let mut channels = Channels::new();
         channels.channels = channels
             .channels
-            .insert(config_channel, config_state)
-            .insert(withdraw_channel, make_channel_state(None));
+            .insert(config_channel, ChannelState::Channel(config_state))
+            .insert(
+                withdraw_channel,
+                ChannelState::Channel(make_channel_state(None)),
+            );
 
         let config_op = Op::ChannelConfig(create_config_op(config_channel, &signing_key));
         let deposit_op = Op::ChannelDeposit(create_deposit_op(deposit_channel));

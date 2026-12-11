@@ -27,6 +27,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Op, OpProof, SignedOps, TxHash, Value, VerificationError,
+        channel::Error as ChannelError,
         gas::{GasCost, GasOverflow, GasProfile},
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
@@ -143,8 +144,8 @@ pub enum WalletServiceError {
     #[error("The wallet holds no key for {0:?}")]
     UnknownKey(ZkPublicKey),
 
-    #[error("Channel {0:?} has no note set")]
-    ChannelWithoutNoteSet(ChannelId),
+    #[error(transparent)]
+    Channel(#[from] ChannelError),
 
     #[error("The wallet holds no spendable note {0:?} in channel {1:?}")]
     NoChannelNote(NoteCommitment, ChannelId),
@@ -740,6 +741,20 @@ where
             .ok_or(WalletServiceError::LedgerStateNotFound(tip))
     }
 
+    // The note set of the channel a step or a withdrawal acts on at `tip`: one
+    // of kind `CHANNEL` that exists and is not the genesis channel.
+    async fn channel_note_set(
+        tip: HeaderId,
+        channel_id: ChannelId,
+        cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
+    ) -> Result<NoteSetIndex, WalletServiceError> {
+        Ok(Self::ledger_state_at(tip, cryptarchia)
+            .await?
+            .mantle_ledger()
+            .channels()
+            .note_set_index(channel_id)?)
+    }
+
     #[expect(clippy::too_many_lines, reason = "TODO: Address this at some point.")]
     #[expect(
         clippy::cognitive_complexity,
@@ -1103,7 +1118,15 @@ where
                         return;
                     }
                 };
-                match Self::channel_step_job(tip, request, state, storage, kms).await {
+                let note_set =
+                    match Self::channel_note_set(tip, request.channel_id, cryptarchia).await {
+                        Ok(note_set) => note_set,
+                        Err(err) => {
+                            Self::send_err(resp_tx, err);
+                            return;
+                        }
+                    };
+                match Self::channel_step_job(tip, note_set, request, state, storage, kms).await {
                     Ok((step, outputs, witness)) => {
                         // The proof runs off the loop: the notes are held from
                         // now, so that no other request spends them meanwhile.
@@ -1133,10 +1156,16 @@ where
                         return;
                     }
                 };
-                let response =
-                    Self::channel_withdrawal(tip, channel_id, &notes, state, storage, kms)
+                let response = match Self::channel_note_set(tip, channel_id, cryptarchia).await {
+                    Ok(note_set) => {
+                        Self::channel_withdrawal(
+                            tip, channel_id, note_set, &notes, state, storage, kms,
+                        )
                         .await
-                        .map(|response| TipResponse { tip, response });
+                    }
+                    Err(err) => Err(err),
+                }
+                .map(|response| TipResponse { tip, response });
                 if resp_tx.send(response).is_err() {
                     debug!(target: LOG_TARGET, "Failed to respond to ChannelWithdrawal");
                 }
@@ -1658,12 +1687,13 @@ where
     // the step pays to its own keys.
     async fn channel_step_job(
         tip: HeaderId,
+        note_set: NoteSetIndex,
         request: ChannelStepRequest,
         state: &mut ServiceState<'_>,
         storage: &StorageApi<Tx>,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
     ) -> Result<(Step, Vec<Note>, OpWitness), WalletServiceError> {
-        let (step, opening, witness, note_set) = channel::build_step(tip, request, state)?;
+        let (step, opening, witness) = channel::build_step(tip, note_set, request, state)?;
 
         let mut known_notes = Vec::new();
         for note in &opening.outputs {
@@ -1721,12 +1751,13 @@ where
     async fn channel_withdrawal(
         tip: HeaderId,
         channel_id: ChannelId,
+        note_set: NoteSetIndex,
         notes: &[NoteCommitment],
         state: &mut ServiceState<'_>,
         storage: &StorageApi<Tx>,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
     ) -> Result<ChannelWithdrawal, WalletServiceError> {
-        let withdrawal = channel::build_withdrawal(tip, channel_id, notes, state)?;
+        let withdrawal = channel::build_withdrawal(tip, channel_id, note_set, notes, state)?;
 
         let mut known_notes = Vec::new();
         for note in &withdrawal.opening.outputs {

@@ -8,7 +8,10 @@ use lb_core::{
         Op, OpProof, OpRef, SignedOps, TxHash,
         gas::TxGasCalculator as _,
         notes::NoteNullifier,
-        ops::{ChannelInscribeProof, ZkTransferProof, transfer::test_utils::prove_transfer},
+        ops::{
+            ChannelInscribeProof, ZkTransferProof, channel::MsgId,
+            transfer::test_utils::prove_transfer,
+        },
         traits::Hashable as _,
         transactions::{
             MantleTxBuilder, OpProofs, Ops, builder::ZkTransferOpening, tx_list::ops::OpsContext,
@@ -22,7 +25,7 @@ use lb_wallet::{
 };
 
 use super::{error::WalletTransactionError, signed::SignedWalletTransaction};
-use crate::common::wallet::WalletReservedInputs;
+use crate::common::{mantle_channel::channel_creation_proof, wallet::WalletReservedInputs};
 
 pub(super) type WalletTransferSigners = HashMap<NoteNullifier, (OwnedNote, ZkKey)>;
 
@@ -168,26 +171,34 @@ pub(super) fn build_leading_inscription_proofs(
     tx_hash: &TxHash,
     signing_keys: &[Ed25519Key],
 ) -> Result<OpProofs, WalletTransactionError> {
-    let proofs = ops
-        .iter()
-        .take(signing_keys.len())
-        .zip(signing_keys)
-        .map(|(op, signing_key)| {
-            let Op::ChannelInscribe(inscription) = op else {
-                return Err(WalletTransactionError::InvalidLeadingInscriptionSigner);
-            };
-            if inscription.signer != signing_key.public_key().into_unverified() {
-                return Err(WalletTransactionError::InvalidLeadingInscriptionSigner);
+    let mut signing_keys = signing_keys.iter();
+    let mut proofs = Vec::new();
+    for op in ops {
+        if signing_keys.len() == 0 {
+            break;
+        }
+        match op {
+            // The configuration creating the channel of a leading inscription
+            Op::ChannelConfig(config) if config.parent() == MsgId::root() => {
+                proofs.push(channel_creation_proof());
             }
-
-            Ok(OpProof::ChannelInscribe(
-                ChannelInscribeProof::without_steps(
-                    signing_key.sign_payload(tx_hash.as_signing_bytes()),
-                ),
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if proofs.len() != signing_keys.len() {
+            Op::ChannelInscribe(inscription) => {
+                let signing_key = signing_keys
+                    .next()
+                    .expect("a signing key remains for the inscription");
+                if inscription.signer != signing_key.public_key().into_unverified() {
+                    return Err(WalletTransactionError::InvalidLeadingInscriptionSigner);
+                }
+                proofs.push(OpProof::ChannelInscribe(
+                    ChannelInscribeProof::without_steps(
+                        signing_key.sign_payload(tx_hash.as_signing_bytes()),
+                    ),
+                ));
+            }
+            _ => return Err(WalletTransactionError::InvalidLeadingInscriptionSigner),
+        }
+    }
+    if signing_keys.len() != 0 {
         return Err(WalletTransactionError::InvalidLeadingInscriptionSigner);
     }
 
@@ -197,7 +208,7 @@ pub(super) fn build_leading_inscription_proofs(
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::ops::channel::{
-        ChannelId, MsgId,
+        ChannelId,
         inscribe::{Inscription, InscriptionOp, MiniBlocks},
     };
 

@@ -23,8 +23,8 @@ use lb_core::{
         notes::NoteCommitment,
         ops::{
             channel::{
-                ChannelId, MsgId,
-                inscribe::{Inscription, InscriptionOp, MiniBlock, MiniBlocks, Step},
+                ChannelId,
+                inscribe::{Inscription, InscriptionOp, MiniBlock, Step},
                 withdraw::ChannelWithdrawOp,
             },
             sdp::SDPWithdrawOp,
@@ -40,7 +40,9 @@ use logos_blockchain_ledger::{LedgerState, config::EraScheduledConfig};
 
 use crate::{
     cycles::Case,
-    fixture::{HeaderId, commitments, filled_state, nullifiers, parameters, signed},
+    fixture::{
+        HeaderId, channel_creation, commitments, filled_state, nullifiers, parameters, signed,
+    },
     ops::{
         AcceptedLeadership, channel_tip, deposit_op, encode, encode_inscription, fresh_commitments,
         fresh_nullifiers, inscription, io_dims, next_epoch, root_of, setup_declaration,
@@ -411,15 +413,7 @@ const CHANNELS: usize = 16;
 static CHANNELS_STATE: LazyLock<LedgerState> = LazyLock::new(|| {
     let fixture = filled_state();
     let creations = (0..CHANNELS)
-        .map(|index| {
-            Op::ChannelInscribe(InscriptionOp {
-                channel_id: channel(index),
-                inscription: Inscription::new_unchecked(vec![0]),
-                parent: MsgId::root(),
-                signer: fixture.channel_key.public_key().into_unverified(),
-                mini_blocks: MiniBlocks::default(),
-            })
-        })
+        .map(|index| channel_creation(channel(index), &fixture.channel_key))
         .collect();
     let (state, gas_and_fees, ..) = fixture
         .state
@@ -456,7 +450,7 @@ fn note_sets_shape(changed: usize) -> BlockShape {
     let txs = (0..changed)
         .map(|index| {
             let channel_state = channels
-                .channel_state(&channel(index))
+                .channel_data(channel(index))
                 .expect("the channel exists");
             let set = channels
                 .note_set_index(channel(index))

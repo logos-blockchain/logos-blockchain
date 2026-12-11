@@ -26,7 +26,7 @@ use lb_core::{
         ops::{
             ZkTransferProof,
             channel::{
-                ChannelId, MsgId, NULL_CHANNEL_ID,
+                ChannelId, GENESIS_CHANNEL_ID, MsgId,
                 config::ChannelConfigOp,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
@@ -2045,7 +2045,7 @@ pub fn genesis_block_with(notes: &[Note]) -> GenesisBlock {
         )
         .unwrap()
         .set_inscription(InscriptionOp {
-            channel_id: NULL_CHANNEL_ID,
+            channel_id: GENESIS_CHANNEL_ID,
             inscription: Inscription::new_unchecked(
                 GenesisParameters {
                     chain_id: "test-chain".to_owned().try_into().unwrap(),

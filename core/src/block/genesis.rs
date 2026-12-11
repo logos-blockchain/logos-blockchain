@@ -15,7 +15,7 @@ use crate::{
         ops::{
             ChannelInscribeProof, ZkAndEd25519Proof, ZkTransferProof,
             channel::{
-                NULL_CHANNEL_ID,
+                GENESIS_CHANNEL_ID,
                 inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
             sdp::SDPDeclareOp,
@@ -895,7 +895,7 @@ fn genesis_ops(
     sdp_declarations: GenesisSDPDeclareOps,
 ) -> Result<Ops> {
     let distribution = InscriptionOp {
-        channel_id: NULL_CHANNEL_ID,
+        channel_id: GENESIS_CHANNEL_ID,
         inscription: Inscription::new_unchecked(notes.encode_to_vec()),
         parent: inscription.id(),
         signer: UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).expect("the null key is 32 bytes"),
@@ -1423,7 +1423,7 @@ mod tests {
         let mut ops = vec![
             Op::ChannelInscribe(valid_inscription()),
             Op::ChannelInscribe(InscriptionOp {
-                channel_id: NULL_CHANNEL_ID,
+                channel_id: GENESIS_CHANNEL_ID,
                 inscription: Inscription::new_unchecked(Distribution::from(notes).encode_to_vec()),
                 parent: valid_inscription().id(),
                 signer: UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
@@ -1871,7 +1871,7 @@ mod tests {
         let tx = block.genesis_tx();
 
         let distribution = tx.distribution_inscription().operation();
-        assert_eq!(distribution.channel_id, NULL_CHANNEL_ID);
+        assert_eq!(distribution.channel_id, GENESIS_CHANNEL_ID);
         assert_eq!(distribution.parent, valid_inscription().id());
         assert_eq!(
             distribution.inscription.as_slice(),

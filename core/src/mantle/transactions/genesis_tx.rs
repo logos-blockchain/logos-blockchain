@@ -18,7 +18,7 @@ use crate::{
         notes::{self, MAX_NOTE_LIST_LEN},
         ops::{
             Op, OpId as _, OpRef, SignedOp, SignedOperation,
-            channel::{ChannelId, MsgId, NULL_CHANNEL_ID, inscribe::InscriptionOp},
+            channel::{ChannelId, GENESIS_CHANNEL_ID, MsgId, inscribe::InscriptionOp},
             sdp::SDPDeclareOp,
         },
         traits::{GenesisTx as GenesisTxTrait, Hashable, MantleTx, genesis::GenesisOps, hashable},
@@ -225,13 +225,14 @@ fn valid_genesis_inscription(inscription: &InscriptionOp) -> Result<GenesisParam
 }
 
 // The distribution inscription of Cryptarchia Initialization in the genesis
-// spec: on the null channel, by the null key, chained to the genesis parameters
-// inscription, publishing the value and public key of every initial note.
+// spec: on the genesis channel, by the null key, chained to the genesis
+// parameters inscription, publishing the value and public key of every initial
+// note.
 fn valid_distribution_inscription(
     parameters: &InscriptionOp,
     inscription: &InscriptionOp,
 ) -> Result<Distribution, Error> {
-    if inscription.channel_id != NULL_CHANNEL_ID
+    if inscription.channel_id != GENESIS_CHANNEL_ID
         || inscription.signer.as_bytes() != &[0; 32]
         || inscription.parent != parameters.id()
         || !inscription.mini_blocks.is_empty()
@@ -597,7 +598,7 @@ mod tests {
 
     fn parameters_op() -> InscriptionOp {
         inscription_op(
-            NULL_CHANNEL_ID,
+            GENESIS_CHANNEL_ID,
             &genesis_parameters(),
             MsgId::root(),
             UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
@@ -609,7 +610,7 @@ mod tests {
         allocations: &[GenesisAllocation],
     ) -> InscriptionOp {
         InscriptionOp {
-            channel_id: NULL_CHANNEL_ID,
+            channel_id: GENESIS_CHANNEL_ID,
             inscription: Inscription::new_unchecked(
                 Distribution::try_from_iter(allocations.iter().copied())
                     .unwrap()

@@ -305,7 +305,7 @@ mod test {
         gas::test_utils::{FixedThresholds, GAS_PROFILE},
         note_set::CommitmentMmr,
         ops::{
-            channel::{NULL_CHANNEL_ID, UnverifiedChannelKeys},
+            channel::{GENESIS_CHANNEL_ID, UnverifiedChannelKeys},
             op_proof::samples::SampleProof as _,
         },
         transactions::hash::TxHash,
@@ -409,19 +409,17 @@ mod test {
     }
 
     #[test]
-    fn verify_rejects_the_null_channel() {
+    fn verify_rejects_the_genesis_channel() {
         let (channels, note_sets) = state();
         let (channels, note_sets) =
-            channels.create_channel(NULL_CHANNEL_ID, Slot::from(0u64), keys(), note_sets);
+            channels.create_channel(GENESIS_CHANNEL_ID, Slot::from(0u64), keys(), note_sets);
         let operation = ChannelWithdrawOp {
-            channel_id: NULL_CHANNEL_ID,
+            channel_id: GENESIS_CHANNEL_ID,
             ..withdrawal(channel_root())
         };
         assert_eq!(
             verify(operation, &channels, &note_sets).unwrap_err(),
-            Error::NoNoteSet {
-                channel_id: NULL_CHANNEL_ID
-            }
+            Error::GenesisChannel
         );
     }
 

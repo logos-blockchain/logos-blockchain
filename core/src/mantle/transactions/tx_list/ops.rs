@@ -76,7 +76,7 @@ impl OpsGasContext {
         let configuration_thresholds = value
             .channels
             .iter()
-            .map(|(channel_id, channel)| (*channel_id, channel.configuration_threshold))
+            .map(|(channel_id, state)| (*channel_id, state.data().configuration_threshold))
             .collect();
         Self::new(configuration_thresholds, base_prices, gas_profile)
     }
@@ -452,12 +452,12 @@ mod tests {
         let ops = Ops::new(FORK_DIGEST, [Op::ChannelInscribe(InscriptionOp::sample())]);
         let context = OpsGasContext::new(HashMap::new(), GasPrices::new(2, 3), GAS_PROFILE);
         let size = minimum_signed_transaction_size(&ops.by_ref(), &context);
-        let terms = GAS_PROFILE.tx_terms_gas(size, 1).unwrap();
+        let terms = GAS_PROFILE.tx_terms_gas(size, 0).unwrap();
 
         assert_eq!(
             ops.by_ref().total_gas_cost(&context),
             // The inscription costs 26 + 557 execution gas at price 2, plus the bytes
-            // of the transaction and the note set of the channel it creates.
+            // of the transaction. It creates no channel, so changes no note set.
             Ok(GasCost::new(
                 2 * (583 + terms.into_inner()) + 3 * size as u64
             ))

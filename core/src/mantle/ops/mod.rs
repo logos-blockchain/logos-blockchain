@@ -46,8 +46,9 @@ pub(crate) static OPERATION_ID_V1: LazyLock<Vec<u8>> =
 ///   (the canonical operation encoding without the leading opcode byte, i.e.
 ///   exactly what [`OpId::op_bytes`] returns) and the resulting `op_id =
 ///   Blake2b-256(b"OPERATION_ID_V1" || payload)`. For the variants that
-///   implement [`OpId`] (`Transfer`, `ChannelDeposit`, `ChannelWithdraw`,
-///   `SDPWithdraw`) the emitted `op_id` is asserted to equal `OpId::op_id`.
+///   implement [`OpId`] (`Transfer`, `ChannelConfig`, `ChannelInscribe`,
+///   `ChannelDeposit`, `ChannelWithdraw`, `SDPWithdraw`) the emitted `op_id` is
+///   asserted to equal `OpId::op_id`.
 ///
 /// - [`generate_mantle_tx_hash_test_vectors`]: for an empty transaction and for
 ///   a transaction holding one of every operation, both under the test fork
@@ -182,6 +183,7 @@ mod mantle_test_vectors {
                 Op::ChannelWithdraw(o) => assert_eq!(o.op_id(), op_id_from_payload(&o.op_bytes())),
                 Op::SDPWithdraw(o) => assert_eq!(o.op_id(), op_id_from_payload(&o.op_bytes())),
                 Op::ChannelInscribe(o) => assert_eq!(o.op_id(), op_id_from_payload(&o.op_bytes())),
+                Op::ChannelConfig(o) => assert_eq!(o.op_id(), op_id_from_payload(&o.op_bytes())),
                 _ => {}
             }
         }

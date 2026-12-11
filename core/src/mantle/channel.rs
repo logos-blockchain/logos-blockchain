@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_cryptarchia_engine::Slot;
+use lb_key_management_system_keys::keys::UnverifiedEd25519PublicKey;
 use lb_zktransfer::ZkTransferInputsError;
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +16,7 @@ use crate::{
         ops::{
             SignedOperation,
             channel::{
-                ChannelId, ChannelKeyIndex, MsgId, NULL_CHANNEL_ID, UnverifiedChannelKeys,
+                ChannelId, ChannelKeyIndex, GENESIS_CHANNEL_ID, MsgId, UnverifiedChannelKeys,
                 inscribe::{InscriptionExecutionContext, InscriptionOp},
             },
         },
@@ -90,8 +91,14 @@ pub enum Error {
         threshold: u16,
         actual: usize,
     },
-    #[error("Channel {channel_id:?} has no note set")]
-    NoNoteSet { channel_id: ChannelId },
+    #[error("No Operation acts on the genesis channel, whose inscriptions are those of Genesis")]
+    GenesisChannel,
+    #[error("{channel_id:?} is a {actual:?}, the Operation acts on a {expected:?}")]
+    WrongKind {
+        channel_id: ChannelId,
+        expected: ChannelKind,
+        actual: ChannelKind,
+    },
     #[error(transparent)]
     NoteSet(#[from] NoteSetError),
     #[error(transparent)]
@@ -115,7 +122,8 @@ impl Error {
             | Self::ChannelNotFound { .. }
             | Self::InvalidChannelConfig
             | Self::ThresholdUnmet { .. }
-            | Self::NoNoteSet { .. }
+            | Self::GenesisChannel
+            | Self::WrongKind { .. }
             | Self::ZkTransferInputs(_)
             | Self::StepProofCount { .. }
             | Self::StepDoubleSpend(_) => false,
@@ -128,8 +136,29 @@ pub struct Channels {
     pub channels: rpds::HashTrieMapSync<ChannelId, ChannelState>,
 }
 
+/// The kind of a channel, `CHANNEL` or `ZK_CHANNEL`, fixed at its creation: the
+/// variant of its [`ChannelState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChannelKind {
+    Channel,
+    ZkChannel,
+}
+
+/// The state of an entry of [`Channels`], of the kind it was created with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelState {
+pub enum ChannelState {
+    Channel(ChannelData),
+    ZkChannel(ZkChannelData),
+}
+
+/// The state of a ZK channel.
+pub type ZkChannelData = ChannelData;
+
+/// The configuration, ordering and sequencing every channel keeps, whatever its
+/// kind. The note set of an entry is the one of its id,
+/// `NoteSetIndex::Channel(id)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelData {
     // We cannot use verified Ed25519 public keys here because genesis creates a channel with a key
     // of all `0`s, which would otherwise fail to deserialize here.
     // Channel Configuration
@@ -162,29 +191,32 @@ impl ThresholdSource for Channels {
     fn configuration_threshold(&self, channel: &ChannelId) -> ChannelKeyIndex {
         self.channels
             .get(channel)
-            .map_or(0, |channel| channel.configuration_threshold)
+            .map_or(0, |state| state.data().configuration_threshold)
     }
 }
 
-/// The note set of the channel: none for the null channel, which only receives
-/// the genesis inscriptions and holds no note.
-#[must_use]
-pub fn channel_note_set(channel_id: ChannelId) -> Option<NoteSetIndex> {
-    (channel_id != NULL_CHANNEL_ID).then_some(NoteSetIndex::Channel(channel_id))
-}
-
 impl Channels {
+    /// The genesis channel, which exists before Genesis with the null key as
+    /// its only accredited key and the first channel note set, then the two
+    /// genesis inscriptions extending it.
     pub fn from_genesis(
         signed_operations: [SignedOperation<InscriptionOp, Verified, GenesisMode>; 2],
-    ) -> Result<(Self, Vec<TxEvent>), Error> {
-        // The Cryptarchia inscription creates the null channel and the
-        // distribution inscription follows it; `GenesisTx` checked the
-        // null channel, the null key, the parent chain and the absence
-        // of steps. The null channel gets no note set.
+        note_sets: NoteSets,
+    ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let null_key =
+            UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).expect("the null key is 32 bytes");
+        let (channels, note_sets) = Self::new().create_channel(
+            GENESIS_CHANNEL_ID,
+            Slot::default(),
+            UnverifiedChannelKeys::from(null_key),
+            note_sets,
+        );
+        // `GenesisTx` checked the genesis channel, the null key, the parent
+        // chain and the absence of steps.
         let mut tx_notes = TxNoteState::new();
         let mut context = InscriptionExecutionContext {
-            channels: Self::default(),
-            note_sets: NoteSets::new(),
+            channels,
+            note_sets,
             tx_notes: &mut tx_notes,
             block_slot: Slot::default(),
         };
@@ -196,7 +228,7 @@ impl Channels {
             context = result;
             all_events.extend(events);
         }
-        Ok((context.channels, all_events))
+        Ok((context.channels, context.note_sets, all_events))
     }
 
     #[must_use]
@@ -206,18 +238,36 @@ impl Channels {
         }
     }
 
+    /// The entry under `id`, of any kind.
     #[must_use]
-    pub fn channel_state(&self, channel_id: &ChannelId) -> Option<&ChannelState> {
-        self.channels.get(channel_id)
+    pub fn channel_state(&self, id: &ChannelId) -> Option<&ChannelState> {
+        self.channels.get(id)
     }
 
-    /// The note set the channel holds its notes in, which every channel but
-    /// the null one has.
-    pub fn note_set_index(&self, channel_id: ChannelId) -> Result<NoteSetIndex, Error> {
-        if self.channel_state(&channel_id).is_none() {
-            return Err(Error::ChannelNotFound { channel_id });
+    /// The state of the channel a channel Operation acts on: one that exists,
+    /// is not the genesis channel and is of kind `CHANNEL`.
+    pub fn channel_data(&self, channel_id: ChannelId) -> Result<&ChannelData, Error> {
+        if channel_id == GENESIS_CHANNEL_ID {
+            return Err(Error::GenesisChannel);
         }
-        channel_note_set(channel_id).ok_or(Error::NoNoteSet { channel_id })
+        match self
+            .channel_state(&channel_id)
+            .ok_or(Error::ChannelNotFound { channel_id })?
+        {
+            ChannelState::Channel(channel) => Ok(channel),
+            state @ ChannelState::ZkChannel(_) => Err(Error::WrongKind {
+                channel_id,
+                expected: ChannelKind::Channel,
+                actual: state.kind(),
+            }),
+        }
+    }
+
+    /// The note set of the channel a channel Operation acts on, see
+    /// [`Self::channel_data`].
+    pub fn note_set_index(&self, channel_id: ChannelId) -> Result<NoteSetIndex, Error> {
+        self.channel_data(channel_id)?;
+        Ok(NoteSetIndex::Channel(channel_id))
     }
 
     /// Creates the channel, with `keys` and a note set of its own, unless it
@@ -244,14 +294,10 @@ impl Channels {
         keys: UnverifiedChannelKeys,
         note_sets: NoteSets,
     ) -> (Self, NoteSets) {
-        let note_sets = if channel_note_set(channel_id).is_some() {
-            note_sets.with_channel(channel_id)
-        } else {
-            note_sets
-        };
+        let note_sets = note_sets.with_channel(channel_id);
         self.channels = self.channels.insert(
             channel_id,
-            ChannelState {
+            ChannelState::Channel(ChannelData {
                 accredited_keys: Arc::new(keys),
                 configuration_threshold: 1,
                 tip_message: MsgId::root(),
@@ -261,13 +307,39 @@ impl Channels {
                 tip_sequencer_starting_slot: block_slot,
                 posting_timeframe: 0.into(),
                 posting_timeout: 0.into(),
-            },
+            }),
         );
         (self, note_sets)
     }
 }
 
 impl ChannelState {
+    #[must_use]
+    pub const fn kind(&self) -> ChannelKind {
+        match self {
+            Self::Channel(_) => ChannelKind::Channel,
+            Self::ZkChannel(_) => ChannelKind::ZkChannel,
+        }
+    }
+
+    /// The configuration, ordering and sequencing of the entry, whatever its
+    /// kind.
+    #[must_use]
+    pub const fn data(&self) -> &ChannelData {
+        match self {
+            Self::Channel(base) | Self::ZkChannel(base) => base,
+        }
+    }
+}
+
+impl ChannelData {
+    /// The key accredited to inscribe at `block_slot`: the one of the
+    /// sequencer whose turn it is, see [`Self::round_robin`].
+    #[must_use]
+    pub fn accredited_key(&self, block_slot: Slot) -> &UnverifiedEd25519PublicKey {
+        &self.accredited_keys[self.round_robin(block_slot).0 as usize]
+    }
+
     // Returns the new sequencer index and its starting slot
     #[must_use]
     pub fn round_robin(&self, block_slot: Slot) -> (u16, Slot) {
@@ -345,7 +417,7 @@ impl ChannelState {
 
 #[cfg(test)]
 mod tests {
-    use lb_key_management_system_keys::keys::{Ed25519Key, UnverifiedEd25519PublicKey};
+    use lb_key_management_system_keys::keys::Ed25519Key;
 
     use super::*;
     use crate::mantle::note_set::{NoteSet, TypedNoteSet};
@@ -363,8 +435,8 @@ mod tests {
         posting_timeframe: u32,
         posting_timeout: u32,
         num_keys: u8,
-    ) -> ChannelState {
-        ChannelState {
+    ) -> ChannelData {
+        ChannelData {
             tip_slot: Slot::new(tip_slot),
             tip_sequencer,
             tip_sequencer_starting_slot: Slot::new(tip_sequencer_starting_slot),
@@ -382,20 +454,13 @@ mod tests {
     }
 
     #[test]
-    fn create_channel_gives_the_null_channel_no_note_set_and_others_the_next_set() {
+    fn create_channel_gives_each_channel_the_next_note_set() {
         let keys = UnverifiedChannelKeys::from(test_public_key(1));
         let (channels, note_sets) = Channels::new().create_channel(
-            NULL_CHANNEL_ID,
+            GENESIS_CHANNEL_ID,
             Slot::new(3),
             keys.clone(),
             NoteSets::new(),
-        );
-        assert_eq!(note_sets, NoteSets::new());
-        let (channels, note_sets) = channels.create_channel(
-            ChannelId::from([1u8; 32]),
-            Slot::new(3),
-            keys.clone(),
-            note_sets,
         );
         let (channels, note_sets) = channels.create_channel(
             ChannelId::from([2u8; 32]),
@@ -404,28 +469,19 @@ mod tests {
             note_sets,
         );
 
-        assert_eq!(note_sets.channel(&NULL_CHANNEL_ID), None);
-        assert_eq!(
-            note_sets
-                .channel(&ChannelId::from([2u8; 32]))
-                .cloned()
-                .map(TypedNoteSet::into_inner),
-            Some(NoteSet::empty())
-        );
+        for channel_id in [GENESIS_CHANNEL_ID, ChannelId::from([2u8; 32])] {
+            assert_eq!(
+                note_sets
+                    .channel(&channel_id)
+                    .cloned()
+                    .map(TypedNoteSet::into_inner),
+                Some(NoteSet::empty())
+            );
+        }
         assert!(note_sets.channel(&ChannelId::from([3u8; 32])).is_none());
         assert_eq!(
-            channels.note_set_index(NULL_CHANNEL_ID),
-            Err(Error::NoNoteSet {
-                channel_id: NULL_CHANNEL_ID
-            })
-        );
-        assert_eq!(
-            channels.note_set_index(ChannelId::from([2u8; 32])),
-            Ok(NoteSetIndex::Channel(ChannelId::from([2u8; 32])))
-        );
-        assert_eq!(
-            channels.channel_state(&ChannelId::from([1u8; 32])),
-            Some(&ChannelState {
+            channels.channel_state(&ChannelId::from([2u8; 32])),
+            Some(&ChannelState::Channel(ChannelData {
                 accredited_keys: Arc::new(keys),
                 configuration_threshold: 1,
                 tip_message: MsgId::root(),
@@ -435,6 +491,46 @@ mod tests {
                 tip_sequencer_starting_slot: Slot::new(3),
                 posting_timeframe: 0.into(),
                 posting_timeout: 0.into(),
+            }))
+        );
+    }
+
+    #[test]
+    fn channel_operations_act_on_an_existing_channel_other_than_genesis() {
+        let keys = UnverifiedChannelKeys::from(test_public_key(1));
+        let channel_id = ChannelId::from([2u8; 32]);
+        let zk_channel_id = ChannelId::from([4u8; 32]);
+        let (channels, note_sets) = Channels::new().create_channel(
+            GENESIS_CHANNEL_ID,
+            Slot::new(0),
+            keys.clone(),
+            NoteSets::new(),
+        );
+        let (mut channels, _) = channels.create_channel(channel_id, Slot::new(0), keys, note_sets);
+        let zk_channel =
+            ChannelState::ZkChannel(channels.channel_data(channel_id).cloned().unwrap());
+        channels.channels.insert_mut(zk_channel_id, zk_channel);
+
+        assert_eq!(
+            channels.note_set_index(channel_id),
+            Ok(NoteSetIndex::Channel(channel_id))
+        );
+        assert_eq!(
+            channels.note_set_index(GENESIS_CHANNEL_ID),
+            Err(Error::GenesisChannel)
+        );
+        assert_eq!(
+            channels.note_set_index(ChannelId::from([3u8; 32])),
+            Err(Error::ChannelNotFound {
+                channel_id: ChannelId::from([3u8; 32])
+            })
+        );
+        assert_eq!(
+            channels.note_set_index(zk_channel_id),
+            Err(Error::WrongKind {
+                channel_id: zk_channel_id,
+                expected: ChannelKind::Channel,
+                actual: ChannelKind::ZkChannel,
             })
         );
     }
