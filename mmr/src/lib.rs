@@ -323,7 +323,10 @@ fn fold_peaks<'a, Hash: Digest>(
         root = Hash::compress(&[peak.root, root]);
         root_height += 1;
     }
-    assert!(usize::from(root_height) <= height);
+    assert!(
+        usize::from(root_height) <= height,
+        "the peaks must fit in a subtree of height {height}"
+    );
     while usize::from(root_height) < height {
         root = Hash::compress(&[root, empty_subtree_root::<Hash>(root_height)]);
         root_height += 1;

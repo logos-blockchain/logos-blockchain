@@ -517,7 +517,7 @@ where
         self.poll_next_internal().await;
     }
 
-    pub(super) async fn run(mut self) {
+    pub(super) async fn run(mut self) -> ! {
         loop {
             self.poll_next_internal().await;
         }

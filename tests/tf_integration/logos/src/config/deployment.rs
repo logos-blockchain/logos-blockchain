@@ -691,9 +691,7 @@ impl DeploymentProvider<DeploymentPlan> for DeploymentBuilder {
             |seed| self.clone().with_deployment_seed(seed.clone()),
         );
 
-        builder
-            .build()
-            .map_err(|error| Box::new(error) as DynTopologyError)
+        builder.build().map_err(DynTopologyError::from)
     }
 }
 

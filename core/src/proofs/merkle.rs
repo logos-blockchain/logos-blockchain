@@ -70,11 +70,11 @@ mod tests {
     use super::*;
     #[test]
     fn test_merkle_path_to_witness() {
-        let path: MerklePath<i32> = core::array::from_fn(|index| {
+        let path: MerklePath<usize> = core::array::from_fn(|index| {
             if index % 2 == 0 {
-                MerkleNode::Left(index as i32)
+                MerkleNode::Left(index)
             } else {
-                MerkleNode::Right(index as i32)
+                MerkleNode::Right(index)
             }
         });
         let (items, selectors) = merkle_path_to_witness(&path);

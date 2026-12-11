@@ -48,8 +48,8 @@ pub async fn lib_block_stream(
         BlockBroadcastMsg::SubscribeToFinalizedBlocks { result_sender }
     })
     .await?;
-    let stream = BroadcastStream::new(broadcast_receiver)
-        .map(|result| result.map_err(|e| Box::new(e) as DynError));
+    let stream =
+        BroadcastStream::new(broadcast_receiver).map(|result| result.map_err(DynError::from));
 
     Ok(stream)
 }
@@ -107,8 +107,8 @@ async fn get_processed_blocks_event_stream(
 {
     let new_blocks_receiver = chain_api(handle).await.subscribe_new_blocks().await?;
 
-    let processed_blocks_stream = BroadcastStream::new(new_blocks_receiver)
-        .map(|item| item.map_err(|error| Box::new(error) as DynError));
+    let processed_blocks_stream =
+        BroadcastStream::new(new_blocks_receiver).map(|item| item.map_err(DynError::from));
 
     Ok(processed_blocks_stream)
 }

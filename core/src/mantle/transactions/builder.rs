@@ -115,7 +115,11 @@ impl MantleTxBuilder {
         utxos: impl IntoIterator<Item = Utxo>,
     ) -> Result<Self, TxBuilderError> {
         for utxo in utxos {
-            assert_eq!(self.pending_transfer.inputs.len(), self.ledger_inputs.len());
+            assert_eq!(
+                self.pending_transfer.inputs.len(),
+                self.ledger_inputs.len(),
+                "every transfer input must have its ledger input"
+            );
             self.pending_transfer
                 .inputs
                 .as_mut()

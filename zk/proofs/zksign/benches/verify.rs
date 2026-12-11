@@ -49,9 +49,12 @@ fn main() {
 #[divan::bench(args = BATCH_SIZES)]
 fn bench_batch_verify(bencher: divan::Bencher<'_, '_>, batch_size: usize) {
     let batch = &PROOFS[..batch_size];
-    bencher
-        .counter(ItemsCount::new(batch_size))
-        .bench(|| assert!(divan::black_box(batch_verify(batch)).unwrap()));
+    bencher.counter(ItemsCount::new(batch_size)).bench(|| {
+        assert!(
+            divan::black_box(batch_verify(batch)).unwrap(),
+            "every proof in the batch should be valid"
+        );
+    });
 }
 
 /// Verifies `batch_size` proofs one at a time, as the baseline
@@ -61,7 +64,10 @@ fn bench_sequential_verify(bencher: divan::Bencher<'_, '_>, batch_size: usize) {
     let batch = &PROOFS[..batch_size];
     bencher.counter(ItemsCount::new(batch_size)).bench(|| {
         for (proof, inputs) in batch {
-            assert!(divan::black_box(verify(proof, inputs)).unwrap());
+            assert!(
+                divan::black_box(verify(proof, inputs)).unwrap(),
+                "proof should be valid"
+            );
         }
     });
 }

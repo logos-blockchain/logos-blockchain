@@ -725,15 +725,13 @@ mod tests {
                 known_block: additional_blocks.iter().next().copied(),
             };
 
-            self.responses.lock().unwrap().remove(&key).map_or_else(
-                || Err("No response for this request".into()),
-                |blocks| {
-                    let stream = stream::iter(blocks)
-                        .map(|result| result.map(|block| (block, block)).map_err(Into::into))
-                        .boxed();
-                    Ok(Box::new(stream) as BoxedStream<Result<(HeaderId, Self::Block), DynError>>)
-                },
-            )
+            let Some(blocks) = self.responses.lock().unwrap().remove(&key) else {
+                return Err("No response for this request".into());
+            };
+            let stream = stream::iter(blocks)
+                .map(|result| result.map(|block| (block, block)).map_err(Into::into))
+                .boxed();
+            Ok(Box::new(stream))
         }
     }
 

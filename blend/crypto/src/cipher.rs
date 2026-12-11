@@ -31,7 +31,7 @@ impl Cipher {
 
     /// XORs two byte slices in-place.
     fn xor_in_place(a: &mut [u8], b: &[u8]) {
-        assert_eq!(a.len(), b.len());
+        assert_eq!(a.len(), b.len(), "XOR operands must have the same length");
         a.iter_mut().zip(b.iter()).for_each(|(x1, &x2)| *x1 ^= x2);
     }
 
