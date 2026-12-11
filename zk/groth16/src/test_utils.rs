@@ -93,3 +93,64 @@ pub fn off_subgroup_g2() -> G2Affine {
         })
         .expect("the twist has points outside the subgroup")
 }
+
+/// The proving key of a test circuit.
+pub type TestProvingKey = ProvingKey<Bn254>;
+
+// `N` public inputs and one constraint: (x0 + ... + x(N-1))^2 = square.
+pub struct SumSquareCircuit<const N: usize> {
+    pub inputs: [Fr; N],
+}
+
+impl<const N: usize> ConstraintSynthesizer<Fr> for SumSquareCircuit<N> {
+    fn generate_constraints(self, cs: ConstraintSystemRef<Fr>) -> Result<(), SynthesisError> {
+        let sum: Fr = self.inputs.iter().sum();
+        let mut linear = lc!();
+        for input in self.inputs {
+            linear = linear + cs.new_input_variable(|| Ok(input))?;
+        }
+        let square = cs.new_witness_variable(|| Ok(sum * sum))?;
+        cs.enforce_constraint(linear.clone(), linear, lc!() + square)
+    }
+}
+
+/// The keys of [`SumSquareCircuit`] with `N` public inputs.
+#[must_use]
+pub fn sum_square_setup<const N: usize>(seed: u64) -> (Groth16VerificationKey, ProvingKey<Bn254>) {
+    let proving_key =
+        Groth16::<Bn254, LibsnarkReduction>::generate_random_parameters_with_reduction(
+            SumSquareCircuit::<N> {
+                inputs: [Fr::ZERO; N],
+            },
+            &mut StdRng::seed_from_u64(seed),
+        )
+        .expect("the sum square circuit has a setup");
+    let key = Groth16VerificationKey {
+        alpha_1: proving_key.vk.alpha_g1,
+        beta_2: proving_key.vk.beta_g2,
+        gamma_2: proving_key.vk.gamma_g2,
+        delta_2: proving_key.vk.delta_g2,
+        ic: proving_key.vk.gamma_abc_g1.clone(),
+    };
+    (key, proving_key)
+}
+
+/// A proof of [`SumSquareCircuit`] for `inputs`.
+#[must_use]
+pub fn sum_square_prove<const N: usize>(
+    proving_key: &ProvingKey<Bn254>,
+    inputs: [Fr; N],
+    seed: u64,
+) -> Groth16Proof {
+    let proof = Groth16::<Bn254, LibsnarkReduction>::create_random_proof_with_reduction(
+        SumSquareCircuit { inputs },
+        proving_key,
+        &mut StdRng::seed_from_u64(seed),
+    )
+    .expect("the sum square circuit proves");
+    Groth16Proof {
+        pi_a: proof.a,
+        pi_b: proof.b,
+        pi_c: proof.c,
+    }
+}

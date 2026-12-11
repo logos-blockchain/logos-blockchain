@@ -25,6 +25,7 @@ use crate::mantle::{
                 ZkChannelInscribeOp, ZkChannelInscribePreverificationContext,
                 ZkChannelInscribeValidationContext,
             },
+            prove::{ZkChannelProveOp, ZkChannelProveValidationContext},
         },
     },
     transactions::{
@@ -35,11 +36,6 @@ use crate::mantle::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "an SDP declaration, with its locators and its two note keys, is the largest \
-              operation; boxing it would change the shape every match on a signed operation reads"
-)]
 pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     ChannelInscribe(SignedOperation<InscriptionOp, State, Mode>),
     ChannelConfig(SignedOperation<ChannelConfigOp, State, Mode>),
@@ -53,6 +49,7 @@ pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     ZkChannelCreate(SignedOperation<ZkChannelCreateOp, State, Mode>),
     ZkChannelInscribe(SignedOperation<ZkChannelInscribeOp, State, Mode>),
     ZkChannelDeposit(SignedOperation<ZkChannelDepositOp, State, Mode>),
+    ZkChannelProve(SignedOperation<ZkChannelProveOp, State, Mode>),
 }
 
 impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
@@ -71,6 +68,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZkChannelCreate(signed_operation) => signed_operation.operation().into(),
             Self::ZkChannelInscribe(signed_operation) => signed_operation.operation().into(),
             Self::ZkChannelDeposit(signed_operation) => signed_operation.operation().into(),
+            Self::ZkChannelProve(signed_operation) => signed_operation.operation().into(),
         }
     }
 
@@ -89,6 +87,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZkChannelCreate(signed_operation) => signed_operation.proof().into(),
             Self::ZkChannelInscribe(signed_operation) => signed_operation.proof().into(),
             Self::ZkChannelDeposit(signed_operation) => signed_operation.proof().into(),
+            Self::ZkChannelProve(signed_operation) => signed_operation.proof().into(),
         }
     }
 
@@ -116,6 +115,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZkChannelCreate(signed_operation) => signed_operation.into_state().into(),
             Self::ZkChannelInscribe(signed_operation) => signed_operation.into_state().into(),
             Self::ZkChannelDeposit(signed_operation) => signed_operation.into_state().into(),
+            Self::ZkChannelProve(signed_operation) => signed_operation.into_state().into(),
         }
     }
 }
@@ -173,6 +173,10 @@ impl SignedOp<Unverified, StandardMode> {
                 .map(SignedOp::from)
                 .map_err(VerificationError::ChannelVerificationError),
             Self::ZkChannelDeposit(op) => op
+                .into_preverified(&())
+                .map(SignedOp::from)
+                .map_err(VerificationError::ChannelVerificationError),
+            Self::ZkChannelProve(op) => op
                 .into_preverified(&())
                 .map(SignedOp::from)
                 .map_err(VerificationError::ChannelVerificationError),
@@ -349,6 +353,17 @@ impl SignedOp<Preverified, StandardMode> {
                     .map(Into::into)
                     .map_err(map_verify_failure)
             }
+            Self::ZkChannelProve(op) => {
+                let context = ZkChannelProveValidationContext {
+                    channels: helper.get_channels(),
+                    note_sets: helper.get_note_sets(),
+                    block_slot: helper.get_block_slot(),
+                    tx_hash_view,
+                };
+                op.into_verified_deferred(&context, deferred_proofs)
+                    .map(Into::into)
+                    .map_err(map_verify_failure)
+            }
             Self::ZkChannelDeposit(op) => {
                 let context = ZkChannelDepositValidationContext {
                     channels: helper.get_channels(),
@@ -401,6 +416,7 @@ impl_from_signed_operation! {
     ZkChannelCreateOp => ZkChannelCreate,
     ZkChannelInscribeOp => ZkChannelInscribe,
     ZkChannelDepositOp => ZkChannelDeposit,
+    ZkChannelProveOp => ZkChannelProve,
 }
 
 macro_rules! impl_try_from_op_and_proof {
@@ -440,6 +456,7 @@ impl_try_from_op_and_proof! {
     ZkChannelCreate => ZkChannelCreateOp,
     ZkChannelInscribe => ZkChannelInscribeOp,
     ZkChannelDeposit => ZkChannelDepositOp,
+    ZkChannelProve => ZkChannelProveOp,
 }
 
 #[cfg(test)]

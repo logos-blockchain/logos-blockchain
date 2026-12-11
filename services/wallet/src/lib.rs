@@ -1497,7 +1497,8 @@ where
             | OpRef::ChannelWithdraw(_)
             | OpRef::ClaimPowReward(_)
             | OpRef::ZkChannelCreate(_)
-            | OpRef::ZkChannelDeposit(_) => return Ok(None),
+            | OpRef::ZkChannelDeposit(_)
+            | OpRef::ZkChannelProve(_) => return Ok(None),
         };
         Self::sign_ed25519(tx_hash, signer, kms).await.map(Some)
     }

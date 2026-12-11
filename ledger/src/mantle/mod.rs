@@ -25,6 +25,7 @@ use lb_core::{
                 create::{ZkChannelCreateExecutionContext, ZkChannelCreateOp},
                 deposit::{ZkChannelDepositExecutionContext, ZkChannelDepositOp},
                 inscribe::{ZkChannelInscribeExecutionContext, ZkChannelInscribeOp},
+                prove::{ZkChannelProveExecutionContext, ZkChannelProveOp},
             },
         },
         transactions::{GenesisDeclarations, hash::TxHash, states::Verified},
@@ -305,6 +306,29 @@ impl LedgerState {
             .map_err(|(_signed_operation, error)| error)
             .inspect_err(
                 |err| error!(target: LOG_TARGET, %err, "failed to deposit into a ZK channel"),
+            )?;
+        self.channels = result.channels;
+
+        Ok((self, result.note_sets, events))
+    }
+
+    pub fn try_apply_zk_channel_prove(
+        mut self,
+        prove_op: SignedOperation<ZkChannelProveOp, Verified, StandardMode>,
+        note_sets: NoteSets,
+        tx_notes: &mut TxNoteState,
+        block_slot: Slot,
+    ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let (result, events) = prove_op
+            .execute(ZkChannelProveExecutionContext {
+                channels: self.channels,
+                note_sets,
+                tx_notes,
+                block_slot,
+            })
+            .map_err(|(_signed_operation, error)| error)
+            .inspect_err(
+                |err| error!(target: LOG_TARGET, %err, "failed to apply a ZK channel step"),
             )?;
         self.channels = result.channels;
 

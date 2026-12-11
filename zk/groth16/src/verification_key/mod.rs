@@ -65,6 +65,7 @@ impl TryFrom<VerificationKeyJsonDeser> for VerificationKey<ark_bn254::Bn254> {
         })
     }
 }
+#[derive(Clone, Debug)]
 pub struct PreparedVerificationKey<E: Pairing> {
     vk: ark_groth16::PreparedVerifyingKey<E>,
 }

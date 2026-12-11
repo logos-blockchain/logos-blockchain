@@ -192,7 +192,7 @@ impl<Mode: VerificationMode> ExecutableOperation
                 unproven: channel
                     .zk_state
                     .unproven
-                    .push_back((operation.op_id(), context.block_slot)),
+                    .enqueue((operation.op_id(), context.block_slot)),
                 ..channel.zk_state.clone()
             },
         };

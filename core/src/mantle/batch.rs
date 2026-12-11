@@ -40,6 +40,12 @@ impl DeferrableProof for DeferredZkTransfer {
     }
 }
 
+impl DeferrableProof for Vec<DeferredZkTransfer> {
+    fn defer_into(self, batch: &mut DeferredProofs) {
+        batch.zk_transfers.extend(self);
+    }
+}
+
 // The proofs of the steps of an inscription.
 #[derive(Debug, Default)]
 pub struct InscriptionDeferredProofs {

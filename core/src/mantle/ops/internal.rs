@@ -14,6 +14,7 @@ use crate::mantle::{
         pow::ClaimPowRewardOp,
         zk_channel::{
             create::ZkChannelCreateOp, deposit::ZkChannelDepositOp, inscribe::ZkChannelInscribeOp,
+            prove::ZkChannelProveOp,
         },
     },
 };
@@ -34,6 +35,7 @@ pub enum OpSer<'a> {
     ZkChannelCreate(OpWire<{ ZkChannelCreateOp::CODE }, &'a ZkChannelCreateOp>),
     ZkChannelInscribe(OpWire<{ ZkChannelInscribeOp::CODE }, &'a ZkChannelInscribeOp>),
     ZkChannelDeposit(OpWire<{ ZkChannelDepositOp::CODE }, &'a ZkChannelDepositOp>),
+    ZkChannelProve(OpWire<{ ZkChannelProveOp::CODE }, &'a ZkChannelProveOp>),
 }
 
 impl<'a> From<&'a Op> for OpSer<'a> {
@@ -51,6 +53,7 @@ impl<'a> From<&'a Op> for OpSer<'a> {
             Op::ZkChannelCreate(op) => Self::ZkChannelCreate(OpWire::new(op)),
             Op::ZkChannelInscribe(op) => Self::ZkChannelInscribe(OpWire::new(op)),
             Op::ZkChannelDeposit(op) => Self::ZkChannelDeposit(OpWire::new(op)),
+            Op::ZkChannelProve(op) => Self::ZkChannelProve(OpWire::new(op)),
         }
     }
 }
@@ -70,6 +73,7 @@ impl<'a> From<OpRef<'a>> for OpSer<'a> {
             OpRef::ZkChannelCreate(op) => Self::ZkChannelCreate(OpWire::new(op)),
             OpRef::ZkChannelInscribe(op) => Self::ZkChannelInscribe(OpWire::new(op)),
             OpRef::ZkChannelDeposit(op) => Self::ZkChannelDeposit(OpWire::new(op)),
+            OpRef::ZkChannelProve(op) => Self::ZkChannelProve(OpWire::new(op)),
         }
     }
 }
@@ -90,6 +94,7 @@ pub enum OpDe {
     ZkChannelCreate(OpWire<{ ZkChannelCreateOp::CODE }, ZkChannelCreateOp>),
     ZkChannelInscribe(OpWire<{ ZkChannelInscribeOp::CODE }, ZkChannelInscribeOp>),
     ZkChannelDeposit(OpWire<{ ZkChannelDepositOp::CODE }, ZkChannelDepositOp>),
+    ZkChannelProve(OpWire<{ ZkChannelProveOp::CODE }, ZkChannelProveOp>),
 }
 
 impl From<OpDe> for Op {
@@ -107,6 +112,7 @@ impl From<OpDe> for Op {
             OpDe::ZkChannelCreate(w) => Self::ZkChannelCreate(w.into_op()),
             OpDe::ZkChannelInscribe(w) => Self::ZkChannelInscribe(w.into_op()),
             OpDe::ZkChannelDeposit(w) => Self::ZkChannelDeposit(w.into_op()),
+            OpDe::ZkChannelProve(w) => Self::ZkChannelProve(w.into_op()),
         }
     }
 }

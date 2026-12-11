@@ -6,7 +6,10 @@ use crate::{
     mantle::{
         Op,
         ledger::ProvableOperation,
-        ops::{ChannelInscribeProof, NoOpProof, OpProofRef, ZkAndEd25519Proof, ZkTransferProof},
+        ops::{
+            ChannelInscribeProof, NoOpProof, OpProofRef, ZkAndEd25519Proof, ZkTransferProof,
+            zk_channel::prove::ZkChannelProveProof,
+        },
     },
     proofs::channel_multi_sig_proof::ChannelMultiSigProof,
 };
@@ -19,6 +22,7 @@ pub enum OpProof {
     ChannelMultiSigProof(ChannelMultiSigProof),
     None(NoOpProof),
     ChannelInscribe(ChannelInscribeProof),
+    ZkChannelProve(ZkChannelProveProof),
 }
 
 impl OpProof {
@@ -45,6 +49,10 @@ impl OpProof {
             Op::ZkChannelCreate(op) => decode_proof_for(op, input),
             Op::ZkChannelInscribe(op) => decode_proof_for(op, input),
             Op::ZkChannelDeposit(op) => decode_proof_for(op, input),
+            Op::ZkChannelProve(op) => {
+                ZkChannelProveProof::decode(input, &ZkChannelProveProof::decode_context(op))
+                    .map(|(rest, proof)| (rest, proof.into()))
+            }
         }
     }
 }
@@ -90,6 +98,7 @@ impl_from_proof! {
     ChannelMultiSigProof => ChannelMultiSigProof,
     NoOpProof => None,
     ChannelInscribeProof => ChannelInscribe,
+    ZkChannelProveProof => ZkChannelProve,
 }
 
 macro_rules! impl_try_from_op_proof_for_proof {
@@ -116,6 +125,7 @@ impl_try_from_op_proof_for_proof! {
     ChannelMultiSigProof => ChannelMultiSigProof,
     None => NoOpProof,
     ChannelInscribe => ChannelInscribeProof,
+    ZkChannelProve => ZkChannelProveProof,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
