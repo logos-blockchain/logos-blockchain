@@ -145,8 +145,7 @@ impl Settings {
                 .checked_add(damping_den_offset)
                 .is_some_and(|damping_den| damping_den.get() <= MAX_BLEND_DAMPING_DEN),
             "The Blend PoW damping denominator `BLEND_DAMPING_DEN`, {damping_num} + \
-             {damping_den_offset}, must be at least `BLEND_DAMPING_NUM` and at most \
-             {MAX_BLEND_DAMPING_DEN}."
+             {damping_den_offset}, must be at most {MAX_BLEND_DAMPING_DEN}."
         );
         let base = PowTarget::from(base_difficulty);
         ensure!(

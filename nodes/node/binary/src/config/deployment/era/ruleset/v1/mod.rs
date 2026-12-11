@@ -300,8 +300,11 @@ mod tests {
 
     #[test]
     fn a_blend_damping_denominator_above_4_is_refused() {
-        // The last two overflow a u32, which is refused without a panic.
-        for (damping_num, damping_den_offset) in [(1, 4), (5, 0), (1, u32::MAX), (u32::MAX, 1)] {
+        // The last three overflow a u32, which is refused without a panic. A
+        // wrapping sum of the last would be 1.
+        for (damping_num, damping_den_offset) in
+            [(1, 4), (5, 0), (1, u32::MAX), (u32::MAX, 1), (2, u32::MAX)]
+        {
             let reason = rejection(|parameters| {
                 let blend = &mut parameters.cryptarchia.pow_config.blend;
                 blend.damping_num = NonZeroU32::new(damping_num).unwrap();
@@ -309,8 +312,7 @@ mod tests {
             });
             assert!(
                 reason.contains(&format!(
-                    "`BLEND_DAMPING_DEN`, {damping_num} + {damping_den_offset}, must be at least \
-                     `BLEND_DAMPING_NUM` and at most 4."
+                    "`BLEND_DAMPING_DEN`, {damping_num} + {damping_den_offset}, must be at most 4."
                 )),
                 "{reason}"
             );
