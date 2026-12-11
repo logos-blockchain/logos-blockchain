@@ -99,6 +99,19 @@ mod tests {
         parameters
     }
 
+    /// The default parameters with `k`, `f = 1/f_inverse` and every epoch
+    /// phase replaced, and a `W` of 0.
+    fn parameters_with_epoch(security_param: u32, f_inverse: u32, phases: [u8; 3]) -> Parameters {
+        let mut parameters = parameters_with(security_param, f_inverse, 0);
+        let epoch_config = &mut parameters.cryptarchia.epoch_config;
+        let [stabilization, buffer, nonce_stabilization] =
+            phases.map(|phase| NonZero::new(phase).unwrap());
+        epoch_config.epoch_stake_distribution_stabilization = stabilization;
+        epoch_config.epoch_period_nonce_buffer = buffer;
+        epoch_config.epoch_period_nonce_stabilization = nonce_stabilization;
+        parameters
+    }
+
     #[test]
     fn the_slot_activation_coeff_is_below_1() {
         for (numerator, denominator) in [(0, 1), (1, 1), (3, 2)] {
@@ -204,6 +217,30 @@ mod tests {
             parameters.cryptarchia.slot_activation_coeff = coeff(1, 2);
         });
         assert!(reason.contains("s_gen"), "{reason}");
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_is_refused() {
+        // 4·⌊2^31 · 2^31⌋ = 2^64, which a saturating product would report as
+        // 2^64 − 1, an epoch length below the bound.
+        let reason = parameters_with_epoch(1 << 31, 1 << 31, [1, 1, 2])
+            .validate(None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("The epoch length of 18446744073709551616 slots"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_minus_1_is_accepted() {
+        // 255·⌊1,722,007,169 · 42,009,217⌋ = 2^64 − 1. Only the cryptarchia
+        // section is checked: Blend's core quota refuses an epoch this long.
+        parameters_with_epoch(1_722_007_169, 42_009_217, [85, 85, 85])
+            .cryptarchia
+            .validate(None)
+            .unwrap();
     }
 
     #[test]

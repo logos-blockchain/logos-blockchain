@@ -72,6 +72,26 @@ impl Settings {
             slot_activation_coeff.denominator
         );
 
+        // Exactly, since `slots_per_epoch` saturates at `u64::MAX`, which is
+        // also an epoch length below the bound.
+        let EpochConfig {
+            epoch_stake_distribution_stabilization,
+            epoch_period_nonce_buffer,
+            epoch_period_nonce_stabilization,
+        } = self.epoch_config;
+        let phases = u16::from(epoch_stake_distribution_stabilization.get())
+            + u16::from(epoch_period_nonce_buffer.get())
+            + u16::from(epoch_period_nonce_stabilization.get());
+        let epoch_length = u128::from(phases)
+            * u128::from(base_period_length(security_param, slot_activation_coeff).get());
+        ensure!(
+            u64::try_from(epoch_length).is_ok(),
+            "The epoch length of {epoch_length} slots must be below 2^64. It is {phases}·⌊k/f⌋ at \
+             k = {security_param} and f = {}/{}.",
+            slot_activation_coeff.numerator,
+            slot_activation_coeff.denominator
+        );
+
         let window = self.uncle_reference_window_in_block;
         let widest = self.widest_uncle_reference_window();
         ensure!(
