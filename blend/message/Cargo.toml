@@ -34,9 +34,11 @@ tracing                       = { workspace = true }
 zeroize                       = { workspace = true }
 
 [dev-dependencies]
-bincode  = { workspace = true }
-divan    = { workspace = true }
-test-log = { features = ["trace"], workspace = true }
+bincode          = { workspace = true }
+curve25519-dalek = { workspace = true }
+divan            = { workspace = true }
+ed25519-dalek    = { features = ["digest", "hazmat"], workspace = true }
+test-log         = { features = ["trace"], workspace = true }
 
 [features]
 unsafe-test-functions = []

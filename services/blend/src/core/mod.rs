@@ -2188,10 +2188,7 @@ where
         }
         DecapsulatedMessageType::Incompleted(remaining_encapsulated_message) => {
             tracing::trace!(target: LOG_TARGET, "Locally generated data message had the outermost {} layers addressed to this same node. Propagating only the remaining encapsulated layers.", blending_tokens.len());
-            // Locally-generated message, so we know it's valid.
-            let remaining = EncapsulatedMessageWithVerifiedPublicHeader::from_message_unchecked(
-                *remaining_encapsulated_message,
-            );
+            let remaining = *remaining_encapsulated_message;
             // What goes out is the remaining layers, so that is the form whose
             // release starts the deadline.
             if let Some(failure_detector) = failure_detector {
@@ -2266,7 +2263,6 @@ where
             output,
             scheduler,
             current_recovery_checkpoint,
-            cryptographic_processor,
         )
     } else if let Some(old_cryptographic_processor) = old_epoch_cryptographic_processor
         && epoch == old_cryptographic_processor.epoch()
@@ -2280,7 +2276,6 @@ where
             old_epoch_scheduler
                 .expect("Old epoch scheduler should be available when old epoch crypto processor is available"),
             current_recovery_checkpoint,
-            old_cryptographic_processor,
         )
     } else {
         tracing::debug!(target: LOG_TARGET, "Received message for epoch {epoch} that is not currently handled. Ignoring...");
@@ -2332,8 +2327,7 @@ fn handle_incoming_blend_message_from_old_epoch<Rng, ProofsVerifier>(
     ) else {
         return;
     };
-    let (_, blending_tokens) =
-        schedule_decapsulated_incoming_message(output, scheduler, cryptographic_processor);
+    let (_, blending_tokens) = schedule_decapsulated_incoming_message(output, scheduler);
     for blending_token in blending_tokens {
         blending_token_collector.collect(blending_token);
     }
@@ -2344,12 +2338,7 @@ fn handle_incoming_blend_message_from_old_epoch<Rng, ProofsVerifier>(
 ///
 /// It updates the recovery checkpoint by storing the scheduled message
 /// and the collected tokens.
-fn handle_decapsulated_incoming_message_from_current_epoch<
-    Rng,
-    BackendSettings,
-    NetworkSettings,
-    ProofsVerifier,
->(
+fn handle_decapsulated_incoming_message_from_current_epoch<Rng, BackendSettings, NetworkSettings>(
     multi_layer_decapsulation_output: MultiLayerDecapsulationOutput,
     scheduler: &mut EpochMessageScheduler<
         Rng,
@@ -2357,19 +2346,14 @@ fn handle_decapsulated_incoming_message_from_current_epoch<
         EncapsulatedMessageWithVerifiedPublicHeader,
     >,
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
-    cryptographic_processor: &ReceiverCryptographicProcessor<ProofsVerifier>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
     BackendSettings: Clone,
-    ProofsVerifier: ProofsVerifierTrait,
 {
     let mut state_updater = current_recovery_checkpoint.start_updating();
 
-    let (maybe_processed_message, blending_tokens) = schedule_decapsulated_incoming_message(
-        multi_layer_decapsulation_output,
-        scheduler,
-        cryptographic_processor,
-    );
+    let (maybe_processed_message, blending_tokens) =
+        schedule_decapsulated_incoming_message(multi_layer_decapsulation_output, scheduler);
 
     if let Some(processed_message) = maybe_processed_message
         && state_updater
@@ -2390,12 +2374,7 @@ where
 /// and collects the blending tokens obtained from the decapsulation.
 ///
 /// It updates the recovery checkpoint by storing the collected tokens.
-fn handle_decapsulated_incoming_message_from_old_epoch<
-    Rng,
-    BackendSettings,
-    NetworkSettings,
-    ProofsVerifier,
->(
+fn handle_decapsulated_incoming_message_from_old_epoch<Rng, BackendSettings, NetworkSettings>(
     multi_layer_decapsulation_output: MultiLayerDecapsulationOutput,
     scheduler: &mut OldEpochMessageScheduler<
         Rng,
@@ -2403,17 +2382,12 @@ fn handle_decapsulated_incoming_message_from_old_epoch<
         EncapsulatedMessageWithVerifiedPublicHeader,
     >,
     recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
-    old_cryptographic_processor: &OldEpochCryptographicProcessor<ProofsVerifier>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
     BackendSettings: Clone,
-    ProofsVerifier: ProofsVerifierTrait,
 {
-    let (_, blending_tokens) = schedule_decapsulated_incoming_message(
-        multi_layer_decapsulation_output,
-        scheduler,
-        old_cryptographic_processor,
-    );
+    let (_, blending_tokens) =
+        schedule_decapsulated_incoming_message(multi_layer_decapsulation_output, scheduler);
 
     let mut state_updater = recovery_checkpoint.start_updating();
     state_updater
@@ -2430,17 +2404,13 @@ where
     clippy::cognitive_complexity,
     reason = "TODO: address this in a dedicated refactor"
 )]
-fn schedule_decapsulated_incoming_message<ProofsVerifier>(
+fn schedule_decapsulated_incoming_message(
     multi_layer_decapsulation_output: MultiLayerDecapsulationOutput,
     scheduler: &mut impl ProcessedMessageScheduler<ProcessedMessage>,
-    cryptographic_processor: &ReceiverCryptographicProcessor<ProofsVerifier>,
 ) -> (
     Option<ProcessedMessage>,
     impl Iterator<Item = BlendingToken>,
-)
-where
-    ProofsVerifier: ProofsVerifierTrait,
-{
+) {
     let (blending_tokens, decapsulated_message_type) =
         multi_layer_decapsulation_output.into_components();
     tracing::trace!(
@@ -2478,13 +2448,7 @@ where
                 target: LOG_TARGET,
                 "Processed encapsulated message: {remaining_encapsulated_message:?}"
             );
-            let Ok(validated_message) =
-                cryptographic_processor.validate_message_header(*remaining_encapsulated_message)
-            else {
-                tracing::debug!(target: LOG_TARGET, "Failed to validate the header of the remaining encapsulated message after decapsulation. Dropping...");
-                return (None, blending_tokens.into_iter());
-            };
-            let processed_message = ProcessedMessage::from(validated_message);
+            let processed_message = ProcessedMessage::from(*remaining_encapsulated_message);
 
             crate::metrics::mix_packets_processed_total();
 
@@ -2829,7 +2793,7 @@ where
         // decapsulated a cover message, we don't do anything.
         DecapsulatedMessageType::Completed(_) => None,
         DecapsulatedMessageType::Incompleted(remaining_encapsulated_message) => {
-            Some(*remaining_encapsulated_message)
+            Some((*remaining_encapsulated_message).into())
         }
     }
 }

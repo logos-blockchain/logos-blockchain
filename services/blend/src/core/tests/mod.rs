@@ -10,7 +10,13 @@ use futures::{
     stream::{empty, pending, repeat},
 };
 use lb_blend::{
-    message::reward::{ActivityProof, BlendingToken, EpochBlendingTokenCollector},
+    message::{
+        PaddedPayloadBody, PayloadType,
+        crypto::key_ext::Ed25519SecretKeyExt as _,
+        encap::validated::EncapsulatedMessageWithVerifiedPublicHeader,
+        input::EncapsulationInput,
+        reward::{ActivityProof, BlendingToken, EpochBlendingTokenCollector},
+    },
     proofs::{
         quota::{VerifiedProofOfQuota, inputs::prove::public::LeaderInputs},
         selection::VerifiedProofOfSelection,
@@ -23,7 +29,7 @@ use lb_chain_service::{Epoch, Slot};
 use lb_core::{crypto::ZkHash, header::HeaderId, sdp::ActivityMetadata};
 use lb_cryptarchia_engine::Era;
 use lb_groth16::{AdditiveGroup as _, Fr};
-use lb_key_management_system_service::keys::Ed25519Key;
+use lb_key_management_system_service::keys::{Ed25519Key, Ed25519PublicKey, UnsecuredEd25519Key};
 use lb_poq::{CORE_MERKLE_TREE_HEIGHT, Quota};
 use lb_utils::math::PositiveRatio;
 use rand_chacha::ChaCha20Rng;
@@ -50,11 +56,12 @@ use crate::{
         tests::utils::{
             MockKmsAdapter, MockProofsVerifier, NodeId, TestBlendBackend, TestBlendBackendEvent,
             TestPayloadDispatcher, ZK_KEY_ID, backend_epoch_info, dummy_overwatch_resources,
-            dummy_pol_private_inputs, new_crypto_processor, new_epoch_info, new_membership,
-            new_stream, outgoing_messages_recorder, published_epochs_recorder,
-            recorded_set_epoch_private_calls, reset_set_epoch_private_calls, reward_epoch_info,
-            scheduler_epoch_info, scheduler_settings, sdp_relay, seeded_release_delay_rng,
-            settings, timing_settings, wait_for_blend_backend_event,
+            dummy_pol_private_inputs, epoch_based_dummy_proofs, new_crypto_processor,
+            new_epoch_info, new_membership, new_stream, outgoing_messages_recorder,
+            published_epochs_recorder, recorded_set_epoch_private_calls,
+            reset_set_epoch_private_calls, reward_epoch_info, scheduler_epoch_info,
+            scheduler_settings, sdp_relay, seeded_release_delay_rng, settings, timing_settings,
+            wait_for_blend_backend_event,
         },
     },
     epoch::{CoreEpochInfo, CoreEpochPublicInfo, CoreEpochStateInfo},
@@ -3005,4 +3012,83 @@ async fn expect_outgoing_message(
         .await
         .unwrap_or_else(|_| panic!("timed out: {expectation}"))
         .unwrap_or_else(|| panic!("service stopped sending: {expectation}"));
+}
+
+/// Processing does not verify again what decapsulation verified. A message
+/// whose outer layer is for this node has the proof of quota of its blending
+/// header verified once, by decapsulation, and what remains is scheduled with
+/// no further verification.
+#[test_log::test(tokio::test)]
+async fn processing_does_not_verify_the_decapsulated_public_header_again() {
+    let (_, _, state_updater, _state_receiver) =
+        dummy_overwatch_resources::<(), (), RuntimeServiceId>();
+    let epoch = 0.into();
+    let (membership, local_private_key) = new_membership(1);
+    let (settings, local_node) = settings(local_private_key, 1.try_into().unwrap(), 0);
+    let public_info = new_epoch_info(epoch, membership, &settings);
+    let processor = new_crypto_processor(
+        EpochCryptographicProcessorSettings {
+            non_ephemeral_encryption_key: local_node.non_ephemeral_signing_key.derive_x25519(),
+            message_layout: settings.message_layout(),
+            pow_mining_pool: Arc::new(ThreadPoolBuilder::new().build().unwrap()),
+            spent_core_quota: Quota::ZERO,
+        },
+        &public_info,
+        (),
+    );
+
+    // The inner layer is for another node and the outer one for this node, with
+    // proofs the mock verifier accepts.
+    let proofs = epoch_based_dummy_proofs(public_info.poq_leadership_public_inputs.pol_epoch_nonce);
+    let input_for = |recipient: &Ed25519PublicKey| {
+        EncapsulationInput::new(
+            UnsecuredEd25519Key::generate_with_chacha_rng(),
+            recipient,
+            proofs.proof_of_quota,
+            proofs.proof_of_selection,
+        )
+    };
+    let message = EncapsulatedMessageWithVerifiedPublicHeader::try_new(
+        &[
+            input_for(&UnsecuredEd25519Key::from_bytes(&[99; 32]).public_key()),
+            input_for(&local_node.non_ephemeral_signing_key.public_key()),
+        ],
+        PayloadType::Cover,
+        PaddedPayloadBody::try_new(b"", PAYLOAD_BODY_SIZE).unwrap(),
+        2,
+    )
+    .unwrap();
+
+    let mut scheduler = EpochMessageScheduler::new(
+        scheduler_epoch_info(&public_info),
+        rand::make_rng::<ChaCha20Rng>(),
+        scheduler_settings(&timing_settings(), settings.num_blend_layers),
+    );
+    let recovery_checkpoint = ServiceState::with_epoch(
+        epoch,
+        VecDeque::new(),
+        EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info)),
+        None,
+        state_updater,
+    )
+    .unwrap();
+
+    MockProofsVerifier::take_poq_verifications();
+    let recovery_checkpoint = handle_incoming_blend_message(
+        (message, epoch),
+        &mut scheduler,
+        None,
+        processor.receiver(),
+        None,
+        recovery_checkpoint,
+    );
+    assert_eq!(scheduler.release_delayer().unreleased_messages().len(), 1);
+    assert_eq!(
+        recovery_checkpoint
+            .current_epoch_token_collector()
+            .tokens()
+            .len(),
+        1
+    );
+    assert_eq!(MockProofsVerifier::take_poq_verifications(), 1);
 }

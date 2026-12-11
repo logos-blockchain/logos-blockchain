@@ -39,7 +39,17 @@ impl PublicHeader {
         &self,
         body: &[u8],
     ) -> Result<PublicHeaderWithVerifiedSignature, Error> {
-        if self.signing_pubkey.verify(body, &self.signature).is_ok() {
+        // Every signature is verified strictly (Message Encapsulation,
+        // Notation): a key that is not of prime order is refused.
+        // `verify` refuses a key of small order only, so a key with a
+        // torsion component is refused here.
+        if self
+            .signing_pubkey
+            .as_inner()
+            .to_edwards()
+            .is_torsion_free()
+            && self.signing_pubkey.verify(body, &self.signature).is_ok()
+        {
             Ok(PublicHeaderWithVerifiedSignature {
                 signing_pubkey: self.signing_pubkey,
                 proof_of_quota: self.proof_of_quota,
@@ -48,16 +58,6 @@ impl PublicHeader {
         } else {
             Err(Error::SignatureVerificationFailed)
         }
-    }
-
-    pub fn verify_proof_of_quota<Verifier>(&self, verifier: &Verifier) -> Result<(), Error>
-    where
-        Verifier: ProofsVerifier,
-    {
-        verifier
-            .verify_proof_of_quota(self.proof_of_quota, &self.signing_pubkey)
-            .map_err(|_| Error::ProofOfQuotaVerificationFailed(quota::Error::InvalidProof))?;
-        Ok(())
     }
 
     pub const fn signing_pubkey(&self) -> &Ed25519PublicKey {
@@ -244,9 +244,45 @@ impl VerifiedPublicHeader {
 mod tests {
     use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
     use lb_blend_proofs::quota::VerifiedProofOfQuota;
-    use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+    use lb_key_management_system_keys::keys::{
+        ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey, UnsecuredEd25519Key,
+    };
 
-    use crate::message::{PublicHeader, public_header::VerifiedPublicHeader};
+    use crate::{
+        Error,
+        crypto::test_keys::mixed_order_key_and_signature,
+        message::{PublicHeader, public_header::VerifiedPublicHeader},
+    };
+
+    const BODY: &[u8] = b"private header and payload";
+
+    #[test]
+    fn a_prime_order_signing_key_verifies() {
+        let key = UnsecuredEd25519Key::from_bytes(&[7; 32]);
+        let header = PublicHeader::new(
+            key.public_key(),
+            VerifiedProofOfQuota::from_bytes_unchecked([0; _]).as_ref(),
+            key.sign_payload(BODY),
+        );
+        assert!(header.verify_signature(BODY).is_ok());
+    }
+
+    #[test]
+    fn a_mixed_order_signing_key_is_refused() {
+        let (key, signature) = mixed_order_key_and_signature(BODY);
+        // The signature verifies under the key: only the key's order refuses
+        // it.
+        assert!(key.verify(BODY, &signature).is_ok());
+        let header = PublicHeader::new(
+            key,
+            VerifiedProofOfQuota::from_bytes_unchecked([0; _]).as_ref(),
+            signature,
+        );
+        assert!(matches!(
+            header.verify_signature(BODY),
+            Err(Error::SignatureVerificationFailed)
+        ));
+    }
 
     #[test]
     fn serde_verified_and_unverified() {
