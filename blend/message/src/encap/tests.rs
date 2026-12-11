@@ -935,8 +935,9 @@ const fn payload_offset(layers: usize) -> usize {
 
 #[test]
 fn a_message_is_not_discarded_at_its_final_hop() {
-    // The dummy key nullifier is drawn afresh for every message. Unreduced, it
-    // would fail to decode, and lose the message, four times in five.
+    // A one-hop message is delivered at its final hop, with its payload. The
+    // dummy fields are drawn afresh for every message, so it is checked for
+    // many messages.
     for layers in [1, 3] {
         for _ in 0..64 {
             let (inputs, keys) = generate_inputs(1);
