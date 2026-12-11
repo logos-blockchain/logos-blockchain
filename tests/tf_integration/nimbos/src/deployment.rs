@@ -105,7 +105,7 @@ cryptarchia:
     epoch_period_nonce_stabilization: 4
   security_param: 10
   slot_activation_coeff: { numerator: 1, denominator: 10 }
-  learning_rate: 0.1
+  learning_rate: { numerator: 1, denominator: 10 }
   sdp_config:
     service_params:
       BN: { inactivity_period: 10, epoch: 0 }

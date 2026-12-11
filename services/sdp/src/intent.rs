@@ -521,7 +521,7 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(2).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().unwrap(),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             12,
             4,
         );

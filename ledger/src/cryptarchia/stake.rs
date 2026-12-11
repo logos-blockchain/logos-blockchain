@@ -1,16 +1,16 @@
 use lb_cryptarchia_engine::Epoch;
 use lb_log_targets::{diagnostic::BLEND_REACHABILITY, ledger};
+use lb_utils::math::{PositiveRatio, ProperFraction};
+use num_bigint::BigInt;
 
 use crate::config::{EraScheduledConfig, config_for_epoch};
 
 const LOG_TARGET: &str = ledger::cryptarchia::STAKE;
 
-pub const PRECISION: u64 = 1000;
-
 #[derive(Copy, Clone)]
 pub struct StakeInference {
-    learning_rate: f64,
-    slot_activation_coefficient: f64,
+    learning_rate: PositiveRatio,
+    slot_activation_coeff: ProperFraction,
     period: u64,
 }
 
@@ -24,7 +24,7 @@ impl StakeInference {
         let inferred = config_for_epoch(eras, epoch.strict_add(1.into()));
         Self {
             learning_rate: inferred.consensus_config.stake_inference_learning_rate(),
-            slot_activation_coefficient: measured.consensus_config.slot_activation_coeff().as_f64(),
+            slot_activation_coeff: measured.consensus_config.slot_activation_coeff(),
             period: measured.total_stake_inference_period(),
         }
     }
@@ -33,31 +33,40 @@ impl StakeInference {
         self.period
     }
 
-    pub fn total_stake_inference<const PRECISION: u64>(
+    /// The estimate of the next epoch, from the estimate `D` of the epoch
+    /// measured and the `M` distinct occupied slots counted over its
+    /// observation period of `T` slots:
+    ///
+    /// `min(max(⌊D · ((β.den − β.num) · f.num · T + β.num · f.den · M) /
+    /// (β.den · f.num · T)⌋, 1), 2^64 − 1)`
+    ///
+    /// with `β` the learning rate and `f` the slot activation coefficient. The
+    /// correction stands over a single denominator, so that only the last
+    /// division rounds, and the numerator reaches 193 bits, so it is computed
+    /// in arbitrary precision.
+    pub fn total_stake_inference(
         &self,
         total_stake_estimate: u64,
         measured_block_density: u64,
     ) -> u64 {
-        let learning_rate_with_precision: u64 =
-            f64::trunc(self.learning_rate * PRECISION as f64) as u64;
-        let slot_activation_coefficient_with_precision: i128 =
-            (self.slot_activation_coefficient * PRECISION as f64).trunc() as i128;
-        let total_stake_estimate_with_precision: i128 =
-            i128::from(total_stake_estimate) * i128::from(PRECISION);
-        let measured_block_density_with_precision: i128 =
-            i128::from(measured_block_density) * i128::from(PRECISION);
-        let expected_density_with_precision: i128 =
-            i128::from(self.period()) * slot_activation_coefficient_with_precision;
-        let density_difference_with_precision: i128 =
-            expected_density_with_precision - measured_block_density_with_precision;
-        let slot_activation_error_with_precision: i128 = total_stake_estimate_with_precision
-            * density_difference_with_precision
-            / expected_density_with_precision;
-        let correction: i128 = (i128::from(learning_rate_with_precision)
-            * slot_activation_error_with_precision)
-            / i128::from(PRECISION);
-        let new_total_stake_estimate =
-            (total_stake_estimate_with_precision - correction) / i128::from(PRECISION);
+        let beta = self.learning_rate.get();
+        let f = self.slot_activation_coeff.get();
+        let beta_num = BigInt::from(beta.numerator);
+        let beta_den = BigInt::from(beta.denominator.get());
+        // `f.num · T`: the period scaled by the numerator of `f`.
+        let scaled_period = BigInt::from(f.numerator) * BigInt::from(self.period);
+        let numerator = BigInt::from(total_stake_estimate)
+            * ((&beta_den - &beta_num) * &scaled_period
+                + &beta_num
+                    * BigInt::from(f.denominator.get())
+                    * BigInt::from(measured_block_density));
+        let denominator = beta_den * scaled_period;
+        // A negative numerator makes the estimate 1 under either rounding, so
+        // truncating division gives the same estimate as flooring it.
+        let new_total_stake_estimate = u64::try_from(
+            (numerator / denominator).clamp(BigInt::from(1u8), BigInt::from(u64::MAX)),
+        )
+        .expect("the estimate is clamped to the range of a u64");
 
         tracing::trace!(
             target: LOG_TARGET,
@@ -66,16 +75,13 @@ impl StakeInference {
             old_total_stake = total_stake_estimate,
             new_total_stake = new_total_stake_estimate,
             measured_density = measured_block_density,
-            expected_density = expected_density_with_precision / i128::from(PRECISION),
-            learning_rate = self.learning_rate,
+            learning_rate = ?beta,
+            slot_activation_coeff = ?f,
             period = self.period(),
             "TSI update"
         );
 
         new_total_stake_estimate
-            .max(1)
-            .try_into()
-            .expect("After precision it should fit in a u64")
     }
 }
 
@@ -85,7 +91,7 @@ mod tests {
 
     use lb_core::{era::AcceptedForkDigests, sdp::MinStake};
     use lb_groth16::ModulusShift;
-    use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+    use lb_utils::math::NonNegativeRatio;
 
     use super::*;
     use crate::{
@@ -94,92 +100,98 @@ mod tests {
         test_utils::{FORK_DIGEST, single_era},
     };
 
-    const SECURITY_PARAM: u32 = 10;
-    const LEARNING_RATE: f64 = 1f64;
+    /// `k`, with the `f` below and the 3/3/4 epoch phases of [`config`] the
+    /// reference settings of the specification: a `PERIOD` of
+    /// `6⌊k/f⌋ = 388,800` slots, of which `f · PERIOD = 12,960` are expected
+    /// to be occupied.
+    const SECURITY_PARAM: u32 = 2160;
+    const SLOT_ACTIVATION_COEFF_DENOMINATOR: u32 = 30;
+    const PERIOD: u64 = 388_800;
+    const EXPECTED_DENSITY: u64 = 12_960;
+    /// An estimate large enough that a correction of it is not lost to the
+    /// final division.
+    const ESTIMATE: u64 = 3_000_000_000_000_000_000;
 
+    /// The period and the density it expects, which the cases below are
+    /// written against.
     #[test]
-    fn test_total_stake_inference_zero_block_density() {
-        let config = config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
-        let inference = StakeInference::after_epoch(&single_era(config), Epoch::genesis());
-        let total_stake_estimate = 1000u64;
-        let period_block_density = 0u64;
+    fn the_reference_settings_expect_f_times_the_period_occupied() {
+        let inference = inference(ratio(1, 1));
 
-        let result = inference
-            .total_stake_inference::<PRECISION>(total_stake_estimate, period_block_density);
-
-        // minimum stake is 1
-        assert_eq!(result, 1);
-    }
-
-    #[test]
-    fn test_total_stake_inference_high_block_density() {
-        let config = config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
-        let inference = StakeInference::after_epoch(&single_era(config), Epoch::genesis());
-        let total_stake_estimate = 1000u64;
-        let measured_block_density = expected_density(&inference) * 2;
-
-        let result = inference
-            .total_stake_inference::<PRECISION>(total_stake_estimate, measured_block_density);
-
-        // total stake should decrease because blocks more than expected were
-        // produced
-        assert!(
-            result > total_stake_estimate,
-            "result({result}) must be > total_stake_estimate({total_stake_estimate})"
+        assert_eq!(inference.period(), PERIOD);
+        assert_eq!(
+            inference.period() / u64::from(SLOT_ACTIVATION_COEFF_DENOMINATOR),
+            EXPECTED_DENSITY
         );
     }
 
     #[test]
-    fn test_total_stake_inference_exact_block_density() {
-        let config = config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
-        let inference = StakeInference::after_epoch(&single_era(config), Epoch::genesis());
-        let total_stake_estimate = 1000u64;
-        let measured_block_density = expected_density(&inference);
+    fn a_period_of_the_expected_density_leaves_the_estimate_unchanged() {
+        let inference = inference(ratio(1, 1));
 
-        let result = inference
-            .total_stake_inference::<PRECISION>(total_stake_estimate, measured_block_density);
-
-        // total stake shouldn't change because the measured density matches the
-        // expected one
-        assert_eq!(result, total_stake_estimate);
-    }
-
-    #[test]
-    fn test_total_stake_inference_intermediate_block_density() {
-        let config = config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
-        let inference = StakeInference::after_epoch(&single_era(config), Epoch::genesis());
-        let total_stake_estimate = 1000u64;
-        let measured_block_density = expected_density(&inference) / 2;
-
-        let result = inference
-            .total_stake_inference::<PRECISION>(total_stake_estimate, measured_block_density);
-
-        // With intermediate density, result should be between 0 and
-        // total_stake_estimate
-        assert!(
-            result < total_stake_estimate,
-            "result({result}) must be < total_stake_estimate({total_stake_estimate})"
+        assert_eq!(
+            inference.total_stake_inference(ESTIMATE, EXPECTED_DENSITY),
+            ESTIMATE
         );
     }
 
     #[test]
-    fn test_total_stake_inference_very_high_stake() {
-        let config = config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
-        let inference = StakeInference::after_epoch(&single_era(config), Epoch::genesis());
-        let total_stake_estimate = u64::MAX; //maximum stake supported is half
-        let measured_block_density = expected_density(&inference) / 2;
+    fn a_denser_period_raises_the_estimate_in_proportion() {
+        let inference = inference(ratio(1, 1));
 
-        let result = inference
-            .total_stake_inference::<PRECISION>(total_stake_estimate, measured_block_density);
-
-        // Should handle large numbers without overflow
-        assert!(
-            result <= total_stake_estimate,
-            "result({result}) must be <= total_stake_estimate({total_stake_estimate})"
+        assert_eq!(
+            inference.total_stake_inference(ESTIMATE, EXPECTED_DENSITY * 2),
+            ESTIMATE * 2
         );
     }
 
-    fn config(slot_activation_coeff: ProperFraction) -> Config {
+    /// At a learning rate of 1 the correction is the whole difference, so an
+    /// empty period takes the estimate to the minimum of 1.
+    #[test]
+    fn an_empty_period_drops_the_estimate_to_one() {
+        let inference = inference(ratio(1, 1));
+
+        assert_eq!(inference.total_stake_inference(ESTIMATE, 0), 1);
+    }
+
+    /// A learning rate of 1/2 applies half of each correction.
+    #[test]
+    fn an_empty_period_halves_the_estimate_at_half_a_learning_rate() {
+        let inference = inference(ratio(1, 2));
+
+        assert_eq!(inference.total_stake_inference(ESTIMATE, 0), ESTIMATE / 2);
+    }
+
+    /// A learning rate of 2 doubles each correction, which an empty period
+    /// takes past zero: the estimate is held at the minimum of 1.
+    #[test]
+    fn an_empty_period_drops_the_estimate_to_one_at_the_largest_learning_rate() {
+        let inference = inference(ratio(2, 1));
+
+        assert_eq!(inference.total_stake_inference(u64::MAX, 0), 1);
+    }
+
+    /// `u64::MAX · 12,961 / 12,960` exceeds a `u64`.
+    #[test]
+    fn an_estimate_beyond_a_u64_is_clamped() {
+        let inference = inference(ratio(1, 1));
+
+        assert_eq!(
+            inference.total_stake_inference(u64::MAX, EXPECTED_DENSITY + 1),
+            u64::MAX
+        );
+    }
+
+    fn ratio(numerator: u32, denominator: u32) -> PositiveRatio {
+        PositiveRatio::new(numerator, denominator.try_into().unwrap()).unwrap()
+    }
+
+    /// The inference of the reference settings at a learning rate.
+    fn inference(learning_rate: PositiveRatio) -> StakeInference {
+        StakeInference::after_epoch(&single_era(config(learning_rate)), Epoch::genesis())
+    }
+
+    fn config(learning_rate: PositiveRatio) -> Config {
         Config {
             epoch_config: lb_cryptarchia_engine::EpochConfig {
                 epoch_stake_distribution_stabilization: 3.try_into().unwrap(),
@@ -188,8 +200,9 @@ mod tests {
             },
             consensus_config: lb_cryptarchia_engine::Config::new(
                 SECURITY_PARAM.try_into().unwrap(),
-                slot_activation_coeff,
-                LEARNING_RATE.try_into().unwrap(),
+                ProperFraction::new(1, SLOT_ACTIVATION_COEFF_DENOMINATOR.try_into().unwrap())
+                    .unwrap(),
+                learning_rate,
                 12.try_into().unwrap(),
                 4,
             ),
@@ -243,9 +256,5 @@ mod tests {
             },
             accepted_fork_digests: AcceptedForkDigests::new(vec![FORK_DIGEST]),
         }
-    }
-
-    fn expected_density(inference: &StakeInference) -> u64 {
-        (inference.period() as f64 * inference.slot_activation_coefficient).floor() as u64
     }
 }

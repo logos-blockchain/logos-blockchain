@@ -848,7 +848,7 @@ mod pol_tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(5).unwrap(),
                 ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-                1f64.try_into().expect("1 > 0"),
+                PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
                 12,
                 4,
             ),

@@ -21,7 +21,7 @@ pub type EraScheduledConfig = EraSchedule<Config>;
 
 pub use lb_core::mantle::ConsensusExcludedKeys;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Config {
     pub epoch_config: lb_cryptarchia_engine::EpochConfig,
     pub consensus_config: lb_cryptarchia_engine::Config,
@@ -1032,7 +1032,7 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             12,
             4,
         );
@@ -1123,7 +1123,7 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             12,
             4,
         );
@@ -1228,7 +1228,7 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             12,
             4,
         );

@@ -1656,7 +1656,7 @@ fn ledger_config_with_uncles(
     let consensus_config = lb_cryptarchia_engine::Config::new(
         security_param,
         ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-        1.0.try_into().unwrap(),
+        PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
         uncle_reference_window_in_block,
         max_uncles,
     );

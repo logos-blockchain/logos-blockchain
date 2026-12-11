@@ -179,9 +179,9 @@ The node checks every era when it loads a deployment, and refuses to start on
 one it cannot run: values the specifications rule out (a slot activation
 coefficient `f` of 1 or more, an uncle reference window `W` wider than `⌊0.6k⌋`,
 a Blend peering degree outside 3 to 5, ...), values the node cannot compute with
-(`f` below 1/1000, `⌊k/4f⌋` of zero, ...), an era whose `W·f⁻¹` exceeds a fifth of
-the previous era's finalization window `3⌊k/f⌋`, and an era that ends within the
-transition period it opens. `--check-config` runs the same checks.
+(`⌊k/4f⌋` of zero, ...), an era whose `W·f⁻¹` exceeds a fifth of the previous
+era's finalization window `3⌊k/f⌋`, and an era that ends within the transition
+period it opens. `--check-config` runs the same checks.
 
 A release may append eras, or change eras that have not begun, but must not
 change an era a node has already executed. A node refuses to start with a

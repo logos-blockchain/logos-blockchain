@@ -493,7 +493,7 @@ mod tests {
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             12,
             4,
         );
@@ -719,7 +719,7 @@ mod tests {
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             12,
             4,
         );
