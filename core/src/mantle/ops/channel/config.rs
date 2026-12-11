@@ -364,13 +364,14 @@ impl<Mode: VerificationMode> ExecutableOperation
 mod tests {
     use lb_binary_codec::{
         bincode::{DeserializeOp as _, SerializeOp as _},
-        canonical::DecodeError,
+        canonical::{DecodeError, decode_fixture_hex},
     };
 
     use super::*;
     use crate::mantle::{
         TxHash,
         channel::ChannelData,
+        fixtures::ops::op_values::CHANNEL_CONFIG_PAYLOAD_HEX,
         gas::test_utils::{FixedThresholds, GAS_PROFILE},
         note_set::{NoteSet, TypedNoteSet},
         ops::channel::verification::test_utils::create_channel_multi_sig_proof,
@@ -557,9 +558,9 @@ mod tests {
         }
     }
 
-    /// The sample encoding with its trailing threshold replaced.
+    /// The fixture encoding with its trailing threshold replaced.
     fn encoding_with_threshold(configuration_threshold: u16) -> Vec<u8> {
-        let mut encoded = ChannelConfigOp::sample().encode_to_vec();
+        let mut encoded = decode_fixture_hex(CHANNEL_CONFIG_PAYLOAD_HEX);
         let threshold = encoded.len() - 2;
         encoded.truncate(threshold);
         encoded.extend_from_slice(&configuration_threshold.to_le_bytes());
@@ -567,12 +568,27 @@ mod tests {
     }
 
     #[test]
-    fn decode_round_trips_a_valid_configuration() {
-        let operation = ChannelConfigOp::sample();
-        let encoded = operation.encode();
+    fn decode_checks_the_key_count_before_reading_keys() {
+        let mut wire = decode_fixture_hex(CHANNEL_CONFIG_PAYLOAD_HEX);
+        // The channel and parent IDs precede the two-byte key count.
+        wire.truncate(65);
+        assert!(matches!(
+            ChannelConfigOp::decode_all(&wire, &()),
+            Err(DecodeError::UnexpectedEnd { needed: 1, .. })
+        ));
 
-        assert_eq!(encoded.as_ref(), encoding_with_threshold(2).as_slice());
-        assert_eq!(ChannelConfigOp::decode_all(&encoded, &()), Ok(operation));
+        wire[64] = 0;
+        wire.push(0);
+        assert!(matches!(
+            ChannelConfigOp::decode_all(&wire, &()),
+            Err(DecodeError::LengthOutOfBounds { len: 0, min: 1, .. })
+        ));
+
+        wire[64..66].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(matches!(
+            ChannelConfigOp::decode_all(&wire, &()),
+            Err(DecodeError::UnexpectedEnd { .. })
+        ));
     }
 
     #[test]

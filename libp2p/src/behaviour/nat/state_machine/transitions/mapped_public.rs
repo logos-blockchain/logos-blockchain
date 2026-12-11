@@ -13,7 +13,11 @@ const LOG_TARGET: &str = lb_log_targets_libp2p::behaviour::nat::state_machine::M
 /// unreachable, the swarm stops advertising it and the state machine
 /// transitions to the `TestIfPublic` state to re-evaluate the node's
 /// reachability. If the mapping is lost, the swarm stops advertising the mapped
-/// address and the state machine transitions to the `Private` state.
+/// address and the state machine transitions to the `Private` state. A new
+/// default gateway does not hold the mapping either, so on a gateway change the
+/// swarm stops advertising the mapped address too, and the state machine
+/// transitions to the `TryMapAddress` state to map the listen address that
+/// faces the new gateway, or to the `Private` state if none does.
 impl OnEvent for State<MappedPublic> {
     fn on_event(self: Box<Self>, event: Event, command_tx: &CommandTx) -> Box<dyn OnEvent> {
         match event {
@@ -33,6 +37,9 @@ impl OnEvent for State<MappedPublic> {
                 self.boxed(MappedPublic::into_private)
             }
             Event::DefaultGatewayChanged { local_address, .. } => {
+                command_tx.force_send(Command::ExternalAddrExpired(
+                    self.state.external_address().clone(),
+                ));
                 if let Some(addr) = local_address {
                     command_tx.force_send(Command::MapAddress(addr));
                     self.boxed(MappedPublic::into_try_map_address)
@@ -163,27 +170,43 @@ mod tests {
     }
 
     #[test]
-    fn default_gateway_changed_event_causes_transition_to_try_map_address() {
+    fn default_gateway_changed_event_expires_address_and_causes_transition_to_try_map_address() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
-        state_machine.inner = Some(MappedPublic::for_test(ADDR.clone()));
+        // Local address ADDR, mapped address ADDR_1
+        state_machine.inner = Some(MappedPublic::for_test_with_addrs(
+            ADDR.clone(),
+            ADDR_1.clone(),
+        ));
         state_machine.on_test_event(default_gateway_changed());
         assert_eq!(
             state_machine.inner.as_ref().unwrap(),
             &TryMapAddress::for_test(ADDR.clone())
         );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Command::ExternalAddrExpired(ADDR_1.clone()))
+        );
         assert_eq!(rx.try_recv(), Ok(Command::MapAddress(ADDR.clone())));
     }
 
     #[test]
-    fn default_gateway_changed_event_without_local_address_causes_transition_to_private() {
+    fn default_gateway_changed_without_local_address_expires_address_and_transitions_to_private() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
-        state_machine.inner = Some(MappedPublic::for_test(ADDR.clone()));
+        // Local address ADDR, mapped address ADDR_1
+        state_machine.inner = Some(MappedPublic::for_test_with_addrs(
+            ADDR.clone(),
+            ADDR_1.clone(),
+        ));
         state_machine.on_test_event(default_gateway_changed_no_local_address());
         assert_eq!(
             state_machine.inner.as_ref().unwrap(),
             &Private::for_test(ADDR.clone())
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Command::ExternalAddrExpired(ADDR_1.clone()))
         );
         assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     }

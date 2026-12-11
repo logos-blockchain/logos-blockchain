@@ -72,6 +72,8 @@ fn rejects_unpinned_process() {
 }
 
 mod filled_ledger {
+    use std::collections::HashSet;
+
     use lb_core::mantle::note_set::{NoteSetIndex, TxBuffer};
 
     use crate::fixture::{fill, filled_state, nullifiers};
@@ -102,12 +104,15 @@ mod filled_ledger {
     }
 
     // The low leaf of a nullifier of a real note is anywhere in the tree: the
-    // fresh nullifiers of a case each have their own among the filled leaves.
+    // fresh nullifiers of a case fall among the filled leaves, not all past the
+    // last one, which would give them a single low leaf. Drawn at random, two
+    // of them may still share one among the few filled leaves of the tests.
     #[test]
     fn fresh_nullifiers_are_scattered_among_the_filled_ones() {
+        const COUNT: usize = 16;
         let fixture = filled_state();
         let set = fixture.state.latest_note_sets().ledger();
-        let low_leaves: std::collections::HashSet<_> = nullifiers(16, 0)
+        let low_leaves: HashSet<_> = nullifiers(COUNT, 0)
             .iter()
             .map(|nullifier| {
                 set.nullifiers()
@@ -117,7 +122,11 @@ mod filled_ledger {
                     .index
             })
             .collect();
-        assert_eq!(low_leaves.len(), 16);
+        assert!(
+            low_leaves.len() > COUNT / 2,
+            "{} distinct low leaves",
+            low_leaves.len()
+        );
     }
 
     #[test]

@@ -89,9 +89,17 @@ fn gossipsub_message_size(
     .raw_protobuf_len()
 }
 
+/// Computes a topic-scoped message ID.
+///
+/// Blake2b-256 hashes the topic's byte length as a little-endian `u64`, the
+/// topic bytes, and the payload. `GossipSub` shares its deduplication cache
+/// across topics.
 #[must_use]
 pub fn compute_message_id(message: &gossipsub::Message) -> gossipsub::MessageId {
+    let topic = message.topic.as_str().as_bytes();
     let mut hasher = Blake2b::<U32>::new();
+    hasher.update((topic.len() as u64).to_le_bytes());
+    hasher.update(topic);
     hasher.update(&message.data);
     gossipsub::MessageId::from(hasher.finalize().to_vec())
 }
@@ -115,6 +123,29 @@ mod tests {
 
     fn author() -> PeerId {
         PeerId::random()
+    }
+
+    #[test]
+    fn message_ids_are_scoped_to_topic() {
+        let message = gossipsub::Message {
+            source: None,
+            data: b"hello".to_vec(),
+            sequence_number: None,
+            topic: gossipsub::IdentTopic::new("updates").hash(),
+        };
+        let message_id = compute_message_id(&message);
+        let same_topic = gossipsub::Message {
+            source: Some(author()),
+            sequence_number: Some(1),
+            ..message.clone()
+        };
+        let other_topic = gossipsub::Message {
+            topic: gossipsub::IdentTopic::new("announcements").hash(),
+            ..message
+        };
+
+        assert_eq!(message_id, compute_message_id(&same_topic));
+        assert_ne!(message_id, compute_message_id(&other_topic));
     }
 
     #[test]

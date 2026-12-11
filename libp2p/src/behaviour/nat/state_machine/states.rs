@@ -179,18 +179,20 @@ impl Public {
         TestIfPublic { local_address }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "The aim of the pattern is to consume self."
-    )]
-    pub fn into_private(self, local_address: Multiaddr) -> Private {
-        Private { local_address }
-    }
-
     pub fn into_try_map_address(self) -> TryMapAddress {
         let Self { local_address, .. } = self;
         TryMapAddress {
             addr_to_map: local_address,
+        }
+    }
+
+    /// Tests `addr_to_test`, the address that the gateway mapped the confirmed
+    /// address to.
+    pub fn into_test_if_mapped_public(self, addr_to_test: Multiaddr) -> TestIfMappedPublic {
+        let Self { address, .. } = self;
+        TestIfMappedPublic {
+            local_address: address,
+            addr_to_test,
         }
     }
 
