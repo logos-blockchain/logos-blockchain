@@ -19,6 +19,7 @@ use lb_api_common::{
             fund::{WalletFundRequestBody, WalletFundResponseBody},
             transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
+        zk_channel::{ZkChannelDepositRequestBody, ZkChannelPrepareDepositResponseBody},
     },
     paths::{
         BLEND_NETWORK_INFO, BLEND_STATUS, DIAL_PEER, MANTLE_METRICS, MANTLE_SDP_DECLARATIONS,
@@ -34,7 +35,9 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         SignedOps, Value,
+        channel::ChannelState,
         ledger::verification_mode::StandardMode,
+        ops::channel::ChannelId,
         transactions::{genesis_tx::ChainId, hash::TxHash, states::VerificationState},
     },
     sdp::{Declaration, DeclarationId, Locator},
@@ -310,6 +313,29 @@ impl NodeHttpClient {
         self.with_timeout(
             "Channel step request",
             self.http_client.channel_step(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    /// The state of the channel `id`, of either kind, `None` when there is
+    /// none.
+    pub async fn channel_state(&self, id: ChannelId) -> Result<Option<ChannelState>, Error> {
+        self.with_timeout(
+            "Channel state request",
+            self.http_client.channel_state(self.base_url.clone(), id),
+        )
+        .await
+    }
+
+    /// Prepares a signed ZK channel deposit, without submitting it.
+    pub async fn prepare_zk_channel_deposit(
+        &self,
+        body: ZkChannelDepositRequestBody,
+    ) -> Result<ZkChannelPrepareDepositResponseBody, Error> {
+        self.with_timeout(
+            "Prepare ZK channel deposit request",
+            self.http_client
+                .prepare_zk_channel_deposit(self.base_url.clone(), body),
         )
         .await
     }

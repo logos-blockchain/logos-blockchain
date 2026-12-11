@@ -45,6 +45,7 @@ macro_rules! api_routes {
             post lb_api_common::paths::CHANNEL_STEP => crate::api::handlers::channel::channel_step;
             post lb_api_common::paths::CHANNEL_WITHDRAW => crate::api::handlers::channel::channel_withdraw;
             post lb_api_common::paths::CHANNEL_PREPARE_DEPOSIT => crate::api::handlers::channel::prepare_channel_deposit;
+            post lb_api_common::paths::ZK_CHANNEL_PREPARE_DEPOSIT => crate::api::handlers::zk_channel::prepare_zk_channel_deposit;
             post lb_api_common::paths::SDP_POST_DECLARATION => crate::api::handlers::sdp::post_declaration;
             post lb_api_common::paths::SDP_POST_ACTIVITY => crate::api::handlers::sdp::post_activity;
             post lb_api_common::paths::SDP_POST_WITHDRAWAL => crate::api::handlers::sdp::post_withdrawal;

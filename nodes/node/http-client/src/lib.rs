@@ -19,6 +19,7 @@ use lb_api_common::{
             import::WalletImportNoteRequestBody,
             transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
+        zk_channel::{ZkChannelDepositRequestBody, ZkChannelPrepareDepositResponseBody},
     },
     default_max_body_size,
     paths::{
@@ -27,7 +28,7 @@ use lb_api_common::{
         CHANNEL_PREPARE_DEPOSIT, CHANNEL_STEP, CHANNEL_WITHDRAW, CRYPTARCHIA_INFO,
         CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES, MANTLE_GAS_PRICES, MANTLE_LIMITS,
         MANTLE_SDP_FINALIZED_DECLARATION, MANTLE_SDP_FINALIZED_DECLARATIONS, MEMPOOL_ADD_TX,
-        NODE_VERSION, SDP_POST_DECLARATION, TIME_INFO,
+        NODE_VERSION, SDP_POST_DECLARATION, TIME_INFO, ZK_CHANNEL_PREPARE_DEPOSIT,
         wallet::{BALANCE, FUND, IMPORT_NOTE, TRANSACTIONS_PREPARE_TRANSFER_FUNDS},
     },
     queries::BlocksStreamQuery,
@@ -531,6 +532,23 @@ impl CommonHttpClient {
     ) -> Result<ChannelPrepareDepositResponseBody, Error> {
         let request_url = base_url
             .join(CHANNEL_PREPARE_DEPOSIT.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Prepare a signed ZK channel deposit without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_zk_channel_deposit(
+        &self,
+        base_url: Url,
+        body: ZkChannelDepositRequestBody,
+    ) -> Result<ZkChannelPrepareDepositResponseBody, Error> {
+        let request_url = base_url
+            .join(ZK_CHANNEL_PREPARE_DEPOSIT.trim_start_matches('/'))
             .map_err(Error::Url)?;
 
         self.post(request_url, &body).await
