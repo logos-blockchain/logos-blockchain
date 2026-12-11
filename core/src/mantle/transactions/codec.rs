@@ -47,7 +47,7 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
                 }
 
                 // Ed25519SigProof = Ed25519Signature
-                OpRef::SDPActive(_) => ED25519_SIGNATURE_SIZE,
+                OpRef::SDPActive(_) | OpRef::ZkChannelInscribe(_) => ED25519_SIGNATURE_SIZE,
 
                 // ZkTransferProof = ZkTransfer = Groth16Proof
                 OpRef::Transfer(_) | OpRef::ChannelDeposit(_) | OpRef::ChannelWithdraw(_) => {

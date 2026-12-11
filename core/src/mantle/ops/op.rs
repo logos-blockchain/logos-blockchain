@@ -24,7 +24,7 @@ use crate::{
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
-            zk_channel::create::ZkChannelCreateOp,
+            zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
         },
     },
 };
@@ -70,6 +70,7 @@ pub enum Op {
     Transfer(TransferOp),
     ClaimPowReward(ClaimPowRewardOp),
     ZkChannelCreate(ZkChannelCreateOp),
+    ZkChannelInscribe(ZkChannelInscribeOp),
 }
 
 /// Delegates serialization through the [`OpInternal`] representation.
@@ -156,6 +157,8 @@ impl BinaryDecode for Op {
                 .map(|(rest, op)| (rest, Self::ClaimPowReward(op))),
             ZkChannelCreateOp::CODE => ZkChannelCreateOp::decode(input, &())
                 .map(|(rest, op)| (rest, Self::ZkChannelCreate(op))),
+            ZkChannelInscribeOp::CODE => ZkChannelInscribeOp::decode(input, max_op_data_size)
+                .map(|(rest, op)| (rest, Self::ZkChannelInscribe(op))),
             other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
@@ -190,6 +193,7 @@ impl Op {
             Self::Transfer(op) => sample_proof_for(op),
             Self::ClaimPowReward(op) => sample_proof_for(op),
             Self::ZkChannelCreate(op) => sample_proof_for(op),
+            Self::ZkChannelInscribe(op) => sample_proof_for(op),
         }
     }
 }
@@ -217,6 +221,7 @@ impl_from_operation! {
     Transfer => TransferOp,
     ClaimPowReward => ClaimPowRewardOp,
     ZkChannelCreate => ZkChannelCreateOp,
+    ZkChannelInscribe => ZkChannelInscribeOp,
 }
 
 #[cfg(test)]
@@ -300,6 +305,7 @@ mod tests {
             Op::Transfer(_) => matches!(op_proof, OpProof::ZkTransfer(_)),
             Op::ClaimPowReward(_) => matches!(op_proof, OpProof::None(_)),
             Op::ZkChannelCreate(_) => matches!(op_proof, OpProof::None(_)),
+            Op::ZkChannelInscribe(_) => matches!(op_proof, OpProof::Ed25519Sig(_)),
         }
     }
 
@@ -373,7 +379,7 @@ mod tests {
     #[test]
     fn execution_gas_follows_the_mantle_gas_table() {
         use crate::mantle::{
-            fixtures::ops::op_values::ZK_CHANNEL_CREATE,
+            fixtures::ops::op_values::{ZK_CHANNEL_CREATE, ZK_CHANNEL_INSCRIBE},
             gas::{
                 Gas,
                 test_utils::{FixedThresholds, GAS_PROFILE},
@@ -410,6 +416,8 @@ mod tests {
             (Op::ClaimPowReward(ClaimPowRewardOp::sample()), 1_506),
             // EXECUTION_ZK_CHANNEL_KEY_GAS, held at 1
             (Op::ZkChannelCreate(ZK_CHANNEL_CREATE.clone()), 1),
+            // 26 + 557, as a channel inscription without steps
+            (Op::ZkChannelInscribe(ZK_CHANNEL_INSCRIBE.clone()), 583),
         ] {
             assert_eq!(
                 op.by_ref().execution_gas(&GAS_PROFILE, &FixedThresholds(2)),
@@ -431,7 +439,7 @@ mod tests {
             },
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
-            zk_channel::create::ZkChannelCreateOp,
+            zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
         };
 
         let table = [
@@ -445,10 +453,13 @@ mod tests {
             SDPActiveOp::CODE,
             ClaimPowRewardOp::CODE,
             ZkChannelCreateOp::CODE,
+            ZkChannelInscribeOp::CODE,
         ];
         assert_eq!(
             table,
-            [0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40]
+            [
+                0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41
+            ]
         );
         for opcode in 0..=u8::MAX {
             let unknown = Op::decode(&[opcode], &u32::MAX).err()

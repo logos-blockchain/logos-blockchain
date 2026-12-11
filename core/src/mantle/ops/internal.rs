@@ -10,8 +10,9 @@ use super::{
 use crate::mantle::{
     ledger::ProvableOperation as _,
     ops::{
-        channel::withdraw::ChannelWithdrawOp, pow::ClaimPowRewardOp,
-        zk_channel::create::ZkChannelCreateOp,
+        channel::withdraw::ChannelWithdrawOp,
+        pow::ClaimPowRewardOp,
+        zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
     },
 };
 
@@ -29,6 +30,7 @@ pub enum OpSer<'a> {
     SDPActive(OpWire<{ SDPActiveOp::CODE }, &'a SDPActiveOp>),
     ClaimPowReward(OpWire<{ ClaimPowRewardOp::CODE }, &'a ClaimPowRewardOp>),
     ZkChannelCreate(OpWire<{ ZkChannelCreateOp::CODE }, &'a ZkChannelCreateOp>),
+    ZkChannelInscribe(OpWire<{ ZkChannelInscribeOp::CODE }, &'a ZkChannelInscribeOp>),
 }
 
 impl<'a> From<&'a Op> for OpSer<'a> {
@@ -44,6 +46,7 @@ impl<'a> From<&'a Op> for OpSer<'a> {
             Op::SDPActive(op) => Self::SDPActive(OpWire::new(op)),
             Op::ClaimPowReward(op) => Self::ClaimPowReward(OpWire::new(op)),
             Op::ZkChannelCreate(op) => Self::ZkChannelCreate(OpWire::new(op)),
+            Op::ZkChannelInscribe(op) => Self::ZkChannelInscribe(OpWire::new(op)),
         }
     }
 }
@@ -61,6 +64,7 @@ impl<'a> From<OpRef<'a>> for OpSer<'a> {
             OpRef::Transfer(op) => Self::Transfer(OpWire::new(op)),
             OpRef::ClaimPowReward(op) => Self::ClaimPowReward(OpWire::new(op)),
             OpRef::ZkChannelCreate(op) => Self::ZkChannelCreate(OpWire::new(op)),
+            OpRef::ZkChannelInscribe(op) => Self::ZkChannelInscribe(OpWire::new(op)),
         }
     }
 }
@@ -79,6 +83,7 @@ pub enum OpDe {
     SDPActive(OpWire<{ SDPActiveOp::CODE }, SDPActiveOp>),
     ClaimPowReward(OpWire<{ ClaimPowRewardOp::CODE }, ClaimPowRewardOp>),
     ZkChannelCreate(OpWire<{ ZkChannelCreateOp::CODE }, ZkChannelCreateOp>),
+    ZkChannelInscribe(OpWire<{ ZkChannelInscribeOp::CODE }, ZkChannelInscribeOp>),
 }
 
 impl From<OpDe> for Op {
@@ -94,6 +99,7 @@ impl From<OpDe> for Op {
             OpDe::SDPActive(w) => Self::SDPActive(w.into_op()),
             OpDe::ClaimPowReward(w) => Self::ClaimPowReward(w.into_op()),
             OpDe::ZkChannelCreate(w) => Self::ZkChannelCreate(w.into_op()),
+            OpDe::ZkChannelInscribe(w) => Self::ZkChannelInscribe(w.into_op()),
         }
     }
 }

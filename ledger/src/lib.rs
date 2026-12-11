@@ -1579,6 +1579,15 @@ impl LedgerState {
                 self.cryptarchia_ledger = self.cryptarchia_ledger.update_note_sets(note_sets);
                 tx_events.extend(events);
             }
+            SignedOp::ZkChannelInscribe(signed_operation) => {
+                check_op_data_size(signed_operation.operation().inscription.len(), config)?;
+                let (result, events) = self.mantle_ledger.try_apply_zk_channel_inscription(
+                    signed_operation,
+                    self.cryptarchia_ledger.slot,
+                )?;
+                self.mantle_ledger = result;
+                tx_events.extend(events);
+            }
         }
 
         Ok((self, balance, tx_events))
@@ -1740,7 +1749,7 @@ mod tests {
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},
                 transfer::{TransferError, TransferOp, test_utils::prove_transfer},
-                zk_channel::create::ZkChannelCreateOp,
+                zk_channel::{create::ZkChannelCreateOp, inscribe::ZkChannelInscribeOp},
             },
             traits::Hashable as _,
             transactions::{
@@ -3477,6 +3486,107 @@ mod tests {
                 )
             ))
         ));
+    }
+
+    fn zk_channel_inscribe_tx(
+        operation: ZkChannelInscribeOp,
+        signing_key: &Ed25519Key,
+    ) -> SignedOps<Preverified, StandardMode> {
+        let ops = Ops::new(
+            FORK_DIGEST,
+            TxList::new_unchecked(vec![Op::ZkChannelInscribe(operation)]),
+        );
+        let signature = signing_key.sign_payload(ops.hash().as_signing_bytes());
+        let proofs = OpProofs::new_unchecked(vec![OpProof::Ed25519Sig(signature)]);
+        SignedOps::from_parts(ops, proofs)
+            .unwrap()
+            .preverify()
+            .unwrap()
+    }
+
+    #[test]
+    fn zk_channel_inscribe_extends_the_zk_channel_and_queues_its_inscriptions() {
+        let test_config = config();
+        let eras = single_era(test_config.clone());
+        let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
+        let (signing_key, _) = create_test_keys();
+        let mut create = zk_channel_create();
+        create.config.keys = signing_key.public_key().into();
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(&eras, zk_channel_create_tx(create.clone()))
+            .unwrap();
+
+        let first = ZkChannelInscribeOp {
+            zk_channel: create.zk_channel,
+            inscription: Inscription::new_unchecked(b"first".to_vec()),
+            parent: create.parent,
+            signer: signing_key.public_key(),
+        };
+        let second = ZkChannelInscribeOp {
+            inscription: Inscription::new_unchecked(b"second".to_vec()),
+            parent: first.id(),
+            ..first
+        };
+
+        // The era of the block holds the inscription to its data limit, as it
+        // does a channel inscription.
+        let small_eras = single_era(Config {
+            max_op_data_size: 4,
+            ..test_config
+        });
+        assert_eq!(
+            state
+                .clone()
+                .try_apply_tx_operations::<_, HeaderId>(
+                    &small_eras,
+                    zk_channel_inscribe_tx(first.clone(), &signing_key),
+                )
+                .err(),
+            Some(LedgerError::OpDataTooLarge { size: 5, max: 4 })
+        );
+
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zk_channel_inscribe_tx(first.clone(), &signing_key),
+            )
+            .unwrap();
+
+        // An inscription that does not follow the new tip fails.
+        assert!(matches!(
+            state.clone().try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zk_channel_inscribe_tx(first.clone(), &signing_key),
+            ),
+            Err(LedgerError::VerificationError(
+                VerificationError::ChannelVerificationError(
+                    mantle::channel::Error::InvalidParent { .. }
+                )
+            ))
+        ));
+
+        let (state, ..) = state
+            .try_apply_tx_operations::<_, HeaderId>(
+                &eras,
+                zk_channel_inscribe_tx(second.clone(), &signing_key),
+            )
+            .unwrap();
+        let channel = state
+            .mantle_ledger
+            .channels()
+            .zk_channel_data(create.zk_channel)
+            .unwrap();
+        assert_eq!(channel.base.tip_message, second.id());
+        let slot = state.cryptarchia_ledger.slot;
+        assert_eq!(
+            channel
+                .zk_state
+                .unproven
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [(first.op_id(), slot), (second.op_id(), slot)]
+        );
     }
 
     #[test]

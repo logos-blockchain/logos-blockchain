@@ -259,13 +259,7 @@ impl Channels {
     /// The state of the channel a channel Operation acts on: one that exists,
     /// is not the genesis channel and is of kind `CHANNEL`.
     pub fn channel_data(&self, channel_id: ChannelId) -> Result<&ChannelData, Error> {
-        if channel_id == GENESIS_CHANNEL_ID {
-            return Err(Error::GenesisChannel);
-        }
-        match self
-            .channel_state(&channel_id)
-            .ok_or(Error::ChannelNotFound { channel_id })?
-        {
+        match self.state(channel_id)? {
             ChannelState::Channel(channel) => Ok(channel),
             state @ ChannelState::ZkChannel(_) => Err(Error::WrongKind {
                 channel_id,
@@ -273,6 +267,29 @@ impl Channels {
                 actual: state.kind(),
             }),
         }
+    }
+
+    /// The state of the ZK channel a ZK channel Operation acts on: one that
+    /// exists, is not the genesis channel and is of kind `ZK_CHANNEL`.
+    pub fn zk_channel_data(&self, zk_channel_id: ChannelId) -> Result<&ZkChannelData, Error> {
+        match self.state(zk_channel_id)? {
+            ChannelState::ZkChannel(zk_channel) => Ok(zk_channel),
+            state @ ChannelState::Channel(_) => Err(Error::WrongKind {
+                channel_id: zk_channel_id,
+                expected: ChannelKind::ZkChannel,
+                actual: state.kind(),
+            }),
+        }
+    }
+
+    // The entry an Operation of a user acts on: one that exists and is not the
+    // genesis channel.
+    fn state(&self, id: ChannelId) -> Result<&ChannelState, Error> {
+        if id == GENESIS_CHANNEL_ID {
+            return Err(Error::GenesisChannel);
+        }
+        self.channel_state(&id)
+            .ok_or(Error::ChannelNotFound { channel_id: id })
     }
 
     /// The note set of the channel a channel Operation acts on, see
