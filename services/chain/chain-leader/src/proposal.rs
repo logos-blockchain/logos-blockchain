@@ -1,5 +1,5 @@
 use lb_core::{
-    block::{Block, BlockTransactions, UncleHeaders, body_root},
+    block::{Block, BlockTransactions, Uncles, body_root},
     header::{HeaderId, block_id, pol_msg},
     mantle::{
         Value,
@@ -19,7 +19,7 @@ use crate::Error;
 pub fn block_msg<Tx: Hashable<Hash = TxHash>>(
     parent: &HeaderId,
     slot: Slot,
-    uncles: &UncleHeaders,
+    uncles: &Uncles,
     txs: &[Tx],
     reward_commitment: &NoteCommitment,
     reward_value: Value,
@@ -39,7 +39,7 @@ pub fn block_msg<Tx: Hashable<Hash = TxHash>>(
 pub fn assemble_block<Tx>(
     parent: HeaderId,
     slot: Slot,
-    uncles: UncleHeaders,
+    uncles: Uncles,
     txs: BlockTransactions<Tx>,
     max_transactions_size: u32,
     private: LeaderPrivate,
@@ -128,15 +128,14 @@ mod tests {
         let msg = block_msg(
             &parent,
             slot,
-            &UncleHeaders::empty(),
+            &Uncles::empty(),
             txs.as_slice(),
             &reward.commitment(),
             reward.value,
             &unbound.entropy_contribution(),
         );
         let private = unbound.with_msg(msg);
-        let block =
-            assemble_block(parent, slot, UncleHeaders::empty(), txs, u32::MAX, private).unwrap();
+        let block = assemble_block(parent, slot, Uncles::empty(), txs, u32::MAX, private).unwrap();
 
         assert!(block.header().verify(&public));
         let proof = block.header().leader_proof().clone();
@@ -148,7 +147,7 @@ mod tests {
         let other_key = assemble_block(
             parent,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             BlockTransactions::<SignedOps<Preverified, StandardMode>>::empty(),
             u32::MAX,
             LeaderPrivate::new(public, wallet, msg, reward.value),

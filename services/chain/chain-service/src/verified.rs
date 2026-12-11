@@ -2,7 +2,7 @@
 
 use lb_binary_codec::canonical::BinaryDecode;
 use lb_core::{
-    block::{Block, BlockTransactions, UncleHeaders, verify_header_alone},
+    block::{Block, BlockTransactions, Uncles, verify_header_alone},
     header::{Header, HeaderId},
     mantle::{
         TxHash,
@@ -21,12 +21,12 @@ use crate::{Cryptarchia, Error};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedBlockHeader {
     header: Header,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
 }
 
 impl VerifiedBlockHeader {
-    /// Verifies `header` with `uncle_headers` against the block tree and the
-    /// ledger of `cryptarchia` at `current_slot`.
+    /// Verifies `header` with `uncles` against the block tree and the ledger
+    /// of `cryptarchia` at `current_slot`.
     ///
     /// This checks the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
     /// as well as the rules that need the header alone.
@@ -34,7 +34,7 @@ impl VerifiedBlockHeader {
     /// forks deeper than LIB are pruned.
     pub(crate) fn new(
         header: Header,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
         cryptarchia: &Cryptarchia,
         current_slot: Slot,
     ) -> Result<Self, Error> {
@@ -75,12 +75,9 @@ impl VerifiedBlockHeader {
             return Err(Error::InvalidLeaderProof);
         }
 
-        cryptarchia.verify_uncles(&header, &uncle_headers)?;
+        cryptarchia.verify_uncle_count(&header, &uncles)?;
 
-        Ok(Self {
-            header,
-            uncle_headers,
-        })
+        Ok(Self { header, uncles })
     }
 
     #[must_use]
@@ -89,8 +86,8 @@ impl VerifiedBlockHeader {
     }
 
     #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        &self.uncle_headers
+    pub const fn uncles(&self) -> &Uncles {
+        &self.uncles
     }
 }
 
@@ -116,10 +113,10 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
     where
         Tx: Hashable<Hash = TxHash> + StorageSize,
     {
-        Block::validate_body_root(&header.header, &header.uncle_headers, &transactions)?;
+        Block::validate_body_root(&header.header, &header.uncles, &transactions)?;
         Ok(Self(Block::reconstruct(
             header.header,
-            header.uncle_headers,
+            header.uncles,
             transactions,
         )))
     }
@@ -146,8 +143,8 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
     }
 
     #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        self.0.uncle_headers()
+    pub const fn uncles(&self) -> &Uncles {
+        self.0.uncles()
     }
 
     pub fn transactions_iter(&self) -> impl ExactSizeIterator<Item = &Tx> + '_ {

@@ -9,7 +9,7 @@ use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use lb_cryptarchia_engine::Slot;
 use lb_utils::bounded::{BoundedError, UpperRuntimeBoundedVec};
 use serde::{Deserialize, Serialize};
-pub use uncle::UncleHeaders;
+pub use uncle::{UncleReference, Uncles};
 
 use crate::{
     crypto::{Digest as _, Hasher},
@@ -59,7 +59,7 @@ pub enum HeaderError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, BinaryEncode)]
 pub struct Proposal {
     pub header: Header,
-    pub uncle_headers: UncleHeaders,
+    pub uncles: Uncles,
     pub references: References,
 }
 
@@ -72,13 +72,13 @@ impl BinaryDecode for Proposal {
         limits: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, header) = Header::decode(input, &())?;
-        let (input, uncle_headers) = UncleHeaders::decode(input, &limits.max_uncles)?;
+        let (input, uncles) = Uncles::decode(input, &limits.max_uncles)?;
         let (input, references) = References::decode(input, &limits.max_transactions)?;
         Ok((
             input,
             Self {
                 header,
-                uncle_headers,
+                uncles,
                 references,
             },
         ))
@@ -143,7 +143,7 @@ impl References {
 #[serde(bound(serialize = "Tx: Clone + Serialize"))]
 pub struct Block<Tx> {
     header: Header,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
     transactions: BlockTransactions<Tx>,
 }
 
@@ -158,7 +158,7 @@ where
         #[derive(Deserialize)]
         struct RawBlock<Tx> {
             header: Header,
-            uncle_headers: UncleHeaders,
+            uncles: Uncles,
             transactions: BlockTransactions<Tx>,
         }
 
@@ -166,11 +166,7 @@ where
 
         // Serde reads blocks a node serves through its API, already checked
         // against their era by that node, so it holds them to no era.
-        Ok(Self::reconstruct(
-            raw.header,
-            raw.uncle_headers,
-            raw.transactions,
-        ))
+        Ok(Self::reconstruct(raw.header, raw.uncles, raw.transactions))
     }
 }
 
@@ -181,22 +177,22 @@ where
     fn encoded_length(&self) -> usize {
         let Self {
             header,
-            uncle_headers,
+            uncles,
             transactions,
         } = self;
 
-        header.encoded_length() + uncle_headers.encoded_length() + transactions.encoded_length()
+        header.encoded_length() + uncles.encoded_length() + transactions.encoded_length()
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
         let Self {
             header,
-            uncle_headers,
+            uncles,
             transactions,
         } = self;
 
         header.encode_into(out);
-        uncle_headers.encode_into(out);
+        uncles.encode_into(out);
         transactions.encode_into(out);
     }
 }
@@ -218,14 +214,11 @@ where
         (max_uncles, max_transactions_size, transactions_context): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, header) = Header::decode(input, &())?;
-        let (input, uncle_headers) = UncleHeaders::decode(input, max_uncles)?;
+        let (input, uncles) = Uncles::decode(input, max_uncles)?;
         let (input, transactions) = BlockTransactions::<Tx>::decode(input, transactions_context)?;
         Self::validate_total_transactions_size(&transactions, *max_transactions_size)
             .map_err(|error| DecodeError::invalid_value::<Self>(error.to_string()))?;
-        Ok((
-            input,
-            Self::reconstruct(header, uncle_headers, transactions),
-        ))
+        Ok((input, Self::reconstruct(header, uncles, transactions)))
     }
 }
 
@@ -239,7 +232,7 @@ impl Proposal {
     #[must_use]
     pub const fn max_encoded_size(limits: BlockLimits) -> usize {
         Header::CANONICAL_ENCODED_SIZE
-            + UncleHeaders::max_encoded_size(limits.max_uncles)
+            + Uncles::max_encoded_size(limits.max_uncles)
             + References::max_encoded_size(limits.max_transactions)
     }
 
@@ -249,8 +242,8 @@ impl Proposal {
     }
 
     #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        &self.uncle_headers
+    pub const fn uncles(&self) -> &Uncles {
+        &self.uncles
     }
 
     #[must_use]
@@ -279,7 +272,7 @@ impl<Tx> Block<Tx> {
     pub fn create(
         parent_block: HeaderId,
         slot: Slot,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
         proof_of_leadership: Groth16LeaderProof,
         transactions: BlockTransactions<Tx>,
         max_transactions_size: u32,
@@ -295,7 +288,7 @@ impl<Tx> Block<Tx> {
         // 3. Body root & header
         let header = Header::new(
             parent_block,
-            body_root(&uncle_headers, transactions.as_slice()),
+            body_root(&uncles, transactions.as_slice()),
             slot,
             proof_of_leadership,
         );
@@ -303,7 +296,7 @@ impl<Tx> Block<Tx> {
         // 5. New block
         let block = Self {
             header,
-            uncle_headers,
+            uncles,
             transactions,
         };
 
@@ -318,12 +311,12 @@ impl<Tx> Block<Tx> {
     #[must_use]
     pub const fn reconstruct(
         header: Header,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
         transactions: BlockTransactions<Tx>,
     ) -> Self {
         Self {
             header,
-            uncle_headers,
+            uncles,
             transactions,
         }
     }
@@ -334,7 +327,7 @@ impl<Tx> Block<Tx> {
     #[must_use]
     pub const fn max_encoded_size(limits: BlockLimits) -> usize {
         Header::CANONICAL_ENCODED_SIZE
-            + UncleHeaders::max_encoded_size(limits.max_uncles)
+            + Uncles::max_encoded_size(limits.max_uncles)
             + size_of::<u16>()
             + limits.max_transactions_size as usize
     }
@@ -367,13 +360,13 @@ impl<Tx> Block<Tx> {
 
     pub fn validate_body_root(
         header: &Header,
-        uncle_headers: &UncleHeaders,
+        uncles: &Uncles,
         transactions: &[Tx],
     ) -> Result<(), Error>
     where
         Tx: Hashable<Hash = TxHash>,
     {
-        if header.body_root() != &body_root(uncle_headers, transactions) {
+        if header.body_root() != &body_root(uncles, transactions) {
             return Err(Error::BodyRootMismatch);
         }
 
@@ -386,8 +379,8 @@ impl<Tx> Block<Tx> {
     }
 
     #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        &self.uncle_headers
+    pub const fn uncles(&self) -> &Uncles {
+        &self.uncles
     }
 
     pub fn transactions_iter(&self) -> impl ExactSizeIterator<Item = &Tx> + '_ {
@@ -411,7 +404,7 @@ impl<Tx> Block<Tx> {
     {
         Proposal {
             header: self.header,
-            uncle_headers: self.uncle_headers,
+            uncles: self.uncles,
             references: References::from_block_transactions(&self.transactions),
         }
     }
@@ -438,15 +431,12 @@ pub fn verify_header_alone(header: &Header) -> Result<(), HeaderError> {
     Ok(())
 }
 
-/// The commitment to a block body: its uncle headers and its txs
+/// The commitment to a block body: its uncle entries and its txs
 #[must_use]
-pub fn body_root<Tx: Hashable<Hash = TxHash>>(
-    uncle_headers: &UncleHeaders,
-    transactions: &[Tx],
-) -> ContentId {
+pub fn body_root<Tx: Hashable<Hash = TxHash>>(uncles: &Uncles, transactions: &[Tx]) -> ContentId {
     let mut h = Hasher::new();
     h.update(b"BODY_ROOT_V1");
-    h.update(uncle_headers.encode_to_vec());
+    h.update(uncles.encode_to_vec());
     h.update(merkle::calculate_transactions_root(transactions));
     ContentId::from(<[u8; 32]>::from(h.finalize()))
 }
@@ -519,7 +509,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             proof_of_leadership.clone(),
             transactions,
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -534,7 +524,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             proof_of_leadership,
             transactions,
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -578,7 +568,7 @@ mod tests {
         let proposal = Block::create(
             parent_block,
             Slot::from(42u64),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             create_proof(),
             transactions,
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -598,7 +588,7 @@ mod tests {
         let block = Block::create(
             parent_block,
             Slot::from(42u64),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             create_proof(),
             BlockTransactions::<Ops>::try_new(
                 create_tx(usize::from(TEST_MAX_TRANSACTIONS)),
@@ -647,7 +637,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             proof_of_leadership.clone(),
             transactions,
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -663,7 +653,7 @@ mod tests {
         let _valid_block = Block::create(
             parent_block,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             proof_of_leadership.clone(),
             transactions,
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -680,7 +670,7 @@ mod tests {
         let invalid_transaction_inputs_result = Block::create(
             parent_block,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
             proof_of_leadership,
             oversized,
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -708,7 +698,7 @@ mod tests {
         let block_result = Block::create(
             parent_block,
             Slot::from(0u64),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             proof,
             txs,
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -730,7 +720,7 @@ mod tests {
         let valid = Block::create(
             parent_block,
             Slot::from(1u64),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             proof.clone(),
             BlockTransactions::<Ops>::empty(),
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -757,12 +747,12 @@ mod tests {
 
         let proof = create_proof();
         let uncles = (0..TEST_MAX_UNCLES)
-            .map(|slot| uncle_header(u64::from(slot), &proof))
+            .map(|slot| uncle(slot, u64::from(slot)))
             .collect();
         let proposal = Block::create(
             [0u8; 32].into(),
             Slot::from(42u64),
-            UncleHeaders::try_new(uncles, TEST_MAX_UNCLES).unwrap(),
+            Uncles::try_new(uncles, TEST_MAX_UNCLES).unwrap(),
             proof,
             BlockTransactions::<Ops>::try_new(
                 create_tx(usize::from(TEST_MAX_TRANSACTIONS)),
@@ -782,7 +772,7 @@ mod tests {
         assert_eq!(proposal.encoded_length(), max_size);
         assert_eq!(proposal.encode().len(), max_size);
         // Under 4 uncles, the size Blend pads every payload to.
-        assert_eq!(max_size, 17_747);
+        assert_eq!(max_size, 16_819);
     }
 
     #[test]
@@ -793,94 +783,150 @@ mod tests {
             max_transactions_size: TEST_MAX_TRANSACTIONS_SIZE,
         };
         assert_eq!(
-            UncleHeaders::max_encoded_size(TEST_MAX_UNCLES),
-            1 + usize::from(TEST_MAX_UNCLES) * Header::CANONICAL_ENCODED_SIZE
+            Uncles::max_encoded_size(TEST_MAX_UNCLES),
+            1 + usize::from(TEST_MAX_UNCLES) * UncleReference::CANONICAL_ENCODED_SIZE
         );
-        // 272 byte header, 4 uncle headers, 1024 references.
+        // 272 byte header, 4 uncle entries, 1024 references.
         assert_eq!(
             Proposal::max_encoded_size(limits),
-            272 + 1 + 4 * 272 + 16_386
+            272 + 1 + 4 * 40 + 16_386
         );
         assert_eq!(Groth16LeaderProof::CANONICAL_ENCODED_SIZE, 200);
         assert_eq!(Header::CANONICAL_ENCODED_SIZE, 272);
-        assert_eq!(Proposal::max_encoded_size(limits), 17_747);
+        assert_eq!(Proposal::max_encoded_size(limits), 16_819);
     }
 
+    /// An entry is its block ID then its slot, in 40 bytes.
     #[test]
-    fn body_root_accepts_carried_uncle_headers() {
-        let proof = create_proof();
-        let uncles = UncleHeaders::try_new(
-            vec![uncle_header(1, &proof), uncle_header(2, &proof)],
+    fn uncle_reference_encodes_block_id_then_slot() {
+        use lb_binary_codec::canonical::BinaryEncode as _;
+
+        let entry = UncleReference::new(HeaderId::from([0xab; 32]), Slot::from(0x0102u64));
+        let mut expected = vec![0xab; 32];
+        expected.extend_from_slice(&0x0102u64.to_le_bytes());
+        assert_eq!(*entry.encode(), *expected);
+        assert_eq!(UncleReference::CANONICAL_ENCODED_SIZE, 40);
+        assert_eq!(Uncles::max_encoded_size(4), 161);
+    }
+
+    /// The `body_root` vector with two entries of the protocol's Test Vectors.
+    #[test]
+    fn body_root_matches_the_two_entry_vector() {
+        let entry = |id: &str, slot: u64| {
+            let id: [u8; 32] = hex::decode(id).unwrap().try_into().unwrap();
+            UncleReference::new(HeaderId::from(id), Slot::from(slot))
+        };
+        let uncles = Uncles::try_new(
+            vec![
+                entry(
+                    "230edaf37b40e7014c135450c4722381d96a6e6eaf1347cde7cbc9abfafc2229",
+                    0x66,
+                ),
+                entry(
+                    "086fb1fcc2187d7c039da8ae90d11fc9112d1bad7dd7ce8a6a6742ca3fa45770",
+                    0x77,
+                ),
+            ],
             TEST_MAX_UNCLES,
         )
         .unwrap();
+        let mut h = Hasher::new();
+        h.update(b"BODY_ROOT_V1");
+        h.update(uncles.encode_to_vec());
+        h.update(
+            <[u8; 32]>::try_from(
+                hex::decode("aa382ffaf21cb089a1f53cec361e61fe140bc6c06b13629a06027431cc8d802d")
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            hex::encode(<[u8; 32]>::from(h.finalize())),
+            "1c46a67bef0fa1543b8d9ab95d5ee891c7939c5d5e0f9f44c72d00c0074c59a7"
+        );
+    }
+
+    #[test]
+    fn body_root_accepts_carried_uncles() {
+        let proof = create_proof();
+        let uncles = Uncles::try_new(vec![uncle(1, 1), uncle(2, 2)], TEST_MAX_UNCLES).unwrap();
 
         let block = block_with_uncles(uncles, proof);
-        Block::validate_body_root(&block.header, &block.uncle_headers, &block.transactions)
-            .expect("the carried headers are the ones the body root commits to");
+        Block::validate_body_root(&block.header, &block.uncles, &block.transactions)
+            .expect("the carried entries are the ones the body root commits to");
     }
 
     #[test]
-    fn body_root_rejects_dropped_uncle_header() {
+    fn body_root_rejects_dropped_uncle() {
         let proof = create_proof();
-        let uncles = UncleHeaders::try_new(vec![uncle_header(1, &proof)], TEST_MAX_UNCLES).unwrap();
+        let uncles = Uncles::try_new(vec![uncle(1, 1)], TEST_MAX_UNCLES).unwrap();
         let mut block = block_with_uncles(uncles, proof);
 
-        block.uncle_headers = UncleHeaders::empty();
+        block.uncles = Uncles::empty();
 
         assert!(matches!(
-            Block::validate_body_root(&block.header, &block.uncle_headers, &block.transactions),
+            Block::validate_body_root(&block.header, &block.uncles, &block.transactions),
             Err(Error::BodyRootMismatch)
         ));
     }
 
     #[test]
-    fn body_root_rejects_substituted_uncle_header() {
+    fn body_root_rejects_substituted_uncle_id() {
         let proof = create_proof();
-        let uncles = UncleHeaders::try_new(vec![uncle_header(1, &proof)], TEST_MAX_UNCLES).unwrap();
-        let mut block = block_with_uncles(uncles, proof.clone());
+        let uncles = Uncles::try_new(vec![uncle(1, 1)], TEST_MAX_UNCLES).unwrap();
+        let mut block = block_with_uncles(uncles, proof);
 
-        // Same count, but a different header than the one committed to.
-        block.uncle_headers =
-            UncleHeaders::try_new(vec![uncle_header(2, &proof)], TEST_MAX_UNCLES).unwrap();
+        // Same count and slot, but a different block ID than the one committed
+        // to.
+        block.uncles = Uncles::try_new(vec![uncle(2, 1)], TEST_MAX_UNCLES).unwrap();
 
         assert!(matches!(
-            Block::validate_body_root(&block.header, &block.uncle_headers, &block.transactions),
+            Block::validate_body_root(&block.header, &block.uncles, &block.transactions),
             Err(Error::BodyRootMismatch)
         ));
     }
 
     #[test]
-    fn body_root_rejects_reordered_uncle_headers() {
+    fn body_root_rejects_substituted_uncle_slot() {
         let proof = create_proof();
-        let (first, second) = (uncle_header(1, &proof), uncle_header(2, &proof));
+        let uncles = Uncles::try_new(vec![uncle(1, 1)], TEST_MAX_UNCLES).unwrap();
+        let mut block = block_with_uncles(uncles, proof);
+
+        // Same block ID, but a different slot than the one committed to.
+        block.uncles = Uncles::try_new(vec![uncle(1, 2)], TEST_MAX_UNCLES).unwrap();
+
+        assert!(matches!(
+            Block::validate_body_root(&block.header, &block.uncles, &block.transactions),
+            Err(Error::BodyRootMismatch)
+        ));
+    }
+
+    #[test]
+    fn body_root_rejects_reordered_uncles() {
+        let proof = create_proof();
+        let (first, second) = (uncle(1, 1), uncle(2, 2));
         let mut block = block_with_uncles(
-            UncleHeaders::try_new(vec![first.clone(), second.clone()], TEST_MAX_UNCLES).unwrap(),
+            Uncles::try_new(vec![first, second], TEST_MAX_UNCLES).unwrap(),
             proof,
         );
 
-        block.uncle_headers = UncleHeaders::try_new(vec![second, first], TEST_MAX_UNCLES).unwrap();
+        block.uncles = Uncles::try_new(vec![second, first], TEST_MAX_UNCLES).unwrap();
 
         assert!(matches!(
-            Block::validate_body_root(&block.header, &block.uncle_headers, &block.transactions),
+            Block::validate_body_root(&block.header, &block.uncles, &block.transactions),
             Err(Error::BodyRootMismatch)
         ));
     }
 
-    fn uncle_header(slot: u64, proof: &Groth16LeaderProof) -> Header {
-        Header::new(
-            HeaderId::from([9u8; 32]),
-            ContentId::from([9u8; 32]),
-            Slot::from(slot),
-            proof.clone(),
-        )
+    fn uncle(id: u8, slot: u64) -> UncleReference {
+        UncleReference::new(HeaderId::from([id; 32]), Slot::from(slot))
     }
 
-    fn block_with_uncles(uncle_headers: UncleHeaders, proof: Groth16LeaderProof) -> Block<Ops> {
+    fn block_with_uncles(uncles: Uncles, proof: Groth16LeaderProof) -> Block<Ops> {
         Block::create(
             [0u8; 32].into(),
             Slot::from(42u64),
-            uncle_headers,
+            uncles,
             proof,
             BlockTransactions::empty(),
             TEST_MAX_TRANSACTIONS_SIZE,

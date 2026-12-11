@@ -366,7 +366,7 @@ where
 
             // Verify the whole header before any mempool scanning.
             let header = match cryptarchia
-                .verify_header(proposal.header().clone(), proposal.uncle_headers().clone())
+                .verify_header(proposal.header().clone(), proposal.uncles().clone())
                 .await
                 .map_err(Error::from)
             {

@@ -200,7 +200,7 @@ impl Header {
     pub fn genesis(tx: &GenesisTx) -> Self {
         Self::new(
             HeaderId([0; 32]),
-            crate::block::body_root(&crate::block::UncleHeaders::empty(), &[tx]),
+            crate::block::body_root(&crate::block::Uncles::empty(), &[tx]),
             Slot::from(0u64),
             Groth16LeaderProof::genesis(),
         )
@@ -542,9 +542,10 @@ fn peek_slot_reads_the_slot_at_the_start() {
 /// - **one tx per op kind**: a block whose transactions each carry a single
 ///   operation, one per distinct mantle [`Op`] variant; for it we print every
 ///   leaf (`tx_hash`) and the resulting tx root;
-/// - **`body_root` without uncles**: over an empty `uncle_headers` list and the
+/// - **`body_root` without uncles**: over an empty `uncles` list and the
 ///   previous tx root;
-/// - **`body_root` with uncles**: the same tx root over two uncle headers;
+/// - **`body_root` with uncles**: the same tx root over two uncle entries,
+///   naming two headers;
 /// - **`HeaderId`**: a header reusing the `body_root` without uncles, with a
 ///   fixed parent, slot and a deterministic genesis proof of leadership, for
 ///   which we print the inputs and the resulting `HeaderId`.
@@ -553,9 +554,10 @@ fn peek_slot_reads_the_slot_at_the_start() {
 /// leaves)`, where the Merkle tree pads the leaf set to the next power of two
 /// with all-zero leaves and hashes inner nodes as `blake2b256(left || right)`.
 ///
-/// `body_root = blake2b256( b"BODY_ROOT_V1" || uncle_headers ||
-/// transactions_root )`, where `uncle_headers` is the list encoding: a 1-byte
-/// little-endian element count followed by that many fixed 272-byte entries.
+/// `body_root = blake2b256( b"BODY_ROOT_V1" || uncles ||
+/// transactions_root )`, where `uncles` is the list encoding: a 1-byte
+/// little-endian element count followed by that many fixed 40-byte entries,
+/// each a block ID and a little-endian slot.
 ///
 /// `HeaderId (block_id) = blake2b256( b"BLOCK_ID_V1" || parent_block (32B) ||
 /// slot_le (8B) || body_root (32B) || reward_commitment (32B) ||
@@ -571,7 +573,7 @@ fn peek_slot_reads_the_slot_at_the_start() {
 mod body_root_test_vectors {
     use super::*;
     use crate::{
-        block::UncleHeaders,
+        block::{UncleReference, Uncles},
         mantle::{
             fixtures::ops::op_values::FORK_DIGEST,
             traits::{Hashable, hashable},
@@ -614,7 +616,8 @@ mod body_root_test_vectors {
         }
     }
 
-    fn uncle(byte: u8) -> Header {
+    /// A header whose every field is derived from `byte`.
+    fn uncle_header(byte: u8) -> Header {
         Header::new(
             HeaderId([byte; 32]),
             ContentId([byte; 32]),
@@ -640,6 +643,12 @@ mod body_root_test_vectors {
         )
     }
 
+    /// The entry of the header [`uncle_header`] builds from `byte`.
+    fn uncle(byte: u8) -> UncleReference {
+        let header = uncle_header(byte);
+        UncleReference::new(header.id(), header.slot())
+    }
+
     /// Generates (and prints) the `body_root` / `HeaderId` test vectors.
     /// Ignored by default so it never runs under `cargo test --all-features`;
     /// invoke explicitly with `--ignored --nocapture` to regenerate the
@@ -651,9 +660,7 @@ mod body_root_test_vectors {
         println!(
             "transactions_root = Merkle( blake2b256(b\"MANTLE_TXHASH_V1\" || tx_bytes) leaves )"
         );
-        println!(
-            "body_root  = blake2b256( b\"BODY_ROOT_V1\" || uncle_headers || transactions_root )"
-        );
+        println!("body_root  = blake2b256( b\"BODY_ROOT_V1\" || uncles || transactions_root )");
         println!(
             "block_id   = blake2b256( b\"BLOCK_ID_V1\" || parent_block || slot_le || \
              body_root || reward_commitment || reward_value_le || entropy_contribution )"
@@ -692,24 +699,23 @@ mod body_root_test_vectors {
 
         // 3. `body_root` over vector 2's transactions and no uncles. This is
         //    the value vector 5's header carries.
-        let body_root = crate::block::body_root(&UncleHeaders::empty(), &txs);
+        let body_root = crate::block::body_root(&Uncles::empty(), &txs);
         println!("================================================================");
         println!("vector 3  : body_root without uncles, over vector 2's transactions");
-        println!("{:20}: 00 (empty list)", "uncle_headers");
+        println!("{:20}: 00 (empty list)", "uncles");
         println!("{:20}: {}", "body_root", hex::encode(body_root.0));
 
-        // 4. The same transactions with two carried uncles. Nothing downstream
+        // 4. The same transactions with two uncle entries. Nothing downstream
         //    consumes this vector; it is here so that another implementation
-        //    can check its `uncle_headers` encoding.
-        let uncles =
-            UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
+        //    can check its `uncles` encoding.
+        let uncles = Uncles::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         println!("================================================================");
         println!("vector 4  : body_root with 2 uncles, over vector 2's transactions");
         println!("{:20}: {:02x}", "uncle_count", uncles.len());
         for (index, uncle) in uncles.iter().enumerate() {
             println!(
                 "{:20}: {}",
-                format!("uncle_headers[{index}]"),
+                format!("uncles[{index}]"),
                 hex::encode(uncle.encode_to_vec())
             );
         }
@@ -771,7 +777,7 @@ mod body_root_test_vectors {
 
     #[test]
     fn header_encoding_matches_the_spec_vector() {
-        // The spec's `uncle_headers[0]`.
+        // The encoding of the header whose entry is the spec's `uncles[0]`.
         let spec = concat!(
             "6600000000000000",
             "6666666666666666666666666666666666666666666666666666666666666666",
@@ -784,7 +790,7 @@ mod body_root_test_vectors {
             "6600000000000000000000000000000000000000000000000000000000000000",
             "6600000000000000",
         );
-        let header = uncle(0x66);
+        let header = uncle_header(0x66);
         assert_eq!(hex::encode(header.encode_to_vec()), spec);
         assert_eq!(
             Header::decode_all(&hex::decode(spec).unwrap(), &()).unwrap(),
@@ -803,14 +809,13 @@ mod body_root_test_vectors {
             "8725387724b3777c48ee176f774a14e6e73c95059c53dbf37cff174f654262a4"
         );
         assert_eq!(
-            hex::encode(crate::block::body_root(&UncleHeaders::empty(), &txs).0),
+            hex::encode(crate::block::body_root(&Uncles::empty(), &txs).0),
             "4287950a06e4729b6e312124f9843dd3799a47fa0ddd6e37434d4a340b715b48"
         );
-        let uncles =
-            UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
+        let uncles = Uncles::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         assert_eq!(
             hex::encode(crate::block::body_root(&uncles, &txs).0),
-            "9480c2ac065a82f4e395e6f0b986f075d5c56d1fa8390e9e710edc04266dd1e8"
+            "ad63af1969f78874e6a080e97d17c68285ec5879b46079d896ba1b57bdcd7ac2"
         );
     }
 
@@ -827,14 +832,13 @@ mod body_root_test_vectors {
             "e866ea12df660b0a6d74e5e8da07e2103970c524fde791295ff11dc7f9124648"
         );
         assert_eq!(
-            hex::encode(crate::block::body_root(&UncleHeaders::empty(), &txs).0),
+            hex::encode(crate::block::body_root(&Uncles::empty(), &txs).0),
             "7771f3628978b382ec26956746f5125af4359abb0f90601b762a4374f742f0f9"
         );
-        let uncles =
-            UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
+        let uncles = Uncles::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         assert_eq!(
             hex::encode(crate::block::body_root(&uncles, &txs).0),
-            "a16c3e64ef5132fe04d3532e5418205c844120740a285edaabee139bd785d3db"
+            "941e12cc2a02325fa8a6f1cd39f84dcdfb366e19b58703a20a99ea6fc11e615a"
         );
     }
 }

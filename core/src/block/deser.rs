@@ -4,7 +4,7 @@ mod tests {
 
     use crate::{
         block::{
-            Block, BlockTransactions, UncleHeaders,
+            Block, BlockTransactions, Uncles,
             tests::{TEST_MAX_TRANSACTIONS_SIZE, create_proof},
         },
         mantle::transactions::Ops,
@@ -14,7 +14,7 @@ mod tests {
         Block::create(
             [0u8; 32].into(),
             Slot::from(1u64),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             create_proof(),
             BlockTransactions::empty(),
             TEST_MAX_TRANSACTIONS_SIZE,
@@ -66,11 +66,11 @@ mod tests {
         const REWARD_VALUE: usize = 8;
         const TX_COUNT: usize = 8; // u64 Vec length (genuinely variable)
         // bincode uses 8-byte for a length prefix, unlike the wire codec.
-        const UNCLE_HEADERS_COUNT: usize = 8;
+        const UNCLES_COUNT: usize = 8;
         const EXPECTED: usize = PARENT_BLOCK
             + SLOT
             + BODY_ROOT
-            + UNCLE_HEADERS_COUNT
+            + UNCLES_COUNT
             + POL_PROOF
             + ENTROPY_CONTRIBUTION
             + REWARD_COMMITMENT

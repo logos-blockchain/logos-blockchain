@@ -24,7 +24,7 @@ use lb_chain_service::{
     api::{CryptarchiaServiceApi, CryptarchiaServiceData},
 };
 use lb_core::{
-    block::{Block, BlockTransactions, Error as BlockError, UncleHeaders},
+    block::{Block, BlockTransactions, Error as BlockError, Uncles},
     header::HeaderId,
     mantle::{
         Note, OpRef, SignedOps,
@@ -825,13 +825,13 @@ where
             .await
             .map_err(Error::FetchBlockTransactions)?;
 
-        let uncle_headers = cryptarchia_api
+        let uncles = cryptarchia_api
             .select_uncles(parent, slot)
             .await
             .unwrap_or_else(|err| {
                 error!(target: LOG_TARGET, ?slot, %err, "failed to select uncles");
                 // A proposal without uncles is still valid
-                UncleHeaders::empty()
+                Uncles::empty()
             });
 
         // The witness proves the note unspent in the note sets of the parent.
@@ -839,7 +839,7 @@ where
 
         // Selection decodes, applies and verifies every candidate, reading the
         // nullifier store as it goes, so it runs on the blocking pool.
-        let uncle_slots = uncle_headers.slots();
+        let uncle_slots = uncles.slots();
         let schedule = era_schedule.clone();
         let selection = spawn_blocking("logos/chain/leader-selection-blocking", move || {
             // The proof is produced once the body is fixed, so the transactions
@@ -906,7 +906,7 @@ where
             let msg = block_msg(
                 &parent,
                 slot,
-                &uncle_headers,
+                &uncles,
                 txs.as_slice(),
                 &reward.commitment(),
                 reward.value,
@@ -915,7 +915,7 @@ where
             assemble_block(
                 parent,
                 slot,
-                uncle_headers,
+                uncles,
                 txs,
                 max_transactions_size,
                 private.with_msg(msg),

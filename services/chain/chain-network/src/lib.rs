@@ -831,7 +831,7 @@ where
     trace!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.header().id());
 
     let header = cryptarchia
-        .verify_header(block.header().clone(), block.uncle_headers().clone())
+        .verify_header(block.header().clone(), block.uncles().clone())
         .await?;
     // The count of the transactions was held to the block's era when the block
     // was decoded, and the ledger holds it to that era again when applying it.
@@ -926,7 +926,7 @@ async fn reconcile_mempool<Tx>(
 /// reads the mempool for every reference, so an unauthenticated proposal has
 /// to be discarded before it gets here. The block is held to the transaction
 /// count of `block_limits`, those of the era of the proposal's slot: the
-/// proposal's uncle headers were decoded under them, which the rebuilt block
+/// proposal's uncles were decoded under them, which the rebuilt block
 /// keeps. The ledger holds the transactions, and the data of their Operations,
 /// to the block's era when it applies the block.
 async fn reconstruct_block_from_proposal<Item>(
@@ -1008,7 +1008,7 @@ mod tests {
     use futures::stream;
     use lb_binary_codec::canonical::BinaryDecodeExt as _;
     use lb_core::{
-        block::{TxInBlock, UncleHeaders},
+        block::{TxInBlock, Uncles},
         mantle::{traits::Hasher, transactions::hash::REFERENCE_PREFIX_BYTES},
         proofs::leader_proof::Groth16LeaderProof,
     };
@@ -1240,7 +1240,7 @@ mod tests {
         Block::create(
             HeaderId::from([0; 32]),
             Slot::new(slot),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             leader_proof(),
             BlockTransactions::empty(),
             u32::MAX,

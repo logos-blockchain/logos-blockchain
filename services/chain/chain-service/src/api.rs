@@ -6,7 +6,7 @@ use std::{
 
 use futures::{Stream, TryStreamExt as _};
 use lb_core::{
-    block::{UncleHeaders, genesis::GenesisBlock},
+    block::{Uncles, genesis::GenesisBlock},
     events::Events,
     header::{Header, HeaderId},
     sdp::{Declaration, DeclarationId},
@@ -68,7 +68,7 @@ pub enum ApiError {
     /// the proofs, so only the received copy is invalid, not the block.
     #[error("Invalid Operation proof in block {0}")]
     InvalidOperationProof(HeaderId),
-    /// The uncles carried with the header are invalid.
+    /// The header comes with more uncles than the era of its slot allows.
     #[error("Invalid uncles: {0}")]
     InvalidUncles(String),
     /// The uncles or transactions carried are not the ones the header commits
@@ -535,11 +535,7 @@ where
     }
 
     /// Selects uncles for a new block extending `parent` at `slot`.
-    pub async fn select_uncles(
-        &self,
-        parent: HeaderId,
-        slot: Slot,
-    ) -> Result<UncleHeaders, ApiError> {
+    pub async fn select_uncles(&self, parent: HeaderId, slot: Slot) -> Result<Uncles, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
 
         self.relay
@@ -565,14 +561,14 @@ where
     pub async fn verify_header(
         &self,
         header: Header,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
     ) -> Result<VerifiedBlockHeader, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
         self.relay
             .send(
                 Query::VerifyHeader {
                     header: Box::new(header),
-                    uncle_headers: Box::new(uncle_headers),
+                    uncles: Box::new(uncles),
                     reply_channel,
                 }
                 .into(),
@@ -685,9 +681,7 @@ impl From<crate::Error> for ApiError {
             crate::Error::InvalidHeader(err) => Self::InvalidHeader(err.to_string()),
             crate::Error::InvalidSlot { parent, block } => Self::InvalidSlot { parent, block },
             crate::Error::InvalidLeaderProof => Self::InvalidLeaderProof,
-            err @ (crate::Error::InvalidUncle { .. } | crate::Error::TooManyUncles { .. }) => {
-                Self::InvalidUncles(err.to_string())
-            }
+            err @ crate::Error::TooManyUncles { .. } => Self::InvalidUncles(err.to_string()),
             err => Self::Unexpected(format!("Failure while applying block: {err:?}")),
         }
     }

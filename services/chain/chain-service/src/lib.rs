@@ -26,7 +26,7 @@ use futures::{Stream, TryStreamExt as _};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::BlockBroadcastService;
 use lb_core::{
-    block::{HeaderError, TxInBlock, UncleHeaders, genesis::GenesisBlock},
+    block::{HeaderError, TxInBlock, Uncles, genesis::GenesisBlock},
     era::ForkDigest,
     events::Events,
     header::{Header, HeaderId},
@@ -75,7 +75,6 @@ pub use crate::{
     service::phases::PhaseTag,
     states::{CryptarchiaConsensusState, TipEra, saved_tip_era},
     sync::config::{BlockProviderConfig, SyncConfig},
-    uncle::UncleError,
     verified::{BlockWithVerifiedHeader, VerifiedBlockHeader},
 };
 use crate::{
@@ -132,8 +131,6 @@ pub enum Error {
     ParentIdNotFound(HeaderId),
     #[error("Awaiting genesis time")]
     AwaitingGenesisTime,
-    #[error("Invalid uncle {uncle}: {reason}")]
-    InvalidUncle { uncle: HeaderId, reason: UncleError },
     #[error("Block carries {count} uncles, more than the {max} its era allows")]
     TooManyUncles { count: usize, max: u8 },
     #[error("Batch deferred proof verification error: {0}")]
@@ -286,14 +283,14 @@ pub enum Query {
     /// Verifies a block header against the block tree and the current slot.
     VerifyHeader {
         header: Box<Header>,
-        uncle_headers: Box<UncleHeaders>,
+        uncles: Box<Uncles>,
         reply_channel: oneshot::Sender<Result<VerifiedBlockHeader, Error>>,
     },
     /// Selects uncles for a new block extending `parent` at `slot`.
     SelectUncles {
         parent: HeaderId,
         slot: Slot,
-        reply_channel: oneshot::Sender<UncleHeaders>,
+        reply_channel: oneshot::Sender<Uncles>,
     },
     /// Subscribe to be notified when the chain becomes online mode.
     /// Since chain never goes back after entering online,
@@ -595,7 +592,7 @@ impl Cryptarchia {
     pub fn verify_header(
         &self,
         header: Header,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
         current_slot: Slot,
     ) -> Result<VerifiedBlockHeader, Error> {
         let id = header.id();
@@ -603,7 +600,7 @@ impl Cryptarchia {
             return Err(Error::AlreadyApplied(id));
         }
 
-        VerifiedBlockHeader::new(header, uncle_headers, self, current_slot)
+        VerifiedBlockHeader::new(header, uncles, self, current_slot)
     }
 
     /// Verifies the header of `block` against the block tree at
@@ -617,11 +614,8 @@ impl Cryptarchia {
     where
         Tx: StorageSize + lb_core::mantle::traits::Hashable<Hash = TxHash>,
     {
-        let header = self.verify_header(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            current_slot,
-        )?;
+        let header =
+            self.verify_header(block.header().clone(), block.uncles().clone(), current_slot)?;
         let transactions =
             lb_core::block::BlockTransactions::try_new(block.into_transactions(), u16::MAX)
                 .map_err(|err| Error::InvalidBlock(err.to_string()))?;
@@ -647,7 +641,7 @@ impl Cryptarchia {
             return Err(Error::AlreadyApplied(id));
         }
 
-        let block_uncle_headers_slots = block.uncle_headers().slots();
+        let block_uncle_slots = block.uncles().slots();
         let leader_proof = header.leader_proof();
 
         // Apply the block to the ledger, and batch-verify ZK proofs.
@@ -663,7 +657,7 @@ impl Cryptarchia {
                 &leader_proof.entropy(),
                 leader_proof.reward_commitment(),
                 leader_proof.reward_value(),
-                &block_uncle_headers_slots,
+                &block_uncle_slots,
                 block.transactions_iter().cloned(),
             )
             .map_err(|err| match err {
@@ -677,7 +671,7 @@ impl Cryptarchia {
 
         let outcome = self
             .consensus
-            .receive_block_with_canonical_change(id, parent, slot, block_uncle_headers_slots)
+            .receive_block_with_canonical_change(id, parent, slot, block_uncle_slots)
             .map_err(|err| match err {
                 lb_cryptarchia_engine::Error::ParentMissing(parent) => Error::ParentMissing {
                     parent,

@@ -565,7 +565,7 @@ mod tests {
     use std::{collections::BTreeMap, num::NonZero};
 
     use lb_core::{
-        block::{Block, BlockTransactions, UncleHeaders},
+        block::{Block, BlockTransactions, Uncles},
         events::Events,
         mantle::{
             ledger::verification_mode::StandardMode,
@@ -893,7 +893,7 @@ mod tests {
             Block::create(
                 prev_header,
                 slot,
-                UncleHeaders::empty(),
+                Uncles::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),
                 u32::MAX,

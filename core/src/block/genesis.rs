@@ -8,7 +8,7 @@ use lb_utils::bounded::{BoundedError, UpperBoundedVec};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    block::{Block, BlockTransactions, UncleHeaders},
+    block::{Block, BlockTransactions, Uncles},
     header::Header,
     mantle::{
         Op, OpProof,
@@ -128,7 +128,7 @@ impl<'de> Deserialize<'de> for GenesisBlock {
         #[derive(Deserialize)]
         struct RawGenesisBlock {
             header: Header,
-            uncle_headers: UncleHeaders,
+            uncles: Uncles,
             transactions: BlockTransactions<GenesisTx>,
         }
 
@@ -138,7 +138,7 @@ impl<'de> Deserialize<'de> for GenesisBlock {
             return Err(serde::de::Error::custom("expected genesis slot"));
         }
 
-        if !raw.uncle_headers.is_empty() {
+        if !raw.uncles.is_empty() {
             return Err(serde::de::Error::custom(
                 "genesis block must not reference uncles",
             ));
@@ -152,10 +152,10 @@ impl<'de> Deserialize<'de> for GenesisBlock {
 
         let block = Block {
             header: raw.header,
-            uncle_headers: raw.uncle_headers,
+            uncles: raw.uncles,
             transactions: raw.transactions,
         };
-        Block::validate_body_root(&block.header, &block.uncle_headers, &block.transactions)
+        Block::validate_body_root(&block.header, &block.uncles, &block.transactions)
             .map_err(serde::de::Error::custom)?;
 
         Ok(Self(block))
@@ -173,7 +173,7 @@ impl GenesisBlock {
             .expect("One transaction is within a maximum of one.");
         Self(Block {
             header,
-            uncle_headers: UncleHeaders::empty(),
+            uncles: Uncles::empty(),
             transactions,
         })
     }
@@ -1323,6 +1323,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        block::UncleReference,
         header::HeaderId,
         mantle::{
             GenesisParameters, GenesisTime,
@@ -1896,7 +1897,7 @@ mod tests {
         let decoded: GenesisBlock = serde_json::from_str(&json).expect("genesis block deserialize");
 
         assert_eq!(decoded.header().slot(), Slot::genesis());
-        assert!(decoded.uncle_headers().is_empty());
+        assert!(decoded.uncles().is_empty());
         assert_eq!(decoded.transactions_iter().len(), 1);
         assert_eq!(decoded.header().id(), block.header().id());
     }
@@ -1928,8 +1929,12 @@ mod tests {
 
         // Reference an uncle, which is not allowed in a genesis block.
         let mut value = serde_json::to_value(&block).expect("to_value should work");
-        let uncle = serde_json::to_value(block.header().clone()).expect("to_value should work");
-        value["uncle_headers"] = serde_json::Value::Array(vec![uncle]);
+        let uncle = serde_json::to_value(UncleReference::new(
+            block.header().id(),
+            block.header().slot(),
+        ))
+        .expect("to_value should work");
+        value["uncles"] = serde_json::Value::Array(vec![uncle]);
 
         let err = serde_json::from_value::<GenesisBlock>(value).unwrap_err();
         assert!(
