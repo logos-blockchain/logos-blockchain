@@ -9,12 +9,17 @@ use lb_blend_proofs::{
     selection::{ProofOfSelection, VerifiedProofOfSelection, inputs::VerifyInputs},
 };
 use lb_key_management_system_keys::keys::{
-    Ed25519PublicKey, Ed25519Signature, UnsecuredEd25519Key, X25519PrivateKey,
+    ED25519_PUBLIC_KEY_SIZE, ED25519_SIGNATURE_SIZE, Ed25519PublicKey, Ed25519Signature,
+    UnsecuredEd25519Key, X25519PrivateKey,
 };
 
 use crate::{
     Error, PaddedPayloadBody, PayloadType,
-    crypto::{key_ext::Ed25519SecretKeyExt as _, proofs::PoQVerificationInputsMinusSigningKey},
+    crypto::{
+        key_ext::Ed25519SecretKeyExt as _, proofs::PoQVerificationInputsMinusSigningKey,
+        test_keys::mixed_order_key_and_signature,
+    },
+    deserialize_encapsulated_message,
     encap::{
         MessageLayout, ProofsVerifier,
         decapsulated::DecapsulationOutput,
@@ -783,4 +788,134 @@ fn generate_inputs(cnt: usize) -> (Vec<EncapsulationInput>, Vec<X25519PrivateKey
             .map(UnsecuredEd25519Key::derive_x25519)
             .collect(),
     )
+}
+
+/// The offset of the signature in a public header, and in a blending header,
+/// which starts with the same three fields.
+const SIGNATURE_OFFSET: usize = PUBLIC_HEADER_ENCODED_SIZE - ED25519_SIGNATURE_SIZE;
+
+/// A message of `layers` blending headers, encapsulated once per input, as
+/// wire bytes.
+fn wire(inputs: &[EncapsulationInput], layers: usize) -> Vec<u8> {
+    EncapsulatedMessage::from(
+        EncapsulatedMessageWithVerifiedPublicHeader::try_new(
+            inputs,
+            PayloadType::BlockProposal,
+            body(b"hello"),
+            layers,
+        )
+        .unwrap(),
+    )
+    .encode()
+    .to_vec()
+}
+
+/// Re-signs the public header of `bytes` over `signed`, with the outermost
+/// ephemeral key.
+fn resign(bytes: &mut [u8], inputs: &[EncapsulationInput], signed: &[u8]) {
+    let signature = inputs
+        .last()
+        .unwrap()
+        .ephemeral_signing_key()
+        .sign_payload(signed);
+    bytes[SIGNATURE_OFFSET..PUBLIC_HEADER_ENCODED_SIZE].copy_from_slice(&signature.to_bytes());
+}
+
+/// Re-signs the public header of `bytes` as a sender does: over the private
+/// header followed by the payload.
+fn resign_over_private_part(bytes: &mut [u8], inputs: &[EncapsulationInput]) {
+    let signed = bytes[PUBLIC_HEADER_ENCODED_SIZE..].to_vec();
+    resign(bytes, inputs, &signed);
+}
+
+/// Decodes `bytes`, verifies their public header, and decapsulates them with
+/// `key` under `verifier`.
+fn decapsulate_wire<Verifier: ProofsVerifier>(
+    bytes: &[u8],
+    layers: u64,
+    key: &X25519PrivateKey,
+    verifier: &Verifier,
+) -> Result<DecapsulationOutput, Error> {
+    deserialize_encapsulated_message(bytes, &layout(layers))?
+        .verify_public_header(&NeverFailingProofsVerifier)?
+        .decapsulate(
+            key,
+            &RequiredProofOfSelectionVerificationInputs::default(),
+            verifier,
+        )
+}
+
+/// XORs `from ^ to` into `bytes` at `offset`. A blending header is encrypted
+/// by XOR, so this turns the plaintext `from` into `to` without the key.
+fn xor_replace(bytes: &mut [u8], offset: usize, from: &[u8], to: &[u8]) {
+    for ((byte, from), to) in bytes[offset..].iter_mut().zip(from).zip(to) {
+        *byte ^= from ^ to;
+    }
+}
+
+#[test]
+fn a_mixed_order_key_in_the_public_header_is_refused_at_relaying() {
+    let (inputs, _) = generate_inputs(1);
+    let mut bytes = wire(&inputs, 3);
+    let (key, signature) = mixed_order_key_and_signature(&bytes[PUBLIC_HEADER_ENCODED_SIZE..]);
+    bytes[..ED25519_PUBLIC_KEY_SIZE].copy_from_slice(key.as_bytes());
+    bytes[SIGNATURE_OFFSET..PUBLIC_HEADER_ENCODED_SIZE].copy_from_slice(&signature.to_bytes());
+
+    let message = deserialize_encapsulated_message(&bytes, &layout(3)).unwrap();
+    assert!(matches!(
+        message.clone().verify_header_signature(),
+        Err(Error::SignatureVerificationFailed)
+    ));
+    assert!(matches!(
+        message.verify_public_header(&NeverFailingProofsVerifier),
+        Err(Error::SignatureVerificationFailed)
+    ));
+}
+
+#[test]
+fn a_mixed_order_key_in_a_blending_header_is_refused_at_decapsulation() {
+    let (inputs, keys) = generate_inputs(2);
+    let bytes = wire(&inputs, 3);
+    // The first hop releases its blending header's key, proof of quota and
+    // signature as the next public header, followed by the bytes that
+    // signature covers.
+    let Ok(DecapsulationOutput::Incompleted {
+        remaining_encapsulated_message,
+        ..
+    }) = decapsulate_wire(&bytes, 3, &keys[1], &NeverFailingProofsVerifier)
+    else {
+        panic!("Expected the first hop to release the message");
+    };
+    let released = remaining_encapsulated_message.encode();
+    let signed = &released[PUBLIC_HEADER_ENCODED_SIZE..];
+
+    // The first blending header, with its key and signature replaced.
+    let replace = |key: &Ed25519PublicKey, signature: &Ed25519Signature| {
+        let mut bytes = bytes.clone();
+        xor_replace(
+            &mut bytes,
+            PUBLIC_HEADER_ENCODED_SIZE,
+            &released[..ED25519_PUBLIC_KEY_SIZE],
+            key.as_bytes(),
+        );
+        xor_replace(
+            &mut bytes,
+            PUBLIC_HEADER_ENCODED_SIZE + SIGNATURE_OFFSET,
+            &released[SIGNATURE_OFFSET..PUBLIC_HEADER_ENCODED_SIZE],
+            &signature.to_bytes(),
+        );
+        resign_over_private_part(&mut bytes, &inputs);
+        decapsulate_wire(&bytes, 3, &keys[1], &NeverFailingProofsVerifier)
+    };
+
+    let prime_order = UnsecuredEd25519Key::from_bytes(&[9; 32]);
+    assert!(matches!(
+        replace(&prime_order.public_key(), &prime_order.sign_payload(signed)),
+        Ok(DecapsulationOutput::Incompleted { .. })
+    ));
+    let (mixed_order, signature) = mixed_order_key_and_signature(signed);
+    assert!(matches!(
+        replace(&mixed_order, &signature),
+        Err(Error::SignatureVerificationFailed)
+    ));
 }
