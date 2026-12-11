@@ -13,7 +13,7 @@ mod verified;
 
 use core::fmt::Debug;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
     marker::PhantomData,
     ops::RangeInclusive,
@@ -724,6 +724,69 @@ impl Cryptarchia {
         Ok(())
     }
 
+    /// Rebuilds the consensus from `base`, the base of the nullifier DB, after
+    /// a restart. `base` is `None` at genesis. `blocks` are the canonical
+    /// blocks after it up to the LIB, parents first: the consensus takes them
+    /// again and the ledger applies them (see
+    /// [`Self::replay_immutable_block`]). The LIB is then restored in the
+    /// state the consensus held, which prunes as its move would. Returns
+    /// the blocks this prunes.
+    fn restore_from_base<Tx>(
+        &mut self,
+        base: Option<&BlockWithVerifiedHeader<Tx>>,
+        blocks: &[BlockWithVerifiedHeader<Tx>],
+    ) -> Result<PrunedBlocks<HeaderId>, Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        let lib = self.lib_branch().clone();
+        let state = *self.consensus.state();
+        let era_schedule = Arc::new(self.consensus.era_schedule().clone());
+        self.consensus = match base {
+            None => <lb_cryptarchia_engine::Cryptarchia<_>>::from_genesis(
+                self.genesis_id,
+                era_schedule,
+                State::Bootstrapping,
+            ),
+            Some(base) => {
+                let header = base.header();
+                let length = u64::try_from(blocks.len())
+                    .ok()
+                    .and_then(|count| lib.length().checked_sub(count))
+                    .ok_or_else(|| {
+                        Error::Storage("The base of the nullifier DB precedes genesis".into())
+                    })?;
+                <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
+                    header.id(),
+                    header.parent(),
+                    era_schedule,
+                    State::Bootstrapping,
+                    header.slot(),
+                    length,
+                    &base.uncles().entries(),
+                )
+            }
+        };
+        for block in blocks {
+            self.replay_immutable_block(block)?;
+            let header = block.header();
+            self.consensus.receive_block(
+                header.id(),
+                header.parent(),
+                header.slot(),
+                &block.uncles().entries(),
+            )?;
+        }
+        if self.consensus.branches().get(&lib.id()) != Some(&lib) {
+            return Err(Error::Storage(
+                "The blocks from the base of the nullifier DB do not lead to the LIB".into(),
+            ));
+        }
+        let pruned_blocks = self.consensus.restore_lib(lib.id(), state);
+        self.prune_ledger_states(&pruned_blocks);
+        Ok(pruned_blocks)
+    }
+
     fn epoch_state_for_slot(&self, slot: Slot) -> Result<EpochState, Error> {
         Ok(self.epoch_state_for_slot_with_source(slot)?.epoch_state)
     }
@@ -1177,50 +1240,92 @@ where
         Ok(blocks)
     }
 
-    async fn load_recovery_blocks_or_fall_back_to_lib(
+    /// Loads the stored blocks of the chain of each of `tips` that the tree
+    /// of `cryptarchia` does not hold, parents first.
+    ///
+    /// The chain of a tip is skipped if a block of it is missing from storage
+    /// or lies at or before the root of the tree. `fell_back_to_lib` reports
+    /// whether this happened to the chain of `tip`.
+    async fn load_tree_blocks(
+        cryptarchia: &Cryptarchia,
         tip: HeaderId,
-        lib: HeaderId,
-        storage: StorageApi<Tx>,
+        tips: &[HeaderId],
+        storage: &StorageApi<Tx>,
     ) -> RecoveryBlocks<Tx> {
-        if tip == lib {
-            // Cryptarchia already starts from LIB, so there is no branch to
-            // replay.
-            return RecoveryBlocks {
-                blocks: Vec::new(),
-                fell_back_to_lib: false,
-            };
-        }
-
-        match Self::load_recovery_blocks_from_storage(tip, lib, storage).await {
-            Ok(blocks) => RecoveryBlocks {
-                blocks,
-                fell_back_to_lib: false,
-            },
-            // TODO: Check if it's safe to remove this. We shouldn't fall back to LIB
-            // since uncle validations would fail without enough ancestor blocks.
-            Err(error @ (Error::ParentIdNotFound(_) | Error::HeaderIdNotFound(_))) => {
-                warn!(
-                    target: LOG_TARGET, ?tip, ?lib, ?error,
-                    "could not reconstruct recovered tip branch from storage; falling back to recovered LIB",
-                );
-
-                RecoveryBlocks {
-                    blocks: Vec::new(),
-                    fell_back_to_lib: true,
+        let root_slot = cryptarchia.consensus.root_branch().slot();
+        let mut loaded = HashMap::new();
+        let mut fell_back_to_lib = false;
+        for &chain_tip in core::iter::once(&tip).chain(tips) {
+            let mut chain = Vec::new();
+            let mut current = chain_tip;
+            let attached = loop {
+                if cryptarchia.has_block(&current) || loaded.contains_key(&current) {
+                    break true;
                 }
-            }
-            Err(error) => {
-                panic!(
-                    "failed to load recovery blocks from storage during initialization: {error:?}"
+                let Some(block) = BlockWithVerifiedHeader::load_stored(storage, &current).await
+                else {
+                    break false;
+                };
+                if block.header().slot() <= root_slot {
+                    break false;
+                }
+                current = block.header().parent();
+                chain.push(block);
+            };
+            if attached {
+                loaded.extend(chain.into_iter().map(|block| (block.header().id(), block)));
+            } else {
+                warn!(
+                    target: LOG_TARGET, tip = ?chain_tip,
+                    "could not reconstruct a recovered chain from storage; skipping it",
                 );
+                fell_back_to_lib |= chain_tip == tip;
             }
+        }
+        let mut blocks = loaded.into_values().collect::<Vec<_>>();
+        // A block's slot is after that of its parent.
+        blocks.sort_by_key(|block| block.header().slot());
+        RecoveryBlocks {
+            blocks,
+            fell_back_to_lib,
         }
     }
 
+    /// Replays the canonical blocks in (base, LIB] from storage: the consensus
+    /// takes them again from the base, so that it holds the ancestors of the
+    /// LIB a fork may still extend (see [`Cryptarchia::restore_from_base`]).
+    /// Without them the LIB has no state, so a missing block fails the
+    /// recovery. Returns the blocks this prunes.
+    async fn restore_from_base(
+        cryptarchia: &mut Cryptarchia,
+        storage: &StorageApi<Tx>,
+    ) -> Result<PrunedBlocks<HeaderId>, Error> {
+        let (base, lib) = (cryptarchia.ledger.base(), cryptarchia.lib());
+        if base == lib {
+            return Ok(PrunedBlocks::new());
+        }
+        let blocks = Self::load_recovery_blocks_from_storage(lib, base, storage.clone()).await?;
+        let base_block = if base == cryptarchia.genesis_id {
+            None
+        } else {
+            Some(
+                BlockWithVerifiedHeader::load_stored(storage, &base)
+                    .await
+                    .ok_or(Error::HeaderIdNotFound(base))?,
+            )
+        };
+        info!(
+            target: LOG_TARGET, ?base, ?lib,
+            "replaying {} stored blocks from the base of the nullifier store to the LIB",
+            blocks.len()
+        );
+        cryptarchia.restore_from_base(base_block.as_ref(), &blocks)
+    }
+
     /// Initialize cryptarchia
-    /// It initialize cryptarchia from the LIB (initially genesis) +
-    /// (optionally) known blocks which were received before the service
-    /// restarted.
+    /// It rebuilds the block tree from the base of the nullifier DB (initially
+    /// genesis): it replays the canonical blocks up to the LIB, then the other
+    /// stored blocks of the tree received before the service restarted.
     ///
     /// # Arguments
     ///
@@ -1234,10 +1339,10 @@ where
     /// Returns an error if the parent of a non-genesis LIB is not found in
     /// storage.
     ///
-    /// Returns an error if any stored block fails to be replayed, without
-    /// continuing with a partially recovered chain. Otherwise, the remaining
-    /// blocks are downloaded from peers, and their uncles can't be verified if
-    /// the parent of an uncle is older than LIB.
+    /// Returns an error if a canonical block up to the LIB or a block of the
+    /// chain of the recovered tip fails to be replayed, without continuing
+    /// with a partially recovered chain. A block of another chain that fails
+    /// to be replayed is skipped.
     #[expect(
         clippy::cognitive_complexity,
         reason = "TODO: address this in a dedicated refactor"
@@ -1276,23 +1381,7 @@ where
             );
         }
 
-        // The canonical blocks in (base, LIB], applied again on the ledger
-        // alone: the consensus starts from the LIB. Without them the LIB has no
-        // state, so a missing block fails the recovery.
-        let base = cryptarchia.ledger.base();
-        if base != lib_id {
-            let blocks =
-                Self::load_recovery_blocks_from_storage(lib_id, base, relays.storage().clone())
-                    .await?;
-            info!(
-                target: LOG_TARGET, ?base, lib = ?lib_id,
-                "replaying {} stored blocks from the base of the nullifier store to the LIB",
-                blocks.len()
-            );
-            for block in &blocks {
-                cryptarchia.replay_immutable_block(block)?;
-            }
-        }
+        let mut pruned_blocks = Self::restore_from_base(&mut cryptarchia, relays.storage()).await?;
 
         // Stream the already applied state.
         let init_tip = cryptarchia.tip_branch();
@@ -1311,18 +1400,19 @@ where
             debug!(target: LOG_TARGET, "No new-block subscribers to notify: {e}");
         }
 
-        // Phase 1: Collect and load blocks in (LIB, tip].
+        // Phase 1: Load the other stored blocks of the tree.
         info!(
-            target: LOG_TARGET, lib = ?lib_id, tip = ?recovery_state.tip,
+            target: LOG_TARGET, lib = ?lib_id, tip = ?recovery_state.tip, tips = recovery_state.tips.len(),
             "loading stored blocks for chain recovery",
         );
         let RecoveryBlocks {
             blocks,
             fell_back_to_lib,
-        } = Self::load_recovery_blocks_or_fall_back_to_lib(
+        } = Self::load_tree_blocks(
+            &cryptarchia,
             recovery_state.tip,
-            lib_id,
-            relays.storage().clone(),
+            &recovery_state.tips,
+            relays.storage(),
         )
         .await;
         info!(
@@ -1332,11 +1422,18 @@ where
         );
         let n_blocks = blocks.len();
 
-        // Phase 2: Apply each block in lib->tip order.
-        let mut pruned_blocks = PrunedBlocks::new();
+        // Phase 2: Apply each block, parents first.
+        let mut tip_chain = HashSet::new();
+        if !fell_back_to_lib {
+            let mut current = recovery_state.tip;
+            while let Some(block) = blocks.iter().find(|block| block.header().id() == current) {
+                tip_chain.insert(current);
+                current = block.header().parent();
+            }
+        }
         for (i, block) in blocks.into_iter().enumerate() {
             let block_id = block.header().id();
-            let outcome = process_block(
+            match process_block(
                 &mut cryptarchia,
                 block,
                 relays,
@@ -1344,11 +1441,17 @@ where
                 lib_subscription_sender,
             )
             .await
-            .inspect_err(|error| {
-                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", i + 1);
-            })?;
+            {
+                Ok(outcome) => pruned_blocks.extend(&outcome.pruned_blocks),
+                Err(error) if !tip_chain.contains(&block_id) => {
+                    warn!(target: LOG_TARGET, ?block_id, ?error, "skipped a stored fork block ({}/{n_blocks})", i + 1);
+                }
+                Err(error) => {
+                    error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", i + 1);
+                    return Err(error);
+                }
+            }
             debug!(target: LOG_TARGET, "{}/{} blocks applied during initialization", i + 1, n_blocks);
-            pruned_blocks.extend(&outcome.pruned_blocks);
         }
 
         // What the blocks not replayed wrote in the nullifier store: forks lost

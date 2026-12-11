@@ -724,7 +724,20 @@ where
     /// forks and the blocks that became immutable are returned as
     /// [`PrunedBlocks`]. Otherwise, an empty [`PrunedBlocks`] is returned.
     fn update_lib(&mut self) -> PrunedBlocks<Id> {
-        let new_lib = State::lib(&*self);
+        self.move_lib(State::lib(&*self))
+    }
+
+    /// Makes `lib`, a block of the tree, the LIB and the local chain, in
+    /// `state`, as they were before a restart. Prunes as a move of the LIB
+    /// does.
+    pub fn restore_lib(&mut self, lib: Id, state: State) -> PrunedBlocks<Id> {
+        self.state = state;
+        self.local_chain = self.branches.branches[&lib].clone();
+        self.move_lib(lib)
+    }
+
+    /// Moves the LIB up to `new_lib`, and prunes.
+    fn move_lib(&mut self, new_lib: Id) -> PrunedBlocks<Id> {
         // Trigger pruning only if the LIB has changed.
         if self.branches.lib == new_lib {
             return PrunedBlocks::new();
@@ -904,6 +917,15 @@ where
 
     pub fn lib_branch(&self) -> &Branch<Id> {
         &self.branches.branches[&self.lib()]
+    }
+
+    /// The oldest block of the tree: the oldest ancestor of the LIB it keeps,
+    /// or the LIB.
+    #[must_use]
+    pub fn root_branch(&self) -> &Branch<Id> {
+        core::iter::successors(Some(self.lib_branch()), |block| self.branches.parent(block))
+            .last()
+            .expect("The walk starts at the LIB.")
     }
 
     pub const fn state(&self) -> &State {

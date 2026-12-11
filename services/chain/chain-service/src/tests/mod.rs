@@ -518,13 +518,18 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
         OutboundRelay::new(time_tx),
     );
 
-    let lib = [0; 32].into();
+    let (_, note) = note();
+    let cryptarchia = genesis_cryptarchia(note);
     let missing_tip = [1; 32].into();
 
-    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, MemKv, TestRuntimeServiceId>::load_recovery_blocks_or_fall_back_to_lib(
-        missing_tip, lib, relays.storage().clone()
-    )
-    .await;
+    let recovery_blocks =
+        CryptarchiaConsensus::<_, SystemTimeBackend, MemKv, TestRuntimeServiceId>::load_tree_blocks(
+            &cryptarchia,
+            missing_tip,
+            &[missing_tip],
+            relays.storage(),
+        )
+        .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
     assert_eq!(recovery_blocks.blocks, []);
@@ -579,6 +584,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     write_lib_state_at(&stored, &b1);
     let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
+        tips: vec![b2_id],
         tip_era: TipEra {
             slot: b2_slot,
             fork_digest: ForkDigest::from([0; 32]),
@@ -669,6 +675,7 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
 
     let recovery_state = CryptarchiaConsensusState {
         tip,
+        tips: vec![tip],
         tip_era: TipEra {
             slot: chain.tip_branch().slot(),
             fork_digest: ForkDigest::from([0; 32]),
@@ -716,6 +723,191 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
             block.header().slot().into_inner()
         );
     }
+}
+
+/// A restart rebuilds the block tree: an ancestor of the LIB above the base of
+/// the nullifier store, and a fork from it, come back with their ledger states.
+/// A block applied after the restart on that fork reads the fork's own past, as
+/// on a node that did not restart.
+///
+/// G - .. - P - Ba(spends a) - Bc(spends c)
+///           \
+///            F(spends a) - C(spends b)
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a restart test builds its whole chain"
+)]
+async fn restart_keeps_the_tree_within_the_window() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    // Room for every block this test broadcasts: nothing reads them.
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(100);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    // `W = 10` at `f = 1/10`: a window of 100 slots. `k = 3` makes epochs of
+    // 300 slots, so the chain stays in the first epoch, where the aged path of
+    // the leader at genesis is valid.
+    let config = ledger_config_with_uncles(NonZero::new(3).unwrap(), 10, 4);
+    let era_schedule = single_era(config.clone());
+    let (secret_key, mut leader) = note_with_key(Fr::from(1u64));
+    // Nearly all the stake, so that the leader wins about one slot in ten.
+    leader.value *= 100;
+    let (key_a, note_a) = note_with_key(Fr::from(2u64));
+    let (key_b, note_b) = note_with_key(Fr::from(3u64));
+    let (key_c, note_c) = note_with_key(Fr::from(4u64));
+    let notes = [leader, note_a, note_b, note_c];
+    let paths = commitment_paths(&notes);
+    let nullifiers = [(note_a, key_a), (note_b, key_b), (note_c, key_c)].map(|(note, key)| {
+        derive_note_nullifier(&note.commitment(), &ZkKey::new(key).nullifier_key())
+    });
+    let spent = |state: &LedgerState| {
+        nullifiers.map(|nullifier| {
+            state
+                .latest_note_sets()
+                .ledger()
+                .contains_nullifier(&nullifier)
+                .unwrap()
+        })
+    };
+    let (mut chain, _) = Cryptarchia::from_genesis(
+        GENESIS_ID.into(),
+        LedgerState::from_notes(notes, &config, &genesis_parameters()),
+        Arc::clone(&era_schedule),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    )
+    .unwrap()
+    .online();
+
+    let apply = async |chain: &mut Cryptarchia, parent: HeaderId, start_slot: Slot, txs| {
+        let (block, _) = try_build_block_with_transactions(
+            chain,
+            parent,
+            &leader,
+            secret_key,
+            &paths[0],
+            start_slot,
+            Uncles::empty(),
+            BlockTransactions::try_new(txs, u16::MAX).unwrap(),
+        )
+        .expect("should find a winning slot");
+        let slot = block.header().slot();
+        verify_and_process_block(chain, block.clone(), slot, &relays, &new_block_tx, &lib_tx)
+            .await
+            .expect("the block should be valid");
+        (block.header().id(), slot, block)
+    };
+    let next = |slot: Slot| slot.strict_add(1.into());
+
+    // P lies more than the window after the first block, so the base of the
+    // nullifier store leaves genesis once the LIB passes P.
+    let (mut p, mut p_slot, _) = apply(&mut chain, GENESIS_ID.into(), Slot::new(1), vec![]).await;
+    let first_slot = p_slot.into_inner();
+    while p_slot.into_inner() < first_slot + 100 {
+        (p, p_slot, _) = apply(&mut chain, p, next(p_slot), vec![]).await;
+    }
+    let (ba, ba_slot, _) = apply(
+        &mut chain,
+        p,
+        next(p_slot),
+        vec![burn_tx(&note_a, key_a, &paths[1])],
+    )
+    .await;
+    let (mut tip, mut tip_slot, _) = apply(
+        &mut chain,
+        ba,
+        next(ba_slot),
+        vec![burn_tx(&note_c, key_c, &paths[3])],
+    )
+    .await;
+    while chain.lib() != ba {
+        (tip, tip_slot, _) = apply(&mut chain, tip, next(tip_slot), vec![]).await;
+    }
+    let base = chain.ledger.base();
+    assert_ne!(base, HeaderId::from(GENESIS_ID));
+    assert_ne!(base, p);
+    assert!(chain.has_block(&p), "P lies within the window of the LIB");
+
+    let (f, f_slot, _) = apply(
+        &mut chain,
+        p,
+        next(tip_slot),
+        vec![burn_tx(&note_a, key_a, &paths[1])],
+    )
+    .await;
+    let f_state = chain.ledger.state(&f).unwrap().clone();
+    assert_eq!(spent(&f_state), [true, false, false]);
+    let saved = CryptarchiaConsensusState::from_cryptarchia_and_unpruned_blocks(
+        &chain,
+        HashSet::new(),
+        BTreeMap::new(),
+        &era_schedule.map(|_| ForkDigest::from([0; 32])),
+    )
+    .unwrap();
+    assert!(saved.tips.contains(&f));
+
+    // The oracle: C applied on the node that does not restart.
+    let (c, c_slot, c_block) = apply(
+        &mut chain,
+        f,
+        next(f_slot),
+        vec![burn_tx(&note_b, key_b, &paths[2])],
+    )
+    .await;
+    assert!(
+        c_slot.into_inner() < EpochLength::epoch_length(&config).get(),
+        "every block lies in the first epoch"
+    );
+    let c_state = chain.ledger.state(&c).unwrap().clone();
+    assert_eq!(spent(&c_state), [true, true, false]);
+    let (lib, tip) = (chain.lib(), chain.tip());
+
+    let mut restored = CryptarchiaConsensus::<
+        Tx,
+        SystemTimeBackend,
+        MemKv,
+        TestRuntimeServiceId,
+    >::initialize_cryptarchia(
+        &saved,
+        chain.ledger.store(),
+        &genesis_block_with(&notes).into(),
+        &BootstrapConfig {
+            prolonged_bootstrap_period: std::time::Duration::ZERO,
+            force_bootstrap: false,
+            offline_grace_period: OfflineGracePeriodConfig::default(),
+        },
+        era_schedule,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the chain should be recovered")
+    .cryptarchia;
+
+    assert_eq!((restored.lib(), restored.tip()), (lib, tip));
+    assert_eq!(restored.ledger.base(), base);
+    assert!(restored.has_block(&p));
+    assert!(!restored.has_block(&c));
+    let restored_f_state = restored.ledger.state(&f).expect("the fork is replayed");
+    assert_eq!(restored_f_state, &f_state);
+    assert_eq!(spent(restored_f_state), spent(&f_state));
+
+    restored
+        .try_apply_block(c_block, c_slot)
+        .expect("C extends the fork");
+    let restored_c_state = restored.ledger.state(&c).unwrap();
+    assert_eq!(restored_c_state, &c_state);
+    assert_eq!(spent(restored_c_state), [true, true, false]);
 }
 
 /// A block from the network must still be rejected if its slot is ahead of the
@@ -866,6 +1058,7 @@ async fn get_block_ids_past_recovered_lib() {
     write_lib_state_at(&stored, b1);
     let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
+        tips: vec![b2_id],
         tip_era: TipEra {
             slot: b2.header().slot(),
             fork_digest: ForkDigest::from([0; 32]),
