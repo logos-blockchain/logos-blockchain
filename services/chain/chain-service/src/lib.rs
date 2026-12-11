@@ -299,10 +299,12 @@ pub enum Query {
         uncles: Box<Uncles>,
         reply_channel: oneshot::Sender<Result<VerifiedBlockHeader, Error>>,
     },
-    /// Selects uncles for a new block extending `parent` at `slot`.
+    /// Selects uncles for a new block extending `parent` at `slot`, with
+    /// `message_traversal` as `T_M` in slots.
     SelectUncles {
         parent: HeaderId,
         slot: Slot,
+        message_traversal: u64,
         reply_channel: oneshot::Sender<Uncles>,
     },
     /// Whether a block at `slot` can pass rule 7 of Block Header Validation.

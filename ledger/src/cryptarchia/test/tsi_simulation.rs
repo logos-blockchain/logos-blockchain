@@ -320,7 +320,8 @@ fn diverging_parent(engine: &Cryptarchia<HeaderId>, rng: &mut StdRng) -> HeaderI
 }
 
 /// Selects the uncles that a block extending `parent` at `slot` references,
-/// or none if uncle referencing is disabled.
+/// or none if uncle referencing is disabled. Every block reaches every node at
+/// once, so `T_M` is 0.
 fn select_uncles(
     engine: &Cryptarchia<HeaderId>,
     parent: HeaderId,
@@ -331,7 +332,7 @@ fn select_uncles(
         return Vec::new();
     }
     engine
-        .select_uncles(engine.branches().get(&parent).unwrap(), slot)
+        .select_uncles(engine.branches().get(&parent).unwrap(), slot, 0)
         .into_iter()
         .map(|uncle| UncleEntry {
             id: uncle.id(),
@@ -356,6 +357,8 @@ fn apply_block(
     let (pruned, _) = engine
         .receive_block(block, parent, slot, uncles)
         .expect("engine update");
+    // Every block reaches every node at once: it is broadcast.
+    engine.mark_broadcast(block);
     ledger
         .prune(engine.lib(), &pruned)
         .expect("the pruned states are removed");

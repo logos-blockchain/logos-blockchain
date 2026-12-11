@@ -541,8 +541,14 @@ where
         })
     }
 
-    /// Selects uncles for a new block extending `parent` at `slot`.
-    pub async fn select_uncles(&self, parent: HeaderId, slot: Slot) -> Result<Uncles, ApiError> {
+    /// Selects uncles for a new block extending `parent` at `slot`, with
+    /// `message_traversal` as `T_M` in slots.
+    pub async fn select_uncles(
+        &self,
+        parent: HeaderId,
+        slot: Slot,
+        message_traversal: u64,
+    ) -> Result<Uncles, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
 
         self.relay
@@ -550,6 +556,7 @@ where
                 Query::SelectUncles {
                     parent,
                     slot,
+                    message_traversal,
                     reply_channel,
                 }
                 .into(),

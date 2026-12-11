@@ -1185,26 +1185,22 @@ where
         &self.era_schedule
     }
 
-    /// Selects uncles for a new block extending `parent` at `slot`, under the
-    /// era of `slot`.
+    /// Selects the uncles of a new block extending `parent` at `slot`, as
+    /// Uncle Selection defines, with the window and the most uncles of the era
+    /// of `slot`. `message_traversal` is `T_M` in slots.
     ///
-    /// First, this function filters candidates which meet all of the following
-    /// conditions:
-    /// - An uncle is the 1st block of a fork off the chain of `parent`.
-    /// - An uncle's slot is `< slot`.
-    /// - An uncle is of the era of the new block: its slot is not before the
-    ///   era's first slot.
-    /// - An uncle's parent slot is within the uncle reference window.
-    ///   - `0 < slot - uncle.parent.slot <= uncle_reference_window_in_slot`.
-    /// - An uncle's slot is not already occupied by the ancestors of `parent`
-    ///   (including `parent` itself) and their uncles.
+    /// A candidate `X` is a block of the tree off the chain of `parent` such
+    /// that:
+    /// - its fork point lies within the window: `slot - fork_point.slot <=
+    ///   uncle_reference_window_in_slot`;
+    /// - `X.slot + T_M <= slot`, and `X.slot < slot`;
+    /// - its slot is not occupied by a block of the chain of `parent` or by an
+    ///   entry of one;
+    /// - `broadcast` holds for every block after the fork point up to `X`, or
+    ///   an entry of the chain of `parent` names that block.
     ///
-    /// After that,
-    /// - All uncle candidates are ordered by `(parent.slot, slot, id)`.
-    /// - The first uncles, as many as the era of the new block allows, are
-    ///   selected.
-    /// - But, if an uncle's slot is already taken by another uncle selected
-    ///   earlier, the uncle is excluded.
+    /// Candidates are taken oldest fork point first, then by slot and ID, at
+    /// most one per slot.
     ///
     /// # Example
     /// ```text
@@ -1220,14 +1216,19 @@ where
     ///    |       |---- u2(3)
     ///    |------ u1(2)
     /// ```
-    /// Only `[u4, u6, u7]` are selected.
-    /// - u1's parent is out of the window.
+    /// With `T_M = 0` and every block broadcast, `[u4, u6, u7]` are selected.
+    /// - u1's fork point is out of the window.
     /// - u2's slot(3) is already occupied by b3's uncle.
     /// - u3's slot(4) is already occupied by b3.
     /// - u5's slot is already taken by u4 selected earlier.
-    /// - u8 is not the 1st block of a fork.
+    /// - u8's slot is already taken by u6 selected earlier.
     /// - u9's slot(9) is not smaller than the slot(9) of the new block.
-    pub fn select_uncles(&self, parent: &Branch<Id>, slot: Slot) -> Vec<&Branch<Id>>
+    pub fn select_uncles(
+        &self,
+        parent: &Branch<Id>,
+        slot: Slot,
+        message_traversal: u64,
+    ) -> Vec<&Branch<Id>>
     where
         Id: Ord,
     {
@@ -1235,17 +1236,13 @@ where
         let window_start =
             u64::from(slot).saturating_sub(era.parameters.uncle_reference_window_in_slot());
 
-        let (ancestors, occupied_slots) = self.collect_chain_within_window(parent, window_start);
-        let candidates = {
-            let mut candidates =
-                self.uncle_candidates(slot, window_start, &ancestors, &occupied_slots);
-            // Oldest parent first, because the slot window moves and the oldest
-            // candidates are the closest to expiring.
-            // One uncle per slot, breaking ties by the uncle's slot and ID.
-            candidates
-                .sort_unstable_by_key(|(parent_slot, uncle)| (*parent_slot, uncle.slot, uncle.id));
-            candidates
-        };
+        let chain = self.chain_within_window(parent, window_start);
+        let mut candidates = self.uncle_candidates(slot, window_start, message_traversal, &chain);
+        // Oldest fork point first, because the window moves and the oldest
+        // candidates are the closest to leaving it.
+        candidates.sort_unstable_by_key(|(fork_point_slot, uncle)| {
+            (*fork_point_slot, uncle.slot, uncle.id)
+        });
 
         let mut selected_slots = HashSet::new();
         candidates
@@ -1256,68 +1253,96 @@ where
             .collect()
     }
 
-    /// Within the window, collects the ancestors of `parent` (including itself)
-    /// and the slots occupied by them and their uncles.
+    /// Within the window, the blocks of the chain of `parent` (including
+    /// itself), the slots they and their entries occupy, and the blocks their
+    /// entries name.
     ///
-    /// Ancestors outside the window don't need to be checked because their
-    /// uncles must be older than the window.
+    /// Blocks of the chain older than the window don't need to be collected:
+    /// their entries are older than the window too.
     /// Complexity: `O(window_size)`
-    fn collect_chain_within_window(
-        &self,
-        parent: &Branch<Id>,
-        window_start: u64,
-    ) -> (HashMap<Id, Slot>, HashSet<Slot>) {
-        let mut ancestors = HashMap::new();
-        let mut occupied_slots = HashSet::new();
+    fn chain_within_window(&self, parent: &Branch<Id>, window_start: u64) -> ChainWithinWindow<Id> {
+        let mut chain = ChainWithinWindow {
+            blocks: HashMap::new(),
+            occupied_slots: HashSet::new(),
+            referenced: HashSet::new(),
+        };
         let mut ancestor = Some(parent);
         while let Some(block) = ancestor {
             if block.slot.into_inner() < window_start {
                 break;
             }
-            ancestors.insert(block.id, block.slot);
-            occupied_slots.insert(block.slot);
-            occupied_slots.extend(
-                block
-                    .uncle_slots()
-                    .filter(|uncle_slot| uncle_slot.into_inner() >= window_start),
-            );
+            chain.blocks.insert(block.id, block.slot);
+            chain.occupied_slots.insert(block.slot);
+            for (entry, _) in block.uncles() {
+                chain.occupied_slots.insert(entry.slot);
+                chain.referenced.insert(entry.id);
+            }
             ancestor = self.branches.parent(block);
         }
-        (ancestors, occupied_slots)
+        chain
     }
 
-    /// Collects uncle candidates by walking back all branches in the tree,
-    /// to find the 1st block of each fork that meets the criteria.
-    ///
-    /// Each uncle candidate is returned with its parent's slot.
+    /// Collects the uncle candidates by walking back every branch of the tree
+    /// to its fork point with `chain`. Each candidate is returned with the
+    /// slot of its fork point.
     ///
     /// Complexity: `O(n_forks * window_size)`
     fn uncle_candidates(
         &self,
         slot: Slot,
         window_start: u64,
-        ancestors: &HashMap<Id, Slot>,
-        occupied_slots: &HashSet<Slot>,
+        message_traversal: u64,
+        chain: &ChainWithinWindow<Id>,
     ) -> Vec<(Slot, &Branch<Id>)> {
-        let mut candidates: Vec<(Slot, &Branch<Id>)> = Vec::new();
+        let mut candidates = HashMap::new();
+        let mut fork = Vec::new();
         for branch_tip in self.branches.branches() {
+            // The blocks after the fork point, newest first.
+            fork.clear();
             let mut current = Some(branch_tip);
-            while let Some(block) = current {
-                // Reached the chain of `parent` or the window's end.
-                if block.slot.into_inner() < window_start || ancestors.contains_key(&block.id) {
+            let fork_point_slot = loop {
+                let Some(block) = current else {
+                    break None;
+                };
+                if block.slot.into_inner() < window_start {
+                    break None;
+                }
+                if let Some(fork_point_slot) = chain.blocks.get(&block.id) {
+                    break Some(*fork_point_slot);
+                }
+                fork.push(block);
+                current = self.branches.parent(block);
+            };
+            let Some(fork_point_slot) = fork_point_slot else {
+                continue;
+            };
+
+            for block in fork.iter().rev() {
+                if !self.is_broadcast(&block.id) && !chain.referenced.contains(&block.id) {
                     break;
                 }
                 if block.slot < slot
-                    && let Some(parent_slot) = ancestors.get(&block.parent)
-                    && !occupied_slots.contains(&block.slot)
+                    && block.slot.into_inner().saturating_add(message_traversal)
+                        <= slot.into_inner()
+                    && !chain.occupied_slots.contains(&block.slot)
                 {
-                    candidates.push((*parent_slot, block));
+                    candidates.insert(block.id, (fork_point_slot, *block));
                 }
-                current = self.branches.parent(block);
             }
         }
-        candidates
+        candidates.into_values().collect()
     }
+}
+
+/// The chain of a new block's parent within the uncle reference window, as
+/// [`Cryptarchia::select_uncles`] reads it.
+struct ChainWithinWindow<Id> {
+    /// The blocks of the chain, with their slots.
+    blocks: HashMap<Id, Slot>,
+    /// The slots of the blocks of the chain and of their entries.
+    occupied_slots: HashSet<Slot>,
+    /// The blocks the entries of the chain name.
+    referenced: HashSet<Id>,
 }
 
 /// The blocks a move of the LIB prunes or makes immutable.
@@ -2286,6 +2311,41 @@ mod uncle_tests {
         tests::{TEST_MAX_UNCLES, config_with_window, schedule, single_era},
     };
 
+    /// The uncles [`Cryptarchia::select_uncles`] selects for a block
+    /// extending `parent` at `slot`, with `T_M = 0` and every block broadcast.
+    fn select(engine: &Cryptarchia<HeaderId>, parent: HeaderId, slot: u64) -> Vec<HeaderId> {
+        select_with(&broadcast_all(engine), parent, slot, 0)
+    }
+
+    /// The uncles [`Cryptarchia::select_uncles`] selects for a block
+    /// extending `parent` at `slot`, with `T_M = message_traversal`.
+    fn select_with(
+        engine: &Cryptarchia<HeaderId>,
+        parent: HeaderId,
+        slot: u64,
+        message_traversal: u64,
+    ) -> Vec<HeaderId> {
+        engine
+            .select_uncles(
+                engine.branches().get(&parent).unwrap(),
+                slot.into(),
+                message_traversal,
+            )
+            .iter()
+            .map(|uncle| uncle.id())
+            .collect()
+    }
+
+    /// `engine` with `broadcast` holding for every block.
+    fn broadcast_all(engine: &Cryptarchia<HeaderId>) -> Cryptarchia<HeaderId> {
+        let mut engine = engine.clone();
+        let blocks: Vec<HeaderId> = engine.branches.branches.keys().copied().collect();
+        for block in blocks {
+            engine.mark_broadcast(block);
+        }
+        engine
+    }
+
     #[test]
     fn select_uncles_honors_the_window() {
         //           |----- window ------|
@@ -2316,12 +2376,7 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b2).unwrap(), 11.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u3]);
+        assert_eq!(select(&engine, b2, 11), [u3]);
     }
 
     #[test]
@@ -2352,10 +2407,7 @@ mod uncle_tests {
             ],
         );
 
-        assert_eq!(
-            engine.select_uncles(engine.branches().get(&b1).unwrap(), 11.into(),),
-            Vec::<&Branch<u64>>::new()
-        );
+        assert_eq!(select(&engine, b1, 11), Vec::<HeaderId>::new());
     }
 
     #[test]
@@ -2386,12 +2438,7 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b1).unwrap(), 7.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u1, u2, u3, u4]);
+        assert_eq!(select(&engine, b1, 7), [u1, u2, u3, u4]);
     }
 
     #[test]
@@ -2414,12 +2461,7 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b1).unwrap(), 7.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u1, u2, u3, u4]);
+        assert_eq!(select(&engine, b1, 7), [u1, u2, u3, u4]);
     }
 
     #[test]
@@ -2442,12 +2484,7 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b1).unwrap(), 7.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u1, u2]);
+        assert_eq!(select(&engine, b1, 7), [u1, u2]);
     }
 
     #[test]
@@ -2463,12 +2500,7 @@ mod uncle_tests {
         let blocks = [(b1, g, 2.into()), (u1, g, 1.into())];
 
         let engine = build_tree(3, g, blocks);
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b1).unwrap(), 3.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u1]);
+        assert_eq!(select(&engine, b1, 3), [u1]);
 
         let engine = build_tree(0, g, blocks);
         assert_eq!(
@@ -2479,10 +2511,7 @@ mod uncle_tests {
                 .uncle_reference_window_in_slot(),
             0
         );
-        assert_eq!(
-            engine.select_uncles(engine.branches().get(&b1).unwrap(), 3.into()),
-            Vec::<&Branch<u64>>::new()
-        );
+        assert_eq!(select(&engine, b1, 3), Vec::<HeaderId>::new());
     }
 
     #[test]
@@ -2512,24 +2541,18 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b2).unwrap(), 10.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u2]);
+        assert_eq!(select(&engine, b2, 10), [u2]);
     }
 
     #[test]
-    fn select_uncles_takes_only_first_block_of_forks() {
+    fn select_uncles_takes_any_block_of_a_fork() {
         //  |----------------- window -------------------|
         //  |                                            |
         // g(0) ----------------------------------- b1(6)  <- adding b2(7)
         //  |
         //  |- u1(1) -- u2(2)
         //
-        // Only u1 is selected. u2 is excluded because it is not the first
-        // block of the fork.
+        // Both are selected: u2's fork point g is within the window too.
         let [g, b1, u1, u2] = [0u64, 1u64, 2, 3];
         let window = 10;
         let engine = build_tree(
@@ -2538,12 +2561,57 @@ mod uncle_tests {
             [(b1, g, 6.into()), (u1, g, 1.into()), (u2, u1, 2.into())],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b1).unwrap(), 7.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u1]);
+        assert_eq!(select(&engine, b1, 7), [u1, u2]);
+    }
+
+    #[test]
+    fn select_uncles_waits_the_message_traversal_time() {
+        // g(0) ------------- b1(6)  <- adding b2(8)
+        //  |-- u1(4)
+        //  |-- u2(5)
+        //
+        // With `T_M = 4`, u1 is selected (4 + 4 <= 8) and u2 is not (5 + 4 >
+        // 8). With `T_M = 5`, neither is.
+        let [g, b1, u1, u2] = [0u64, 1, 2, 3];
+        let engine = broadcast_all(&build_tree(
+            10,
+            g,
+            [(b1, g, 6.into()), (u1, g, 4.into()), (u2, g, 5.into())],
+        ));
+
+        assert_eq!(select_with(&engine, b1, 8, 4), [u1]);
+        assert_eq!(select_with(&engine, b1, 8, 5), Vec::<HeaderId>::new());
+    }
+
+    #[test]
+    fn select_uncles_takes_only_broadcast_or_referenced_forks() {
+        // g(0) -- b1(5, uncles=[u1 at 1]) ---- b2(6)  <- adding b3(7)
+        //  |-- u1(1) -- u2(2) -- u3(3)
+        //  |-- v1(1) ---------- v2(4)
+        //
+        // `broadcast` holds for u2 and v2 only.
+        // - u1 is referenced by b1, so u2 is selected. u3 is not broadcast.
+        //   u1's slot is occupied by b1's entry.
+        // - v1 is neither broadcast nor referenced, so neither v1 nor v2 is
+        //   selected.
+        let [g, b1, b2, u1, u2, u3, v1, v2] = [0u64, 1, 2, 3, 4, 5, 6, 7];
+        let mut engine = build_tree_with_uncle_slots(
+            10,
+            g,
+            [
+                (u1, g, 1.into(), Vec::new()),
+                (u2, u1, 2.into(), Vec::new()),
+                (u3, u2, 3.into(), Vec::new()),
+                (v1, g, 1.into(), Vec::new()),
+                (v2, v1, 4.into(), Vec::new()),
+                (b1, g, 5.into(), vec![entry(u1, 1)]),
+                (b2, b1, 6.into(), Vec::new()),
+            ],
+        );
+        assert!(engine.mark_broadcast(u2));
+        assert!(engine.mark_broadcast(v2));
+
+        assert_eq!(select_with(&engine, b2, 7, 0), [u2]);
     }
 
     #[test]
@@ -2587,12 +2655,7 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b4).unwrap(), 10.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u4]);
+        assert_eq!(select(&engine, b4, 10), [u4]);
     }
 
     #[test]
@@ -2619,12 +2682,7 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b2).unwrap(), 11.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u1, u2]);
+        assert_eq!(select(&engine, b2, 11), [u1, u2]);
     }
 
     #[test]
@@ -2657,12 +2715,7 @@ mod uncle_tests {
             ],
         );
 
-        let selected: Vec<_> = engine
-            .select_uncles(engine.branches().get(&b2).unwrap(), 8.into())
-            .iter()
-            .map(|uncle| uncle.id())
-            .collect();
-        assert_eq!(selected, [u2, u1, u3]);
+        assert_eq!(select(&engine, b2, 8), [u2, u1, u3]);
     }
 
     /// Back-calculates `uncle_reference_window_in_block` from

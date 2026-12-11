@@ -730,9 +730,10 @@ where
             Query::SelectUncles {
                 parent,
                 slot,
+                message_traversal,
                 reply_channel,
             } => {
-                let uncles = self.select_uncles(parent, slot);
+                let uncles = self.select_uncles(parent, slot, message_traversal);
                 reply_channel.send(uncles).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send uncles through channel");
                 });
@@ -900,8 +901,9 @@ where
     }
 
     /// Selects uncles for a new block extending `parent` at `slot`, at most as
-    /// many as the era of `slot` allows.
-    fn select_uncles(&self, parent: HeaderId, slot: Slot) -> Uncles {
+    /// many as the era of `slot` allows, with `message_traversal` as `T_M` in
+    /// slots.
+    fn select_uncles(&self, parent: HeaderId, slot: Slot, message_traversal: u64) -> Uncles {
         let Some(parent_branch) = self.cryptarchia.consensus.branches().get(&parent) else {
             return Uncles::empty();
         };
@@ -909,7 +911,7 @@ where
         let uncles = self
             .cryptarchia
             .consensus
-            .select_uncles(parent_branch, slot)
+            .select_uncles(parent_branch, slot, message_traversal)
             .into_iter()
             .map(|candidate| UncleReference::new(candidate.id(), candidate.slot()))
             .collect();
@@ -2333,7 +2335,7 @@ mod tests {
     }
 
     /// The uncle has a slot of its own: a block can't take as an uncle one in
-    /// a slot its chain has filled.
+    /// a slot its chain has filled. It is broadcast, and `T_M` is 0.
     #[tokio::test]
     async fn a_fork_off_an_ancestor_is_offered_as_an_uncle() {
         let (secret_key, note) = note();
@@ -2362,6 +2364,14 @@ mod tests {
         tokio::spawn(service.process_following());
         assert!(replied(handle.apply(parent).await).await.is_ok());
         assert!(replied(handle.apply(uncle.clone()).await).await.is_ok());
+        let (reply_channel, in_tree) = oneshot::channel();
+        handle
+            .send(ConsensusMsg::MarkBroadcast {
+                block: uncle.header().id(),
+                reply_channel,
+            })
+            .await;
+        assert!(replied(in_tree).await);
 
         let (reply_channel, uncles) = oneshot::channel();
         handle
@@ -2369,6 +2379,7 @@ mod tests {
                 Query::SelectUncles {
                     parent: parent_id,
                     slot: next_slot,
+                    message_traversal: 0,
                     reply_channel,
                 }
                 .into(),
