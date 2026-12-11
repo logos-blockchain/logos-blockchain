@@ -34,7 +34,7 @@ use crate::{
 
 /// The payload body size of the fixtures: the largest block proposal of an era
 /// under the limits below, which match the deployment templates.
-/// It is currently `17_752` bytes.
+/// It is currently `17_747` bytes.
 const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
     let block_limits = BlockLimits {
         max_uncles: 4,

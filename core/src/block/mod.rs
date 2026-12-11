@@ -782,7 +782,7 @@ mod tests {
         assert_eq!(proposal.encoded_length(), max_size);
         assert_eq!(proposal.encode().len(), max_size);
         // Under 4 uncles, the size Blend pads every payload to.
-        assert_eq!(max_size, 17_752);
+        assert_eq!(max_size, 17_747);
     }
 
     #[test]
@@ -796,14 +796,14 @@ mod tests {
             UncleHeaders::max_encoded_size(TEST_MAX_UNCLES),
             1 + usize::from(TEST_MAX_UNCLES) * Header::CANONICAL_ENCODED_SIZE
         );
-        // 273 byte header, 4 uncle headers, 1024 references.
+        // 272 byte header, 4 uncle headers, 1024 references.
         assert_eq!(
             Proposal::max_encoded_size(limits),
-            273 + 1 + 4 * 273 + 16_386
+            272 + 1 + 4 * 272 + 16_386
         );
         assert_eq!(Groth16LeaderProof::CANONICAL_ENCODED_SIZE, 200);
-        assert_eq!(Header::CANONICAL_ENCODED_SIZE, 273);
-        assert_eq!(Proposal::max_encoded_size(limits), 17_752);
+        assert_eq!(Header::CANONICAL_ENCODED_SIZE, 272);
+        assert_eq!(Proposal::max_encoded_size(limits), 17_747);
     }
 
     #[test]
