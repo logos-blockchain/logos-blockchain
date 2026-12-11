@@ -204,11 +204,12 @@ where
         while downloader.should_poll() {
             match tokio::time::timeout(Duration::from_secs(1), downloader.next()).await {
                 Ok(Some(block)) => match self.block_processor.process_block(block).await {
-                    Ok(()) => {}
+                    Ok(()) => downloader.mark_last_block_applied(),
                     Err(Error::BlockProcessing(ChainError::Cryptarchia(
                         lb_chain_service::api::ApiError::AlreadyApplied(header_id),
                     ))) => {
                         debug!(target: LOG_TARGET, ?header_id, "block already applied; continuing");
+                        downloader.mark_last_block_applied();
                     }
                     Err(err) => {
                         warn!(target: LOG_TARGET, ?err, "failed to process block; cancelling the download");

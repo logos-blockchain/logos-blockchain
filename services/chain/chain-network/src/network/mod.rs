@@ -1,9 +1,12 @@
 pub mod adapters;
 
+use std::error::Error as _;
+
 use futures::Stream;
+use lb_binary_codec::canonical::DecodeError;
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Era;
-use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
+use lb_cryptarchia_sync::{AdditionalBlocks, ChainSyncError, ChainSyncErrorKind, TipResponse};
 use lb_network_service::{
     backends::NetworkBackend,
     message::{BackendNetworkMsg, ChainSyncEvent},
@@ -11,6 +14,15 @@ use lb_network_service::{
 use overwatch::{DynError, services::relay::OutboundRelay};
 
 pub(crate) type BoxedStream<T> = Box<dyn Stream<Item = T> + Send + Unpin>;
+
+pub fn is_recoverable_download_error(error: &DynError) -> bool {
+    !error.is::<DecodeError>()
+        && !matches!(
+            error.downcast_ref::<ChainSyncError>().map(|error| &error.kind),
+            Some(ChainSyncErrorKind::PackingError(error))
+                if !error.source().is_some_and(<dyn std::error::Error>::is::<std::io::Error>)
+        )
+}
 
 #[async_trait::async_trait]
 pub trait NetworkAdapter<RuntimeServiceId> {
