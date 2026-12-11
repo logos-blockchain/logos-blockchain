@@ -78,6 +78,8 @@ impl Settings {
             slot_activation_coeff.denominator
         );
 
+        self.validate_epoch_length()?;
+
         let window = self.uncle_reference_window_in_block;
         let widest = self.widest_uncle_reference_window();
         ensure!(
@@ -164,6 +166,32 @@ impl Settings {
         self.pow_config.reward.validate().map_err(|error| {
             InvalidDeployment::new(format!("Invalid PoW reward parameters: {error}."))
         })
+    }
+
+    /// Checks that the epoch length is below 2^64 slots.
+    fn validate_epoch_length(&self) -> Result<(), InvalidDeployment> {
+        let (security_param, slot_activation_coeff) =
+            (self.security_param, self.slot_activation_coeff.get());
+        // Exactly, since `slots_per_epoch` saturates at `u64::MAX`, which is
+        // also an epoch length below the bound.
+        let EpochConfig {
+            epoch_stake_distribution_stabilization,
+            epoch_period_nonce_buffer,
+            epoch_period_nonce_stabilization,
+        } = self.epoch_config;
+        let phases = u16::from(epoch_stake_distribution_stabilization.get())
+            + u16::from(epoch_period_nonce_buffer.get())
+            + u16::from(epoch_period_nonce_stabilization.get());
+        let epoch_length = u128::from(phases)
+            * u128::from(base_period_length(security_param, slot_activation_coeff).get());
+        ensure!(
+            u64::try_from(epoch_length).is_ok(),
+            "The epoch length of {epoch_length} slots must be below 2^64. It is {phases}·⌊k/f⌋ at \
+             k = {security_param} and f = {}/{}.",
+            slot_activation_coeff.numerator,
+            slot_activation_coeff.denominator
+        );
+        Ok(())
     }
 
     /// Checks that a transaction of the next block can still reference the root
