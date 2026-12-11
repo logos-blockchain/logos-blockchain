@@ -63,9 +63,18 @@ where
         return None;
     };
 
+    let best_tip = match cryptarchia.best_tip().await {
+        Ok(best_tip) => best_tip,
+        Err(e) => {
+            warn!(target: LOG_TARGET, %e, "tip poll: failed to read the local best tip");
+            return None;
+        }
+    };
+
     Some(PolledTip {
         tip,
         height,
+        best_tip,
         local: info,
     })
 }
@@ -130,6 +139,8 @@ fn select_catchup_tip(
 pub struct PolledTip {
     pub tip: HeaderId,
     pub height: u64,
+    /// The local tip the download of `tip` sends: `best_tip()`.
+    pub best_tip: HeaderId,
     pub local: lb_chain_service::CryptarchiaInfo,
 }
 

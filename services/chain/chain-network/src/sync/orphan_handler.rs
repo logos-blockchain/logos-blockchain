@@ -63,7 +63,7 @@ pub struct OrphanInfo {
     /// `None` for orphans enqueued from a peer-polled tip where the parent is
     /// not yet known locally.
     parent_id: Option<HeaderId>,
-    /// Local tip
+    /// The local tip the download sends: `best_tip()`.
     tip: HeaderId,
     /// The latest immutable block
     lib: HeaderId,

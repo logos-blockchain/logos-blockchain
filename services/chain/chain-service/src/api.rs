@@ -45,6 +45,8 @@ pub enum ApiError {
     ParentMissing {
         parent: HeaderId,
         info: Box<CryptarchiaInfo>,
+        /// `best_tip()`, the local tip a download of the parent sends.
+        best_tip: HeaderId,
     },
     #[error("Block from future slot({block_slot:?}): current_slot:{current_slot:?}")]
     FutureBlock {
@@ -662,6 +664,19 @@ where
     }
 
     /// The missing uncles to download, as Downloading Uncles defines.
+    /// Returns `best_tip()`: the block the fork choice rule would select if
+    /// every chain containing the LIB were adoptable.
+    pub async fn best_tip(&self) -> Result<HeaderId, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(Query::BestTip { reply_channel }.into())
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending BestTip")))?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving BestTip"))
+        })
+    }
+
     pub async fn missing_uncles(&self) -> Result<MissingUncles, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
         self.relay
@@ -760,7 +775,15 @@ where
 impl From<crate::Error> for ApiError {
     fn from(err: crate::Error) -> Self {
         match err {
-            crate::Error::ParentMissing { parent, info } => Self::ParentMissing { parent, info },
+            crate::Error::ParentMissing {
+                parent,
+                info,
+                best_tip,
+            } => Self::ParentMissing {
+                parent,
+                info,
+                best_tip,
+            },
             crate::Error::FutureBlock {
                 block_slot,
                 current_slot,

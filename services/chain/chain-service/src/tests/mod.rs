@@ -1017,6 +1017,54 @@ fn unknown_parent_is_reported_missing() {
     ));
 }
 
+/// A block missing its parent reports `best_tip()`, which a download of the
+/// parent sends as the local tip, even where it is not the local tip.
+#[test]
+fn missing_parent_reports_the_best_tip() {
+    let (mut cryptarchia, b1, u1, _, secret_key, note) = chain_with_fork();
+
+    // A child of u1, built on a copy of the tree that holds u1.
+    let mut with_u1 = cryptarchia.clone();
+    with_u1
+        .try_apply_block(u1.clone(), u1.header().slot())
+        .unwrap();
+    let (orphan, _) = try_build_block(
+        &with_u1,
+        u1.header().id(),
+        &note,
+        secret_key,
+        u1.header().slot().strict_add(1.into()),
+        Uncles::empty(),
+    )
+    .unwrap();
+
+    // b2 references u1, which is not in the block tree, so the chain of b2 is
+    // not adoptable: the local tip stays at b1, and b2 is the best tip.
+    let (b2, _) = try_build_block(
+        &cryptarchia,
+        b1.header().id(),
+        &note,
+        secret_key,
+        u1.header()
+            .slot()
+            .max(b1.header().slot())
+            .strict_add(1.into()),
+        Uncles::try_new(vec![uncle_entry(&u1)], 4).unwrap(),
+    )
+    .unwrap();
+    cryptarchia
+        .try_apply_block(b2.clone(), b2.header().slot())
+        .unwrap();
+    assert_eq!(cryptarchia.info().tip, b1.header().id());
+
+    let result = cryptarchia.verify_block(orphan.clone(), orphan.header().slot());
+    assert!(matches!(
+        result,
+        Err(Error::ParentMissing { parent, best_tip, .. })
+            if parent == u1.header().id() && best_tip == b2.header().id()
+    ));
+}
+
 /// The header of a block that is already applied is reported as such, without
 /// being verified again.
 #[test]

@@ -105,6 +105,8 @@ pub enum Error {
     ParentMissing {
         parent: HeaderId,
         info: Box<CryptarchiaInfo>,
+        /// `best_tip()`, the local tip a download of the parent sends.
+        best_tip: HeaderId,
     },
     #[error("Block from future slot({block_slot:?}): current_slot:{current_slot:?}")]
     FutureBlock {
@@ -307,6 +309,11 @@ pub enum Query {
     AdmitsBlockAt {
         slot: Slot,
         reply_channel: oneshot::Sender<bool>,
+    },
+    /// Returns `best_tip()`: the block the fork choice rule would select if
+    /// every chain containing the LIB were adoptable.
+    BestTip {
+        reply_channel: oneshot::Sender<HeaderId>,
     },
     /// Returns the missing uncles to download, as Downloading Uncles defines.
     MissingUncles {
@@ -579,6 +586,15 @@ impl Cryptarchia {
         }
     }
 
+    /// The error for a block whose parent `parent` is not in the block tree.
+    fn parent_missing(&self, parent: HeaderId) -> Error {
+        Error::ParentMissing {
+            parent,
+            info: Box::new(self.info()),
+            best_tip: self.consensus.best_tip().id(),
+        }
+    }
+
     #[must_use]
     pub fn info(&self) -> CryptarchiaInfo {
         let tip_branch = self.tip_branch();
@@ -721,10 +737,7 @@ impl Cryptarchia {
                 block.transactions_iter().cloned(),
             )
             .map_err(|err| match err {
-                LedgerError::ParentNotFound(parent) => Error::ParentMissing {
-                    parent,
-                    info: Box::new(self.info()),
-                },
+                LedgerError::ParentNotFound(parent) => self.parent_missing(parent),
                 err => Error::Ledger(err),
             })?
             .verify_batch_proofs()?;
@@ -733,10 +746,7 @@ impl Cryptarchia {
             .consensus
             .receive_block_with_canonical_change(id, parent, slot, &block.uncles().entries())
             .map_err(|err| match err {
-                lb_cryptarchia_engine::Error::ParentMissing(parent) => Error::ParentMissing {
-                    parent,
-                    info: Box::new(self.info()),
-                },
+                lb_cryptarchia_engine::Error::ParentMissing(parent) => self.parent_missing(parent),
                 lb_cryptarchia_engine::Error::OutsideUncleWindow(id) => {
                     Error::OutsideUncleWindow(id)
                 }

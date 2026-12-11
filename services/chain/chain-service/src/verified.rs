@@ -50,10 +50,7 @@ impl VerifiedBlockHeader {
             if !cryptarchia.consensus.admits_block_at(header.slot()) {
                 return Err(Error::OutsideUncleWindow(header.id()));
             }
-            return Err(Error::ParentMissing {
-                parent: header.parent(),
-                info: Box::new(cryptarchia.info()),
-            });
+            return Err(cryptarchia.parent_missing(header.parent()));
         };
         if !cryptarchia.consensus.admits_child_of(parent) {
             return Err(Error::OutsideUncleWindow(header.id()));
@@ -70,10 +67,7 @@ impl VerifiedBlockHeader {
             .ledger
             .leader_public(header.parent(), header.slot())
             .map_err(|err| match err {
-                LedgerError::ParentNotFound(parent) => Error::ParentMissing {
-                    parent,
-                    info: Box::new(cryptarchia.info()),
-                },
+                LedgerError::ParentNotFound(parent) => cryptarchia.parent_missing(parent),
                 LedgerError::InvalidSlot { parent, block } => Error::InvalidSlot { parent, block },
                 err => Error::Ledger(err),
             })?;

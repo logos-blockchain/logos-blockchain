@@ -733,7 +733,11 @@ where
     )]
     fn handle_proposal_processing_error(&mut self, err: Error, block_id: HeaderId) {
         match err {
-            Error::Cryptarchia(ApiError::ParentMissing { parent, info }) => {
+            Error::Cryptarchia(ApiError::ParentMissing {
+                parent,
+                info,
+                best_tip,
+            }) => {
                 debug!(
                     target: LOG_TARGET, ?block_id, ?parent,
                     "Parent block missing. Trying to enqueue block for orphan processing",
@@ -741,7 +745,7 @@ where
                 if let Err(e) = self.orphan_downloader().enqueue_orphan(
                     block_id,
                     Some(parent),
-                    info.tip,
+                    best_tip,
                     info.lib,
                 ) {
                     error!(
@@ -774,10 +778,15 @@ where
     /// Hand a tip discovered by the watchdog to the orphan downloader and
     /// record the outcome.
     fn enqueue_polled_tip(&mut self, polled: PolledTip) {
-        let PolledTip { tip, height, local } = polled;
+        let PolledTip {
+            tip,
+            height,
+            best_tip,
+            local,
+        } = polled;
         match self
             .orphan_downloader()
-            .enqueue_orphan(tip, None, local.tip, local.lib)
+            .enqueue_orphan(tip, None, best_tip, local.lib)
         {
             Ok(()) => {
                 info!(
@@ -1067,6 +1076,7 @@ mod tests {
         PolledTip {
             tip,
             height: 1,
+            best_tip: genesis,
             local: CryptarchiaInfo {
                 lib: genesis,
                 lib_slot: Slot::genesis(),
@@ -1246,6 +1256,7 @@ mod tests {
         ChainError::ParentMissing {
             parent,
             info: Box::new(polled_tip(genesis()).local),
+            best_tip: genesis(),
         }
     }
 
