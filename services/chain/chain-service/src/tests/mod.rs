@@ -81,7 +81,7 @@ use crate::{
     api::ApiError,
     relays::CryptarchiaConsensusRelays,
     saved_tip_era,
-    service::{get_block_ids, process_block},
+    service::{get_block_ids, process_block, restore_ledger_state},
     states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
     verified::StoredBlock,
 };
@@ -1445,6 +1445,102 @@ fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
 
 /// Verifies `block` at `current_slot`, as a block from the network is, and
 /// processes it.
+/// While bootstrapping, a ledger state deeper than `k` is removed from memory,
+/// and it is rebuilt from stored blocks when a fork needs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
+    // k=1
+    // G(LIB) - b1 - b2 - b3 - b4 - b5
+    //                      \
+    //                       f4
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<_>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    let config = ledger_config(1.try_into().unwrap());
+    let genesis_id: HeaderId = [0; 32].into();
+    let (zk_key, leader_utxo) = utxo();
+    let mut cryptarchia = Cryptarchia::from_genesis(
+        genesis_id,
+        LedgerState::from_utxos([leader_utxo], &config, 0, &ConsensusExcludedKeys::empty()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    );
+
+    let mut chain = vec![cryptarchia.clone()];
+    for _ in 0..5 {
+        let tip = cryptarchia.tip_branch();
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            tip.id(),
+            leader_utxo,
+            &zk_key,
+            tip.slot().strict_add(1.into()),
+            UncleHeaders::empty(),
+        )
+        .unwrap();
+        apply_block(&mut cryptarchia, block, &relays, &new_block_tx, &lib_tx).await;
+        chain.push(cryptarchia.clone());
+    }
+    let [b1, b2, b3, b4, b5] = [1, 2, 3, 4, 5].map(|i| chain[i].tip());
+    let has_state = |cryptarchia: &Cryptarchia, block| cryptarchia.ledger.state(block).is_some();
+
+    assert!(has_state(&cryptarchia, &genesis_id));
+    assert!(!has_state(&cryptarchia, &b1));
+    assert!(!has_state(&cryptarchia, &b2));
+    assert!(!has_state(&cryptarchia, &b3));
+    assert!(has_state(&cryptarchia, &b4));
+    assert!(has_state(&cryptarchia, &b5));
+
+    // Replaying b1, b2 and b3 keeps the states of b3 and the 1 block below it.
+    restore_ledger_state(&mut cryptarchia, b3, relays.storage())
+        .await
+        .unwrap();
+    assert_eq!(cryptarchia.ledger.state(&b3), chain[3].ledger.state(&b3));
+    assert_eq!(cryptarchia.ledger.state(&b2), chain[2].ledger.state(&b2));
+    assert!(!has_state(&cryptarchia, &b1));
+
+    let (f4, _) = try_build_block(
+        &chain[3],
+        b3,
+        leader_utxo,
+        &zk_key,
+        cryptarchia.tip_branch().slot().strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    let (f4_id, f4_slot) = (f4.header().id(), f4.header().slot());
+    apply_block(&mut cryptarchia, f4, &relays, &new_block_tx, &lib_tx).await;
+
+    // Only f4 and the 1 block below it are kept on the fork.
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
+    assert!(!has_state(&cryptarchia, &b2));
+
+    // The states of the fork are kept when another branch is extended.
+    let (b6, _) = try_build_block(
+        &cryptarchia,
+        b5,
+        leader_utxo,
+        &zk_key,
+        f4_slot.strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
+    assert!(has_state(&cryptarchia, &b5));
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
+}
+
 async fn verify_and_process_block(
     cryptarchia: &mut Cryptarchia,
     block: Block<SignedOps<Preverified, StandardMode>>,
@@ -1455,6 +1551,20 @@ async fn verify_and_process_block(
 ) -> Result<crate::service::ProcessBlockOutcome<SignedOps<Preverified, StandardMode>>, Error> {
     let block = cryptarchia.verify_block(block, current_slot)?;
     process_block(cryptarchia, block, relays, new_block_tx, lib_tx, None).await
+}
+
+/// Applies `block` at its own slot.
+async fn apply_block(
+    cryptarchia: &mut Cryptarchia,
+    block: Block<SignedOps<Preverified, StandardMode>>,
+    relays: &CryptarchiaConsensusRelays<SignedOps<Preverified, StandardMode>>,
+    new_block_tx: &broadcast::Sender<crate::ProcessedBlockEvent>,
+    lib_tx: &broadcast::Sender<crate::LibUpdate>,
+) {
+    let slot = block.header().slot();
+    verify_and_process_block(cryptarchia, block, slot, relays, new_block_tx, lib_tx)
+        .await
+        .unwrap();
 }
 
 /// Creates a transfer tx with a fake sig.

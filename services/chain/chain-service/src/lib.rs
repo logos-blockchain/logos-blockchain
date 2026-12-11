@@ -201,9 +201,15 @@ pub enum Query {
         #[educe(Debug(ignore))]
         reply_channel: oneshot::Sender<HeaderIdStream>,
     },
+    /// Returns the ledger state of a block, if it is in memory.
     GetLedgerState {
         block_id: HeaderId,
         reply_channel: oneshot::Sender<Option<LedgerState>>,
+    },
+    /// Returns whether a block is in the block tree.
+    HasBlock {
+        block_id: HeaderId,
+        reply_channel: oneshot::Sender<bool>,
     },
     /// Returns the ledger config of the era of `slot`.
     GetLedgerConfigAtSlot {
@@ -538,6 +544,9 @@ impl Cryptarchia {
         let block = self.verify_block(block, current_slot)?;
         let outcome = self.try_apply_block_with_state_retention(&block)?;
         self.prune_ledger_states(outcome.pruned_blocks.all());
+        if self.is_bootstrapping() {
+            self.keep_recent_ledger_states();
+        }
         Ok((
             outcome.pruned_blocks,
             outcome.reorged_blocks,
@@ -557,7 +566,7 @@ impl Cryptarchia {
         current_slot: Slot,
     ) -> Result<VerifiedBlockHeader, Error> {
         let id = header.id();
-        if self.ledger.state(&id).is_some() {
+        if self.has_block(&id) {
             return Err(Error::AlreadyApplied(id));
         }
 
@@ -603,7 +612,7 @@ impl Cryptarchia {
         let parent = header.parent();
         let slot = header.slot();
 
-        if self.ledger.state(&id).is_some() {
+        if self.has_block(&id) {
             return Err(Error::AlreadyApplied(id));
         }
 
@@ -666,6 +675,9 @@ impl Cryptarchia {
     ///
     /// Details on which blocks are pruned can be found in the
     /// [`lb_cryptarchia_engine::Cryptarchia::receive_block`].
+    ///
+    /// A pruned block has no ledger state if
+    /// [`Self::keep_recent_ledger_states`] removed it.
     pub(crate) fn prune_ledger_states<'a>(
         &'a mut self,
         blocks: impl Iterator<Item = &'a HeaderId>,
@@ -674,15 +686,21 @@ impl Cryptarchia {
         for block in blocks {
             if self.ledger.prune_state_at(block) {
                 pruned_states_count = pruned_states_count.saturating_add(1);
-            } else {
-                error!(
-                   target: LOG_TARGET,
-                    "Failed to prune ledger state for block {:?} which should exist.",
-                    block
-                );
             }
         }
         log_pruned_ledger_states(pruned_states_count);
+    }
+
+    /// Keeps in memory only the ledger states of the LIB, and of the blocks
+    /// from every tip down to its LIB candidate.
+    ///
+    /// It is for the Bootstrapping mode, in which the LIB does not move.
+    pub(crate) fn keep_recent_ledger_states(&mut self) {
+        debug_assert!(self.is_bootstrapping());
+
+        let mut blocks = self.consensus.blocks_down_to_lib_candidates();
+        blocks.insert(self.lib());
+        self.ledger.retain_states(&blocks);
     }
 
     fn online(self) -> (Self, PrunedBlocks<HeaderId>) {

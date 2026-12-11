@@ -237,7 +237,30 @@ where
         })))
     }
 
-    /// Get the ledger state at a specific block
+    /// Whether a block is in the block tree.
+    pub async fn has_block(&self, block_id: HeaderId) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+
+        self.relay
+            .send(
+                Query::HasBlock {
+                    block_id,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending HasBlock")))?;
+
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving HasBlock"))
+        })
+    }
+
+    /// Get the ledger state of a block, if it is in memory.
+    ///
+    /// While bootstrapping, only the states of the LIB and of the blocks that
+    /// are at most `k` blocks below any tip are in memory.
     pub async fn get_ledger_state(
         &self,
         block_id: HeaderId,
