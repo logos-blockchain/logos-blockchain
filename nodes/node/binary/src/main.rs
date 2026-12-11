@@ -43,7 +43,13 @@ async fn main() -> Result<()> {
     let show_config = cli_args.show_config();
 
     let run_config = {
-        let user_config = UserConfig::load(cli_args.user_config_path()).inspect_err(|e| {
+        // `--check-config` and `--show-config` leave the config file as it is.
+        let load = if is_dry_run || show_config {
+            UserConfig::read
+        } else {
+            UserConfig::load
+        };
+        let user_config = load(cli_args.user_config_path()).inspect_err(|e| {
             eprintln!("\nExiting... {e}.\n");
         })?;
         build_run_config(user_config, cli_args)?

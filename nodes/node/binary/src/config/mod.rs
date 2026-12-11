@@ -146,16 +146,26 @@ impl UserConfig {
     /// format: the original is kept as `<config>.<version>.bak` and the
     /// upgraded config, with this build's version, written in its place.
     pub fn load(path: &Path) -> Result<Self> {
+        let (config, upgraded_from) = Self::read_upgraded(path)?;
+        if let Some(from) = upgraded_from {
+            config.save_upgraded(path, from);
+        }
+        Ok(config)
+    }
+
+    /// Loads the user config at `path` as [`Self::load`] does, upgraded but
+    /// without writing anything.
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(Self::read_upgraded(path)?.0)
+    }
+
+    fn read_upgraded(path: &Path) -> Result<(Self, Option<ConfigVersion>)> {
         let mut overrides = match deserialize_value_at_path(path, OnUnknownKeys::Fail)? {
             Value::Null => Value::Mapping(Mapping::new()),
             overrides => overrides,
         };
         let upgraded_from = migrations::upgrade(&mut overrides)?;
-        let config = Self::load_overrides(path, overrides)?;
-        if let Some(from) = upgraded_from {
-            config.save_upgraded(path, from);
-        }
-        Ok(config)
+        Ok((Self::load_overrides(path, overrides)?, upgraded_from))
     }
 
     fn load_overrides(path: &Path, overrides: Value) -> Result<Self> {
@@ -188,7 +198,7 @@ impl UserConfig {
     /// node, which already runs on the upgraded config; it's retried on the
     /// next start.
     fn save_upgraded(&self, path: &Path, from: ConfigVersion) {
-        let backup = (0u32..)
+        let backup = (0..=u32::MAX)
             .map(|n| match n {
                 0 => format!("{}.{from}.bak", path.display()),
                 n => format!("{}.{from}.bak.{n}", path.display()),
