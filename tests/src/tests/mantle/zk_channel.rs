@@ -4,7 +4,7 @@ use lb_api_common::bodies::{
     wallet::fund::{WalletFundRequestBody, WalletFundResponseBody},
     zk_channel::{ZkChannelDepositRequestBody, ZkChannelPrepareDepositResponseBody},
 };
-use lb_config::consensus::UNITS_PER_LGO;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::mantle::{
     Op, OpProof, SignedOps,
     channel::{ChannelState, ZkChannelData},
@@ -52,10 +52,10 @@ use testing_framework_core::scenario::DynError;
 use tokio::time::{sleep, timeout};
 
 /// Generous cap on the fees of these small transactions at genesis gas prices.
-const MAX_ZK_CHANNEL_TX_FEE: u64 = 20_000 * UNITS_PER_LGO;
+const MAX_ZK_CHANNEL_TX_FEE: u64 = 20_000 * LEPTA_PER_LOGOS;
 /// Covers the fees of the test with a wide margin, while staying small next to
 /// the leader notes.
-const FEE_NOTE_AMOUNT: u64 = 50_000 * UNITS_PER_LGO;
+const FEE_NOTE_AMOUNT: u64 = 50_000 * LEPTA_PER_LOGOS;
 const DEPOSIT_AMOUNT: u64 = 1;
 
 /// End-to-end test for the life of a ZK channel:
