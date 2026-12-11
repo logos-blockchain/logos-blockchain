@@ -106,6 +106,9 @@ Feature: PoW mining
     And I have a cluster with capacity of 3 nodes
     And the first 2 nodes are declared as blend providers
     And I have user config override "cryptarchia.service.bootstrap.prolonged_bootstrap_period" as "seconds(0)"
+    # The node proves one ZkTransfer per four claims, a couple of dozen for a
+    # batch this size, which can outlast the default 30 second API timeout.
+    And I have user config override "api.backend.timeout" as "seconds(120)"
     # Give proposals more time to propagate and keep the slot-based reward
     # window open longer in wall-clock time while nodes converge and claim.
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "3"
