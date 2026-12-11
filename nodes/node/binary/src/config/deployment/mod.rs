@@ -457,6 +457,34 @@ mod tests {
         ])
     }
 
+    /// The leader takes `T_M` in each era from that era's Blend record.
+    #[test]
+    fn the_leader_reads_the_message_traversal_time_of_each_era() {
+        let traversal = |ruleset: &EraRuleset| {
+            let EraRuleset::V1(parameters) = ruleset;
+            parameters.blend.message_traversal_rounds()
+        };
+        let genesis = ruleset(|_| ());
+        let slower = ruleset(|parameters| {
+            let delayer = &mut parameters.blend.core.scheduler.delayer;
+            delayer.maximum_release_delay_in_rounds =
+                delayer.maximum_release_delay_in_rounds.saturating_add(1);
+        });
+        assert_ne!(traversal(&genesis), traversal(&slower));
+        let deployment = deployment([(0, genesis.clone()), (10, slower.clone())]).unwrap();
+
+        let per_era =
+            crate::config::cryptarchia::message_traversal_per_era(deployment.era_schedule());
+
+        assert_eq!(
+            per_era
+                .iter()
+                .map(|era| *era.parameters)
+                .collect::<Vec<_>>(),
+            [traversal(&genesis), traversal(&slower)]
+        );
+    }
+
     #[test]
     fn default_initialization() {
         drop(DeploymentSettings::default());
