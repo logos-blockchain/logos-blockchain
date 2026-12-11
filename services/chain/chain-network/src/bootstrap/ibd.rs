@@ -1,4 +1,10 @@
-use std::{collections::HashSet, fmt::Debug, hash::Hash, marker::PhantomData, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Debug,
+    hash::Hash,
+    marker::PhantomData,
+    time::Duration,
+};
 
 use backon::{ExponentialBuilder, Retryable as _};
 use futures::{
@@ -76,7 +82,8 @@ where
 /// Each round, IBD fetches the chain tip from every configured peer in
 /// parallel, enqueues every fetched tip that is not yet in the local tree as
 /// an orphan into the [`OrphanBlocksDownloader`], drains the downloader, then
-/// re-fetches. IBD completes once every fetched tip is in the local tree.
+/// re-fetches. IBD completes once every fetched tip is in the local tree or
+/// has been given up on after `tip_download_max_attempts` rounds.
 ///
 /// The orphan downloader fans out across connected and discovered peers,
 /// so block downloads themselves are not restricted to the configured IBD
@@ -146,7 +153,8 @@ where
     /// 1. Fetch tips from configured peers
     /// 2. Enqueue tips into orphan downloader
     /// 3. Drain orphan downloader, downloading/applying blocks.
-    /// 4. Repeat 1~3 until all tips are present in the local tree
+    /// 4. Repeat 1~3 until all tips are present in the local tree or given up
+    ///    on
     ///
     /// Between each round, sleep for `config.round_delay` to not overload the
     /// configured peers with tip requests if the block downloads have been
@@ -167,10 +175,20 @@ where
             orphan_config.max_rejected_cache_size,
         );
 
+        let mut attempts: HashMap<HeaderId, usize> = HashMap::new();
         loop {
-            let unsynced_tips = self.collect_unsynced_tips(&config).await?;
+            let mut unsynced_tips = self.collect_unsynced_tips(&config).await?;
+            attempts.retain(|tip, _| unsynced_tips.contains(tip));
+            unsynced_tips.retain(|tip| {
+                let attempt = attempts.entry(*tip).or_default();
+                if *attempt == config.tip_download_max_attempts {
+                    error!(target: LOG_TARGET, "giving up on tip {tip:?}: not downloaded after {attempt} rounds");
+                }
+                *attempt = attempt.saturating_add(1);
+                *attempt <= config.tip_download_max_attempts
+            });
             if unsynced_tips.is_empty() {
-                info!(target: LOG_TARGET, "IBD complete: all configured peer tips are present in the local tree");
+                info!(target: LOG_TARGET, "IBD complete: all configured peer tips are present in the local tree or given up on");
                 return Ok(());
             }
             let info = self.block_processor.info().await?;
@@ -350,7 +368,6 @@ pub struct AllPeersFailed;
 mod tests {
     use core::future::ready;
     use std::{
-        collections::HashMap,
         iter::empty,
         num::{NonZero, NonZeroU32, NonZeroU64},
         sync::{
@@ -513,9 +530,9 @@ mod tests {
 
     /// A peer that streams a block whose parent is unknown to the consensus
     /// triggers `process_block` to fail, which must in turn call
-    /// `cancel_active_download` on the orphan downloader. The IBD then keeps
-    /// retrying that same tip (no per-tip retry limit yet), so the test bounds
-    /// the run with a timeout and asserts the failure counter advanced.
+    /// `cancel_active_download` on the orphan downloader. The IBD retries that
+    /// tip `tip_download_max_attempts` times, then gives up on it and
+    /// completes.
     #[tokio::test]
     async fn block_apply_error_triggers_cancel() {
         let invalid_chain = vec![
@@ -533,16 +550,15 @@ mod tests {
             MockNetworkAdapter::<()>::new(vec![(NodeId(0), peer)]),
         );
 
-        let _result = tokio::time::timeout(
-            Duration::from_millis(200),
+        tokio::time::timeout(
+            Duration::from_secs(5),
             ibd.run(config([NodeId(0)].into()), &orphan_config()),
         )
-        .await;
+        .await
+        .expect("IBD test timed out")
+        .expect("IBD should give up on the stuck tip and complete");
 
-        assert!(
-            failures.load(Ordering::SeqCst) > 0,
-            "process_block must have failed at least once",
-        );
+        assert_eq!(failures.load(Ordering::SeqCst), 2);
     }
 
     /// Multi-round flow: round 1 syncs the peer's first reported tip, round 2
@@ -716,6 +732,7 @@ mod tests {
             tips_fetch_min_delay: Duration::from_millis(250),
             tips_fetch_max_delay: Duration::from_secs(1),
             round_delay: Duration::from_secs(1),
+            tip_download_max_attempts: 2,
         }
     }
 
