@@ -80,8 +80,7 @@ impl BinaryEncode for Header {
             proof_of_leadership,
         } = self;
 
-        BEDROCK_VERSION.encoded_length()
-            + slot.encoded_length()
+        slot.encoded_length()
             + parent_block.encoded_length()
             + body_root.encoded_length()
             + proof_of_leadership.encoded_length()
@@ -95,11 +94,8 @@ impl BinaryEncode for Header {
             proof_of_leadership,
         } = self;
 
-        // The wire layout leads with `bedrock_version`, which tells a node
-        // which rules parse the rest of the header.
-        BEDROCK_VERSION.encode_into(out);
-        parent_block.encode_into(out);
         slot.encode_into(out);
+        parent_block.encode_into(out);
         body_root.encode_into(out);
         proof_of_leadership.encode_into(out);
     }
@@ -112,15 +108,8 @@ impl BinaryDecode for Header {
         input: &'input [u8],
         context: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
-        let (input, bedrock_version) = u8::decode(input, context)?;
-        // The block ID hashes this constant.
-        if bedrock_version != BEDROCK_VERSION {
-            return Err(DecodeError::invalid_value::<Self>(
-                "unsupported bedrock_version",
-            ));
-        }
-        let (input, parent_block) = HeaderId::decode(input, context)?;
         let (input, slot) = Slot::decode(input, context)?;
+        let (input, parent_block) = HeaderId::decode(input, context)?;
         let (input, body_root) = ContentId::decode(input, context)?;
         let (input, proof_of_leadership) = Groth16LeaderProof::decode(input, context)?;
 
@@ -138,17 +127,14 @@ impl BinaryDecode for Header {
 
 impl Header {
     /// The fixed-size canonical representation of a header.
-    pub const CANONICAL_ENCODED_SIZE: usize = size_of::<u8>() // bedrock_version
-        + Slot::CANONICAL_ENCODED_SIZE
+    pub const CANONICAL_ENCODED_SIZE: usize = Slot::CANONICAL_ENCODED_SIZE
         + HeaderId::CANONICAL_ENCODED_SIZE
         + ContentId::CANONICAL_ENCODED_SIZE
         + Groth16LeaderProof::CANONICAL_ENCODED_SIZE;
 
-    /// Reads the slot of the encoded header `input` opens with, leaving the
-    /// rest undecoded. The version is not checked, [`Header::decode`] does it.
+    /// Reads the slot the encoded header `input` opens with, leaving the rest
+    /// undecoded.
     pub fn peek_slot(input: &[u8]) -> Result<Slot, DecodeError> {
-        let (input, _bedrock_version) = u8::decode(input, &())?;
-        let (input, _parent_block) = HeaderId::decode(input, &())?;
         Slot::peek_decode(input, &())
     }
 
@@ -244,9 +230,6 @@ impl LeaderProof for Header {
     }
 }
 
-// The spec's header `bedrock_version`, absorbed by the block ID.
-pub const BEDROCK_VERSION: u8 = 1;
-
 // The block ID of a header, from every field but the proof, left out since a
 // Groth16 proof can be re-randomized. A leader computes the entropy
 // contribution and the reward commitment, outputs of its proof, before proving.
@@ -261,7 +244,6 @@ pub fn block_id(
 ) -> HeaderId {
     let mut h = Hasher::new();
     h.update(b"BLOCK_ID_V1");
-    h.update([BEDROCK_VERSION]);
     h.update(parent_block.0);
     h.update(slot.to_le_bytes());
     h.update(body_root.0);
@@ -439,8 +421,9 @@ fn test_serde_json_rejects_oversized_hex() {
 
 #[test]
 fn block_id_matches_the_spec_vector_and_leaves_out_the_proof() {
+    // The spec's `body_root` over its empty uncle list.
     let body_root = ContentId(
-        hex::decode("7883dfd36fe2e06d807dd7146405349f94170533f0cb2ff79a93878e010f50c2")
+        hex::decode("4287950a06e4729b6e312124f9843dd3799a47fa0ddd6e37434d4a340b715b48")
             .unwrap()
             .try_into()
             .unwrap(),
@@ -460,35 +443,13 @@ fn block_id_matches_the_spec_vector_and_leaves_out_the_proof() {
     };
     assert_eq!(
         hex::encode(header(0x22).id().0),
-        "8caa2c2bd19da15ae8a9d38c7155491c60418671ad076b2225b74bb9304f45dd"
+        "7d7f2d7c9bdd8b3b2ccd16dd61b5810d1c3d42e9368d7cc994be92ad76c03461"
     );
     assert_eq!(header(0x22).id(), header(0x23).id());
     // The proof is bound to the block ID, reduced modulo p.
     assert_eq!(
         header(0x22).pol_msg(),
         Fr::from_le_bytes_mod_order(&header(0x22).id().0)
-    );
-
-    // The current spec vector, over the `body_root` of its empty uncle list.
-    let spec_header = Header::new(
-        HeaderId([0x11; 32]),
-        ContentId(
-            hex::decode("7883dfd36fe2e06d807dd7146405349f94170533f0cb2ff79a93878e010f50c2")
-                .unwrap()
-                .try_into()
-                .unwrap(),
-        ),
-        Slot::from(42u64),
-        Groth16LeaderProof::from_parts(
-            lb_pol::PoLProof::from_bytes(&[0x22; 128]),
-            Fr::from(0x5555u64),
-            NoteCommitment(Fr::from(0x4444u64)),
-            0x6666,
-        ),
-    );
-    assert_eq!(
-        hex::encode(spec_header.id().0),
-        "8caa2c2bd19da15ae8a9d38c7155491c60418671ad076b2225b74bb9304f45dd"
     );
 }
 
@@ -544,37 +505,19 @@ fn header_proof_verifies_only_against_its_own_pol_msg() {
 }
 
 #[test]
-fn header_wire_starts_with_the_bedrock_version() {
+fn header_wire_starts_with_the_slot() {
     use lb_binary_codec::canonical::CodecExamples as _;
 
     let header = Header::fixtures().into_iter().next().unwrap().value;
-    let mut bytes = header.encode_to_vec();
+    let bytes = header.encode_to_vec();
+    assert_eq!(bytes.len(), 272);
     assert_eq!(bytes.len(), Header::CANONICAL_ENCODED_SIZE);
-    assert_eq!(bytes[0], BEDROCK_VERSION);
+    assert_eq!(bytes[..8], 42u64.to_le_bytes());
     assert_eq!(Header::decode_all(&bytes, &()).unwrap(), header);
-
-    bytes[0] = BEDROCK_VERSION + 1;
-    assert!(Header::decode_all(&bytes, &()).is_err());
 }
 
 #[test]
-fn header_with_a_version_byte_other_than_one_is_rejected() {
-    use lb_binary_codec::canonical::CodecExamples as _;
-
-    assert_eq!(BEDROCK_VERSION, 0x01);
-    let header = Header::fixtures().into_iter().next().unwrap().value;
-    let mut bytes = header.encode_to_vec();
-    for version in (0..=u8::MAX).filter(|version| *version != 0x01) {
-        bytes[0] = version;
-        assert!(
-            Header::decode_all(&bytes, &()).is_err(),
-            "version {version:#04x}"
-        );
-    }
-}
-
-#[test]
-fn peek_slot_reads_the_slot_after_the_version_and_the_parent() {
+fn peek_slot_reads_the_slot_at_the_start() {
     use lb_binary_codec::canonical::CodecExamples as _;
 
     let header = Header::fixtures().into_iter().next().unwrap().value;
@@ -582,7 +525,7 @@ fn peek_slot_reads_the_slot_after_the_version_and_the_parent() {
     let bytes = header.encode_to_vec();
 
     assert_eq!(Header::peek_slot(&bytes), Ok(Slot::from(42u64)));
-    assert!(Header::peek_slot(&bytes[..33]).is_err());
+    assert!(Header::peek_slot(&bytes[..7]).is_err());
 }
 
 /// Body-root / `HeaderId` test-vector generator.
@@ -612,14 +555,13 @@ fn peek_slot_reads_the_slot_after_the_version_and_the_parent() {
 ///
 /// `body_root = blake2b256( b"BODY_ROOT_V1" || uncle_headers ||
 /// transactions_root )`, where `uncle_headers` is the list encoding: a 1-byte
-/// little-endian element count followed by that many fixed 273-byte entries.
+/// little-endian element count followed by that many fixed 272-byte entries.
 ///
-/// `HeaderId (block_id) = blake2b256( b"BLOCK_ID_V1" || bedrock_version (1B)
-/// ||` `parent_block (32B) || slot_le (8B) || body_root (32B) ||
-/// reward_commitment (32B) || reward_value_le (8B) ||` `entropy_contribution
-/// (32B) )`. The proof is left out, and the preimage absorbs
-/// `reward_commitment` and `reward_value` before `entropy_contribution`, which
-/// is not the header's wire order.
+/// `HeaderId (block_id) = blake2b256( b"BLOCK_ID_V1" || parent_block (32B) ||
+/// slot_le (8B) || body_root (32B) || reward_commitment (32B) ||
+/// reward_value_le (8B) || entropy_contribution (32B) )`. The proof is left
+/// out, and the preimage absorbs `reward_commitment` and `reward_value` before
+/// `entropy_contribution`, which is not the header's wire order.
 ///
 /// The test is `#[ignore]`d so it is skipped by `cargo test --all-features`.
 /// Run it on demand with:
@@ -630,12 +572,47 @@ mod body_root_test_vectors {
     use super::*;
     use crate::{
         block::UncleHeaders,
-        mantle::{fixtures::ops::op_values::FORK_DIGEST, traits::Hashable as _, transactions::Ops},
+        mantle::{
+            fixtures::ops::op_values::FORK_DIGEST,
+            traits::{Hashable, hashable},
+            transactions::{Ops, hash::TxHash},
+        },
         utils::merkle,
     };
 
     /// The uncle maximum of the vectors' era.
     const VECTOR_MAX_UNCLES: u8 = 4;
+
+    /// The leaves of the spec's transactions, one per Operation kind
+    /// (Test Vectors of the Cryptarchia protocol).
+    const SPEC_LEAVES: [&str; 13] = [
+        "36ce055ae0d91575f18c7f35f061a6fd839702478f96fc247a3c83c50faa3813",
+        "a44520e1a56c2d8a9e93a3c2ddbc39b4c5c36e699d909330a2faf59f24834bd7",
+        "d569973b7959089b96cb0a632bc5481b67a72e9eddcebf982298dd3f52f4e6f9",
+        "f8c8967627542e133d25f382d2ae0a24a7b57a235064df5e49b7807a98e9a589",
+        "7534412a583e309a1f4e91f6050e4c5b6b6711f3ed835d6c3a9318499a19499b",
+        "b00b7cd71b6fd2052340288ec411eddde96bb8b2b14a4e284bf992a95ca7e100",
+        "f9f54199046c1cea768da390dea5d7cb609b9b79f3807b16e5b46855f42b5a08",
+        "6c92ea8b434c2be4c6d4de85f1d846207600c2ee067c4e07a769902e61e37e88",
+        "29ceacfb451e4b4fb7971e57508751e9f7f0ab624e40ab5feb710f54cf67f8ec",
+        "2c6cc09407399e6d78d5ca2b5ea6e3a1cb76b4b5edd7441caef28986adc3f11b",
+        "3a6113661ef6084375376599d1c56fa81be273d4c3a82fd43eba8ebed9ca624b",
+        "3baa307a56c7be039c83843e4ddf70cd8e9ab9c1259bf982d2dec9e29c881e6e",
+        "decfa2ccf3441f0fea77a42e2af47a49045261bd4b3d0c89eda8017e9cbb04a0",
+    ];
+
+    /// A transaction that hashes to a given leaf.
+    #[derive(Clone, Copy, Debug)]
+    struct LeafTx([u8; 32]);
+
+    impl Hashable for LeafTx {
+        const HASHER: hashable::Hasher<Self> = |transaction| TxHash::from(transaction.0);
+        type Hash = TxHash;
+
+        fn as_signing(&self) -> Vec<u8> {
+            self.0.to_vec()
+        }
+    }
 
     fn uncle(byte: u8) -> Header {
         Header::new(
@@ -678,9 +655,8 @@ mod body_root_test_vectors {
             "body_root  = blake2b256( b\"BODY_ROOT_V1\" || uncle_headers || transactions_root )"
         );
         println!(
-            "block_id   = blake2b256( b\"BLOCK_ID_V1\" || bedrock_version || parent_block || \
-             slot_le || body_root || reward_commitment || reward_value_le || \
-             entropy_contribution )"
+            "block_id   = blake2b256( b\"BLOCK_ID_V1\" || parent_block || slot_le || \
+             body_root || reward_commitment || reward_value_le || entropy_contribution )"
         );
 
         // 1. Empty block: no transactions.
@@ -764,7 +740,6 @@ mod body_root_test_vectors {
         let proof = header.leader_proof();
         let mut h = Hasher::new();
         h.update(b"BLOCK_ID_V1");
-        h.update([BEDROCK_VERSION]);
         h.update(parent_block.0);
         h.update(slot.to_le_bytes());
         h.update(body_root.0);
@@ -781,7 +756,6 @@ mod body_root_test_vectors {
         // Field labels match the names in the `block_id`/`Header`
         // specification.
         println!("vector 5  : HeaderId (block_id) reusing vector 3's body_root");
-        println!("{:20}: {:02x}", "bedrock_version", BEDROCK_VERSION);
         println!("{:20}: {}", "parent_block", hex::encode(parent_block.0));
         println!("{:20}: {}", "slot", u64::from(slot));
         println!("{:20}: {}", "body_root", hex::encode(body_root.0));
@@ -796,7 +770,54 @@ mod body_root_test_vectors {
     }
 
     #[test]
+    fn header_encoding_matches_the_spec_vector() {
+        // The spec's `uncle_headers[0]`.
+        let spec = concat!(
+            "6600000000000000",
+            "6666666666666666666666666666666666666666666666666666666666666666",
+            "6666666666666666666666666666666666666666666666666666666666666666",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "edf692d95cbdde46ddda5ef7d422436779445c5e66006a42761e1f12efde0018",
+            "c212f3aeb785e49712e7a9353349aaf1255dfb31b7bf60723a480d9293938e19",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "6600000000000000000000000000000000000000000000000000000000000000",
+            "6600000000000000000000000000000000000000000000000000000000000000",
+            "6600000000000000",
+        );
+        let header = uncle(0x66);
+        assert_eq!(hex::encode(header.encode_to_vec()), spec);
+        assert_eq!(
+            Header::decode_all(&hex::decode(spec).unwrap(), &()).unwrap(),
+            header
+        );
+    }
+
+    #[test]
     fn body_root_matches_the_spec_vectors() {
+        let txs: Vec<LeafTx> = SPEC_LEAVES
+            .iter()
+            .map(|leaf| LeafTx(hex::decode(leaf).unwrap().try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            hex::encode(merkle::calculate_transactions_root(&txs)),
+            "8725387724b3777c48ee176f774a14e6e73c95059c53dbf37cff174f654262a4"
+        );
+        assert_eq!(
+            hex::encode(crate::block::body_root(&UncleHeaders::empty(), &txs).0),
+            "4287950a06e4729b6e312124f9843dd3799a47fa0ddd6e37434d4a340b715b48"
+        );
+        let uncles =
+            UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
+        assert_eq!(
+            hex::encode(crate::block::body_root(&uncles, &txs).0),
+            "9480c2ac065a82f4e395e6f0b986f075d5c56d1fa8390e9e710edc04266dd1e8"
+        );
+    }
+
+    /// The node's own sample transactions, one per Operation kind, which are
+    /// not the spec's: these values pin the node's encoding, not the spec.
+    #[test]
+    fn body_root_of_the_node_sample_transactions() {
         let txs: Vec<Ops> = Ops::sample()
             .into_iter()
             .map(|op| Ops::new(FORK_DIGEST, [op]))
@@ -813,7 +834,7 @@ mod body_root_test_vectors {
             UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         assert_eq!(
             hex::encode(crate::block::body_root(&uncles, &txs).0),
-            "2f8a042d2ceb54791cc7fa2dee60278d6e8bcc3093d6a24633438a0d9050c950"
+            "a16c3e64ef5132fe04d3532e5418205c844120740a285edaabee139bd785d3db"
         );
     }
 }
