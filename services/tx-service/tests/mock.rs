@@ -2,12 +2,15 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     num::{NonZero, NonZeroU64},
     pin::Pin,
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
-use futures::{Stream, StreamExt as _, stream};
+use futures::{Stream, StreamExt as _, future, stream};
 use indexmap::IndexMap;
 use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 use lb_core::{
@@ -41,7 +44,8 @@ use lb_services_utils::overwatch::{
     RecoveryData, recovery::operators::RecoveryBackend as RecoveryBackendTrait,
 };
 use lb_storage_service::{
-    StorageService,
+    StorageMsg, StorageService,
+    backend::StorageBackend as _,
     recovery::{StorageRecoveryBackend, load_recovery_data},
     rocksdb,
 };
@@ -58,10 +62,13 @@ use logos_blockchain_tx_service::{
     MempoolMsg, TxMempoolSettings,
     backend::{
         AdmissionLimits, AdmissionTime, MemPool as _, Mempool, MempoolError, MempoolSettings,
-        PoolRecoveryState, PowClaimEvictionSettings, RecoverableMempool as _, Status, TtlSettings,
+        PoolRecoveryState, PowClaimEvictionSettings, QueuedWrite, RecoverableMempool as _, Status,
+        TtlSettings,
     },
     network::adapters::mock::{MOCK_TX_CONTENT_TOPIC, MockAdapter, mock_message},
-    storage::{BlockSlotLookup, MempoolStorageAdapter, adapters::rocksdb::RocksStorageAdapter},
+    storage::{
+        BlockSlotLookup, MempoolStorageAdapter, WriteReply, adapters::rocksdb::RocksStorageAdapter,
+    },
     tx::{service::GenericTxMempoolService, state::TxMempoolState},
 };
 use overwatch::{
@@ -71,6 +78,10 @@ use overwatch::{
 use overwatch_derive::*;
 use tempfile::TempDir;
 use time::OffsetDateTime;
+use tokio::{
+    sync::oneshot::{self, error::TryRecvError},
+    time::timeout,
+};
 
 type MockRecoveryBackend = StorageRecoveryBackend<
     TxMempoolState<PoolRecoveryState<TxHash>, MempoolSettings, ()>,
@@ -189,11 +200,11 @@ fn run_with_mock_pool_node(
     run(settings, temp_dir);
 }
 
-async fn add_tx(
+async fn submit_tx(
     mempool_outbound: &OutboundRelay<<MockMempoolService as ServiceData>::Message>,
     tx: Ops,
-) -> Result<(), MempoolError> {
-    let (reply_channel, reply) = tokio::sync::oneshot::channel();
+) -> oneshot::Receiver<Result<(), MempoolError>> {
+    let (reply_channel, reply) = oneshot::channel();
     mempool_outbound
         .send(MempoolMsg::Add {
             key: tx.hash(),
@@ -203,13 +214,39 @@ async fn add_tx(
         .await
         .unwrap();
 
-    reply.await.expect("mempool should reply to local add")
+    reply
+}
+
+async fn add_tx(
+    mempool_outbound: &OutboundRelay<<MockMempoolService as ServiceData>::Message>,
+    tx: Ops,
+) -> Result<(), MempoolError> {
+    submit_tx(mempool_outbound, tx)
+        .await
+        .await
+        .expect("mempool should reply to local add")
+}
+
+async fn statuses(
+    mempool: &OutboundRelay<<MockMempoolService as ServiceData>::Message>,
+    items: Vec<TxHash>,
+) -> Vec<Status> {
+    let (reply_channel, reply) = oneshot::channel();
+    mempool
+        .send(MempoolMsg::Status {
+            items,
+            reply_channel,
+        })
+        .await
+        .unwrap();
+
+    reply.await.expect("mempool should reply with statuses")
 }
 
 async fn pending_txs(
     mempool_outbound: &OutboundRelay<<MockMempoolService as ServiceData>::Message>,
 ) -> Vec<Ops> {
-    let (reply_channel, reply) = tokio::sync::oneshot::channel();
+    let (reply_channel, reply) = oneshot::channel();
     mempool_outbound
         .send(MempoolMsg::View {
             ancestor_hint: [0; 32].into(),
@@ -229,7 +266,7 @@ async fn txs_by_prefix(
     mempool_outbound: &OutboundRelay<<MockMempoolService as ServiceData>::Message>,
     prefix: TxHashPrefix,
 ) -> Vec<Ops> {
-    let (reply_channel, reply) = tokio::sync::oneshot::channel();
+    let (reply_channel, reply) = oneshot::channel();
     mempool_outbound
         .send(MempoolMsg::GetTransactionsByPrefix {
             prefix,
@@ -249,6 +286,9 @@ async fn txs_by_prefix(
 #[derive(Clone, Default)]
 struct InMemoryStorageAdapter {
     items: Arc<Mutex<BTreeMap<TxHash, Ops>>>,
+    unreadable_items: Arc<Mutex<HashSet<TxHash>>>,
+    fail_next_remove: Arc<AtomicBool>,
+    fail_next_store: Arc<AtomicBool>,
     /// Slots of the blocks "stored" alongside the transactions.
     block_slots: Arc<Mutex<HashMap<HeaderId, Slot>>>,
     /// Blocks whose lookup fails instead of answering.
@@ -294,12 +334,23 @@ impl MempoolStorageAdapter<RuntimeServiceId> for InMemoryStorageAdapter {
 
     async fn complete_era_transition(&mut self, _ended_era: Era) {}
 
-    async fn store_item(&mut self, key: Self::Key, item: Self::Item) -> Result<(), Self::Error> {
+    async fn store_item(
+        &mut self,
+        key: Self::Key,
+        item: Self::Item,
+    ) -> Result<WriteReply<Self::Error>, Self::Error> {
+        if self.fail_next_store.swap(false, Ordering::Relaxed) {
+            return Ok(Box::pin(future::ready(Err(MempoolError::StorageError(
+                "store failed".into(),
+            )))));
+        }
+
         self.items
             .lock()
             .expect("in-memory storage adapter lock should not be poisoned")
             .insert(key, item);
-        Ok(())
+
+        Ok(Box::pin(future::ready(Ok(()))))
     }
 
     async fn get_items(
@@ -311,7 +362,13 @@ impl MempoolStorageAdapter<RuntimeServiceId> for InMemoryStorageAdapter {
                 .items
                 .lock()
                 .expect("in-memory storage adapter lock should not be poisoned");
+            let unreadable = self
+                .unreadable_items
+                .lock()
+                .expect("in-memory storage adapter lock should not be poisoned");
+
             keys.iter()
+                .filter(|key| !unreadable.contains(*key))
                 .filter_map(|key| storage.get(key).cloned())
                 .collect::<Vec<_>>()
         };
@@ -319,14 +376,31 @@ impl MempoolStorageAdapter<RuntimeServiceId> for InMemoryStorageAdapter {
         Ok(Box::pin(stream::iter(items)))
     }
 
-    async fn remove_items(&mut self, keys: &[Self::Key]) -> Result<(), Self::Error> {
+    async fn contains_item(&self, key: &Self::Key) -> Result<bool, Self::Error> {
+        if self.unreadable_items.lock().unwrap().contains(key) {
+            return Err(MempoolError::StorageError("test item read failure".into()));
+        }
+
+        Ok(self.items.lock().unwrap().contains_key(key))
+    }
+
+    async fn remove_items(
+        &mut self,
+        keys: &[Self::Key],
+    ) -> Result<WriteReply<Self::Error>, Self::Error> {
+        if self.fail_next_remove.swap(false, Ordering::Relaxed) {
+            return Ok(Box::pin(future::ready(Err(MempoolError::StorageError(
+                "delete failed".into(),
+            )))));
+        }
+
         for key in keys {
             self.items
                 .lock()
                 .expect("in-memory storage adapter lock should not be poisoned")
                 .remove(key);
         }
-        Ok(())
+        Ok(Box::pin(future::ready(Ok(()))))
     }
 
     async fn get_block_slots(
@@ -376,7 +450,11 @@ impl MempoolStorageAdapter<RuntimeServiceId> for FailingStorageAdapter {
 
     async fn complete_era_transition(&mut self, _ended_era: Era) {}
 
-    async fn store_item(&mut self, _key: Self::Key, _item: Self::Item) -> Result<(), Self::Error> {
+    async fn store_item(
+        &mut self,
+        _key: Self::Key,
+        _item: Self::Item,
+    ) -> Result<WriteReply<Self::Error>, Self::Error> {
         Err(MempoolError::StorageError(
             "test storage failure".to_owned(),
         ))
@@ -389,8 +467,15 @@ impl MempoolStorageAdapter<RuntimeServiceId> for FailingStorageAdapter {
         Ok(Box::pin(stream::empty()))
     }
 
-    async fn remove_items(&mut self, _keys: &[Self::Key]) -> Result<(), Self::Error> {
-        Ok(())
+    async fn contains_item(&self, _key: &Self::Key) -> Result<bool, Self::Error> {
+        Err(MempoolError::StorageError("test storage failure".into()))
+    }
+
+    async fn remove_items(
+        &mut self,
+        _keys: &[Self::Key],
+    ) -> Result<WriteReply<Self::Error>, Self::Error> {
+        Ok(Box::pin(future::ready(Ok(()))))
     }
 
     async fn get_block_slots(
@@ -1008,6 +1093,333 @@ async fn included_tx_resolves_until_its_block_is_immutable() {
     assert!(!pool.save().included_in_canonical.contains_key(&tx_id));
 }
 
+/// Hand `pool` the result of every write it queued, as the service does.
+async fn settle_queued_writes(pool: &mut InMemoryPool) {
+    for (write, result) in pool.take_queued_writes() {
+        if result.await.is_err() {
+            pool.on_write_failed(&write);
+        }
+    }
+}
+
+/// A pool holding `tx` as included at `slot`, with no write outstanding.
+async fn pool_with_included_tx(
+    storage: InMemoryStorageAdapter,
+    tx: &Ops,
+    slot: Slot,
+) -> InMemoryPool {
+    let mut pool = InMemoryPool::new(default_settings(), Era::genesis(), storage);
+    pool.add_item(tx.hash(), tx.clone()).await.unwrap();
+    pool.on_canonical_chain_updated(HashMap::from([(tx.hash(), slot)]), vec![])
+        .await;
+    settle_queued_writes(&mut pool).await;
+    pool
+}
+
+#[tokio::test]
+async fn admission_and_release_each_queue_one_write() {
+    let tx = tx("queued writes");
+    let tx_id = tx.hash();
+    let lib_slot = Slot::from(10u64);
+    let mut pool = InMemoryPool::new(
+        default_settings(),
+        Era::genesis(),
+        InMemoryStorageAdapter::default(),
+    );
+
+    pool.add_item(tx_id, tx.clone()).await.unwrap();
+    let queued = pool.take_queued_writes();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].0, QueuedWrite::Store(tx_id));
+
+    pool.on_canonical_chain_updated(HashMap::from([(tx_id, lib_slot)]), vec![])
+        .await;
+    pool.on_processed_block(HeaderId::from([1; 32]), Slot::from(12u64), lib_slot)
+        .await;
+    let queued = pool.take_queued_writes();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].0, QueuedWrite::Delete(vec![tx_id]));
+    assert!(pool.take_queued_writes().is_empty());
+}
+
+#[tokio::test]
+async fn failed_store_drops_the_transaction() {
+    let storage = InMemoryStorageAdapter::default();
+    let mut pool = InMemoryPool::new(default_settings(), Era::genesis(), storage.clone());
+    let tx = tx("never stored");
+    let tx_id = tx.hash();
+
+    storage.fail_next_store.store(true, Ordering::Relaxed);
+    pool.add_item(tx_id, tx.clone()).await.unwrap();
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Unknown]);
+    assert_eq!(pool.pending_item_count(), 0);
+    assert_eq!(keys_with_prefix(&pool, tx_id), Vec::<TxHash>::new());
+    assert!(!pool.save().pending_items.contains_key(&tx_id));
+
+    processed_block(&mut pool, 12).await;
+    assert!(pool.take_queued_writes().is_empty());
+
+    pool.add_item(tx_id, tx.clone()).await.unwrap();
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+    assert_eq!(stored_items(&pool, tx_id).await, vec![tx]);
+}
+
+#[tokio::test]
+async fn failed_store_drops_a_transaction_its_block_already_carries() {
+    let storage = InMemoryStorageAdapter::default();
+    let mut pool = InMemoryPool::new(default_settings(), Era::genesis(), storage.clone());
+    let tx = tx("included before its store failed");
+    let tx_id = tx.hash();
+
+    storage.fail_next_store.store(true, Ordering::Relaxed);
+    pool.add_item(tx_id, tx).await.unwrap();
+    pool.on_canonical_chain_updated(HashMap::from([(tx_id, Slot::from(10u64))]), vec![])
+        .await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Retained]);
+
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Unknown]);
+    assert_eq!(keys_with_prefix(&pool, tx_id), Vec::<TxHash>::new());
+    assert!(!pool.save().included_in_canonical.contains_key(&tx_id));
+}
+
+#[tokio::test]
+async fn failed_delete_is_retried_with_the_next_release() {
+    let storage = InMemoryStorageAdapter::default();
+    let tx = tx("deleted on the second try");
+    let tx_id = tx.hash();
+    let lib_slot = Slot::from(10u64);
+    let mut pool = pool_with_included_tx(storage.clone(), &tx, lib_slot).await;
+
+    storage.fail_next_remove.store(true, Ordering::Relaxed);
+    pool.on_processed_block(HeaderId::from([1; 32]), Slot::from(12u64), lib_slot)
+        .await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Unknown]);
+    assert_eq!(keys_with_prefix(&pool, tx_id), Vec::<TxHash>::new());
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(stored_items(&pool, tx_id).await, vec![tx]);
+
+    pool.on_processed_block(HeaderId::from([2; 32]), Slot::from(13u64), lib_slot)
+        .await;
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(stored_items(&pool, tx_id).await, Vec::<Ops>::new());
+
+    pool.on_processed_block(HeaderId::from([3; 32]), Slot::from(14u64), lib_slot)
+        .await;
+    assert!(pool.take_queued_writes().is_empty());
+}
+
+#[tokio::test]
+async fn retried_delete_spares_a_transaction_admitted_again() {
+    for result_arrives_before_readmission in [true, false] {
+        let storage = InMemoryStorageAdapter::default();
+        let tx = tx("admitted again after a failed delete");
+        let tx_id = tx.hash();
+        let lib_slot = Slot::from(10u64);
+        let mut pool = pool_with_included_tx(storage.clone(), &tx, lib_slot).await;
+
+        storage.fail_next_remove.store(true, Ordering::Relaxed);
+        pool.on_processed_block(HeaderId::from([1; 32]), Slot::from(12u64), lib_slot)
+            .await;
+        if result_arrives_before_readmission {
+            settle_queued_writes(&mut pool).await;
+        }
+        pool.add_item(tx_id, tx.clone()).await.unwrap();
+        settle_queued_writes(&mut pool).await;
+
+        pool.on_processed_block(HeaderId::from([2; 32]), Slot::from(13u64), lib_slot)
+            .await;
+        settle_queued_writes(&mut pool).await;
+        assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+        assert_eq!(stored_items(&pool, tx_id).await, vec![tx]);
+    }
+}
+
+#[tokio::test]
+async fn failed_delete_is_retried_when_readmission_also_fails() {
+    let storage = InMemoryStorageAdapter::default();
+    let tx = tx("readmission after a failed delete");
+    let tx_id = tx.hash();
+    let lib_slot = Slot::from(10u64);
+    let mut pool = pool_with_included_tx(storage.clone(), &tx, lib_slot).await;
+
+    storage.fail_next_remove.store(true, Ordering::Relaxed);
+    pool.on_processed_block(HeaderId::from([1; 32]), Slot::from(12u64), lib_slot)
+        .await;
+    storage.fail_next_store.store(true, Ordering::Relaxed);
+    pool.add_item(tx_id, tx.clone()).await.unwrap();
+
+    let mut writes = pool.take_queued_writes().into_iter();
+    assert_eq!(writes.len(), 2);
+    let (delete, deleted) = writes.next().unwrap();
+    let (store, stored) = writes.next().unwrap();
+    assert_eq!(delete, QueuedWrite::Delete(vec![tx_id]));
+    assert_eq!(store, QueuedWrite::Store(tx_id));
+
+    assert!(deleted.await.is_err());
+    pool.on_write_failed(&delete);
+    processed_block(&mut pool, 13).await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+    assert!(pool.take_queued_writes().is_empty());
+    assert_eq!(stored_items(&pool, tx_id).await, std::slice::from_ref(&tx));
+
+    assert!(stored.await.is_err());
+    pool.on_write_failed(&store);
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Unknown]);
+
+    processed_block(&mut pool, 14).await;
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(stored_items(&pool, tx_id).await, Vec::<Ops>::new());
+}
+
+#[tokio::test]
+async fn failed_store_of_a_reorged_transaction_drops_it() {
+    let storage = InMemoryStorageAdapter::default();
+    let mut pool = InMemoryPool::new(default_settings(), Era::genesis(), storage.clone());
+    let tx = tx("reorged, never held");
+    let tx_id = tx.hash();
+
+    storage.fail_next_store.store(true, Ordering::Relaxed);
+    let readmitted = pool
+        .on_canonical_chain_updated(
+            HashMap::new(),
+            vec![TxInBlock {
+                tx: tx.clone(),
+                slot: Slot::from(10u64),
+            }],
+        )
+        .await;
+    assert_eq!(readmitted, vec![tx]);
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Unknown]);
+    assert_eq!(keys_with_prefix(&pool, tx_id), Vec::<TxHash>::new());
+}
+
+#[tokio::test]
+async fn admitting_a_retained_transaction_again_queues_no_store() {
+    let storage = InMemoryStorageAdapter::default();
+    let tx = tx("retained, then admitted again");
+    let tx_id = tx.hash();
+    let slot = Slot::from(10u64);
+    let mut pool = pool_with_included_tx(storage.clone(), &tx, slot).await;
+
+    let readmitted = pool
+        .on_canonical_chain_updated(
+            HashMap::new(),
+            vec![TxInBlock {
+                tx: tx.clone(),
+                slot,
+            }],
+        )
+        .await;
+    assert_eq!(readmitted, vec![tx.clone()]);
+    assert!(pool.take_queued_writes().is_empty());
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+
+    pool.remove(&[tx_id]).await;
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Retained]);
+    pool.add_item(tx_id, tx.clone()).await.unwrap();
+    assert!(pool.take_queued_writes().is_empty());
+    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+    assert_eq!(stored_items(&pool, tx_id).await, vec![tx]);
+}
+
+#[tokio::test]
+async fn recovery_drops_a_confirmed_missing_body_and_preserves_unreadable_items() {
+    let storage = InMemoryStorageAdapter::default();
+    let mut pool = InMemoryPool::new(default_settings(), Era::genesis(), storage.clone());
+    let pending = tx("stored pending transaction");
+    let included = tx("stored included transaction");
+    let missing = tx("snapshot taken before a failed store is handled");
+    let unverified = tx("failed store with a presence check error");
+    let (pending_id, included_id, missing_id, unverified_id) = (
+        pending.hash(),
+        included.hash(),
+        missing.hash(),
+        unverified.hash(),
+    );
+
+    pool.add_item(pending_id, pending.clone()).await.unwrap();
+    pool.add_item(included_id, included.clone()).await.unwrap();
+    pool.on_canonical_chain_updated(HashMap::from([(included_id, Slot::from(10u64))]), vec![])
+        .await;
+    settle_queued_writes(&mut pool).await;
+
+    storage.fail_next_store.store(true, Ordering::Relaxed);
+    pool.add_item(missing_id, missing.clone()).await.unwrap();
+    assert_eq!(pool.status(&[missing_id]), [Status::Pending]);
+    storage.fail_next_store.store(true, Ordering::Relaxed);
+    pool.add_item(unverified_id, unverified.clone())
+        .await
+        .unwrap();
+    let snapshot = pool.save();
+
+    storage
+        .unreadable_items
+        .lock()
+        .unwrap()
+        .extend([included_id, unverified_id]);
+    let mut recovered = InMemoryPool::recover(
+        default_settings(),
+        Era::genesis(),
+        snapshot,
+        storage.clone(),
+    )
+    .await;
+    assert_eq!(
+        recovered.status(&[pending_id, included_id, missing_id, unverified_id]),
+        [
+            Status::Pending,
+            Status::Retained,
+            Status::Unknown,
+            Status::Pending
+        ]
+    );
+    assert_eq!(keys_with_prefix(&recovered, pending_id), [pending_id]);
+    assert_eq!(keys_with_prefix(&recovered, included_id), [included_id]);
+    assert_eq!(
+        keys_with_prefix(&recovered, missing_id),
+        Vec::<TxHash>::new()
+    );
+    assert!(!recovered.save().pending_items.contains_key(&missing_id));
+
+    assert!(matches!(
+        recovered.add_item(unverified_id, unverified.clone()).await,
+        Err(MempoolError::StorageError(_))
+    ));
+    assert_eq!(recovered.status(&[unverified_id]), [Status::Pending]);
+
+    storage.unreadable_items.lock().unwrap().clear();
+    assert!(matches!(
+        recovered.add_item(included_id, included.clone()).await,
+        Err(MempoolError::ExistingItem)
+    ));
+    assert_eq!(stored_items(&recovered, pending_id).await, [pending]);
+    assert_eq!(stored_items(&recovered, included_id).await, [included]);
+
+    recovered
+        .add_item(missing_id, missing.clone())
+        .await
+        .unwrap();
+    recovered
+        .add_item(unverified_id, unverified.clone())
+        .await
+        .unwrap();
+    settle_queued_writes(&mut recovered).await;
+    assert_eq!(
+        recovered.status(&[missing_id, unverified_id]),
+        [Status::Pending, Status::Pending]
+    );
+    assert_eq!(stored_items(&recovered, missing_id).await, [missing]);
+    assert_eq!(stored_items(&recovered, unverified_id).await, [unverified]);
+}
+
 /// A tx whose block left the canonical chain is admitted again.
 #[tokio::test]
 async fn reorged_tx_returns_to_pending() {
@@ -1501,6 +1913,336 @@ async fn pool_with_admission_times(
 }
 
 #[test]
+fn the_mempool_keeps_answering_while_storage_holds_its_writes() {
+    run_with_mock_pool_node(Vec::new(), |settings, directory| {
+        let gate_db = rocksdb::RocksBackend::new(rocksdb::RocksBackendSettings {
+            db_path: directory.path().join("gate_db"),
+            ..settings.storage.clone()
+        })
+        .unwrap();
+        let app = OverwatchRunner::<MockPoolNode>::run(settings, None).unwrap();
+
+        app.runtime().handle().block_on(async {
+            timeout(Duration::from_secs(10), async {
+                let handle = app.handle();
+                handle.start_all_services().await.unwrap();
+                let mempool = handle.relay::<MockMempoolService>().await.unwrap();
+                let storage = handle
+                    .relay::<StorageService<RuntimeServiceId>>()
+                    .await
+                    .unwrap();
+
+                let slot = Slot::from(10u64);
+                let finalized = tx("released while storage is held");
+                let finalized_hash = finalized.hash();
+                add_tx(&mempool, finalized).await.unwrap();
+                mempool
+                    .send(MempoolMsg::CanonicalChainUpdated {
+                        entered: HashMap::from([(finalized_hash, slot)]),
+                        reorged: Vec::new(),
+                    })
+                    .await
+                    .unwrap();
+
+                let (entered_tx, entered) = oneshot::channel();
+                let (release, released) = oneshot::channel::<()>();
+                let (reply_channel, gate_reply) = oneshot::channel();
+
+                // Execute holds the storage service's write turn. Dropping
+                // release also unblocks it if the test exits early.
+                storage
+                    .send(StorageMsg::Execute {
+                        transaction: gate_db.txn(move |_| {
+                            entered_tx.send(()).unwrap();
+                            released.blocking_recv().unwrap_or_default();
+                            Ok(None)
+                        }),
+                        reply_channel,
+                    })
+                    .await
+                    .unwrap();
+                entered.await.unwrap();
+
+                // A store, a delete and another store queue behind the held
+                // write turn.
+                let submitted = tx("submitted while storage is held");
+                let mut reply = submit_tx(&mempool, submitted.clone()).await;
+                let mut duplicate_reply = submit_tx(&mempool, submitted.clone()).await;
+                mempool
+                    .send(MempoolMsg::ProcessedBlock {
+                        block_id: HeaderId::from([1; 32]),
+                        slot: Slot::from(12u64),
+                        lib_slot: slot,
+                    })
+                    .await
+                    .unwrap();
+                let reorged = tx("reorged while storage is held");
+                mempool
+                    .send(MempoolMsg::CanonicalChainUpdated {
+                        entered: HashMap::new(),
+                        reorged: vec![TxInBlock {
+                            tx: reorged.clone(),
+                            slot,
+                        }],
+                    })
+                    .await
+                    .unwrap();
+
+                let answered = timeout(
+                    Duration::from_secs(1),
+                    statuses(
+                        &mempool,
+                        vec![finalized_hash, submitted.hash(), reorged.hash()],
+                    ),
+                )
+                .await
+                .expect("the mempool should answer while storage holds its writes");
+                assert_eq!(
+                    answered,
+                    [Status::Unknown, Status::Pending, Status::Pending]
+                );
+                assert!(matches!(reply.try_recv(), Err(TryRecvError::Empty)));
+                assert!(matches!(
+                    duplicate_reply.try_recv(),
+                    Err(TryRecvError::Empty)
+                ));
+
+                release.send(()).unwrap();
+                assert!(gate_reply.await.unwrap().unwrap().is_none());
+                reply.await.unwrap().unwrap();
+                duplicate_reply.await.unwrap().unwrap();
+
+                assert_eq!(pending_txs(&mempool).await, [submitted, reorged]);
+                assert_eq!(
+                    txs_by_prefix(&mempool, finalized_hash.prefix()).await,
+                    Vec::<Ops>::new()
+                );
+
+                handle.shutdown().await.unwrap();
+            })
+            .await
+            .expect("the mempool should not wait for the held writes");
+        });
+        app.blocking_wait_finished()
+            .expect("No service should panic");
+    });
+}
+
+#[test]
+fn a_submission_burst_and_view_finish_after_a_full_storage_relay_drains() {
+    run_with_mock_pool_node(Vec::new(), |settings, directory| {
+        let gate_db = rocksdb::RocksBackend::new(rocksdb::RocksBackendSettings {
+            db_path: directory.path().join("gate_db"),
+            ..settings.storage.clone()
+        })
+        .unwrap();
+        let app = OverwatchRunner::<MockPoolNode>::run(settings, None).unwrap();
+
+        app.runtime().handle().block_on(async {
+            timeout(Duration::from_secs(10), async {
+                let handle = app.handle();
+                handle.start_all_services().await.unwrap();
+                let mempool = handle.relay::<MockMempoolService>().await.unwrap();
+                let storage = handle
+                    .relay::<StorageService<RuntimeServiceId>>()
+                    .await
+                    .unwrap();
+                let sentinel = tx("already pending");
+                add_tx(&mempool, sentinel.clone()).await.unwrap();
+
+                let (entered_tx, entered) = oneshot::channel();
+                let (release, released) = oneshot::channel::<()>();
+                let (reply_channel, gate_reply) = oneshot::channel();
+                storage
+                    .send(StorageMsg::Execute {
+                        transaction: gate_db.txn(move |_| {
+                            entered_tx.send(()).unwrap();
+                            released.blocking_recv().unwrap_or_default();
+                            Ok(None)
+                        }),
+                        reply_channel,
+                    })
+                    .await
+                    .unwrap();
+                entered.await.unwrap();
+
+                // A recovery save may already have queued behind Execute.
+                // Fill until a send has to wait, regardless of who holds
+                // the slot that storage has already taken out of the relay.
+                let mut loads = Vec::new();
+                loop {
+                    let (reply_channel, reply) = oneshot::channel();
+                    let load = StorageMsg::Load {
+                        key: "storage relay filler".into(),
+                        reply_channel,
+                    };
+
+                    let Ok(result) = timeout(Duration::from_millis(50), storage.send(load)).await
+                    else {
+                        break;
+                    };
+                    result.unwrap();
+                    loads.push(reply);
+                    assert!(
+                        loads.len()
+                            <= StorageService::<RuntimeServiceId>::SERVICE_RELAY_BUFFER_SIZE + 1,
+                        "storage must stay behind the held write turn"
+                    );
+                }
+
+                // One Add can be handled and the rest can fit in the
+                // mempool relay even while storage backpressures the handler.
+                let burst_size = MockMempoolService::SERVICE_RELAY_BUFFER_SIZE + 1;
+                let (submitted, submissions) = oneshot::channel();
+                let sender = tokio::spawn({
+                    let mempool = mempool.clone();
+                    async move {
+                        let mut replies = Vec::with_capacity(burst_size);
+                        for index in 0..burst_size {
+                            let tx = tx(&format!("queued submission {index}"));
+                            replies.push(submit_tx(&mempool, tx).await);
+                        }
+
+                        let mut view = std::pin::pin!(pending_txs(&mempool));
+                        assert!(futures::poll!(view.as_mut()).is_pending());
+                        submitted.send(replies).unwrap();
+                        view.await
+                    }
+                });
+
+                let mut replies = submissions.await.unwrap();
+                let first_reply = replies.first_mut().unwrap();
+                assert!(
+                    timeout(Duration::from_millis(100), first_reply)
+                        .await
+                        .is_err(),
+                    "the first Add should still be waiting for storage"
+                );
+
+                release.send(()).unwrap();
+                assert!(gate_reply.await.unwrap().unwrap().is_none());
+                for reply in loads {
+                    assert!(reply.await.unwrap().is_none());
+                }
+
+                for reply in replies {
+                    reply
+                        .await
+                        .unwrap()
+                        .expect("every unique add should succeed");
+                }
+                assert!(sender.await.unwrap().contains(&sentinel));
+                assert_eq!(
+                    statuses(&mempool, vec![sentinel.hash()]).await,
+                    [Status::Pending]
+                );
+
+                handle.shutdown().await.unwrap();
+            })
+            .await
+            .expect("storage, submissions, and View should complete after release");
+        });
+        app.blocking_wait_finished()
+            .expect("No service should panic");
+    });
+}
+
+#[test]
+fn a_large_submission_batch_completes_and_shuts_down() {
+    run_with_mock_pool_node(Vec::new(), |settings, _directory| {
+        let app = OverwatchRunner::<MockPoolNode>::run(settings, None).unwrap();
+
+        app.runtime().handle().block_on(async {
+            timeout(Duration::from_secs(20), async {
+                let handle = app.handle();
+                handle.start_all_services().await.unwrap();
+                let mempool = handle.relay::<MockMempoolService>().await.unwrap();
+                let mut replies = Vec::new();
+
+                for index in 0..1_000 {
+                    replies
+                        .push(submit_tx(&mempool, tx(&format!("batch transaction {index}"))).await);
+                }
+                for reply in replies {
+                    reply
+                        .await
+                        .unwrap()
+                        .expect("every unique add should succeed");
+                }
+
+                assert_eq!(pending_txs(&mempool).await.len(), 1_000);
+                handle.shutdown().await.unwrap();
+            })
+            .await
+            .expect("the admissions and shutdown should complete");
+        });
+        app.blocking_wait_finished()
+            .expect("No service should panic");
+    });
+}
+
+#[test]
+fn a_failed_body_write_returns_an_error_to_the_submitter() {
+    run_with_mock_pool_node(Vec::new(), |mut settings, _directory| {
+        drop(rocksdb::RocksBackend::new(settings.storage.clone()).unwrap());
+        settings.storage.read_only = true;
+        let app = OverwatchRunner::<MockPoolNode>::run(settings, None).unwrap();
+
+        app.runtime().handle().block_on(async {
+            timeout(Duration::from_secs(10), async {
+                let handle = app.handle();
+                handle.start_all_services().await.unwrap();
+                let mempool = handle.relay::<MockMempoolService>().await.unwrap();
+                let network = handle
+                    .relay::<NetworkService<Mock, SystemTimeBackend, RuntimeServiceId>>()
+                    .await
+                    .unwrap();
+
+                let (reply_channel, subscription) = oneshot::channel();
+                mempool
+                    .send(MempoolMsg::SubscribeToAccepted { reply_channel })
+                    .await
+                    .unwrap();
+                let mut accepted = subscription.await.unwrap();
+
+                let (sender, subscription) = oneshot::channel();
+                network
+                    .send(NetworkMsg::SubscribeToPubSub { sender })
+                    .await
+                    .unwrap();
+                let mut gossip = subscription.await.unwrap();
+
+                let submitted = tx("stored in a read-only database");
+                let hash = submitted.hash();
+                let error = add_tx(&mempool, submitted)
+                    .await
+                    .expect_err("a failed write should fail the Add request");
+
+                assert!(matches!(error, MempoolError::StorageError(_)));
+                assert_eq!(statuses(&mempool, vec![hash]).await, [Status::Unknown]);
+                assert_eq!(pending_txs(&mempool).await, Vec::<Ops>::new());
+                assert!(matches!(
+                    accepted.try_recv(),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                ));
+                assert!(
+                    timeout(Duration::from_millis(100), gossip.next())
+                        .await
+                        .is_err(),
+                    "a submission with a failed write must not be gossiped"
+                );
+
+                handle.shutdown().await.unwrap();
+            })
+            .await
+            .expect("a failed write should return to the submitter");
+        });
+        app.blocking_wait_finished()
+            .expect("No service should panic");
+    });
+}
+
+#[test]
 fn local_submission_rejects_oversized_tx() {
     run_with_mock_pool_node(Vec::new(), |settings, _temp_dir| {
         let app = OverwatchRunner::<MockPoolNode>::run(settings, None)
@@ -1642,7 +2384,7 @@ fn test_mock_mempool() {
             // try to wait all ops to be stored in mempool
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let (mtx, mrx) = tokio::sync::oneshot::channel();
+                let (mtx, mrx) = oneshot::channel();
                 mempool_outbound
                     .send(MempoolMsg::View {
                         ancestor_hint: [0; 32].into(),
@@ -1655,13 +2397,13 @@ fn test_mock_mempool() {
 
                 if items.len() == exp_txns.len() {
                     assert_eq!(exp_txns, items);
-                    exist.store(true, std::sync::atomic::Ordering::SeqCst);
+                    exist.store(true, Ordering::SeqCst);
                     break;
                 }
             }
         });
 
-        while !exist2.load(std::sync::atomic::Ordering::SeqCst) {
+        while !exist2.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(200));
         }
 

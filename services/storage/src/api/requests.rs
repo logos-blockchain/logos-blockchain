@@ -36,6 +36,7 @@ pub enum StorageMsg {
     Store {
         key: Bytes,
         value: Bytes,
+        response_tx: Sender<Result<(), String>>,
     },
     Remove {
         key: Bytes,
@@ -92,6 +93,7 @@ pub enum StorageMsg {
     },
     StoreTransactions {
         transactions: HashMap<TxHash, Bytes>,
+        response_tx: Sender<Result<(), String>>,
     },
     GetTransactions {
         tx_hashes: Vec<TxHash>,
@@ -99,6 +101,7 @@ pub enum StorageMsg {
     },
     RemoveTransactions {
         tx_hashes: Vec<TxHash>,
+        response_tx: Sender<Result<(), String>>,
     },
 }
 
@@ -145,7 +148,7 @@ impl Debug for StorageMsg {
                     "LoadPrefix {{ {prefix:?} {start_key:?}, {end_key:?}, limit: {limit:?} }}"
                 )
             }
-            Self::Store { key, value } => {
+            Self::Store { key, value, .. } => {
                 write!(f, "Store {{ {key:?}, {value:?}}}")
             }
             Self::Remove { key, .. } => {
