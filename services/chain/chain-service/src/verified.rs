@@ -40,10 +40,8 @@ impl VerifiedBlockHeader {
 /// A header that passed the checks of Block Header Verification that need no
 /// ledger state.
 ///
-/// [`Self::new`] and [`Self::verify`] together check the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
-/// as well as the rules that need the header alone.
-/// Rule 8 (Block is a descendant of LIB) is implied by Rule 7, since all
-/// forks deeper than LIB are pruned.
+/// [`Self::new`] and [`Self::verify`] together check the rules 4 to 8 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
+/// the number of uncles, and the rules that need the header alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatelessVerifiedBlockHeader {
     header: Header,
@@ -68,11 +66,17 @@ impl StatelessVerifiedBlockHeader {
         }
 
         let Some(parent) = cryptarchia.consensus.branches().get(&header.parent()) else {
+            if !cryptarchia.consensus.admits_block_at(header.slot()) {
+                return Err(Error::OutsideUncleWindow(header.id()));
+            }
             return Err(Error::ParentMissing {
                 parent: header.parent(),
                 info: Box::new(cryptarchia.info()),
             });
         };
+        if !cryptarchia.consensus.admits_child_of(parent) {
+            return Err(Error::OutsideUncleWindow(header.id()));
+        }
 
         if header.slot() > current_slot {
             return Err(Error::FutureBlock {

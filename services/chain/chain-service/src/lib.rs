@@ -131,6 +131,10 @@ pub enum Error {
     ParentIdNotFound(HeaderId),
     #[error("Awaiting genesis time")]
     AwaitingGenesisTime,
+    #[error(
+        "Block {0} forks from the chain of the latest immutable block too far before that block"
+    )]
+    OutsideUncleWindow(HeaderId),
     #[error("Block carries {count} uncles, more than the {max} its era allows")]
     TooManyUncles { count: usize, max: u8 },
     #[error("Batch deferred proof verification error: {0}")]
@@ -195,6 +199,10 @@ pub enum ConsensusMsg<Tx> {
     /// Notification from chain-network that Initial Block Download has
     /// completed.
     IbdCompleted,
+    /// Records that `broadcast` holds for a block of the tree: the node
+    /// received a proposal with its header on the broadcasting channel, or
+    /// sent one there.
+    MarkBroadcast(HeaderId),
 }
 
 impl<Tx> From<Query> for ConsensusMsg<Tx> {
@@ -660,6 +668,9 @@ impl Cryptarchia {
                     parent,
                     info: Box::new(self.info()),
                 },
+                lb_cryptarchia_engine::Error::OutsideUncleWindow(id) => {
+                    Error::OutsideUncleWindow(id)
+                }
                 err => Error::Consensus(err),
             })?;
 
@@ -1447,6 +1458,10 @@ where
             }
             applied += 1;
             debug!(target: LOG_TARGET, "{applied}/{n_blocks} blocks applied during initialization");
+        }
+
+        for &block in &recovery_state.broadcast {
+            cryptarchia.consensus.mark_broadcast(block);
         }
 
         // What the blocks not replayed wrote in the nullifier store: forks lost

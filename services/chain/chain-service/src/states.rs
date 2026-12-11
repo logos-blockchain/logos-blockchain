@@ -61,6 +61,8 @@ pub struct CryptarchiaConsensusState {
     pub(crate) tip: HeaderId,
     /// The tips of the block tree.
     pub(crate) tips: Vec<HeaderId>,
+    /// The blocks of the tree for which `broadcast` holds.
+    pub(crate) broadcast: Vec<HeaderId>,
     pub(crate) tip_era: TipEra,
     pub(crate) lib: HeaderId,
     pub(crate) lib_block_length: u64,
@@ -119,6 +121,7 @@ impl CryptarchiaConsensusState {
                 .branches()
                 .map(lb_cryptarchia_engine::Branch::id)
                 .collect(),
+            broadcast: cryptarchia.consensus.broadcast_blocks().copied().collect(),
             tip_era: TipEra::at(tip.slot(), fork_digests),
             lib: lib.id(),
             genesis_id: cryptarchia.genesis_id,
@@ -149,6 +152,7 @@ impl ServiceState for CryptarchiaConsensusState {
         Ok(Self {
             tip: genesis_id,
             tips: vec![genesis_id],
+            broadcast: Vec::new(),
             tip_era: TipEra {
                 slot: Slot::genesis(),
                 fork_digest: *genesis_fork_digest,
