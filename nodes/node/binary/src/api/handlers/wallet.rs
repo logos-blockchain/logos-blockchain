@@ -42,6 +42,18 @@ pub async fn get_balance(
 
 #[utoipa::path(
 get,
+path = paths::wallet::KNOWN_ADDRESSES,
+responses(
+    (status = 200, description = "Get every key of the wallet, with its kind"),
+    (status = 500, description = "Internal server error", body = ErrorBody),
+)
+)]
+pub async fn get_known_addresses(State(handle): State<Handle>) -> Response {
+    make_request_and_return_response!(wallet::known_addresses_labeled(&handle))
+}
+
+#[utoipa::path(
+get,
 path = paths::LEADER_AGED_NOTES,
 responses(
     (status = 200, description = "Get the wallet notes eligible to lead"),
