@@ -429,14 +429,17 @@ where
             return Ok(storage_path);
         };
 
+        let lib = cryptarchia.lib();
+        // Both paths can include LIB.
+        let overlap = usize::from(storage_path.last() == Some(&lib));
         let engine_path = Self::compute_path_from_engine(
             cryptarchia,
-            cryptarchia.lib(),
+            lib,
             target_block,
-            remaining_limit,
+            remaining_limit.saturating_add(overlap),
         )?;
 
-        storage_path.extend(engine_path.iter());
+        storage_path.extend(engine_path.into_iter().skip(overlap));
 
         Ok(storage_path)
     }
@@ -576,7 +579,7 @@ mod tests {
         },
         proofs::leader_proof::{LeaderPrivate, LeaderPublic},
     };
-    use lb_cryptarchia_engine::{Config, UncleSlots};
+    use lb_cryptarchia_engine::{Config, Cryptarchia, State, UncleSlots};
     use lb_groth16::Fr;
     use lb_key_management_system_keys::keys::{Ed25519Key, UnsecuredZkKey};
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
@@ -650,21 +653,12 @@ mod tests {
     #[tokio::test]
     async fn test_storage_to_engine_hybrid_path() {
         let mut env = TestEnv::new().await;
+        let ids = env.setup_hybrid_chain(3, 2).await;
 
-        let storage_blocks = env.create_storage_only_blocks(5).await;
-        let engine_blocks = env.create_engine_only_blocks(3).await;
-
-        let known_blocks = HashSet::from([storage_blocks[2]]);
-        let target_block = engine_blocks[1];
-
-        let expected = vec![
-            storage_blocks[3],
-            storage_blocks[4],
-            engine_blocks[0],
-            engine_blocks[1],
-        ];
-
-        env.retrieve_and_validate_blocks(target_block, &known_blocks, &expected)
+        let known_blocks = HashSet::from([ids[0]]);
+        let expected = &ids[1..=3];
+        env.provider.config.batch_size = NonZeroUsize::new(expected.len()).unwrap();
+        env.retrieve_and_validate_blocks(ids[4], &known_blocks, expected)
             .await;
     }
 
@@ -754,7 +748,7 @@ mod tests {
     struct TestEnv {
         service: overwatch::overwatch::Overwatch<RuntimeServiceId>,
         storage_relay: OutboundRelay<StorageMsg>,
-        cryptarchia: lb_cryptarchia_engine::Cryptarchia<HeaderId>,
+        cryptarchia: Cryptarchia<HeaderId>,
         proof: lb_core::proofs::leader_proof::Groth16LeaderProof,
         provider: BlockProvider<SignedOps<Unverified, StandardMode>>,
     }
@@ -816,13 +810,13 @@ mod tests {
             (service, storage_relay)
         }
 
-        fn create_block_sequence(&self, count: usize, slot_offset: u64) -> Vec<TestBlock> {
+        fn create_block_sequence(&self, count: usize) -> Vec<TestBlock> {
             let mut blocks = Vec::new();
             let mut prev_header = HeaderId::from([0u8; 32]);
 
             for i in 0..count {
                 // Genesis slot is not allowed for normal blocks
-                let slot = Slot::from(slot_offset + (i + 1) as u64);
+                let slot = Slot::from((i + 1) as u64);
                 let block = self
                     .build_block_with_parent(prev_header, slot)
                     .expect("Failed to build block with parent");
@@ -836,7 +830,7 @@ mod tests {
         }
 
         async fn setup_chain_with_blocks(&mut self, count: usize) -> Vec<HeaderId> {
-            let blocks = self.create_block_sequence(count, 0);
+            let blocks = self.create_block_sequence(count);
             let mut ids = Vec::new();
 
             for (block, header_id, prev_header, slot) in blocks {
@@ -848,7 +842,7 @@ mod tests {
         }
 
         async fn create_storage_only_blocks(&self, count: usize) -> Vec<HeaderId> {
-            let blocks = self.create_block_sequence(count, 0);
+            let blocks = self.create_block_sequence(count);
             let mut ids = Vec::new();
 
             for (block, header_id, _prev_header, slot) in blocks {
@@ -859,34 +853,36 @@ mod tests {
             ids
         }
 
-        async fn create_engine_only_blocks(&mut self, count: usize) -> Vec<HeaderId> {
-            let blocks = self.create_block_sequence(count, 100);
-            let mut ids = Vec::new();
-
-            for (i, (block, header_id, prev_header, slot)) in blocks.iter().enumerate() {
-                if i == 0 {
-                    self.cryptarchia = Self::new_cryptarchia(
-                        *header_id,
-                        self.cryptarchia
-                            .era_schedule()
-                            .genesis()
-                            .parameters
-                            .slot_activation_coeff(),
-                    );
-                }
-
-                if i > 0 {
-                    self.cryptarchia
-                        .receive_block(*header_id, *prev_header, *slot, UncleSlots::default())
-                        .expect("Failed to add block to cryptarchia");
-                }
-
-                // Store in storage but NOT as immutable storage
-                self.store_block_only(block, *header_id).await;
-                ids.push(*header_id);
+        /// Builds a chain with LIB indexed and in the engine.
+        async fn setup_hybrid_chain(
+            &mut self,
+            immutable_count: usize,
+            unfinalized_count: usize,
+        ) -> Vec<HeaderId> {
+            let blocks = self.create_block_sequence(immutable_count + unfinalized_count);
+            let (immutable, unfinalized) = blocks.split_at(immutable_count);
+            for (block, id, _, slot) in immutable {
+                self.store_block_in_storage(block, *id, *slot).await;
             }
 
-            ids
+            let (_, lib, parent, slot) = immutable.last().expect("hybrid chain has a LIB");
+            self.cryptarchia = Cryptarchia::from_lib(
+                *lib,
+                *parent,
+                self.cryptarchia.era_schedule().clone().into(),
+                State::Bootstrapping,
+                *slot,
+                immutable_count as u64,
+                UncleSlots::default(),
+            );
+            for (block, id, parent, slot) in unfinalized {
+                self.cryptarchia
+                    .receive_block(*id, *parent, *slot, UncleSlots::default())
+                    .unwrap();
+                self.store_block_only(block, *id).await;
+            }
+
+            blocks.into_iter().map(|(_, id, ..)| id).collect()
         }
 
         fn build_block_with_parent(
@@ -1060,7 +1056,7 @@ mod tests {
         }
 
         fn make_test_proof(
-            cryptarchia: &lb_cryptarchia_engine::Cryptarchia<HeaderId>,
+            cryptarchia: &Cryptarchia<HeaderId>,
         ) -> lb_core::proofs::leader_proof::Groth16LeaderProof {
             let leader_sk = UnsecuredZkKey::zero();
             let utxo = Utxo {
@@ -1127,8 +1123,8 @@ mod tests {
         fn new_cryptarchia(
             lib: HeaderId,
             slot_activation_coeff: ProperFraction,
-        ) -> lb_cryptarchia_engine::Cryptarchia<HeaderId> {
-            <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
+        ) -> Cryptarchia<HeaderId> {
+            <Cryptarchia<_>>::from_lib(
                 lib,
                 lib,
                 crate::tests::single_consensus_era(Config::new(
@@ -1138,7 +1134,7 @@ mod tests {
                     12.try_into().unwrap(),
                     4,
                 )),
-                lb_cryptarchia_engine::State::Bootstrapping,
+                State::Bootstrapping,
                 0.into(),
                 0,
                 UncleSlots::default(),
