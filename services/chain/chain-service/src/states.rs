@@ -59,6 +59,8 @@ pub fn saved_tip_era(recovery_data: &RecoveryData) -> Result<Option<TipEra>, Dyn
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CryptarchiaConsensusState {
     pub(crate) tip: HeaderId,
+    /// The tips of the block tree.
+    pub(crate) tips: Vec<HeaderId>,
     pub(crate) tip_era: TipEra,
     pub(crate) lib: HeaderId,
     pub(crate) lib_block_length: u64,
@@ -111,6 +113,12 @@ impl CryptarchiaConsensusState {
         let tip = cryptarchia.consensus.tip_branch();
         Ok(Self {
             tip: tip.id(),
+            tips: cryptarchia
+                .consensus
+                .branches()
+                .branches()
+                .map(lb_cryptarchia_engine::Branch::id)
+                .collect(),
             tip_era: TipEra::at(tip.slot(), fork_digests),
             lib: lib.id(),
             genesis_id: cryptarchia.genesis_id,
@@ -140,6 +148,7 @@ impl ServiceState for CryptarchiaConsensusState {
 
         Ok(Self {
             tip: genesis_id,
+            tips: vec![genesis_id],
             tip_era: TipEra {
                 slot: Slot::genesis(),
                 fork_digest: *genesis_fork_digest,
