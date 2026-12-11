@@ -25,7 +25,10 @@ use crate::{
         },
     },
     input::EncapsulationInput,
-    message::public_header::VerifiedPublicHeader,
+    message::{
+        blending_header::BLENDING_HEADER_ENCODED_SIZE,
+        public_header::{PUBLIC_HEADER_ENCODED_SIZE, VerifiedPublicHeader},
+    },
 };
 
 /// The payload body size of the test messages.
@@ -488,6 +491,144 @@ fn payload_body_round_trips_through_encapsulation() {
         panic!("Expected a completed message");
     };
     assert_eq!(fully_decapsulated_message.payload_body(), BODY);
+}
+
+#[test]
+fn blending_header_differences_change_at_every_hop() {
+    // Decapsulation shifts the blending headers by one position. If two
+    // received blending headers had the same exclusive-or as the two they
+    // become, an observer of both copies of a message would link them.
+    const LAYERS: usize = 4;
+    let verifier = NeverFailingProofsVerifier;
+
+    let blocks_xor = |message: &[u8], index: usize| {
+        let start = PUBLIC_HEADER_ENCODED_SIZE + index * BLENDING_HEADER_ENCODED_SIZE;
+        let (first, second) = message[start..start + 2 * BLENDING_HEADER_ENCODED_SIZE]
+            .split_at(BLENDING_HEADER_ENCODED_SIZE);
+        first
+            .iter()
+            .zip(second)
+            .map(|(a, b)| a ^ b)
+            .collect::<Vec<_>>()
+    };
+
+    let (inputs, blend_node_enc_keys) = generate_inputs(LAYERS);
+    let mut received = EncapsulatedMessage::from(
+        try_new_fully_encapsulated(&inputs, PayloadType::BlockProposal, body(b"hello")).unwrap(),
+    );
+    // Every hop but the last releases a message.
+    for key in blend_node_enc_keys[1..].iter().rev() {
+        let DecapsulationOutput::Incompleted {
+            remaining_encapsulated_message,
+            ..
+        } = received
+            .clone()
+            .verify_public_header(&verifier)
+            .unwrap()
+            .decapsulate(
+                key,
+                &RequiredProofOfSelectionVerificationInputs::default(),
+                &verifier,
+            )
+            .unwrap()
+        else {
+            panic!("Expected an incompleted message");
+        };
+        let released = remaining_encapsulated_message.encode();
+        for index in 1..LAYERS - 1 {
+            assert_ne!(
+                blocks_xor(&received.encode(), index),
+                blocks_xor(&released, index - 1)
+            );
+        }
+        received = *remaining_encapsulated_message;
+    }
+}
+
+/// [`three_layer_message`], which pins the key stream position each blending
+/// header is encrypted with. It was built from the spec's key stream rule by an
+/// implementation independent of this crate, taking the reconstructable
+/// blending headers as this crate builds them
+/// (`BlendingHeader::pseudo_random`), which differ from the spec's.
+///
+/// If this fails after a key stream change, fix the code: do not regenerate the
+/// hex from this crate's output, which accepts whatever the key stream code
+/// does. Re-derive the positions from the key stream rule of the Message
+/// Encapsulation spec. If it fails after a deliberate change elsewhere in the
+/// message, the hex is stale rather than the code wrong, and it must be rebuilt
+/// by an implementation independent of this crate.
+const THREE_LAYER_MESSAGE: &str = concat!(
+    // Public header
+    "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003c7d5f0f92a4776b1fe9e692eb0d7be731fe390527f509cf7eb6eb8390c0a501454c010c1f5348588d5716c4a79b56fb13a331bb821d3fb9e692be863a7f0d0a",
+    // Blending headers 1, 2 and 3
+    "f30a72893a7c2846d6a3b2eb759dadb883a00a39287ccbb22cf6dbc6d3a740019244557f3d966fa4300176ad8d7612f701cabe6f7bdee4409d291a450c2af9e40c4984fade9257f0f85f8207b6f793a8e66d7dfbb44157b650f3766c11536680c68d913db73bb1edf44a43d766124a626ad83b7bc16ddc7cf43695ae8a83c331e5195a739e0ef794441bdc022246bba26c9610486d6e38292a7d16a9e7620a16e991201f51aa180f7513f4ea87ce639a45891093fa96dd239e565c94d7c6b2f20e8e9c8dc204376136121df01099e2105c286f39f17f1b96a5fcbc30bbd4626b67289e0ff6c58da20fe380f3c4bf135bb9ef4e994c191781350a5968b0e58fdcbb4c10c3876cee5d6e71f8463cb79b4b9768a246bce074de0a2379a7791c04c85a",
+    "0145f68efb44d6c171bcc7bbc3b46d2fc801a36adf27cc847f7ec73a4656490fae336877f09eddcb6e9f6bd5637d529ac46bd33a4898375481298981951a7b7a713dae2f4815530db1668aec3e8f4d3f7a5a0004a27fb2ebc3022ad09e4c6f07a71d1eafbc7152d43a3f304db4896298cbaa3149b5a35e6e111bea3ae0317a2d5109732f808d1bcba03ee29e041f1a33888467d82c2f0a1ddbe358dc6428e8219c7fa200fe6e764fe0b572c350633f662ad4acc3efb5c037e3376f450c05aac7128e60732ab507f64b048f4bd2506ba5cc3c477b2b5e3d9945751adf058382c3d794aa25aa2d60812e3e078c2c48b020f65b87a75e211ed8672ea239222352779d31bfb3ed2865aedf6e147cce4efa66bdb9b326aa8dfdeb2a7debfabfd6bd7a25",
+    "0b33c67d79ab59ff3b490690ffe3232ccc16ed84ea0730179654509a34def94173de6c6cd41393ee0121a6bed49f5c0a44630be9d7e1719bdd0a5a33a19b276fea8457fc0f2da651951be2b0653a8cd58814594f5f42b91a59f79579f258ddb739746d9a78d400733e2b019fc703f75037a4e7599485b527406587b1b114247d162510eda3ad7697912ec464fdf9ed0745e49e0af2a5c92c9f760a46c984e40f168cb65025fc26e14516b7b0e9689a48cec1896b66602e8ec3e0378c3579292ea9ce38183b84c7f020ca86e37e9e5ad662e66d1734a8ec47d6abfc549b8400a236854df656c33d1288291ef505a2e2788733e05bef4a80efa69aa4515f1bde72efb5b856324c15fd091646c10016d212491be871c99797f757cc3d9d6aa9ea0109",
+    // Payload
+    "561cbc86fd7ec24db0f9b07f1fd3b523085ad2aab92959ca5dabc2729647cca18b786fe91ea69be3f7de279ba148c4c60f27714e59f64d989e1d3e8941151d559a4507",
+);
+
+#[test]
+fn message_with_three_blending_headers_matches_reference() {
+    // A message with one blending header fixes only the key streams of
+    // positions 1 and 2. Three blending headers fix every position a blending
+    // header takes.
+    assert_eq!(
+        hex::encode(three_layer_message().encode()),
+        THREE_LAYER_MESSAGE
+    );
+}
+
+/// A message encapsulated three times with fixed keys and a body that fills
+/// [`PAYLOAD_BODY_SIZE`], so that none of its bytes is random. Layer `i` (from
+/// `0`) has the recipient key `[1 + 3i; 32]` and the ephemeral key
+/// `[2 + 3i; 32]`, and the outer sender has the key `[3; 32]`.
+fn three_layer_message() -> EncapsulatedMessage {
+    let inputs = (0..3u8)
+        .map(|i| {
+            EncapsulationInput::new(
+                UnsecuredEd25519Key::from_bytes(&[2 + 3 * i; 32]),
+                &UnsecuredEd25519Key::from_bytes(&[1 + 3 * i; 32]).public_key(),
+                VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
+                VerifiedProofOfSelection::from_bytes_unchecked([0; _]),
+            )
+        })
+        .collect::<Vec<_>>();
+    let (part, signing_key, proof_of_quota) = inputs.iter().enumerate().fold(
+        (
+            EncapsulatedPart::try_initialize(
+                &inputs,
+                PayloadType::BlockProposal,
+                body(&[0xAA; PAYLOAD_BODY_SIZE as usize]),
+                inputs.len(),
+            )
+            .unwrap(),
+            UnsecuredEd25519Key::from_bytes(&[3; 32]),
+            VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
+        ),
+        |(part, signing_key, proof_of_quota), (i, input)| {
+            (
+                part.encapsulate(
+                    input.ephemeral_encryption_key(),
+                    &signing_key,
+                    &proof_of_quota,
+                    *input.proof_of_selection(),
+                    i == 0,
+                ),
+                input.ephemeral_signing_key().clone(),
+                *input.proof_of_quota(),
+            )
+        },
+    );
+    EncapsulatedMessageWithVerifiedPublicHeader::from_components(
+        VerifiedPublicHeader::new(
+            proof_of_quota,
+            signing_key.public_key(),
+            part.sign(&signing_key),
+        ),
+        part,
+    )
+    .into()
 }
 
 #[test]
