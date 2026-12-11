@@ -148,7 +148,7 @@ fn cryptarchia_switch_to_online() {
     let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
     cryptarchia.prune_ledger_states(&pruned_blocks);
     assert_eq!(cryptarchia.lib(), block_ids[2]);
-    // All immutable blocks (G, B1, excluding LIB) should have been pruned
+    // G and B1 became immutable.
     assert_eq!(
         pruned_blocks
             .immutable_blocks()
@@ -162,6 +162,95 @@ fn cryptarchia_switch_to_online() {
     // states are kept.
     assert_eq!(cryptarchia.ledger.base(), block_ids[0]);
     assert!(cryptarchia.ledger.state(&block_ids[1]).is_some());
+}
+
+#[test]
+fn block_extending_a_kept_ancestor_of_the_lib_is_applied() {
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let genesis_id: HeaderId = GENESIS_ID.into();
+    let mut cryptarchia =
+        genesis_cryptarchia_on(note, single_era(ledger_config(NonZero::new(1).unwrap())));
+
+    // G - B1 - B2 - B3
+    let mut block_ids = vec![genesis_id];
+    let mut slot = Slot::new(1);
+    while block_ids.len() < 4 {
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            *block_ids.last().unwrap(),
+            &note,
+            secret_key,
+            slot,
+            Uncles::empty(),
+        )
+        .expect("should find a winning slot");
+        block_ids.push(block.header().id());
+        slot = block.header().slot().strict_add(1.into());
+        let block_slot = block.header().slot();
+        cryptarchia.try_apply_block(block, block_slot).unwrap();
+    }
+
+    // With k=1 the LIB moves to B2, and B1 stays within its uncle window.
+    let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
+    cryptarchia.prune_ledger_states(&pruned_blocks);
+    assert_eq!(cryptarchia.lib(), block_ids[2]);
+
+    // A block extending B1 is applied.
+    let (fork, _) = try_build_block(
+        &cryptarchia,
+        block_ids[1],
+        &note,
+        secret_key,
+        slot,
+        Uncles::empty(),
+    )
+    .expect("should find a winning slot");
+    let fork_id = fork.header().id();
+    let fork_slot = fork.header().slot();
+    cryptarchia.try_apply_block(fork, fork_slot).unwrap();
+    assert!(cryptarchia.has_block(&fork_id));
+    assert!(cryptarchia.ledger.state(&fork_id).is_some());
+}
+
+#[test]
+fn the_base_of_the_ledger_is_the_newest_ancestor_the_engine_removed() {
+    let (secret_key, note) = note();
+    // `k = 1`, and `W = 1` at `f = 1/10`: a window of 10 slots.
+    let (mut cryptarchia, _) = genesis_cryptarchia_on(
+        note,
+        single_era(ledger_config_with_uncles(NonZero::<u32>::MIN, 1, 4)),
+    )
+    .online();
+    let mut tip: HeaderId = GENESIS_ID.into();
+    let mut slot = Slot::new(1);
+    for _ in 0..12 {
+        let (block, _) =
+            try_build_block(&cryptarchia, tip, &note, secret_key, slot, Uncles::empty())
+                .expect("should find a winning slot");
+        let block_slot = block.header().slot();
+        (tip, slot) = (block.header().id(), block_slot.strict_add(1.into()));
+        cryptarchia.try_apply_block(block, block_slot).unwrap();
+
+        // The oldest block of the tree is genesis while genesis is inside the
+        // uncle window of the LIB, and the base's child once it is not.
+        let branches = cryptarchia.consensus.branches();
+        let mut root = branches.get(&tip).unwrap();
+        while let Some(parent) = branches.get(&root.parent())
+            && parent.id() != root.id()
+        {
+            root = parent;
+        }
+        let base = cryptarchia.ledger.base();
+        let lib_slot = cryptarchia.info().lib_slot;
+        if cryptarchia.consensus.widest_uncle_window(lib_slot) > lib_slot.into_inner() {
+            assert_eq!(root.id(), HeaderId::from(GENESIS_ID));
+            assert_eq!(base, root.id());
+        } else {
+            assert_eq!(root.parent(), base);
+            assert!(branches.get(&base).is_none());
+        }
+    }
+    assert_ne!(cryptarchia.ledger.base(), HeaderId::from(GENESIS_ID));
 }
 
 /// An immutable index write as the storage received it.
@@ -1946,12 +2035,18 @@ fn build_block_paying(
     let start_slot: u64 = start_slot.into();
     let nullifier_key = ZkKey::new(secret_key).nullifier_key();
     let nullifier = derive_note_nullifier(&note.commitment(), &nullifier_key);
+    // The proof verifies against the state of `parent`, as the header does.
+    let parent_state = cryptarchia
+        .ledger
+        .state(&parent)
+        .expect("the parent of the block is applied");
     for slot in start_slot..=(start_slot + 1000) {
-        let epoch_state = cryptarchia.epoch_state_for_slot(slot.into()).unwrap();
-        let tip_state = cryptarchia.ledger.state(&cryptarchia.tip()).unwrap();
+        let epoch_state = parent_state
+            .epoch_state_for_slot::<HeaderId>(slot.into(), cryptarchia.ledger.era_schedule())
+            .unwrap();
         let public_inputs = LeaderPublic::new(
             epoch_state.eligible_root(),
-            tip_state.latest_note_sets().eligible_root(),
+            parent_state.latest_note_sets().eligible_root(),
             epoch_state.nonce,
             slot,
             epoch_state.lottery_0,
@@ -1977,7 +2072,7 @@ fn build_block_paying(
             &nullifier,
             aged_path,
             &epoch_state.note_sets,
-            tip_state.latest_note_sets(),
+            parent_state.latest_note_sets(),
         )
         .unwrap();
         wallet.nullifier_key = nullifier_key;

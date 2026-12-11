@@ -324,6 +324,18 @@ where
         self.branches.get(id)
     }
 
+    /// Whether `ancestor` is `branch` or one of its ancestors in this tree.
+    pub fn is_ancestor(&self, ancestor: &Branch<Id>, branch: &Branch<Id>) -> bool {
+        let mut current = branch;
+        while current.length > ancestor.length {
+            let Some(parent) = self.parent(current) else {
+                return false;
+            };
+            current = parent;
+        }
+        current.id == ancestor.id
+    }
+
     /// The parent of `branch`, or `None` if `branch` is the oldest block in the
     /// tree, whose parent is either itself (genesis) or outside the tree
     /// (pruned).
@@ -417,6 +429,10 @@ pub enum Error<Id> {
     OrphanMissing(Id),
     #[error("Invalid slot for block {0:?}, parent slot is greater than child slot")]
     InvalidSlot(Id),
+    #[error(
+        "Block {0:?} forks from the chain of the latest immutable block too far before that block"
+    )]
+    OutsideUncleWindow(Id),
 }
 
 /// Result of accepting a block into the block tree and applying fork choice.
@@ -508,6 +524,11 @@ where
     ) -> Result<ReceiveBlockOutcome<Id>, Error<Id>> {
         let old_local_chain = self.local_chain.clone();
 
+        if let Some(parent_branch) = self.branches.get(&parent)
+            && !self.admits_child_of(parent_branch)
+        {
+            return Err(Error::OutsideUncleWindow(id));
+        }
         self.branches.apply_header(id, parent, slot, uncle_slots)?;
         self.local_chain = self.fork_choice().clone();
 
@@ -553,24 +574,78 @@ where
     /// Whether the LIB is actually updated or not depends on the
     /// current state.
     ///
-    /// If the LIB is updated, forks that diverged before the new LIB
-    /// are pruned, and the blocks of the pruned forks are returned.
-    /// as [`PrunedBlocks`].
-    /// Otherwise, an empty [`PrunedBlocks`] is returned.
+    /// If the LIB is updated, the forks that rule 7 of Block Header Validation
+    /// admits no further block on are pruned, and so are the ancestors of the
+    /// LIB that no admitted block can fork from. The blocks of the pruned
+    /// forks and the blocks that became immutable are returned as
+    /// [`PrunedBlocks`]. Otherwise, an empty [`PrunedBlocks`] is returned.
     fn update_lib(&mut self) -> PrunedBlocks<Id> {
         let new_lib = State::lib(&*self);
         // Trigger pruning only if the LIB has changed.
         if self.branches.lib == new_lib {
-            PrunedBlocks::new()
-        } else {
-            self.branches.lib = new_lib;
-            PrunedBlocks {
-                // TODO: Eliminate the need of `lib_depth` by refactoring `prune_stale_forks`,
-                //       similar as `prune_immutable_blocks`.
-                stale_blocks: self.prune_stale_forks(self.lib_depth()).collect(),
-                immutable_blocks: self.prune_immutable_blocks().collect(),
-            }
+            return PrunedBlocks::new();
         }
+        let old_lib = core::mem::replace(&mut self.branches.lib, new_lib);
+        let immutable_blocks = self.newly_immutable_blocks(old_lib);
+        let stale_blocks = self.prune_forks();
+        self.prune_old_ancestors();
+        PrunedBlocks {
+            stale_blocks,
+            immutable_blocks,
+        }
+    }
+
+    /// The blocks that became immutable when the LIB moved up from `old_lib`:
+    /// `old_lib` and its descendants below the LIB.
+    fn newly_immutable_blocks(&self, old_lib: Id) -> BTreeMap<Slot, Id> {
+        let mut blocks = BTreeMap::new();
+        let mut current = self.branches.parent(self.lib_branch());
+        while let Some(block) = current {
+            blocks.insert(block.slot, block.id);
+            if block.id == old_lib {
+                break;
+            }
+            current = self.branches.parent(block);
+        }
+        blocks
+    }
+
+    /// `w(B)` of a block `B` of `slot`, over the eras of the engine (see
+    /// [`crate::widest_uncle_window`]).
+    #[must_use]
+    pub fn widest_uncle_window(&self, slot: Slot) -> u64 {
+        widest_uncle_window(&self.era_schedule, slot, |config| config)
+    }
+
+    /// Rule 7 of Block Header Validation, for a block extending `parent`: the
+    /// block descends from the LIB, or its fork point with the LIB lies less
+    /// than `w(LIB)` slots before the LIB.
+    #[must_use]
+    pub fn admits_child_of(&self, parent: &Branch<Id>) -> bool {
+        let lib = self.lib_branch();
+        if self.branches.is_ancestor(lib, parent) {
+            return true;
+        }
+        self.branches.lca(parent, lib).is_some_and(|fork_point| {
+            fork_point
+                .slot
+                .into_inner()
+                .saturating_add(self.widest_uncle_window(lib.slot))
+                > lib.slot.into_inner()
+        })
+    }
+
+    /// Whether a block that forks from the chain of the LIB at `fork_point`
+    /// lies on a fork that no further block can extend: `fork_point` is not
+    /// the LIB and lies `w(LIB)` or more slots before it.
+    fn is_beyond_uncle_window(&self, fork_point: &Branch<Id>) -> bool {
+        let lib = self.lib_branch();
+        fork_point.id != lib.id
+            && fork_point
+                .slot
+                .into_inner()
+                .saturating_add(self.widest_uncle_window(lib.slot))
+                <= lib.slot.into_inner()
     }
 
     /// Runs the fork choice rule and returns the selected new local chain tip.
@@ -586,62 +661,38 @@ where
         &self.local_chain
     }
 
-    /// Prune all blocks that are included in forks that diverged before
-    /// the `max_div_depth`-th block from the current local chain tip.
-    /// It returns the block IDs that were part of the pruned forks.
+    /// Prunes the forks whose fork point with the chain of the LIB lies
+    /// `w(LIB)` or more slots before the LIB, and returns their blocks.
     ///
-    /// For example,
-    /// Given a block tree:
+    /// For example, with a window of 2 slots and block `bi` at slot `i`,
+    /// given a block tree:
     ///               b6
     ///             /
-    /// G - b1 - b2 - b3 - b4 - b5 == local chain tip
-    ///                  \
-    ///                    b7
-    /// Calling `prune_forks(2)` will remove `b6` because it is diverged from
-    /// `b2`, which is deeper than the 2nd block `b3` from the local chain tip.
-    /// The `b7` is not removed since it is diverged from `b3`.
-    fn prune_stale_forks(&mut self, max_div_depth: u64) -> impl Iterator<Item = Id> + '_ {
-        #[expect(
-            clippy::needless_collect,
-            reason = "We need to collect since we cannot borrow both immutably (in `self.prunable_forks`) and mutably (in `self.prune_fork`) at the same time."
-        )]
-        // Collect prunable forks first to avoid borrowing issues
-        let forks: Vec<_> = self.prunable_forks(max_div_depth).collect();
-        forks
-            .into_iter()
-            .flat_map(move |prunable_fork_info| self.prune_fork(&prunable_fork_info))
-    }
-
-    /// Get an iterator over the prunable forks that diverged before
-    /// the `max_div_depth`-th block from the current local chain tip.
-    fn prunable_forks(
-        &self,
-        max_div_depth: u64,
-    ) -> impl Iterator<Item = ForkDivergenceInfo<Id>> + '_ {
-        let local_chain = &self.local_chain;
-        let Some(deepest_div_block) = local_chain.length.checked_sub(max_div_depth) else {
-            tracing::debug!(
-                target: LOG_TARGET,
-                "No prunable fork, the canonical chain is not longer than the provided depth. Canonical chain length: {}, provided max_div_depth: {}", local_chain.length, max_div_depth
-            );
-            return Box::new(core::iter::empty())
-                as Box<dyn Iterator<Item = ForkDivergenceInfo<Id>>>;
-        };
-        Box::new(self.non_canonical_forks().filter_map(move |fork| {
-            // We calculate LCA once and store it in `ForkInfo` so it can be
-            // consumed elsewhere without the need to re-calculate
-            // it.
-            let lca = self
-                .branches
-                .lca(local_chain, fork)
-                .expect("local chain and fork must have a common ancestor");
-            // If the fork is diverged deeper than `deepest_div_block`, it's
-            // prunable.
-            (lca.length < deepest_div_block).then_some(ForkDivergenceInfo {
-                tip: fork.clone(),
-                lca: lca.clone(),
+    /// G - b1 - b2 - b3(LIB) - b4 - b5 == local chain tip
+    ///            ///          b7
+    /// `b7` is removed because its fork point `b1` lies 2 slots before the LIB.
+    /// `b6` is not removed since its fork point `b2` lies 1 slot before it.
+    fn prune_forks(&mut self) -> HashSet<Id> {
+        let lib = self.lib_branch();
+        let forks: Vec<_> = self
+            .branches
+            .branches()
+            .filter_map(|tip| {
+                let fork_point = self
+                    .branches
+                    .lca(tip, lib)
+                    .expect("Every block of the tree shares an ancestor with the LIB.");
+                self.is_beyond_uncle_window(fork_point)
+                    .then(|| ForkDivergenceInfo {
+                        tip: tip.clone(),
+                        lca: fork_point.clone(),
+                    })
             })
-        }))
+            .collect();
+        forks
+            .iter()
+            .flat_map(|fork| self.prune_fork(fork))
+            .collect()
     }
 
     /// Returns all the forks that are not part of the local canonical chain.
@@ -680,18 +731,23 @@ where
         removed_blocks
     }
 
-    /// Prunes all immutable blocks (excluding LIB) that are deeper than LIB,
-    /// and returns the slots and IDs of the pruned blocks.
-    fn prune_immutable_blocks(&mut self) -> impl Iterator<Item = (Slot, Id)> + '_ {
-        let mut block = self.lib_branch().parent;
-        std::iter::from_fn(move || {
-            let &Branch {
-                id, parent, slot, ..
-            } = self.branches.branches.get(&block)?;
-            self.branches.branches.remove_mut(&block);
-            block = parent;
-            Some((slot, id))
-        })
+    /// Removes the ancestors of the LIB that no admitted block can fork from:
+    /// those `w(LIB)` or more slots before the LIB.
+    fn prune_old_ancestors(&mut self) {
+        let mut ancestor = self.branches.parent(self.lib_branch());
+        while let Some(block) = ancestor
+            && !self.is_beyond_uncle_window(block)
+        {
+            ancestor = self.branches.parent(block);
+        }
+        let mut block = ancestor.map(|ancestor| ancestor.id);
+        while let Some(id) = block {
+            let Some(branch) = self.branches.branches.get(&id) else {
+                break;
+            };
+            block = (branch.parent != id).then_some(branch.parent);
+            self.branches.branches.remove_mut(&id);
+        }
     }
 
     pub const fn branches(&self) -> &Branches<Id> {
@@ -710,14 +766,6 @@ where
 
     pub const fn state(&self) -> &State {
         &self.state
-    }
-
-    /// Calculate the depth of LIB from the local chain tip.
-    fn lib_depth(&self) -> u64 {
-        self.tip_branch()
-            .length()
-            .checked_sub(self.lib_branch().length())
-            .expect("Local chain tip height must be >= LIB height.")
     }
 
     pub fn online(mut self) -> (Self, PrunedBlocks<Id>) {
@@ -869,13 +917,14 @@ where
     }
 }
 
-/// Represents blocks that have been pruned because they are no longer needed
-/// for future block validations.
+/// The blocks a move of the LIB prunes or makes immutable.
 pub struct PrunedBlocks<Id> {
-    /// Blocks from the stale forks diverged before the LIB.
+    /// Blocks of the forks that no further block can extend, removed from
+    /// the tree.
     stale_blocks: HashSet<Id>,
-    /// Immutable blocks that were deeper than the LIB,
-    /// excluding the LIB itself.
+    /// Blocks that became immutable: the previous LIB and its descendants
+    /// below the new LIB. The tree keeps them while an admitted block can
+    /// fork from them.
     immutable_blocks: BTreeMap<Slot, Id>,
 }
 
@@ -905,7 +954,7 @@ impl<Id> PrunedBlocks<Id> {
         self.stale_blocks.len() + self.immutable_blocks.len()
     }
 
-    /// Returns an iterator over all pruned blocks, both stale and immutable.
+    /// Returns an iterator over all the blocks, both stale and immutable.
     pub fn all(&self) -> impl Iterator<Item = &Id> + '_ {
         self.stale_blocks
             .iter()
@@ -917,7 +966,7 @@ impl<Id> PrunedBlocks<Id> {
         self.stale_blocks.iter()
     }
 
-    /// Returns an iterator over pruned immutable blocks in slot order.
+    /// Returns the blocks that became immutable, in slot order.
     #[must_use]
     pub const fn immutable_blocks(&self) -> &BTreeMap<Slot, Id> {
         &self.immutable_blocks
@@ -1170,28 +1219,30 @@ pub mod tests {
 
     #[test]
     fn test_immutable_fork() {
-        // b0(LIB) - b1 - b2
-        let cryptarchia = create_canonical_chain(3.try_into().unwrap(), Some(config_with(1)));
+        // A window of 10 slots and k=1, block `i` at slot `i`.
+        // b0 - b1 - ... - b11(LIB) - b12
+        let cryptarchia =
+            create_canonical_chain(13.try_into().unwrap(), Some(config_with_window(1, 1)));
 
         // Switch to Online to update LIB and trigger pruning.
-        // b1(LIB) - b2
         let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
-        assert_eq!(cryptarchia.lib(), hash(&1u64));
+        assert_eq!(cryptarchia.lib(), hash(&11u64));
         assert_eq!(
             pruned_blocks.immutable_blocks,
-            [(0.into(), hash(&0u64))].into(),
+            (0..=10u64).map(|i| (i.into(), hash(&i))).collect(),
         );
 
-        // Try to add a fork from b0, but it should fail with
-        // `Error::MissingParent`.   pruned
-        //   ||
-        // (b0 --) b1(LIB) - b2
-        //     \
-        //      b3
+        // b0 and b1 lie 10 or more slots before the LIB, so they are pruned and
+        // a fork from b0 fails with `Error::ParentMissing`.
+        assert!(!cryptarchia.branches.branches.contains_key(&hash(&1u64)));
         assert!(matches!(
-            cryptarchia.receive_block(hash(&3u64), hash(&0u64), 1.into(), UncleSlots::default()),
+            cryptarchia.receive_block(hash(&100u64), hash(&0u64), 1.into(), UncleSlots::default()),
             Err(Error::ParentMissing(_)),
         ));
+        // b2 lies 9 slots before it, so a fork from b2 is admitted.
+        cryptarchia
+            .receive_block(hash(&101u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .expect("a fork within the window should be admitted");
     }
 
     #[test]
@@ -1373,57 +1424,52 @@ pub mod tests {
         );
     }
 
-    // It tests that nothing is pruned when the pruning depth is greater than
-    // the canonical chain length.
+    // It tests that a fork is kept until its fork point leaves the window.
     #[test]
     fn pruning_too_back_in_time() {
-        // Create a chain with 50+1 blocks with k=50.
+        // A window of 10 slots and k=50.
         // b0(LIB) - b1 - ... - b49
         //         \
         //          b100
-        let mut cryptarchia = create_canonical_chain(50.try_into().unwrap(), Some(config_with(50)));
-        // Add a fork from genesis block
+        let mut cryptarchia =
+            create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(50, 1)));
         let (pruned_blocks, _) = cryptarchia
             .receive_block(hash(&100u64), hash(&0u64), 1.into(), UncleSlots::default())
             .expect("test block to be applied successfully.");
         // No block was pruned during Boostrapping.
         assert!(pruned_blocks.all().next().is_none());
 
-        // Switch to Online to update LIB and trigger pruning.
-        // b0(LIB) - b1 - ... - b49
-        //         \
-        //           b100
+        // The LIB stays at b0, as the chain is not longer than k.
         let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
         assert_eq!(cryptarchia.lib(), hash(&0u64));
-
-        // But, no block was pruned because `security_param` is
-        // greater than local chain length.
         assert!(pruned_blocks.all().next().is_none());
-        assert!(cryptarchia.branches.tips.contains(&hash(&100u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&100u64)));
 
-        // Add two new blocks to the local honest chain,
-        // and check if the LIB is updated and blocks are pruned.
+        // The LIB moves up one block a slot from b51 on. Up to b9, b100's fork
+        // point b0 lies within the window, so the fork is kept.
+        for i in 50..=59u64 {
+            let (pruned_blocks, _) = cryptarchia
+                .receive_block(hash(&i), hash(&(i - 1)), i.into(), UncleSlots::default())
+                .expect("test block to be applied successfully.");
+            assert!(pruned_blocks.stale_blocks.is_empty());
+        }
+        assert_eq!(cryptarchia.lib(), hash(&9u64));
+        assert!(cryptarchia.branches.tips.contains(&hash(&100u64)));
+        assert!(cryptarchia.branches.branches.contains_key(&hash(&0u64)));
+
+        // At b10, b0 lies 10 slots before the LIB: the fork and b0 are pruned.
         let (pruned_blocks, _) = cryptarchia
-            .receive_block(hash(&50u64), hash(&49u64), 50.into(), UncleSlots::default())
+            .receive_block(hash(&60u64), hash(&59u64), 60.into(), UncleSlots::default())
             .expect("test block to be applied successfully.");
-        assert!(pruned_blocks.is_empty());
-        let (pruned_blocks, _) = cryptarchia
-            .receive_block(hash(&51u64), hash(&50u64), 51.into(), UncleSlots::default())
-            .expect("test block to be applied successfully.");
-        // The LIB was updated to b1.
-        assert_eq!(cryptarchia.lib(), hash(&1u64));
-        // The stale fork b100 was pruned.
+        assert_eq!(cryptarchia.lib(), hash(&10u64));
         assert_eq!(pruned_blocks.stale_blocks, [hash(&100u64)].into());
-        assert!(!cryptarchia.branches.tips.contains(&hash(&100u64)));
-        assert!(!cryptarchia.branches.branches.contains_key(&hash(&100u64)));
-        // The immutable block b0 was pruned.
         assert_eq!(
             pruned_blocks.immutable_blocks,
-            [(0.into(), hash(&0u64))].into()
+            [(9.into(), hash(&9u64))].into()
         );
-        assert!(!cryptarchia.branches.tips.contains(&hash(&0u64)));
+        assert!(!cryptarchia.branches.tips.contains(&hash(&100u64)));
+        assert!(!cryptarchia.branches.branches.contains_key(&hash(&100u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&0u64)));
+        assert!(cryptarchia.branches.branches.contains_key(&hash(&1u64)));
     }
 
     #[test]
@@ -1568,273 +1614,204 @@ pub mod tests {
 
     #[test]
     fn pruning_with_single_stale_fork() {
-        // Create a chain with 50+3 blocks with k=10.
-        // b0(LIB) - b1 - ... - b38 - b39 - b40 - ... - b49
-        //                          \     \     \
-        //                           b100  b101  b102
-
-        let mut cryptarchia = create_canonical_chain(50.try_into().unwrap(), Some(config_with(10)));
-        cryptarchia
-            .receive_block(
-                hash(&100u64),
-                hash(&38u64),
-                39.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        cryptarchia
-            .receive_block(
-                hash(&101u64),
-                hash(&39u64),
-                40.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        let (pruned_blocks, _) = cryptarchia
-            .receive_block(
-                hash(&102u64),
-                hash(&40u64),
-                41.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        // No block was pruned during Boostrapping.
-        assert!(pruned_blocks.all().next().is_none());
+        // A window of 10 slots and k=10.
+        // b0 - ... - b29 - b30 - ... - b39 - b40 - ... - b49
+        //               \     \            \
+        //                b100  b101          b102
+        let mut cryptarchia =
+            create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
+        for (fork, parent) in [(100u64, 29u64), (101, 30), (102, 40)] {
+            cryptarchia
+                .receive_block(
+                    hash(&fork),
+                    hash(&parent),
+                    (parent + 1).into(),
+                    UncleSlots::default(),
+                )
+                .expect("test block to be applied successfully.");
+        }
 
         // Switch to Online to update LIB and trigger pruning.
-        // b0 - b1 - ... - b38 - b39(LIB) - b40 - ... - b49
-        //                     \          \     \
-        //                      b100       b101  b102
-        let (cryptarchia, pruned_blocks) = cryptarchia.online();
+        let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
         assert_eq!(cryptarchia.lib(), hash(&39u64));
 
-        // A fork from b38 was pruned.
+        // b29 lies 10 slots before the LIB: its fork and itself were pruned.
         assert_eq!(pruned_blocks.stale_blocks, [hash(&100u64)].into());
         assert!(!cryptarchia.branches.tips.contains(&hash(&100u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&100u64)));
+        assert!(!cryptarchia.branches.branches.contains_key(&hash(&29u64)));
 
-        // Other forks were not pruned
+        // b30 lies 9 slots before it: its fork was kept, as was the fork above
+        // the LIB.
         assert!(cryptarchia.branches.tips.contains(&hash(&101u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&101u64)));
+        assert!(cryptarchia.branches.branches.contains_key(&hash(&30u64)));
         assert!(cryptarchia.branches.tips.contains(&hash(&102u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&102u64)));
 
-        // Immutable blocks (excluding LIB) were pruned.
+        // Blocks up to the LIB became immutable.
         assert_eq!(
             pruned_blocks.immutable_blocks,
-            (0..=38u64).rev().map(|i| (i.into(), hash(&i))).collect()
+            (0..=38u64).map(|i| (i.into(), hash(&i))).collect()
         );
+
+        // The fork kept below the LIB can be extended.
+        cryptarchia
+            .receive_block(
+                hash(&103u64),
+                hash(&101u64),
+                50.into(),
+                UncleSlots::default(),
+            )
+            .expect("a fork within the window should be extended");
     }
 
     #[test]
     fn pruning_with_multiple_stale_forks() {
-        // Create a chain with 50+3 blocks with k=10.
-        //                          b200
-        //                          /
-        // b0(LIB) - b1 - ... - b38 - b39 - b40 - ... - b49
-        //                          \     \
-        //                           b100  b101
-        let mut cryptarchia = create_canonical_chain(50.try_into().unwrap(), Some(config_with(10)));
-        cryptarchia
-            .receive_block(
-                hash(&100u64),
-                hash(&38u64),
-                39.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        cryptarchia
-            .receive_block(
-                hash(&200u64),
-                hash(&38u64),
-                39.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        let (pruned_blocks, _) = cryptarchia
-            .receive_block(
-                hash(&101u64),
-                hash(&39u64),
-                40.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        // No block was pruned during Boostrapping.
-        assert!(pruned_blocks.all().next().is_none());
+        // A window of 10 slots and k=10.
+        //              b200
+        //             /
+        // b0 - ... - b29 - b30 - ... - b49
+        //               \     \
+        //                b100  b101
+        let mut cryptarchia =
+            create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
+        for (fork, parent) in [(100u64, 29u64), (200, 29), (101, 30)] {
+            cryptarchia
+                .receive_block(
+                    hash(&fork),
+                    hash(&parent),
+                    (parent + 1).into(),
+                    UncleSlots::default(),
+                )
+                .expect("test block to be applied successfully.");
+        }
 
-        // Switch to Online to update LIB and trigger pruning.
-        //                      b200
-        //                     /
-        // b0 - b1 - ... - b38 - b39(LIB) - b40 - ... - b49
-        //                     \          \
-        //                      b100       b101
         let (cryptarchia, pruned_blocks) = cryptarchia.online();
         assert_eq!(cryptarchia.lib(), hash(&39u64));
 
-        // Two forks (b100 and b200) from b38 were pruned.
+        // Both forks from b29 were pruned.
         assert_eq!(
             pruned_blocks.stale_blocks,
             [hash(&100u64), hash(&200u64)].into()
         );
-        assert!(!cryptarchia.branches.tips.contains(&hash(&100u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&100u64)));
-        assert!(!cryptarchia.branches.tips.contains(&hash(&200u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&200u64)));
 
-        // Fork at b39 was not pruned.
+        // The fork from b30 was not.
         assert!(cryptarchia.branches.tips.contains(&hash(&101u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&101u64)));
-
-        // Immutable blocks (excluding LIB) were pruned.
-        assert_eq!(
-            pruned_blocks.immutable_blocks,
-            (0..=38u64).rev().map(|i| (i.into(), hash(&i))).collect()
-        );
     }
 
     #[test]
     fn pruning_stale_fork_with_multiple_tips() {
-        // Create a chain with 50+3 blocks with k=10.
-        // b0(LIB) - b1 - ... - b38 - b39 - ... - b49
-        //                          \
-        //                           b100 - b101
-        //                                \
-        //                                  b200
-        let mut cryptarchia = create_canonical_chain(50.try_into().unwrap(), Some(config_with(10)));
-        cryptarchia
-            .receive_block(
-                hash(&100u64),
-                hash(&38u64),
-                39.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        cryptarchia
-            .receive_block(
-                hash(&101u64),
-                hash(&100u64),
-                40.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        let (pruned_blocks, _) = cryptarchia
-            .receive_block(
-                hash(&200u64),
-                hash(&100u64),
-                41.into(),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        // No block was pruned during Boostrapping.
-        assert!(pruned_blocks.all().next().is_none());
-
-        // Switch to Online to update LIB and trigger pruning.
-        // b0 - b1 - ... - b38 - b39(LIB) - ... - b49
+        // A window of 10 slots and k=10.
+        // b0 - ... - b29 - ... - b49
+        //               \
+        //                b100 - b101
         //                     \
-        //                      b100 - b101
-        //                           \
-        //                             b200
+        //                       b200
+        let mut cryptarchia =
+            create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
+        for (block, parent, slot) in [(100u64, 29u64, 30u64), (101, 100, 31), (200, 100, 32)] {
+            cryptarchia
+                .receive_block(
+                    hash(&block),
+                    hash(&parent),
+                    slot.into(),
+                    UncleSlots::default(),
+                )
+                .expect("test block to be applied successfully.");
+        }
+
         let (cryptarchia, pruned_blocks) = cryptarchia.online();
         assert_eq!(cryptarchia.lib(), hash(&39u64));
 
-        // All the stale forks (b100, b101 and b200) were pruned.
+        // All the blocks of the fork (b100, b101 and b200) were pruned.
         assert_eq!(
             pruned_blocks.stale_blocks,
             [hash(&100u64), hash(&101u64), hash(&200u64)].into()
         );
-        assert!(!cryptarchia.branches.tips.contains(&hash(&101u64)));
-        assert!(!cryptarchia.branches.branches.contains_key(&hash(&100u64)));
-        assert!(!cryptarchia.branches.branches.contains_key(&hash(&101u64)));
-        assert!(!cryptarchia.branches.tips.contains(&hash(&200u64)));
-        assert!(!cryptarchia.branches.branches.contains_key(&hash(&200u64)));
-
-        // Immutable blocks (excluding LIB) were pruned.
-        assert_eq!(
-            pruned_blocks.immutable_blocks,
-            (0..=38u64).rev().map(|i| (i.into(), hash(&i))).collect()
-        );
+        for block in [100u64, 101, 200] {
+            assert!(!cryptarchia.branches.branches.contains_key(&hash(&block)));
+            assert!(!cryptarchia.branches.tips.contains(&hash(&block)));
+        }
     }
 
     #[test]
     fn pruning_forks_when_receive_block() {
-        // Create an Online chain with 10 blocks with k=2.
-        // b0 - b1 - ... - b7(LIB) - b8 - b9
-        let (mut cryptarchia, pruned_blocks) =
-            create_canonical_chain(10.try_into().unwrap(), Some(config_with(2))).online();
-        assert_eq!(cryptarchia.lib(), hash(&7u64));
-        // There were no stale forks
-        assert!(pruned_blocks.stale_blocks.is_empty());
-        // Immutable blocks (excluding LIB) were pruned.
+        // An Online chain with a window of 10 slots and k=2.
+        // b0 - ... - b3 - ... - b12(LIB) - b13 - b14
+        let (mut cryptarchia, _) =
+            create_canonical_chain(15.try_into().unwrap(), Some(config_with_window(2, 1))).online();
+        assert_eq!(cryptarchia.lib(), hash(&12u64));
+
+        // Add a fork from b3, 9 slots before the LIB, and one above the LIB.
+        // b3 - ... - b12(LIB) - b13 - b14
+        //    \              \
+        //     b100            b101
+        for (fork, parent) in [(100u64, 3u64), (101, 13)] {
+            let (pruned_blocks, _) = cryptarchia
+                .receive_block(
+                    hash(&fork),
+                    hash(&parent),
+                    (parent + 1).into(),
+                    UncleSlots::default(),
+                )
+                .expect("test block to be applied successfully.");
+            // No block is pruned since LIB was not updated.
+            assert!(pruned_blocks.all().next().is_none());
+        }
+        assert_eq!(cryptarchia.lib(), hash(&12u64));
+
+        // Add a block to the tip to update the LIB to b13, 10 slots after b3.
+        let (pruned_blocks, _) = cryptarchia
+            .receive_block(hash(&15u64), hash(&14u64), 15.into(), UncleSlots::default())
+            .expect("test block to be applied successfully.");
+        assert_eq!(cryptarchia.lib(), hash(&13u64));
+        // The fork from b3 was pruned, and b3 with it.
+        assert_eq!(pruned_blocks.stale_blocks, [hash(&100u64)].into());
+        assert!(!cryptarchia.branches.branches.contains_key(&hash(&100u64)));
+        assert!(!cryptarchia.branches.branches.contains_key(&hash(&3u64)));
+        assert!(cryptarchia.branches.branches.contains_key(&hash(&4u64)));
+        // b101 was not pruned.
+        assert!(cryptarchia.branches.tips.contains(&hash(&101u64)));
+        // b12 became immutable.
         assert_eq!(
             pruned_blocks.immutable_blocks,
-            (0..=6u64).rev().map(|i| (i.into(), hash(&i))).collect()
+            [(12.into(), hash(&12u64))].into(),
         );
+    }
 
-        // Add a fork at the LIB
-        // b7(LIB) - b8 - b9
-        //         \
-        //          b100
-        let (pruned_blocks, _) = cryptarchia
-            .receive_block(
-                hash(&100u64),
-                cryptarchia.lib(),
-                cryptarchia.lib_branch().slot.strict_add(1.into()),
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        assert_eq!(cryptarchia.lib(), hash(&7u64));
-        // No block is pruned since LIB was not updated.
-        assert!(pruned_blocks.all().next().is_none());
-        assert!(cryptarchia.branches.tips.contains(&hash(&100u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&100u64)));
+    #[test]
+    fn rule_7_refuses_a_block_forking_too_far_before_the_lib() {
+        // A window of 10 slots and k=50, so that the LIB stays at b0.
+        // b0(LIB) - b1 - ... - b19
+        let mut cryptarchia =
+            create_canonical_chain(20.try_into().unwrap(), Some(config_with_window(50, 1)));
 
-        // Add a fork after than LIB
-        // b7(LIB) - b8 - b9
-        //         \    \
-        //          b100 b101
-        let (pruned_blocks, _) = cryptarchia
-            .receive_block(
-                hash(&101u64),
-                cryptarchia.tip_branch().parent,
-                cryptarchia.tip_branch().slot,
-                UncleSlots::default(),
-            )
-            .expect("test block to be applied successfully.");
-        assert_eq!(cryptarchia.lib(), hash(&7u64));
-        // No block was pruned since LIB was not updated.
-        assert!(pruned_blocks.all().next().is_none());
-        assert!(cryptarchia.branches.tips.contains(&hash(&100u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&100u64)));
-        assert!(cryptarchia.branches.tips.contains(&hash(&101u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&101u64)));
+        // With b11 as the LIB, b1 lies 10 slots before it and b2 9 slots.
+        cryptarchia.branches.lib = hash(&11u64);
+        let b1 = cryptarchia.branches.get(&hash(&1u64)).unwrap().clone();
+        let b2 = cryptarchia.branches.get(&hash(&2u64)).unwrap().clone();
+        assert!(!cryptarchia.admits_child_of(&b1));
+        assert!(cryptarchia.admits_child_of(&b2));
 
-        // Add a block to the tip to update the LIB.
-        // b7 - b8(LIB) - b9 - b102
-        //    \         \
-        //     b100      b101
-        let (pruned_blocks, _) = cryptarchia
+        assert_eq!(
+            cryptarchia
+                .receive_block(hash(&100u64), hash(&1u64), 2.into(), UncleSlots::default())
+                .err(),
+            Some(Error::OutsideUncleWindow(hash(&100u64)))
+        );
+        cryptarchia
+            .receive_block(hash(&101u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .expect("a fork within the window should be admitted");
+        // A block descending from the LIB is admitted.
+        cryptarchia
             .receive_block(
                 hash(&102u64),
-                cryptarchia.tip(),
-                cryptarchia.tip_branch().slot.strict_add(1.into()),
+                hash(&11u64),
+                12.into(),
                 UncleSlots::default(),
             )
-            .expect("test block to be applied successfully.");
-        assert_eq!(cryptarchia.lib(), hash(&8u64));
-        // One fork (b100) was pruned since LIB was updated.
-        assert_eq!(pruned_blocks.stale_blocks, [hash(&100u64)].into());
-        assert!(!cryptarchia.branches.tips.contains(&hash(&100u64)));
-        assert!(!cryptarchia.branches.branches.contains_key(&hash(&100u64)));
-        // b101 and b102 were not pruned.
-        assert!(cryptarchia.branches.tips.contains(&hash(&101u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&101u64)));
-        assert!(cryptarchia.branches.tips.contains(&hash(&102u64)));
-        assert!(cryptarchia.branches.branches.contains_key(&hash(&102u64)));
-        // Immutable blocks (excluding LIB) were pruned.
-        assert_eq!(
-            pruned_blocks.immutable_blocks,
-            [(7.into(), hash(&7u64))].into(),
-        );
+            .expect("a block descending from the LIB should be admitted");
     }
 
     #[test]
