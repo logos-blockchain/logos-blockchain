@@ -20,19 +20,25 @@ lbc-types          = { workspace = true }
 num-bigint         = { workspace = true }
 serde              = { features = ["derive"], workspace = true }
 serde_json         = { workspace = true }
+serde_with         = { features = ["macros"], workspace = true }
 tracing            = { workspace = true }
 
 [dev-dependencies]
 divan    = { workspace = true }
 lb-utils = { workspace = true }
 
-[[bench]]
-harness = false
-name    = "prove"
+[features]
+test-utils = []
 
 [[bench]]
-harness = false
-name    = "verify"
+harness           = false
+name              = "prove"
+required-features = ["test-utils"]
+
+[[bench]]
+harness           = false
+name              = "verify"
+required-features = ["test-utils"]
 
 [lints]
 workspace = true

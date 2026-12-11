@@ -2,23 +2,26 @@ use std::sync::Arc;
 
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_cryptarchia_engine::Slot;
+use lb_key_management_system_keys::keys::UnverifiedEd25519PublicKey;
+use lb_zktransfer::ZkTransferInputsError;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     events::TxEvent,
     mantle::{
-        NoteId,
-        channel_notes::{self, ChannelNotes},
         gas::ThresholdSource,
-        ledger::{self, verification_mode::GenesisMode},
+        ledger::verification_mode::GenesisMode,
+        note_set::{NoteSetError, NoteSetIndex, NoteSets, TxNoteState},
+        notes::NoteNullifier,
         ops::{
             SignedOperation,
             channel::{
-                ChannelId, ChannelKeyIndex, MsgId, UnverifiedChannelKeys,
+                ChannelId, ChannelKeyIndex, GENESIS_CHANNEL_ID, MsgId, UnverifiedChannelKeys,
                 inscribe::{InscriptionExecutionContext, InscriptionOp},
             },
         },
         transactions::states::Verified,
+        zk_channel::{StfProofError, ZkChannelConfig, ZkChannelKeyError, ZkData},
     },
 };
 
@@ -81,14 +84,6 @@ pub enum Error {
     ChannelNotFound { channel_id: ChannelId },
     #[error("The Channel Config isn't well-formed")]
     InvalidChannelConfig,
-    #[error("Channel transfer inputs and outputs have different total value")]
-    UnbalancedTransfer,
-    #[error(transparent)]
-    ChannelNotes(#[from] channel_notes::Error),
-    #[error("Inputs error: {0}")]
-    Inputs(#[from] ledger::InputsError),
-    #[error("Outputs error: {0}")]
-    Outputs(#[from] ledger::OutputsError),
     #[error(
         "Invalid number of signatures (treshold:?) for channel {channel_id:?}, expected {actual:?}"
     )]
@@ -97,16 +92,120 @@ pub enum Error {
         threshold: u16,
         actual: usize,
     },
+    #[error("No Operation acts on the genesis channel, whose inscriptions are those of Genesis")]
+    GenesisChannel,
+    #[error("A channel already exists under {id:?}")]
+    AlreadyExists { id: ChannelId },
+    #[error(transparent)]
+    ZkChannelKey(#[from] ZkChannelKeyError),
+    #[error("{channel_id:?} is a {actual:?}, the Operation acts on a {expected:?}")]
+    WrongKind {
+        channel_id: ChannelId,
+        expected: ChannelKind,
+        actual: ChannelKind,
+    },
+    #[error(transparent)]
+    NoteSet(#[from] NoteSetError),
+    #[error(transparent)]
+    ZkTransferInputs(#[from] ZkTransferInputsError),
+    #[error("The inscription carries {proofs} step proofs for {steps} steps")]
+    StepProofCount { steps: usize, proofs: usize },
+    #[error("Note {0:?} is consumed by two steps of the inscription")]
+    StepDoubleSpend(NoteNullifier),
+    #[error("The deposited values overflow a u64")]
+    DepositOverflow,
+    #[error("The step carries {proofs} transfer proofs for {transfers} transfers")]
+    ZkChannelTransferProofCount { transfers: usize, proofs: usize },
+    #[error(
+        "The step of {zk_channel:?} names {inscription_id:?}, not its oldest unproven inscription"
+    )]
+    NotOldestInscription {
+        zk_channel: ChannelId,
+        inscription_id: [u8; 32],
+    },
+    #[error("The step mints the deposit {0:?} twice")]
+    DuplicateDeposit([u8; 32]),
+    #[error("The deposit {0:?} is not pending in the ZK channel")]
+    DepositNotPending([u8; 32]),
+    #[error("Note {0:?} is consumed by two transfers of the step")]
+    ZkChannelDoubleSpend(NoteNullifier),
+    #[error("The STF slot {stf_slot:?} of the step is after its block slot {block_slot:?}")]
+    StfSlotAhead { stf_slot: Slot, block_slot: Slot },
+    #[error("The step of {zk_channel:?} carries a next configuration with its current config root")]
+    UnchangedZkChannelConfig { zk_channel: ChannelId },
+    #[error("The STF proof of the step of {zk_channel:?} is invalid")]
+    InvalidStfProof { zk_channel: ChannelId },
+    #[error(transparent)]
+    StfProof(#[from] StfProofError),
+}
+
+impl Error {
+    #[must_use]
+    pub const fn is_store_failure(&self) -> bool {
+        match self {
+            Self::NoteSet(err) => err.is_store_failure(),
+            Self::InvalidParent { .. }
+            | Self::UnauthorizedSigner { .. }
+            | Self::InvalidSigner
+            | Self::InvalidSignature
+            | Self::InvalidSignatureIndex { .. }
+            | Self::ChannelNotFound { .. }
+            | Self::InvalidChannelConfig
+            | Self::ThresholdUnmet { .. }
+            | Self::GenesisChannel
+            | Self::AlreadyExists { .. }
+            | Self::ZkChannelKey(_)
+            | Self::WrongKind { .. }
+            | Self::ZkTransferInputs(_)
+            | Self::StepProofCount { .. }
+            | Self::StepDoubleSpend(_)
+            | Self::DepositOverflow
+            | Self::ZkChannelTransferProofCount { .. }
+            | Self::NotOldestInscription { .. }
+            | Self::DuplicateDeposit(_)
+            | Self::DepositNotPending(_)
+            | Self::ZkChannelDoubleSpend(_)
+            | Self::StfSlotAhead { .. }
+            | Self::UnchangedZkChannelConfig { .. }
+            | Self::InvalidStfProof { .. }
+            | Self::StfProof(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channels {
     pub channels: rpds::HashTrieMapSync<ChannelId, ChannelState>,
-    channel_notes: ChannelNotes,
 }
 
+/// The kind of a channel, `CHANNEL` or `ZK_CHANNEL`, fixed at its creation: the
+/// variant of its [`ChannelState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChannelKind {
+    Channel,
+    ZkChannel,
+}
+
+/// The state of an entry of [`Channels`], of the kind it was created with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelState {
+pub enum ChannelState {
+    Channel(ChannelData),
+    ZkChannel(ZkChannelData),
+}
+
+/// The state of a ZK channel: what every channel keeps, and what only a ZK
+/// channel keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZkChannelData {
+    pub base: ChannelData,
+    pub zk_state: ZkData,
+}
+
+/// The configuration, ordering and sequencing every channel keeps, whatever its
+/// kind. The note set of an entry is the one of its id,
+/// `NoteSetIndex::Channel(id)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelData {
     // We cannot use verified Ed25519 public keys here because genesis creates a channel with a key
     // of all `0`s, which would otherwise fail to deserialize here.
     // Channel Configuration
@@ -127,14 +226,7 @@ pub struct ChannelState {
     pub tip_sequencer_starting_slot: Slot,
     pub posting_timeframe: SlotTimeframe, // number of slots (0 = infinity)
     pub posting_timeout: SlotTimeout,     // number of slots (0 = no timeout)
-
-    // Bridging
-    pub transfer_threshold: ChannelKeyIndex, /* indicating how many keys are required to
-                                              * transfer or withdraw funds from the
-                                              * channel */
 }
-
-pub(crate) const DEFAULT_TRANSFER_THRESHOLD: ChannelKeyIndex = 1;
 
 impl Default for Channels {
     fn default() -> Self {
@@ -146,76 +238,209 @@ impl ThresholdSource for Channels {
     fn configuration_threshold(&self, channel: &ChannelId) -> ChannelKeyIndex {
         self.channels
             .get(channel)
-            .map_or(0, |channel| channel.configuration_threshold)
-    }
-
-    fn transfer_threshold(&self, channel: &ChannelId) -> ChannelKeyIndex {
-        self.channels
-            .get(channel)
-            .map_or(0, |channel| channel.transfer_threshold)
+            .map_or(0, |state| state.data().configuration_threshold)
     }
 }
 
 impl Channels {
+    /// The genesis channel, which exists before Genesis with the null key as
+    /// its only accredited key and the first channel note set, then the two
+    /// genesis inscriptions extending it.
     pub fn from_genesis(
-        signed_operation: SignedOperation<InscriptionOp, Verified, GenesisMode>,
-    ) -> Result<(Self, Vec<TxEvent>), Error> {
-        let (context, events) = signed_operation
-            .execute(InscriptionExecutionContext {
-                channels: Self::default(),
-                block_slot: Slot::default(),
-            })
-            .map_err(|(_signed_operation, error)| error)?;
-        Ok((context.channels, events))
+        signed_operations: [SignedOperation<InscriptionOp, Verified, GenesisMode>; 2],
+        note_sets: NoteSets,
+    ) -> Result<(Self, NoteSets, Vec<TxEvent>), Error> {
+        let null_key =
+            UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).expect("the null key is 32 bytes");
+        let (channels, note_sets) = Self::new().create_channel(
+            GENESIS_CHANNEL_ID,
+            Slot::default(),
+            UnverifiedChannelKeys::from(null_key),
+            note_sets,
+        );
+        // `GenesisTx` checked the genesis channel, the null key, the parent
+        // chain and the absence of steps.
+        let mut tx_notes = TxNoteState::new();
+        let mut context = InscriptionExecutionContext {
+            channels,
+            note_sets,
+            tx_notes: &mut tx_notes,
+            block_slot: Slot::default(),
+        };
+        let mut all_events = Vec::new();
+        for signed_operation in signed_operations {
+            let (result, events) = signed_operation
+                .execute(context)
+                .map_err(|(_signed_operation, error)| error)?;
+            context = result;
+            all_events.extend(events);
+        }
+        Ok((context.channels, context.note_sets, all_events))
     }
 
     #[must_use]
     pub fn new() -> Self {
         Self {
             channels: rpds::HashTrieMapSync::new_sync(),
-            channel_notes: ChannelNotes::new(),
         }
     }
 
+    /// The entry under `id`, of any kind.
     #[must_use]
-    pub fn channel_state(&self, channel_id: &ChannelId) -> Option<&ChannelState> {
-        self.channels.get(channel_id)
+    pub fn channel_state(&self, id: &ChannelId) -> Option<&ChannelState> {
+        self.channels.get(id)
     }
 
-    /// Returns `true` if `note_id` is owned by any channel.
-    #[must_use]
-    pub fn is_channel_note(&self, note_id: &NoteId) -> bool {
-        self.channel_notes.contains(note_id)
+    /// The state of the channel a channel Operation acts on: one that exists,
+    /// is not the genesis channel and is of kind `CHANNEL`.
+    pub fn channel_data(&self, channel_id: ChannelId) -> Result<&ChannelData, Error> {
+        match self.state(channel_id)? {
+            ChannelState::Channel(channel) => Ok(channel),
+            state @ ChannelState::ZkChannel(_) => Err(Error::WrongKind {
+                channel_id,
+                expected: ChannelKind::Channel,
+                actual: state.kind(),
+            }),
+        }
     }
 
-    /// Returns `true` if `note_id` is a channel note owned by `channel_id`.
-    #[must_use]
-    pub(crate) fn is_channel_note_of(&self, note_id: &NoteId, channel_id: &ChannelId) -> bool {
-        self.channel_notes.is_a_channel(note_id, channel_id)
+    /// The state of the ZK channel a ZK channel Operation acts on: one that
+    /// exists, is not the genesis channel and is of kind `ZK_CHANNEL`.
+    pub fn zk_channel_data(&self, zk_channel_id: ChannelId) -> Result<&ZkChannelData, Error> {
+        match self.state(zk_channel_id)? {
+            ChannelState::ZkChannel(zk_channel) => Ok(zk_channel),
+            state @ ChannelState::Channel(_) => Err(Error::WrongKind {
+                channel_id: zk_channel_id,
+                expected: ChannelKind::ZkChannel,
+                actual: state.kind(),
+            }),
+        }
     }
 
-    /// Registers `note_id` as a channel note owned by `channel_id`.
-    pub(crate) fn register_channel_note(
+    // The entry an Operation of a user acts on: one that exists and is not the
+    // genesis channel.
+    fn state(&self, id: ChannelId) -> Result<&ChannelState, Error> {
+        if id == GENESIS_CHANNEL_ID {
+            return Err(Error::GenesisChannel);
+        }
+        self.channel_state(&id)
+            .ok_or(Error::ChannelNotFound { channel_id: id })
+    }
+
+    /// The note set of the channel a channel Operation acts on, see
+    /// [`Self::channel_data`].
+    pub fn note_set_index(&self, channel_id: ChannelId) -> Result<NoteSetIndex, Error> {
+        self.channel_data(channel_id)?;
+        Ok(NoteSetIndex::Channel(channel_id))
+    }
+
+    /// Creates the channel, with `keys` and a note set of its own, unless it
+    /// already exists.
+    #[must_use]
+    pub fn create_if_not_exists(
+        self,
+        channel_id: ChannelId,
+        block_slot: Slot,
+        keys: UnverifiedChannelKeys,
+        note_sets: NoteSets,
+    ) -> (Self, NoteSets) {
+        if self.channel_state(&channel_id).is_some() {
+            return (self, note_sets);
+        }
+        self.create_channel(channel_id, block_slot, keys, note_sets)
+    }
+
+    #[must_use]
+    pub fn create_channel(
         mut self,
-        note_id: &NoteId,
-        channel_id: &ChannelId,
-    ) -> Result<Self, channel_notes::Error> {
-        self.channel_notes = self.channel_notes.into_channel(note_id, channel_id)?;
-        Ok(self)
+        channel_id: ChannelId,
+        block_slot: Slot,
+        keys: UnverifiedChannelKeys,
+        note_sets: NoteSets,
+    ) -> (Self, NoteSets) {
+        let note_sets = note_sets.with_channel(channel_id);
+        self.channels = self.channels.insert(
+            channel_id,
+            ChannelState::Channel(ChannelData {
+                accredited_keys: Arc::new(keys),
+                configuration_threshold: 1,
+                tip_message: MsgId::root(),
+                config_tip_hash: MsgId::root(),
+                tip_slot: block_slot,
+                tip_sequencer: 0,
+                tip_sequencer_starting_slot: block_slot,
+                posting_timeframe: 0.into(),
+                posting_timeout: 0.into(),
+            }),
+        );
+        (self, note_sets)
     }
 
-    /// Unregisters `note_id`, releasing it from `channel_id`'s ownership.
-    pub(crate) fn unregister_channel_note(
+    /// Creates the ZK channel, with a note set of its own, under `config`: the
+    /// accredited keys and rotation parameters of the configuration,
+    /// `zk_channel` as its ZK channel state, and `parent` as its tip, which
+    /// its first inscription names.
+    #[must_use]
+    pub fn create_zk_channel(
         mut self,
-        note_id: &NoteId,
-        channel_id: &ChannelId,
-    ) -> Result<Self, channel_notes::Error> {
-        self.channel_notes = self.channel_notes.into_bedrock(note_id, channel_id)?;
-        Ok(self)
+        zk_channel_id: ChannelId,
+        block_slot: Slot,
+        parent: MsgId,
+        config: &ZkChannelConfig,
+        zk_state: ZkData,
+        note_sets: NoteSets,
+    ) -> (Self, NoteSets) {
+        let note_sets = note_sets.with_channel(zk_channel_id);
+        // Stored unverified, as the keys of every channel are.
+        let keys = config.keys.map_ref(|key| key.into_unverified());
+        self.channels = self.channels.insert(
+            zk_channel_id,
+            ChannelState::ZkChannel(ZkChannelData {
+                base: ChannelData {
+                    accredited_keys: Arc::new(keys),
+                    configuration_threshold: 1,
+                    tip_message: parent,
+                    config_tip_hash: MsgId::root(),
+                    tip_slot: block_slot,
+                    tip_sequencer: 0,
+                    tip_sequencer_starting_slot: block_slot,
+                    posting_timeframe: config.posting_timeframe.clone(),
+                    posting_timeout: config.posting_timeout.clone(),
+                },
+                zk_state,
+            }),
+        );
+        (self, note_sets)
     }
 }
 
 impl ChannelState {
+    #[must_use]
+    pub const fn kind(&self) -> ChannelKind {
+        match self {
+            Self::Channel(_) => ChannelKind::Channel,
+            Self::ZkChannel(_) => ChannelKind::ZkChannel,
+        }
+    }
+
+    /// The configuration, ordering and sequencing of the entry, whatever its
+    /// kind.
+    #[must_use]
+    pub const fn data(&self) -> &ChannelData {
+        match self {
+            Self::Channel(base) | Self::ZkChannel(ZkChannelData { base, .. }) => base,
+        }
+    }
+}
+
+impl ChannelData {
+    /// The key accredited to inscribe at `block_slot`: the one of the
+    /// sequencer whose turn it is, see [`Self::round_robin`].
+    #[must_use]
+    pub fn accredited_key(&self, block_slot: Slot) -> &UnverifiedEd25519PublicKey {
+        &self.accredited_keys[self.round_robin(block_slot).0 as usize]
+    }
+
     // Returns the new sequencer index and its starting slot
     #[must_use]
     pub fn round_robin(&self, block_slot: Slot) -> (u16, Slot) {
@@ -293,12 +518,13 @@ impl ChannelState {
 
 #[cfg(test)]
 mod tests {
-    use lb_key_management_system_keys::keys::{Ed25519Key, UnverifiedEd25519PublicKey};
+    use lb_groth16::Fr;
+    use lb_key_management_system_keys::keys::Ed25519Key;
 
     use super::*;
     use crate::mantle::{
-        gas::test_utils::GAS_PROFILE,
-        transactions::{GasPrices, tx_list::ops::OpsGasContext},
+        note_set::{NoteSet, TypedNoteSet},
+        zk_channel::{ZkChannelKey, test_utils::sample_key},
     };
 
     fn test_public_key(seed: u8) -> UnverifiedEd25519PublicKey {
@@ -314,8 +540,8 @@ mod tests {
         posting_timeframe: u32,
         posting_timeout: u32,
         num_keys: u8,
-    ) -> ChannelState {
-        ChannelState {
+    ) -> ChannelData {
+        ChannelData {
             tip_slot: Slot::new(tip_slot),
             tip_sequencer,
             tip_sequencer_starting_slot: Slot::new(tip_sequencer_starting_slot),
@@ -329,61 +555,95 @@ mod tests {
             configuration_threshold: 0,
             tip_message: MsgId::root(),
             config_tip_hash: MsgId::root(),
-            transfer_threshold: 0,
         }
     }
 
     #[test]
-    fn channels_to_gas_context_tracks_transfer_thresholds() {
-        let first_id = ChannelId::from([1u8; 32]);
-        let second_id = ChannelId::from([2u8; 32]);
-        let missing_id = ChannelId::from([0u8; 32]);
+    fn create_channel_gives_each_channel_the_next_note_set() {
+        let keys = UnverifiedChannelKeys::from(test_public_key(1));
+        let (channels, note_sets) = Channels::new().create_channel(
+            GENESIS_CHANNEL_ID,
+            Slot::new(3),
+            keys.clone(),
+            NoteSets::new(),
+        );
+        let (channels, note_sets) = channels.create_channel(
+            ChannelId::from([2u8; 32]),
+            Slot::new(3),
+            keys.clone(),
+            note_sets,
+        );
 
-        let channels = Channels {
-            channels: rpds::HashTrieMapSync::new_sync()
-                .insert(
-                    first_id,
-                    ChannelState {
-                        accredited_keys: UnverifiedChannelKeys::from(test_public_key(11)).into(),
-                        configuration_threshold: 1,
-                        tip_message: MsgId::root(),
-                        config_tip_hash: MsgId::root(),
-                        tip_slot: Slot::default(),
-                        tip_sequencer: 0,
-                        tip_sequencer_starting_slot: Slot::default(),
-                        posting_timeframe: 0u32.into(),
-                        transfer_threshold: 1,
-                        posting_timeout: 0u32.into(),
-                    },
-                )
-                .insert(
-                    second_id,
-                    ChannelState {
-                        accredited_keys: UnverifiedChannelKeys::from([
-                            test_public_key(22),
-                            test_public_key(23),
-                        ])
-                        .into(),
-                        configuration_threshold: 1,
-                        tip_message: MsgId::root(),
-                        config_tip_hash: MsgId::root(),
-                        tip_slot: Slot::default(),
-                        tip_sequencer: 0,
-                        tip_sequencer_starting_slot: Slot::default(),
-                        posting_timeframe: 0.into(),
-                        transfer_threshold: 2,
-                        posting_timeout: 0.into(),
-                    },
-                ),
-            channel_notes: ChannelNotes::new(),
-        };
+        for channel_id in [GENESIS_CHANNEL_ID, ChannelId::from([2u8; 32])] {
+            assert_eq!(
+                note_sets
+                    .channel(&channel_id)
+                    .cloned()
+                    .map(TypedNoteSet::into_inner),
+                Some(NoteSet::empty())
+            );
+        }
+        assert!(note_sets.channel(&ChannelId::from([3u8; 32])).is_none());
+        assert_eq!(
+            channels.channel_state(&ChannelId::from([2u8; 32])),
+            Some(&ChannelState::Channel(ChannelData {
+                accredited_keys: Arc::new(keys),
+                configuration_threshold: 1,
+                tip_message: MsgId::root(),
+                config_tip_hash: MsgId::root(),
+                tip_slot: Slot::new(3),
+                tip_sequencer: 0,
+                tip_sequencer_starting_slot: Slot::new(3),
+                posting_timeframe: 0.into(),
+                posting_timeout: 0.into(),
+            }))
+        );
+    }
 
-        let gas_context =
-            OpsGasContext::from_channels(&channels, GasPrices::new(0, 0), GAS_PROFILE);
+    #[test]
+    fn channel_operations_act_on_an_existing_channel_other_than_genesis() {
+        let keys = UnverifiedChannelKeys::from(test_public_key(1));
+        let channel_id = ChannelId::from([2u8; 32]);
+        let zk_channel_id = ChannelId::from([4u8; 32]);
+        let (channels, note_sets) = Channels::new().create_channel(
+            GENESIS_CHANNEL_ID,
+            Slot::new(0),
+            keys.clone(),
+            NoteSets::new(),
+        );
+        let (mut channels, _) = channels.create_channel(channel_id, Slot::new(0), keys, note_sets);
+        let zk_channel = ChannelState::ZkChannel(ZkChannelData {
+            base: channels.channel_data(channel_id).cloned().unwrap(),
+            zk_state: ZkData::new(
+                ZkChannelKey::new(sample_key()).unwrap(),
+                Fr::from(1u64),
+                Fr::from(2u64),
+            ),
+        });
+        channels.channels.insert_mut(zk_channel_id, zk_channel);
 
-        assert_eq!(gas_context.transfer_threshold(&first_id), Some(1));
-        assert_eq!(gas_context.transfer_threshold(&second_id), Some(2));
-        assert_eq!(gas_context.transfer_threshold(&missing_id), None);
+        assert_eq!(
+            channels.note_set_index(channel_id),
+            Ok(NoteSetIndex::Channel(channel_id))
+        );
+        assert_eq!(
+            channels.note_set_index(GENESIS_CHANNEL_ID),
+            Err(Error::GenesisChannel)
+        );
+        assert_eq!(
+            channels.note_set_index(ChannelId::from([3u8; 32])),
+            Err(Error::ChannelNotFound {
+                channel_id: ChannelId::from([3u8; 32])
+            })
+        );
+        assert_eq!(
+            channels.note_set_index(zk_channel_id),
+            Err(Error::WrongKind {
+                channel_id: zk_channel_id,
+                expected: ChannelKind::Channel,
+                actual: ChannelKind::ZkChannel,
+            })
+        );
     }
 
     // 1. Infinite timeframe (timeframe=0): sequencer holds indefinitely unless

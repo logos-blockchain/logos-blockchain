@@ -14,12 +14,10 @@ version     = { workspace = true }
 workspace = true
 
 [dev-dependencies]
-divan       = { workspace = true }
 lb-core     = { features = ["test-utils"], workspace = true }
 lb-faucet   = { workspace = true }
-lb-groth16  = { workspace = true }
+lb-groth16  = { features = ["test-utils"], workspace = true }
 lb-mmr      = { workspace = true }
-lb-utxotree = { workspace = true }
 serial_test = { workspace = true }
 
 [dependencies]
@@ -47,18 +45,17 @@ lb-log-targets                   = { workspace = true }
 lb-mmr                           = { workspace = true }
 lb-node                          = { features = ["testing"], workspace = true }
 lb-pow-service                   = { workspace = true }
+lb-sdp-service                   = { workspace = true }
 lb-storage-service               = { workspace = true }
 lb-testing-framework             = { workspace = true }
 lb-tx-service                    = { workspace = true }
 lb-utils                         = { workspace = true }
 lb-wallet                        = { workspace = true }
-lb-zksign                        = { workspace = true }
+lb-zktransfer                    = { workspace = true }
 libp2p                           = { workspace = true }
-num-bigint                       = { workspace = true }
 rand                             = { features = ["sys_rng"], workspace = true }
 rand_chacha                      = { workspace = true }
 reqwest                          = { features = ["json"], workspace = true }
-rpds                             = { workspace = true }
 serde                            = { features = ["derive"], workspace = true }
 serde_json                       = { workspace = true }
 serde_yaml                       = { workspace = true }
@@ -103,6 +100,10 @@ name = "test_mantle_channel"
 path = "src/tests/mantle/channel.rs"
 
 [[test]]
+name = "test_mantle_zk_channel"
+path = "src/tests/mantle/zk_channel.rs"
+
+[[test]]
 name = "test_mantle_faucet"
 path = "src/tests/mantle/faucet.rs"
 
@@ -119,6 +120,10 @@ required-features = ["mantle-sdp"]
 [[test]]
 name = "test_mantle_leader"
 path = "src/tests/mantle/leader.rs"
+
+[[test]]
+name = "test_mantle_pow_claim_targets"
+path = "src/tests/mantle/pow_claim_targets.rs"
 
 [[test]]
 name              = "test_testing_framework_smoke_local"
@@ -155,7 +160,3 @@ harness           = false                        # Cucumber will have its own ma
 name              = "cucumber"
 path              = "cucumber_tests/cucumber.rs"
 required-features = ["cucumber"]
-
-[[bench]]
-harness = false
-name    = "voucher"

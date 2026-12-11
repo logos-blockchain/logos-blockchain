@@ -34,6 +34,7 @@ lb-core                          = { features = ["openapi"], workspace = true }
 lb-cryptarchia-engine            = { features = ["openapi"], workspace = true }
 lb-groth16                       = { workspace = true }
 lb-key-management-system-service = { features = ["unsafe"], workspace = true }
+lb-kv-store                      = { features = ["rocksdb"], workspace = true }
 lb-ledger                        = { workspace = true }
 lb-libp2p                        = { workspace = true }
 lb-log-targets                   = { workspace = true }
@@ -90,6 +91,8 @@ tikv-jemallocator = { optional = true, workspace = true }
 [dev-dependencies]
 boon             = { workspace = true }
 bytes            = { workspace = true }
+lb-core          = { features = ["test-utils"], workspace = true }
+rand             = { workspace = true }
 serde_urlencoded = { workspace = true }
 serial_test      = { workspace = true }
 tempfile         = { workspace = true }
@@ -118,6 +121,7 @@ tokio-console = [
   "lb-blend/tokio-task-names",
   "lb-chain-leader-service/tokio-task-names",
   "lb-chain-network-service/tokio-task-names",
+  "lb-chain-service/tokio-task-names",
   "lb-key-management-system-service/tokio-task-names",
   "lb-network-service/tokio-task-names",
   "lb-storage-service/tokio-task-names",

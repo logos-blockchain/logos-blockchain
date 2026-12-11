@@ -62,6 +62,8 @@ members = [
   "libp2p",
   "merkle/blake2btree",
   "merkle/dynamic-merkle",
+  "merkle/imt",
+  "merkle/kv-store",
   "merkle/tree",
   "merkle/utxotree",
   "mmr",
@@ -105,10 +107,9 @@ members = [
   "zk/groth16",
   "zk/poseidon2",
   "zk/proofs/error",
-  "zk/proofs/poc",
   "zk/proofs/pol",
   "zk/proofs/poq",
-  "zk/proofs/zksign",
+  "zk/proofs/zktransfer",
 ]
 resolver = "2"
 
@@ -149,10 +150,12 @@ lb-cryptarchia-sync                = { default-features = false, package = "logo
 lb-dynamic-merkle                  = { default-features = false, package = "logos-blockchain-dynamic-merkle", path = "merkle/dynamic-merkle" }
 lb-faucet                          = { default-features = false, package = "logos-blockchain-faucet", path = "./deployment/faucet" }
 lb-groth16                         = { default-features = false, package = "logos-blockchain-groth16", path = "./zk/groth16" }
+lb-imt                             = { default-features = false, package = "logos-blockchain-imt", path = "merkle/imt" }
 lb-key-management-system-keys      = { default-features = false, package = "logos-blockchain-key-management-system-keys", path = "./kms/keys" }
 lb-key-management-system-macros    = { default-features = false, package = "logos-blockchain-key-management-system-macros", path = "./kms/macros" }
 lb-key-management-system-operators = { default-features = false, package = "logos-blockchain-key-management-system-operators", path = "./kms/operators" }
 lb-key-management-system-service   = { default-features = false, package = "logos-blockchain-key-management-system-service", path = "./services/key-management-system" }
+lb-kv-store                        = { default-features = false, package = "logos-blockchain-kv-store", path = "merkle/kv-store" }
 lb-ledger                          = { default-features = false, package = "logos-blockchain-ledger", path = "./ledger" }
 lb-libp2p                          = { default-features = false, package = "logos-blockchain-libp2p", path = "./libp2p" }
 lb-log-targets                     = { default-features = false, package = "logos-blockchain-log-targets", path = "./tracing/targets" }
@@ -161,7 +164,6 @@ lb-merkle-tree                     = { default-features = false, package = "logo
 lb-mmr                             = { default-features = false, package = "logos-blockchain-mmr", path = "./mmr" }
 lb-network-service                 = { default-features = false, package = "logos-blockchain-network-service", path = "./services/network" }
 lb-node                            = { default-features = false, package = "logos-blockchain-node", path = "./nodes/node/binary" }
-lb-poc                             = { default-features = false, package = "logos-blockchain-poc", path = "./zk/proofs/poc" }
 lb-pol                             = { default-features = false, package = "logos-blockchain-pol", path = "./zk/proofs/pol" }
 lb-poq                             = { default-features = false, package = "logos-blockchain-poq", path = "./zk/proofs/poq" }
 lb-poseidon2                       = { default-features = false, package = "logos-blockchain-poseidon2", path = "./zk/poseidon2" }
@@ -182,7 +184,7 @@ lb-utxotree                        = { default-features = false, package = "logo
 lb-version                         = { default-features = false, package = "logos-blockchain-version", path = "./nodes/version" }
 lb-wallet                          = { default-features = false, package = "logos-blockchain-wallet", path = "./wallet" }
 lb-wallet-service                  = { default-features = false, package = "logos-blockchain-wallet-service", path = "./services/wallet" }
-lb-zksign                          = { default-features = false, package = "logos-blockchain-zksign", path = "./zk/proofs/zksign" }
+lb-zktransfer                      = { default-features = false, package = "logos-blockchain-zktransfer", path = "./zk/proofs/zktransfer" }
 logos-blockchain-tests             = { default-features = false, path = "./tests" }
 testing-framework-app              = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
 testing-framework-core             = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-testing.git", rev = "a52bdcae811a83313d0524f6495f1a41ee422284" }
@@ -193,11 +195,10 @@ testing-framework-tools            = { default-features = false, git = "https://
 
 # When bumping, use the commit of the new release tag, also update the logos-blockchain-circuits flake input tag in flake.nix
 # and run `nix flake lock --update-input logos-blockchain-circuits`.
-lbc-poc-sys       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-poc-sys", rev = "ebf7ddf5b5b625ef4ea7c803171c670beebd05ef" }       #v0.5.7
-lbc-pol-sys       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-pol-sys", rev = "ebf7ddf5b5b625ef4ea7c803171c670beebd05ef" }       #v0.5.7
-lbc-poq-sys       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-poq-sys", rev = "ebf7ddf5b5b625ef4ea7c803171c670beebd05ef" }       #v0.5.7
-lbc-signature-sys = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-signature-sys", rev = "ebf7ddf5b5b625ef4ea7c803171c670beebd05ef" } #v0.5.7
-lbc-types         = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-types", rev = "ebf7ddf5b5b625ef4ea7c803171c670beebd05ef" }         #v0.5.7
+lbc-pol-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-pol-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }      #v0.8.0-rc.1+putxos.2
+lbc-poq-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-poq-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }      #v0.8.0-rc.1+putxos.2
+lbc-transfer-sys = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-transfer-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" } #v0.8.0-rc.1+putxos.2
+lbc-types        = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-types", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }        #v0.8.0-rc.1+putxos.2
 
 # External
 anyhow                             = { default-features = false, version = "1" }
@@ -266,6 +267,7 @@ opentelemetry-semantic-conventions = { default-features = false, version = "0.33
 opentelemetry_sdk                  = { default-features = false, version = "0.33.1" }
 overwatch                          = { default-features = false, git = "https://github.com/logos-co/Overwatch.git", rev = "f25266fb32b3c0651fdc7c368db8d66a544dcf68" }
 overwatch-derive                   = { default-features = false, git = "https://github.com/logos-co/Overwatch.git", rev = "f25266fb32b3c0651fdc7c368db8d66a544dcf68" }
+perf-event2                        = { default-features = false, version = "0.7.4" }
 pprof                              = { default-features = false, version = "0.15" }
 proc-macro2                        = { default-features = false, version = "1" }
 prometheus                         = { default-features = false, version = "0.14" }
@@ -288,8 +290,6 @@ tar                                = { default-features = false, version = "0.4.
 # Must stay in sync with the rust-rapidsnark flake input in flake.nix.
 rust-rapidsnark       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git", rev = "e91187f8ccb5bbfc7bb00dac88169112428da78f" } # feat/nixify
 serde                 = { default-features = false, version = "1.0" }
-serde-big-array       = { default-features = false, version = "0.5" }
-serde_arrays          = { default-features = false, version = "0.2.0" }
 serde_ignored         = { default-features = false, version = "0.1" }
 serde_json            = { default-features = false, version = "1.0" }
 serde_urlencoded      = { default-features = false, version = "0.7.1" }

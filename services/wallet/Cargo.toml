@@ -14,9 +14,11 @@ async-trait  = { workspace = true }
 bytes        = { workspace = true }
 futures      = { workspace = true }
 hex          = { workspace = true }
+rand         = { features = ["sys_rng"], workspace = true }
 serde        = { features = ["derive"], workspace = true }
+strum_macros = { workspace = true }
 thiserror    = { workspace = true }
-tokio        = { features = ["sync"], workspace = true }
+tokio        = { features = ["sync", "time"], workspace = true }
 tokio-stream = { features = ["sync"], workspace = true }
 tracing      = { workspace = true }
 
@@ -38,7 +40,9 @@ lb-wallet                        = { workspace = true }
 overwatch                        = { workspace = true }
 
 [dev-dependencies]
-time = { workspace = true }
+lb-core = { features = ["test-utils"], workspace = true }
+time    = { workspace = true }
+tokio   = { features = ["macros", "rt", "time"], workspace = true }
 
 [lints]
 workspace = true

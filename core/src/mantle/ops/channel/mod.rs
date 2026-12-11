@@ -1,4 +1,3 @@
-pub mod channel_transfer;
 pub mod config;
 pub mod deposit;
 pub mod inscribe;
@@ -7,14 +6,19 @@ pub mod withdraw;
 
 use std::fmt::{Display, Formatter};
 
+use ark_ff::PrimeField as _;
 use lb_binary_codec::{
     bincode::BoundedSerializeOp,
     canonical::{BinaryDecode, BinaryEncode},
 };
+use lb_groth16::Fr;
 use lb_key_management_system_keys::keys::{Ed25519PublicKey, UnverifiedEd25519PublicKey};
 use lb_utils::bounded::NonEmptyBoundedVec;
 
-use crate::utils::serde_bytes_newtype;
+use crate::{
+    crypto::{Digest as _, Hasher},
+    utils::serde_bytes_newtype,
+};
 
 pub type ChannelKeyIndex = u16;
 
@@ -26,6 +30,23 @@ pub type UnverifiedChannelKeys = ChannelKeys<UnverifiedEd25519PublicKey>;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, BinaryEncode, BinaryDecode)]
 pub struct ChannelId([u8; 32]);
 serde_bytes_newtype!(ChannelId, 32);
+
+/// The genesis channel, `GENESIS_CHANNEL` in the spec: the channel of the
+/// genesis inscriptions, which only Genesis inscribes.
+pub const GENESIS_CHANNEL_ID: ChannelId = ChannelId([0; 32]);
+
+/// The identifier a holder binds the `ZkTransfer` of its step to: the
+/// BLAKE2b-256 hash, under `dst`, of the channel and of the encoded step,
+/// reduced modulo `p` as an `op_id` is. No circuit recomputes it, so it need
+/// not be a `zkhash`.
+fn step_id(dst: &[u8], channel_id: &ChannelId, step: &impl BinaryEncode) -> Fr {
+    let mut hasher = Hasher::new();
+    hasher.update(dst);
+    hasher.update(channel_id.0);
+    hasher.update(step.encode());
+    let digest: [u8; 32] = hasher.finalize().into();
+    Fr::from_le_bytes_mod_order(&digest)
+}
 
 impl BoundedSerializeOp for ChannelId {
     type Bytes = [u8; 32];

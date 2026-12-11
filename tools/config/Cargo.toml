@@ -22,6 +22,7 @@ lb-binary-codec                  = { workspace = true }
 lb-core                          = { workspace = true }
 lb-groth16                       = { workspace = true }
 lb-key-management-system-service = { workspace = true }
+lb-ledger                        = { workspace = true }
 lb-libp2p                        = { workspace = true }
 lb-node                          = { workspace = true }
 lb-sdp-service                   = { workspace = true }

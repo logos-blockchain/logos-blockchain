@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 lb-core                       = { features = ["openapi"], workspace = true }
+lb-groth16                    = { workspace = true }
 lb-key-management-system-keys = { features = ["openapi"], workspace = true }
 serde                         = { features = ["alloc", "derive"], workspace = true }
 serde_urlencoded              = { workspace = true }

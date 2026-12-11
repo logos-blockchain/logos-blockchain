@@ -2,19 +2,22 @@ use lb_binary_codec::canonical::BinaryEncode;
 use serde::{Serialize, Serializer};
 
 use crate::mantle::{
-    Op, Value,
-    gas::{Gas, GasOverflow, GasProfile, ThresholdSource},
+    Op,
+    gas::{Gas, GasOverflow, GasProfile, OpGasCalculator as _, OpGasContext},
     ledger::ProvableOperation,
     ops::{
         channel::{
-            channel_transfer::ChannelTransferOp, config::ChannelConfigOp, deposit::DepositOp,
-            inscribe::InscriptionOp, withdraw::ChannelWithdrawOp,
+            config::ChannelConfigOp, deposit::DepositOp, inscribe::InscriptionOp,
+            withdraw::ChannelWithdrawOp,
         },
         internal::OpSer,
-        leader_claim::LeaderClaimOp,
         pow::ClaimPowRewardOp,
         sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
         transfer::TransferOp,
+        zk_channel::{
+            create::ZkChannelCreateOp, deposit::ZkChannelDepositOp, inscribe::ZkChannelInscribeOp,
+            prove::ZkChannelProveOp,
+        },
     },
 };
 
@@ -24,13 +27,15 @@ pub enum OpRef<'a> {
     ChannelConfig(&'a ChannelConfigOp),
     ChannelDeposit(&'a DepositOp),
     ChannelWithdraw(&'a ChannelWithdrawOp),
-    ChannelTransfer(&'a ChannelTransferOp),
     SDPDeclare(&'a SDPDeclareOp),
     SDPWithdraw(&'a SDPWithdrawOp),
     SDPActive(&'a SDPActiveOp),
-    LeaderClaim(&'a LeaderClaimOp),
     Transfer(&'a TransferOp),
     ClaimPowReward(&'a ClaimPowRewardOp),
+    ZkChannelCreate(&'a ZkChannelCreateOp),
+    ZkChannelInscribe(&'a ZkChannelInscribeOp),
+    ZkChannelDeposit(&'a ZkChannelDepositOp),
+    ZkChannelProve(&'a ZkChannelProveOp),
 }
 
 const fn code_of<T>(_op: &T) -> u8
@@ -41,32 +46,27 @@ where
 }
 
 impl OpRef<'_> {
-    /// The execution gas of the Operation under `schedule`. The channel
-    /// Operations its keys authorize pay their cost once per key of the
-    /// threshold, read from `thresholds`, that they are verified against.
+    /// The Execution Gas of the Operation under the era's `profile`, against
+    /// the thresholds in force in `context`.
     pub fn execution_gas(
         &self,
         profile: &GasProfile,
-        thresholds: &impl ThresholdSource,
+        context: &impl OpGasContext,
     ) -> Result<Gas, GasOverflow> {
         match self {
-            Self::ChannelInscribe(_) => Ok(profile.channel_inscribe),
-            Self::ChannelConfig(op) => profile.channel_config.checked_mul(Value::from(
-                thresholds.configuration_threshold(&op.channel()),
-            )),
-            Self::ChannelDeposit(_) => Ok(profile.channel_deposit),
-            Self::ChannelWithdraw(op) => profile
-                .channel_withdraw
-                .checked_mul(Value::from(thresholds.transfer_threshold(&op.channel_id))),
-            Self::ChannelTransfer(op) => profile
-                .channel_transfer
-                .checked_mul(Value::from(thresholds.transfer_threshold(&op.channel_id))),
-            Self::SDPDeclare(_) => Ok(profile.sdp_declare),
-            Self::SDPWithdraw(_) => Ok(profile.sdp_withdraw),
-            Self::SDPActive(_) => Ok(profile.sdp_active),
-            Self::LeaderClaim(_) => Ok(profile.leader_claim),
-            Self::Transfer(_) => Ok(profile.transfer),
-            Self::ClaimPowReward(_) => Ok(profile.claim_pow_reward),
+            Self::ChannelInscribe(op) => op.execution_gas(profile, context),
+            Self::ChannelConfig(op) => op.execution_gas(profile, context),
+            Self::ChannelDeposit(op) => op.execution_gas(profile, context),
+            Self::ChannelWithdraw(op) => op.execution_gas(profile, context),
+            Self::SDPDeclare(op) => op.execution_gas(profile, context),
+            Self::SDPWithdraw(op) => op.execution_gas(profile, context),
+            Self::SDPActive(op) => op.execution_gas(profile, context),
+            Self::Transfer(op) => op.execution_gas(profile, context),
+            Self::ClaimPowReward(op) => op.execution_gas(profile, context),
+            Self::ZkChannelCreate(op) => op.execution_gas(profile, context),
+            Self::ZkChannelInscribe(op) => op.execution_gas(profile, context),
+            Self::ZkChannelDeposit(op) => op.execution_gas(profile, context),
+            Self::ZkChannelProve(op) => op.execution_gas(profile, context),
         }
     }
 
@@ -77,13 +77,15 @@ impl OpRef<'_> {
             Self::ChannelConfig(_) => "ChannelConfig",
             Self::ChannelDeposit(_) => "ChannelDeposit",
             Self::ChannelWithdraw(_) => "ChannelWithdraw",
-            Self::ChannelTransfer(_) => "ChannelTransfer",
             Self::SDPDeclare(_) => "SDPDeclare",
             Self::SDPWithdraw(_) => "SDPWithdraw",
             Self::SDPActive(_) => "SDPActive",
-            Self::LeaderClaim(_) => "LeaderClaim",
             Self::Transfer(_) => "Transfer",
             Self::ClaimPowReward(_) => "ClaimPowReward",
+            Self::ZkChannelCreate(_) => "ZkChannelCreate",
+            Self::ZkChannelInscribe(_) => "ZkChannelInscribe",
+            Self::ZkChannelDeposit(_) => "ZkChannelDeposit",
+            Self::ZkChannelProve(_) => "ZkChannelProve",
         }
     }
 
@@ -93,13 +95,15 @@ impl OpRef<'_> {
             Self::ChannelConfig(op) => code_of(*op),
             Self::ChannelDeposit(op) => code_of(*op),
             Self::ChannelWithdraw(op) => code_of(*op),
-            Self::ChannelTransfer(op) => code_of(*op),
             Self::SDPDeclare(op) => code_of(*op),
             Self::SDPWithdraw(op) => code_of(*op),
             Self::SDPActive(op) => code_of(*op),
-            Self::LeaderClaim(op) => code_of(*op),
             Self::Transfer(op) => code_of(*op),
             Self::ClaimPowReward(op) => code_of(*op),
+            Self::ZkChannelCreate(op) => code_of(*op),
+            Self::ZkChannelInscribe(op) => code_of(*op),
+            Self::ZkChannelDeposit(op) => code_of(*op),
+            Self::ZkChannelProve(op) => code_of(*op),
         }
     }
 }
@@ -111,13 +115,15 @@ impl BinaryEncode for OpRef<'_> {
             Self::ChannelConfig(op) => op.encoded_length(),
             Self::ChannelDeposit(op) => op.encoded_length(),
             Self::ChannelWithdraw(op) => op.encoded_length(),
-            Self::ChannelTransfer(op) => op.encoded_length(),
             Self::SDPDeclare(op) => op.encoded_length(),
             Self::SDPWithdraw(op) => op.encoded_length(),
             Self::SDPActive(op) => op.encoded_length(),
-            Self::LeaderClaim(op) => op.encoded_length(),
             Self::Transfer(op) => op.encoded_length(),
             Self::ClaimPowReward(op) => op.encoded_length(),
+            Self::ZkChannelCreate(op) => op.encoded_length(),
+            Self::ZkChannelInscribe(op) => op.encoded_length(),
+            Self::ZkChannelDeposit(op) => op.encoded_length(),
+            Self::ZkChannelProve(op) => op.encoded_length(),
         };
         self.code().encoded_length().checked_add(payload).unwrap()
     }
@@ -129,13 +135,15 @@ impl BinaryEncode for OpRef<'_> {
             Self::ChannelConfig(op) => op.encode_into(out),
             Self::ChannelDeposit(op) => op.encode_into(out),
             Self::ChannelWithdraw(op) => op.encode_into(out),
-            Self::ChannelTransfer(op) => op.encode_into(out),
             Self::SDPDeclare(op) => op.encode_into(out),
             Self::SDPWithdraw(op) => op.encode_into(out),
             Self::SDPActive(op) => op.encode_into(out),
-            Self::LeaderClaim(op) => op.encode_into(out),
             Self::Transfer(op) => op.encode_into(out),
             Self::ClaimPowReward(op) => op.encode_into(out),
+            Self::ZkChannelCreate(op) => op.encode_into(out),
+            Self::ZkChannelInscribe(op) => op.encode_into(out),
+            Self::ZkChannelDeposit(op) => op.encode_into(out),
+            Self::ZkChannelProve(op) => op.encode_into(out),
         }
     }
 }
@@ -161,13 +169,15 @@ impl_owned_ref_conversions! {
         ChannelConfigOp => ChannelConfig,
         DepositOp => ChannelDeposit,
         ChannelWithdrawOp => ChannelWithdraw,
-        ChannelTransferOp => ChannelTransfer,
         SDPDeclareOp => SDPDeclare,
         SDPWithdrawOp => SDPWithdraw,
         SDPActiveOp => SDPActive,
-        LeaderClaimOp => LeaderClaim,
         TransferOp => Transfer,
         ClaimPowRewardOp => ClaimPowReward,
+        ZkChannelCreateOp => ZkChannelCreate,
+        ZkChannelInscribeOp => ZkChannelInscribe,
+        ZkChannelDepositOp => ZkChannelDeposit,
+        ZkChannelProveOp => ZkChannelProve,
 }
 
 impl Serialize for OpRef<'_> {

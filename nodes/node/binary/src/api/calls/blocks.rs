@@ -96,7 +96,6 @@ pub async fn get_new_blocks_with_tx_ids_stream(
             block.header().clone(),
             block.uncle_headers().clone(),
             transactions,
-            *block.signature(),
         )
     }))
 }

@@ -6,7 +6,7 @@ use std::{
 
 use bytes::Bytes;
 use lb_core::sdp::{ProviderId, ServiceType};
-use lb_key_management_system_service::keys::{Ed25519Key, ZkPublicKey};
+use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key};
 use lb_sdp_service::ProviderIdentity;
 use lb_services_utils::overwatch::RecoveryData;
 use lb_tracing::logging::local::TextKind;
@@ -22,6 +22,7 @@ use crate::{
             ServiceConfig as BlendServiceConfig,
             serde::{Config as BlendConfig, RequiredValues as BlendRequiredValues},
         },
+        check_leader_funding_key, check_pow_claim_targets,
         cryptarchia::serde::{
             Config as CryptarchiaConfig, RequiredValues as CryptarchiaRequiredValues,
         },
@@ -30,6 +31,7 @@ use crate::{
         migrations::ConfigVersion,
         network::serde::nat,
         parse_log_filter_layer,
+        pow::serde::ClaimTarget,
         sdp::{
             ServiceConfig as SdpServiceConfig,
             serde::{Config as SdpConfig, RequiredValues as SdpRequiredValues},
@@ -148,7 +150,7 @@ fn parse_config_path() {
 
 /// Builds a minimal, valid [`UserConfig`] for override tests.
 fn minimal_user_config() -> UserConfig {
-    UserConfig::with_required_values(ConfigRequiredValues {
+    let mut config = UserConfig::with_required_values(ConfigRequiredValues {
         blend: BlendConfig::with_required_values(BlendRequiredValues {
             non_ephemeral_signing_key_id: "non_ephemeral_signing_key_id".into(),
             secret_key_kms_id: "secret_key_kms_id".into(),
@@ -162,7 +164,58 @@ fn minimal_user_config() -> UserConfig {
         wallet: WalletConfig::with_required_values(WalletRequiredValues {
             voucher_master_key_id: "voucher_master_key_id".into(),
         }),
-    })
+    });
+    config
+        .wallet
+        .known_keys
+        .insert("funding_key_id".into(), ZkPublicKey::zero());
+    config
+}
+
+#[test]
+fn blend_provider_identity_uses_the_quota_public_key() {
+    let mut config = minimal_user_config();
+    let quota_key = ZkKey::new(7u64.into());
+    let quota_id = kdf_public_key(quota_key.as_fr());
+    assert_ne!(quota_id, quota_key.to_public_key());
+    config.kms.backend.keys.insert(
+        "non_ephemeral_signing_key_id".into(),
+        Key::Ed25519(Ed25519Key::from_bytes(&[1; 32])),
+    );
+    config
+        .kms
+        .backend
+        .keys
+        .insert("secret_key_kms_id".into(), Key::Zk(quota_key));
+
+    assert_eq!(config.blend_provider_identity().unwrap().zk_id, quota_id);
+}
+
+#[test]
+fn a_leader_funding_key_the_wallet_does_not_track_is_refused() {
+    let mut config = minimal_user_config();
+    assert!(check_leader_funding_key(&config).is_ok());
+
+    config.wallet.known_keys.clear();
+    let error = check_leader_funding_key(&config).unwrap_err().to_string();
+    assert!(error.contains("wallet.known_keys"), "{error}");
+    // in the hex encoding the config and the CLI use
+    assert!(error.contains(&"0".repeat(64)), "{error}");
+}
+
+#[test]
+fn a_pow_claim_target_the_wallet_does_not_track_is_refused() {
+    let mut config = minimal_user_config();
+    config.pow.auto_claim.targets = vec![ClaimTarget {
+        public_key: ZkPublicKey::zero(),
+        threshold: 1,
+    }];
+    assert!(check_pow_claim_targets(&config).is_ok());
+
+    config.wallet.known_keys.clear();
+    let error = check_pow_claim_targets(&config).unwrap_err().to_string();
+    assert!(error.contains("pow.auto_claim.targets"), "{error}");
+    assert!(error.contains(&"0".repeat(64)), "{error}");
 }
 
 /// Environment variables applied on top of the YAML config must reach the

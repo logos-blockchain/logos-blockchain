@@ -28,7 +28,6 @@ pub async fn blend_info(State(handle): State<Handle>) -> Response {
     request_body = JoinBlendRequestBody,
     responses(
         (status = 200, description = "Join the blend network", body = lb_sdp_service::SdpSubmission),
-        (status = 404, description = "No eligible note on this node's blend ZK key", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
@@ -36,11 +35,7 @@ pub async fn blend_join_network(
     State(handle): State<Handle>,
     Json(req): Json<JoinBlendRequestBody>,
 ) -> Response {
-    make_request_and_return_response!(blend::join_network(
-        &handle,
-        req.locator,
-        req.service_note_id
-    ))
+    make_request_and_return_response!(blend::join_network(&handle, req.locator, req.amount))
 }
 
 #[utoipa::path(

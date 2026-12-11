@@ -13,19 +13,28 @@ pub(super) fn pol_state_matches(
 ) -> bool {
     pol_info.epoch == blend_epoch
         && pol_info.state.nonce == blend_leadership_public_inputs.pol_epoch_nonce
-        && pol_info.state.aged_utxo_root == blend_leadership_public_inputs.pol_ledger_aged
+        && pol_info.state.eligible_aged == blend_leadership_public_inputs.pol_eligible_aged
         && pol_info.state.lottery_0 == blend_leadership_public_inputs.lottery_0
         && pol_info.state.lottery_1 == blend_leadership_public_inputs.lottery_1
 }
 
-pub(super) fn log_pol_state_handoff(
+/// Compares the private `PoL` state the chain leader froze for an epoch with
+/// the public leadership inputs Blend latched for it, logs the comparison, and
+/// returns whether they match.
+///
+/// Both are read from the tip of the moment, at different moments, so a block
+/// arriving in between (late, or on a branch the node switches to) can set
+/// them apart. The winning slots of another state make witnesses the
+/// leadership `PoQ` circuit rejects, so they must not reach the prover.
+#[must_use]
+pub(super) fn check_pol_state_handoff(
     pol_info: &PolEpochInfo,
     blend_epoch: Epoch,
     blend_leadership_public_inputs: &LeaderInputs,
-) {
+) -> bool {
     let state_matches = pol_state_matches(pol_info, blend_epoch, blend_leadership_public_inputs);
     macro_rules! log_handoff {
-        ($level:ident) => {
+        ($level:ident, $message:literal) => {
             $level!(
                 target: LOG_TARGET,
                 diagnostic = BLEND_REACHABILITY,
@@ -39,19 +48,26 @@ pub(super) fn log_pol_state_handoff(
                 pol_source_lib_slot = u64::from(pol_info.state.source.lib_slot),
                 pol_nonce = ?pol_info.state.nonce,
                 blend_nonce = ?blend_leadership_public_inputs.pol_epoch_nonce,
-                pol_aged_utxo_root = ?pol_info.state.aged_utxo_root,
-                blend_aged_utxo_root = ?blend_leadership_public_inputs.pol_ledger_aged,
+                pol_eligible_aged = ?pol_info.state.eligible_aged,
+                blend_eligible_aged = ?blend_leadership_public_inputs.pol_eligible_aged,
                 pol_lottery_0 = ?pol_info.state.lottery_0,
                 blend_lottery_0 = ?blend_leadership_public_inputs.lottery_0,
                 pol_lottery_1 = ?pol_info.state.lottery_1,
                 blend_lottery_1 = ?blend_leadership_public_inputs.lottery_1,
-                "Compared private ChainLeader PoL state with public Blend epoch state"
+                $message
             );
         };
     }
     if state_matches {
-        log_handoff!(debug);
+        log_handoff!(
+            debug,
+            "Compared private ChainLeader PoL state with public Blend epoch state"
+        );
     } else {
-        log_handoff!(error);
+        log_handoff!(
+            error,
+            "Private ChainLeader PoL state differs from public Blend epoch state, no leadership proofs this epoch"
+        );
     }
+    state_matches
 }

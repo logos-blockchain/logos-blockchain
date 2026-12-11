@@ -1,27 +1,25 @@
 use lb_api_common::bodies::wallet::{
     aged_notes::{LeaderAgedNoteResponseBody, LeaderAgedNotesResponseBody},
     balance::WalletBalanceResponseBody,
-    claimable_vouchers::{ClaimableVoucherInfoResponseBody, WalletClaimableVouchersResponseBody},
     fund::{WalletFundRequestBody, WalletFundResponseBody},
-    sign::{
-        WalletSignTxEd25519RequestBody, WalletSignTxEd25519ResponseBody, WalletSignTxZkRequestBody,
-        WalletSignTxZkResponseBody,
-    },
-    transfer_funds::{WalletTransferFundsRequestBody, WalletTransferFundsResponseBody},
+    sign::{WalletSignTxEd25519RequestBody, WalletSignTxEd25519ResponseBody},
+    transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
 };
 use lb_core::{
     header::HeaderId,
-    mantle::{OpProof, gas::GasCost, traits::Hashable as _},
+    mantle::{
+        Note, gas::GasCost, note_set::NoteSetIndex, notes::NoteNullifier, traits::Hashable as _,
+        transactions::MantleTxBuilder,
+    },
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_wallet_service::{
     TipResponse,
-    api::{WalletApi, WalletApiError},
+    api::{WalletApi, WalletApiError, added_nullifiers},
 };
-use overwatch::services::status::ServiceStatus;
 
-use super::{Error, Handle, mempool, time::fork_digest_in_force};
-use crate::{RuntimeServiceId, WalletService};
+use super::{Error, Handle};
+use crate::{RuntimeServiceId, ValidatedTx, WalletService};
 
 impl From<WalletApiError> for Error {
     fn from(error: WalletApiError) -> Self {
@@ -49,6 +47,25 @@ pub(super) fn check_max_tx_fee(tx_fee: GasCost, max_tx_fee: GasCost) -> Result<(
     Ok(())
 }
 
+/// Rejects a funded transaction whose fee exceeds `max_tx_fee`, releasing
+/// `reserved`, the notes this request reserved for it. A funding capped at
+/// `max_tx_fee` exceeds it only when its mandatory fee does.
+pub(super) async fn check_funded_tx_fee(
+    wallet: &WalletApi<WalletService, RuntimeServiceId>,
+    funded: &MantleTxBuilder,
+    max_tx_fee: GasCost,
+    reserved: Vec<NoteNullifier>,
+) -> Result<(), Error> {
+    let checked = funded
+        .tx_fee()
+        .map_err(Error::internal)
+        .and_then(|tx_fee| check_max_tx_fee(tx_fee, max_tx_fee));
+    if checked.is_err() {
+        wallet.release_pending_notes(reserved).await;
+    }
+    checked
+}
+
 pub async fn known_addresses(handle: &Handle) -> Result<Vec<ZkPublicKey>, Error> {
     Ok(wallet_api(handle).await?.get_known_addresses().await?)
 }
@@ -66,6 +83,7 @@ pub async fn balance(
         tip,
         balance: balance.balance,
         notes: balance.notes,
+        pending_notes: balance.pending,
         address,
     })
 }
@@ -86,7 +104,8 @@ pub async fn leader_aged_notes(
             .notes
             .into_iter()
             .map(|note| LeaderAgedNoteResponseBody {
-                note_id: note.note_id,
+                commitment: note.commitment,
+                note_set: note.note_set,
                 value: note.value,
                 public_key: note.public_key,
             })
@@ -94,41 +113,13 @@ pub async fn leader_aged_notes(
     })
 }
 
-pub async fn claimable_vouchers(
-    handle: &Handle,
-    tip: Option<HeaderId>,
-) -> Result<WalletClaimableVouchersResponseBody, Error> {
-    let status = handle.status_watcher::<WalletService>().await?.current();
-    if status != ServiceStatus::Ready {
-        return Err(Error::unavailable(format!(
-            "Wallet service is not ready: {status:?}"
-        )));
-    }
-    let TipResponse { tip, response } = wallet_api(handle)
-        .await?
-        .get_claimable_vouchers(tip)
-        .await?;
-    Ok(WalletClaimableVouchersResponseBody {
-        tip,
-        reward_amount: response.reward_amount,
-        total_claimable: response.total_claimable,
-        vouchers: response
-            .vouchers
-            .into_iter()
-            .map(|voucher| ClaimableVoucherInfoResponseBody {
-                commitment: voucher.commitment,
-                nullifier: voucher.nullifier,
-            })
-            .collect(),
-    })
-}
-
-/// Builds, signs and submits a transfer to this node's mempool.
-pub async fn transfer_funds(
+/// Builds and signs a transfer without submitting it. The caller saves the
+/// recipient note before publishing the transaction.
+pub async fn prepare_transfer(
     handle: &Handle,
     request: WalletTransferFundsRequestBody,
-) -> Result<WalletTransferFundsResponseBody, Error> {
-    let transaction = wallet_api(handle)
+) -> Result<WalletPrepareTransferResponseBody<ValidatedTx>, Error> {
+    let (transaction, recipient_note) = wallet_api(handle)
         .await?
         .transfer_funds(
             request.tip,
@@ -139,9 +130,11 @@ pub async fn transfer_funds(
         )
         .await?
         .response;
-    let hash = transaction.hash();
-    mempool::add_tx(handle, transaction).await?;
-    Ok(WalletTransferFundsResponseBody { hash })
+    Ok(WalletPrepareTransferResponseBody {
+        hash: transaction.hash(),
+        transaction,
+        recipient_note,
+    })
 }
 
 pub async fn sign_tx_ed25519(
@@ -153,17 +146,6 @@ pub async fn sign_tx_ed25519(
         .sign_tx_with_ed25519(request.tx_hash, request.pk)
         .await?;
     Ok(WalletSignTxEd25519ResponseBody { sig })
-}
-
-pub async fn sign_tx_zk(
-    handle: &Handle,
-    request: WalletSignTxZkRequestBody,
-) -> Result<WalletSignTxZkResponseBody, Error> {
-    let sig = wallet_api(handle)
-        .await?
-        .sign_tx_with_zk(request.tx_hash, request.pks)
-        .await?;
-    Ok(WalletSignTxZkResponseBody { sig })
 }
 
 /// Funds the transaction in `request` and proves the fee transfer it adds,
@@ -179,36 +161,23 @@ pub async fn fund(
     } = wallet
         .fund_tx(
             request.tip,
-            request.tx_builder,
+            request.tx_builder.clone(),
             request.change_public_key,
             request.funding_public_keys,
-            request.priority_fee_percent,
+            Some(request.priority_fee_percent),
+            Some(request.max_tx_fee),
         )
         .await?;
 
-    let tx_fee = funded_tx_builder.tx_fee().map_err(Error::internal)?;
-    check_max_tx_fee(tx_fee, request.max_tx_fee)?;
+    // The inputs of the caller's own ops may be reserved by another request,
+    // so only the notes the funding added are released.
+    let reserved = added_nullifiers(&request.tx_builder, &funded_tx_builder);
+    check_funded_tx_fee(&wallet, &funded_tx_builder, request.max_tx_fee, reserved).await?;
 
-    // Owners of the funding inputs, in input order — the ledger
-    // verifies the transfer proof against this exact list.
-    let funding_note_pks: Vec<ZkPublicKey> = funded_tx_builder
-        .ledger_inputs()
-        .iter()
-        .map(|utxo| utxo.note.pk)
-        .collect();
-
-    let funded_tx = funded_tx_builder
-        .build(fork_digest_in_force(handle).await?)
-        .map_err(Error::internal)?;
-    let transfer_proof = if funding_note_pks.is_empty() {
-        None
-    } else {
-        Some(OpProof::ZkSig(
-            wallet
-                .sign_tx_with_zk(funded_tx.hash(), funding_note_pks)
-                .await?,
-        ))
-    };
+    let (funded_tx, transfer_proof) = wallet
+        .prove_funding(Some(tip), funded_tx_builder)
+        .await?
+        .response;
 
     Ok(WalletFundResponseBody {
         tip,
@@ -217,19 +186,29 @@ pub async fn fund(
     })
 }
 
+/// Registers `note` in `note_set`; the wallet adopts it once its commitment
+/// is appended.
+pub async fn import_note(handle: &Handle, note: Note, note_set: NoteSetIndex) -> Result<(), Error> {
+    wallet_api(handle)
+        .await?
+        .import_note(note, note_set)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn max_tx_fee_rejects_a_percentage_funded_final_fee() {
-        let mandatory_fee: u64 = 794;
-        let priority_fee_percent: u64 = 12;
-        let priority_fee_amount = (mandatory_fee * priority_fee_percent).div_ceil(100);
-        let funded_tx_fee = GasCost::new(mandatory_fee + priority_fee_amount);
+    fn max_tx_fee_rejects_only_a_mandatory_fee_above_it() {
+        let mandatory_fee = GasCost::new(794);
 
-        let error = check_max_tx_fee(funded_tx_fee, GasCost::new(mandatory_fee + 95))
-            .expect_err("the percentage reserve should be included in the hard cap");
+        // A funding capped at `max_tx_fee` pays at most `max_tx_fee`.
+        check_max_tx_fee(mandatory_fee, mandatory_fee)
+            .expect("a fee at max_tx_fee should be accepted");
+        let error = check_max_tx_fee(mandatory_fee, GasCost::new(793))
+            .expect_err("a mandatory fee above max_tx_fee should be rejected");
         assert!(error.to_string().contains("exceeds max_tx_fee"));
     }
 }

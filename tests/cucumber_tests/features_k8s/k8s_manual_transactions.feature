@@ -11,6 +11,6 @@ Feature: K8s Manual Transactions
       | NODE_1    | 1             | WALLET_1A   |              |
       | NODE_2    | 2             | WALLET_2A   | NODE_1       |
     When node "NODE_1" is at height 2 in 300 seconds
-    And I send 1 transactions of 1000 LGO each from wallet "WALLET_1A" to wallet "WALLET_2A"
-    Then wallet "WALLET_2A" has 1 or more outputs and 1000 or more LGO in 120 seconds
+    And I send 1 transactions of 1000 LOGOS each from wallet "WALLET_1A" to wallet "WALLET_2A"
+    Then wallet "WALLET_2A" has 1 or more outputs and 1000 or more LOGOS in 120 seconds
     And I stop all k8s manual nodes

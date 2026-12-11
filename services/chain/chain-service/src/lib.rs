@@ -15,13 +15,14 @@ use core::fmt::Debug;
 use std::{
     collections::{BTreeMap, HashMap},
     fmt::Display,
-    num::NonZeroU64,
+    marker::PhantomData,
+    ops::RangeInclusive,
     pin::Pin,
     sync::Arc,
 };
 
 use educe::Educe;
-use futures::{Stream, StreamExt as _, TryStreamExt as _};
+use futures::{Stream, TryStreamExt as _};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::BlockBroadcastService;
 use lb_core::{
@@ -35,30 +36,32 @@ use lb_core::{
         traits::{PreverifiedMantleTransaction, SignedMantleTx, StorageSize},
         transactions::states::Preverified,
     },
-    proofs::leader_proof::LeaderProof as _,
     sdp::{Declaration, DeclarationId},
 };
 use lb_cryptarchia_engine::{Branch, EraSchedule, PrunedBlocks, ReorgedBlocks, UncleSlots};
 pub use lb_cryptarchia_engine::{Epoch, Slot, State};
-use lb_key_management_system_keys::keys::{Ed25519Signature, ZkPublicKey};
+use lb_key_management_system_keys::keys::ZkPublicKey;
+use lb_kv_store::{DynKvStore, ErasedKv, KvStoreSettings, OpenKvStore};
 pub use lb_ledger::EpochState;
 use lb_ledger::{
-    LedgerState, config::EraScheduledConfig, mantle::sdp::rewards::blend::RewardEstimate,
+    LedgerError, LedgerState, Restored, config::EraScheduledConfig,
+    mantle::sdp::rewards::blend::RewardEstimate, nullifier_storage::NullifierStorage,
 };
 use lb_log_targets::chain;
 use lb_network_service::message::ChainSyncEvent;
 use lb_services_utils::{
-    overwatch::{RecoveryData, recovery::StorageRecoverySettings},
+    overwatch::{RecoveryData, RecoveryOperator},
     wait_until_services_are_ready,
 };
-use lb_storage_service::{StorageService, api::StorageApi};
+use lb_storage_service::{
+    StorageService,
+    api::StorageApi,
+    recovery::{StorageRecoveryBackend, StorageRecoverySettings},
+};
 use lb_time_service::TimeService;
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
-    services::{
-        AsServiceId, ServiceCore, ServiceData,
-        state::{NoOperator, NoState},
-    },
+    services::{AsServiceId, ServiceCore, ServiceData},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_with::serde_as;
@@ -70,7 +73,7 @@ use tracing_futures::Instrument as _;
 pub use crate::{
     bootstrap::config::{BootstrapConfig, OfflineGracePeriodConfig},
     service::phases::PhaseTag,
-    states::{LibCheckpoint, TipEra, saved_tip_era},
+    states::{CryptarchiaConsensusState, TipEra, saved_tip_era},
     sync::config::{BlockProviderConfig, SyncConfig},
     uncle::UncleError,
     verified::{BlockWithVerifiedHeader, VerifiedBlockHeader},
@@ -80,9 +83,9 @@ use crate::{
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
     service::{
-        Service, delete_stale_blocks_from_storage, load_block_ids_from_storage, process_block,
+        Service, delete_stale_blocks_from_storage, load_block_ids_from_storage,
+        persist_recovery_state, process_block, store_immutable_blocks_index,
     },
-    states::{RecoveryProgress, RecoveryRecorder},
     sync::block_provider::BlockProvider,
 };
 
@@ -95,8 +98,6 @@ pub(crate) const LOG_TARGET: &str = chain::service::ROOT;
 pub enum Error {
     #[error("Invalid block header: {0}")]
     InvalidHeader(HeaderError),
-    #[error("Invalid header signature")]
-    InvalidSignature,
     #[error("Block slot {block:?} is not after its parent's slot {parent:?}")]
     InvalidSlot { parent: Slot, block: Slot },
     #[error("Invalid proof of leadership")]
@@ -114,7 +115,7 @@ pub enum Error {
     #[error("Block {0} has already been applied")]
     AlreadyApplied(HeaderId),
     #[error("Ledger error: {0}")]
-    Ledger(#[from] lb_ledger::LedgerError<HeaderId>),
+    Ledger(#[from] LedgerError<HeaderId>),
     #[error("Consensus error: {0}")]
     Consensus(#[from] lb_cryptarchia_engine::Error<HeaderId>),
     #[error("Serialization error: {0}")]
@@ -137,6 +138,31 @@ pub enum Error {
     TooManyUncles { count: usize, max: u8 },
     #[error("Batch deferred proof verification error: {0}")]
     BatchDeferredProofVerification(#[from] lb_core::mantle::batch::Error),
+    #[error(
+        "The saved chain state starts from the LIB {0}, but the nullifier DB has no saved LIB state: remove the chain data, and sync from genesis"
+    )]
+    NoLibState(HeaderId),
+}
+
+/// What the consensus needs about the LIB block to restart from it, saved in
+/// the [`lb_ledger::LibState`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibInfo {
+    pub parent: HeaderId,
+    pub slot: Slot,
+    pub length: u64,
+    pub uncle_slots: UncleSlots,
+}
+
+impl LibInfo {
+    fn of(branch: &Branch<HeaderId>) -> Self {
+        Self {
+            parent: branch.parent(),
+            slot: branch.slot(),
+            length: branch.length(),
+            uncle_slots: branch.uncle_slots().clone(),
+        }
+    }
 }
 
 struct InitializedCryptarchia {
@@ -183,6 +209,10 @@ impl<Tx> From<Query> for ConsensusMsg<Tx> {
 pub enum Query {
     Info {
         reply_channel: oneshot::Sender<ChainServiceInfo>,
+    },
+    /// Returns the genesis block of the starting state.
+    GetGenesisBlock {
+        reply_channel: oneshot::Sender<GenesisBlock>,
     },
     NewBlockSubscribe {
         sender: oneshot::Sender<broadcast::Receiver<ProcessedBlockEvent>>,
@@ -257,7 +287,6 @@ pub enum Query {
     VerifyHeader {
         header: Box<Header>,
         uncle_headers: Box<UncleHeaders>,
-        signature: Box<Ed25519Signature>,
         reply_channel: oneshot::Sender<Result<VerifiedBlockHeader, Error>>,
     },
     /// Selects uncles for a new block extending `parent` at `slot`.
@@ -301,8 +330,9 @@ pub struct CryptarchiaInfo {
 /// The Blend rewards of a declaration.
 #[derive(Debug, Clone, Serialize)]
 pub struct BlendRewards {
-    /// The declaration's `zk_id`. Rewards are minted to it.
-    pub zk_id: ZkPublicKey,
+    /// The public key of the declaration's service note. Rewards are created
+    /// under it.
+    pub note_pk: ZkPublicKey,
     /// `None` while no epoch is being paid out.
     pub estimate: Option<RewardEstimate>,
 }
@@ -335,6 +365,8 @@ pub struct EpochStateQueryResult {
     pub requested_slot: Slot,
     pub requested_epoch: Epoch,
     pub epoch_state: EpochState,
+    /// The slots of the epoch of `epoch_state`, under its era.
+    pub epoch_slots: RangeInclusive<Slot>,
     pub source_tip_id: HeaderId,
     pub source_tip_slot: Slot,
     pub source_tip_height: u64,
@@ -426,55 +458,66 @@ pub(crate) struct TryApplyBlockOutcome {
 }
 
 impl Cryptarchia {
-    /// Creates the chain with the genesis block as its only block.
-    #[must_use]
+    /// Creates the chain with the genesis block as its only block, and saves
+    /// the genesis state as the LIB state of the nullifier DB.
     pub fn from_genesis(
         genesis_id: HeaderId,
         genesis_ledger_state: LedgerState,
         era_schedule: Arc<EraScheduledConfig>,
         state: State,
-    ) -> Self {
-        Self::from_lib(
-            genesis_id,
+    ) -> Result<Self, Error> {
+        let info = LibInfo {
+            parent: genesis_id,
+            slot: Slot::genesis(),
+            length: 0,
+            uncle_slots: UncleSlots::default(),
+        };
+        let ledger = <lb_ledger::Ledger<_>>::new_with_lib_state(
             genesis_id,
             genesis_ledger_state,
-            genesis_id,
             era_schedule,
-            state,
-            Slot::genesis(),
-            0,
-            UncleSlots::default(),
-        )
+            &info,
+        )?;
+        Ok(Self::with_ledger(
+            ledger, genesis_id, &info, genesis_id, state,
+        ))
     }
 
-    /// Initialize a new [`Cryptarchia`] instance.
+    /// Creates the chain from a LIB state read from the nullifier DB, with
+    /// that LIB as its only block (see [`lb_ledger::Ledger::restore`]).
     #[must_use]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "TODO: define Lib struct to reduce args"
-    )]
-    pub fn from_lib(
-        lib_id: HeaderId,
-        lib_parent: HeaderId,
-        lib_ledger_state: LedgerState,
+    pub fn from_restored(
+        restored: Restored<HeaderId, LibInfo>,
         genesis_id: HeaderId,
-        era_schedule: Arc<EraScheduledConfig>,
         state: State,
-        lib_slot: Slot,
-        lib_length: u64,
-        lib_uncle_slots: UncleSlots,
+    ) -> Self {
+        let Restored { ledger, lib, info } = restored;
+        Self::with_ledger(ledger, lib, &info, genesis_id, state)
+    }
+
+    // The consensus starts from `lib`, under the eras of the ledger.
+    fn with_ledger(
+        ledger: lb_ledger::Ledger<HeaderId>,
+        lib: HeaderId,
+        info: &LibInfo,
+        genesis_id: HeaderId,
+        state: State,
     ) -> Self {
         Self {
             consensus: <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
-                lib_id,
-                lib_parent,
-                Arc::new(era_schedule.map(|era| era.parameters.consensus_config.clone())),
+                lib,
+                info.parent,
+                Arc::new(
+                    ledger
+                        .era_schedule()
+                        .map(|era| era.parameters.consensus_config.clone()),
+                ),
                 state,
-                lib_slot,
-                lib_length,
-                lib_uncle_slots,
+                info.slot,
+                info.length,
+                info.uncle_slots.clone(),
             ),
-            ledger: <lb_ledger::Ledger<_>>::new(lib_id, lib_ledger_state, era_schedule),
+            ledger,
             genesis_id,
         }
     }
@@ -537,7 +580,7 @@ impl Cryptarchia {
     {
         let block = self.verify_block(block, current_slot)?;
         let outcome = self.try_apply_block_with_state_retention(&block)?;
-        self.prune_ledger_states(outcome.pruned_blocks.all());
+        self.prune_ledger_states(&outcome.pruned_blocks);
         Ok((
             outcome.pruned_blocks,
             outcome.reorged_blocks,
@@ -553,7 +596,6 @@ impl Cryptarchia {
         &self,
         header: Header,
         uncle_headers: UncleHeaders,
-        signature: Ed25519Signature,
         current_slot: Slot,
     ) -> Result<VerifiedBlockHeader, Error> {
         let id = header.id();
@@ -561,7 +603,7 @@ impl Cryptarchia {
             return Err(Error::AlreadyApplied(id));
         }
 
-        VerifiedBlockHeader::new(header, uncle_headers, signature, self, current_slot)
+        VerifiedBlockHeader::new(header, uncle_headers, self, current_slot)
     }
 
     /// Verifies the header of `block` against the block tree at
@@ -578,7 +620,6 @@ impl Cryptarchia {
         let header = self.verify_header(
             block.header().clone(),
             block.uncle_headers().clone(),
-            *block.signature(),
             current_slot,
         )?;
         let transactions =
@@ -620,12 +661,13 @@ impl Cryptarchia {
                 parent,
                 slot,
                 &leader_proof.entropy(),
-                *leader_proof.voucher_cm(),
+                leader_proof.reward_commitment(),
+                leader_proof.reward_value(),
                 &block_uncle_headers_slots,
                 block.transactions_iter().cloned(),
             )
             .map_err(|err| match err {
-                lb_ledger::LedgerError::ParentNotFound(parent) => Error::ParentMissing {
+                LedgerError::ParentNotFound(parent) => Error::ParentMissing {
                     parent,
                     info: Box::new(self.info()),
                 },
@@ -644,7 +686,9 @@ impl Cryptarchia {
                 err => Error::Consensus(err),
             })?;
 
-        let events = self.ledger.commit_update(update);
+        // Only a storage failure fails a commit, which leaves the consensus
+        // ahead of the ledger: the block is known but not its state.
+        let events = self.ledger.commit_update(update)?;
 
         metrics::emit_consensus_metrics(&self.consensus, &self.ledger);
         metrics::emit_block_imported_metric();
@@ -667,11 +711,14 @@ impl Cryptarchia {
         let eras = self.ledger.era_schedule();
         let epoch_state = state.epoch_state_for_slot(slot, eras)?;
         let requested_epoch = eras.epoch_for_slot(slot);
+        let epoch_slots = eras.starting_slot_for_epoch(epoch_state.epoch)
+            ..=eras.last_slot_for_epoch(epoch_state.epoch);
 
         Ok(EpochStateQueryResult {
             requested_slot: slot,
             requested_epoch,
             epoch_state,
+            epoch_slots,
             source_tip_id: tip.id(),
             source_tip_slot: tip.slot(),
             source_tip_height: tip.length(),
@@ -681,41 +728,48 @@ impl Cryptarchia {
     }
 
     /// Remove the ledger states associated with blocks that have been pruned by
-    /// the [`lb_cryptarchia_engine::Cryptarchia`].
+    /// the [`lb_cryptarchia_engine::Cryptarchia`], making the state of the
+    /// current LIB the finalized base of the nullifier trees.
     ///
     /// Details on which blocks are pruned can be found in the
     /// [`lb_cryptarchia_engine::Cryptarchia::receive_block`].
-    pub(crate) fn prune_ledger_states<'a>(
-        &'a mut self,
-        blocks: impl Iterator<Item = &'a HeaderId>,
-    ) {
-        let mut pruned_states_count = 0usize;
-        for block in blocks {
-            if self.ledger.prune_state_at(block) {
-                pruned_states_count = pruned_states_count.saturating_add(1);
-            } else {
-                error!(
-                   target: LOG_TARGET,
-                    "Failed to prune ledger state for block {:?} which should exist.",
-                    block
-                );
+    /// Prunes the ledger states of the `pruned_blocks`, moves the base of the
+    /// nullifier DB to the LIB, and saves the LIB state.
+    pub(crate) fn prune_ledger_states(&mut self, pruned_blocks: &PrunedBlocks<HeaderId>) {
+        let info = LibInfo::of(self.lib_branch());
+        match self
+            .ledger
+            .prune_with_lib_state(self.lib(), pruned_blocks, &info)
+        {
+            Ok(pruned_states_count) => {
+                // The count can include work retried from earlier updates.
+                log_pruned_ledger_states(pruned_states_count);
             }
+            // A failed finalization write leaves its work pending in the
+            // ledger. A later call retries it, possibly with a newer LIB.
+            Err(err) => error!(
+                target: LOG_TARGET,
+                "Failed to prune the ledger states of {} pruned blocks: {err}",
+                pruned_blocks.len()
+            ),
         }
-        log_pruned_ledger_states(pruned_states_count);
     }
 
+    /// Switches the engine to online, which prunes the blocks the switch
+    /// finalizes. Their ledger states are left to
+    /// [`Self::prune_ledger_states`], which the caller runs once the immutable
+    /// index of the pruned blocks is stored: it writes the anchor, from which a
+    /// restart replays the chain.
     fn online(self) -> (Self, PrunedBlocks<HeaderId>) {
         let (consensus, pruned_blocks) = self.consensus.online();
-        let mut cryptarchia = Self {
-            ledger: self.ledger,
-            consensus,
-            genesis_id: self.genesis_id,
-        };
-
-        // Prune the ledger states of all the pruned blocks.
-        cryptarchia.prune_ledger_states(pruned_blocks.all());
-
-        (cryptarchia, pruned_blocks)
+        (
+            Self {
+                ledger: self.ledger,
+                consensus,
+                genesis_id: self.genesis_id,
+            },
+            pruned_blocks,
+        )
     }
 
     const fn is_bootstrapping(&self) -> bool {
@@ -732,17 +786,16 @@ impl Cryptarchia {
     }
 }
 
-/// Default number of finalized blocks between full ledger checkpoints.
-pub const DEFAULT_CHECKPOINT_INTERVAL_BLOCKS: NonZeroU64 = NonZeroU64::new(120).unwrap();
-
 #[derive(Debug, Clone)]
 pub struct CryptarchiaSettings {
     pub era_schedule: Arc<EraSchedule<(lb_ledger::Config, ForkDigest)>>,
     pub starting_state: StartingState,
     pub bootstrap: BootstrapConfig,
     pub sync: SyncConfig,
-    pub checkpoint_interval_blocks: NonZeroU64,
     pub recovery_data: RecoveryData,
+    /// Where the store of the nullifier trees, of the type the service is
+    /// declared with, keeps them.
+    pub nullifier_store: KvStoreSettings,
 }
 
 impl StorageRecoverySettings for CryptarchiaSettings {
@@ -768,7 +821,10 @@ impl From<GenesisBlock> for StartingState {
 }
 
 #[expect(clippy::allow_attributes_without_reason)]
-pub struct CryptarchiaConsensus<Tx, TimeBackend, RuntimeServiceId>
+/// The chain service. `NullifierStore` is the store of the nullifier trees of
+/// the ledger states, which the service opens from
+/// [`CryptarchiaSettings::nullifier_store`].
+pub struct CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId>
 where
     Tx: PreverifiedMantleTransaction + Clone + Eq + Debug,
     TimeBackend: lb_time_service::backends::TimeBackend,
@@ -776,25 +832,30 @@ where
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     new_block_subscription_sender: broadcast::Sender<ProcessedBlockEvent>,
     lib_subscription_sender: broadcast::Sender<LibUpdate>,
+    state: <Self as ServiceData>::State,
+    // opened at `init`, erased to the type the ledger keeps
+    nullifier_store: DynKvStore,
+    nullifier_store_type: PhantomData<fn() -> NullifierStore>,
 }
 
-impl<Tx, TimeBackend, RuntimeServiceId> ServiceData
-    for CryptarchiaConsensus<Tx, TimeBackend, RuntimeServiceId>
+impl<Tx, TimeBackend, NullifierStore, RuntimeServiceId> ServiceData
+    for CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId>
 where
     Tx: PreverifiedMantleTransaction + Clone + Eq + Debug,
     TimeBackend: lb_time_service::backends::TimeBackend,
 {
     type Settings = CryptarchiaSettings;
-    type State = NoState<Self::Settings>;
-    // The chain commits recovery records atomically with chain data.
-    type StateOperator = NoOperator<Self::State>;
+    type State = CryptarchiaConsensusState;
+    type StateOperator =
+        RecoveryOperator<StorageRecoveryBackend<Self::State, Self::Settings, RuntimeServiceId>>;
     type Message = ConsensusMsg<Tx>;
 }
 
 #[async_trait::async_trait]
-impl<Tx, TimeBackend, RuntimeServiceId> ServiceCore<RuntimeServiceId>
-    for CryptarchiaConsensus<Tx, TimeBackend, RuntimeServiceId>
+impl<Tx, TimeBackend, NullifierStore, RuntimeServiceId> ServiceCore<RuntimeServiceId>
+    for CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId>
 where
+    NullifierStore: OpenKvStore,
     Tx: PreverifiedMantleTransaction
         + SignedMantleTx<Preverified, StandardMode>
         + StorageSize
@@ -824,41 +885,45 @@ where
 {
     fn init(
         service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
-        _initial_state: Self::State,
+        initial_state: Self::State,
     ) -> Result<Self, DynError> {
         let (new_block_subscription_sender, _) = broadcast::channel(16);
         let (lib_subscription_sender, _) = broadcast::channel(16);
+        let nullifier_store = Self::open_nullifier_store(
+            &service_resources_handle
+                .settings_handle
+                .notifier()
+                .get_updated_settings()
+                .nullifier_store,
+        )?;
 
         Ok(Self {
             service_resources_handle,
             new_block_subscription_sender,
             lib_subscription_sender,
+            state: initial_state,
+            nullifier_store,
+            nullifier_store_type: PhantomData,
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "TODO: Address this at some point.")]
     async fn run(self) -> Result<(), DynError> {
         let relays: CryptarchiaConsensusRelays<Tx> =
             CryptarchiaConsensusRelays::from_service_resources_handle::<
                 TimeBackend,
+                NullifierStore,
                 RuntimeServiceId,
             >(&self.service_resources_handle)
             .await;
-
-        let settings = self
-            .service_resources_handle
-            .settings_handle
-            .notifier()
-            .get_updated_settings();
-        let (checkpoint, progress) = Self::load_recovery(&settings);
 
         let CryptarchiaSettings {
             era_schedule,
             bootstrap: bootstrap_config,
             starting_state,
             sync: sync_config,
-            checkpoint_interval_blocks,
             ..
-        } = settings;
+        } = self.settings();
 
         wait_until_services_are_ready!(
             &self.service_resources_handle.overwatch_handle,
@@ -877,8 +942,9 @@ where
             pruned_blocks,
             fell_back_to_lib,
         } = Self::initialize_cryptarchia(
-            &checkpoint,
-            &progress,
+            &self.state,
+            &self.nullifier_store,
+            &starting_state,
             &bootstrap_config,
             Arc::new(era_schedule.map(|era| era.parameters.0.clone())),
             &relays,
@@ -892,10 +958,27 @@ where
         // have not yet been deleted from the storage layer.
         let storage_blocks_to_remove = delete_stale_blocks_from_storage(
             pruned_blocks.stale_blocks().copied(),
-            &progress.storage_blocks_to_remove,
+            &self.state.storage_blocks_to_remove,
             relays.storage(),
         )
         .await;
+
+        let immutable_blocks_to_index = store_immutable_blocks_index(
+            BTreeMap::new(),
+            &self.state.immutable_blocks_to_index,
+            relays.storage(),
+        )
+        .await;
+
+        if fell_back_to_lib {
+            persist_recovery_state(
+                &cryptarchia,
+                storage_blocks_to_remove.clone(),
+                immutable_blocks_to_index.clone(),
+                &fork_digests,
+                &self.service_resources_handle.state_updater,
+            );
+        }
 
         let sync_blocks_provider: BlockProvider<_> =
             BlockProvider::new(relays.storage().clone(), sync_config.block_provider);
@@ -909,25 +992,29 @@ where
 
         let chain_online_notifier = ChainOnlineNotifier::new(*cryptarchia.state());
 
-        let recovery_recorder =
-            RecoveryRecorder::new(&checkpoint, fork_digests, checkpoint_interval_blocks);
-        drop(checkpoint);
+        // Mark the service as ready. The service is operational and can handle
+        // requests even while in bootstrap mode waiting for IBD+PBP to
+        // complete.
+        self.notify_service_ready();
 
         let Self {
             service_resources_handle,
             new_block_subscription_sender,
             lib_subscription_sender,
+            ..
         } = self;
-        let mut service = Service::new(
+        let service = Service::new(
             starting_state,
             cryptarchia,
             service_resources_handle.inbound_relay,
-            recovery_recorder,
+            service_resources_handle.state_updater,
+            fork_digests,
             new_block_subscription_sender,
             lib_subscription_sender,
             chain_online_notifier,
             current_slot,
             storage_blocks_to_remove,
+            immutable_blocks_to_index,
             relays,
             sync_blocks_provider,
             slot_timer,
@@ -935,27 +1022,38 @@ where
             bootstrap_config.prolonged_bootstrap_period,
         );
 
-        if fell_back_to_lib {
-            service.record_recovery_state().await;
-        }
+        // Run all phases in order. Each phase consumes the service and
+        // returns it in the next phase, so phases can only advance
+        // one-directionally. Phases that don't apply run as no-ops.
+        let run_service = async {
+            service
+                .process_awaiting_genesis_time()
+                .await
+                .process_initial_block_download()
+                .await
+                .process_prolonged_bootstrap_period()
+                .await
+                .process_following()
+                .await;
+        };
 
-        // The service can handle requests while IBD and PBP are in progress.
-        service_resources_handle.status_updater.notify_ready();
-        info!(
-            target: LOG_TARGET,
-            "Service '{}' is ready.",
-            <RuntimeServiceId as AsServiceId<Self>>::SERVICE_ID
-        );
-
-        service::phases::run_phases(service)
+        // It sucks to use `SERVICE_ID` when we have `<RuntimeServiceId as
+        // AsServiceId<Self>>::SERVICE_ID`.
+        // Somehow it just does not let us use it.
+        //
+        // Hypothesis:
+        // 1. Probably related to too many generics.
+        // 2. It seems `span` requires a `const` string literal.
+        run_service
             .instrument(span!(target: LOG_TARGET, Level::TRACE, SERVICE_ID))
-            .await?;
+            .await;
 
         Ok(())
     }
 }
 
-impl<Tx, TimeBackend, RuntimeServiceId> CryptarchiaConsensus<Tx, TimeBackend, RuntimeServiceId>
+impl<Tx, TimeBackend, NullifierStore, RuntimeServiceId>
+    CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId>
 where
     Tx: PreverifiedMantleTransaction
         + SignedMantleTx<Preverified, StandardMode>
@@ -974,21 +1072,34 @@ where
     TimeBackend: lb_time_service::backends::TimeBackend,
     RuntimeServiceId: Display + AsServiceId<Self> + 'static,
 {
-    fn load_recovery(settings: &CryptarchiaSettings) -> (LibCheckpoint, RecoveryProgress) {
-        let checkpoint = LibCheckpoint::load(settings).unwrap_or_else(|error| {
-            panic!(
-                "The saved chain checkpoint cannot be read ({error}). Remove the node's state and sync again."
-            )
-        });
+    fn settings(&self) -> CryptarchiaSettings {
+        self.service_resources_handle
+            .settings_handle
+            .notifier()
+            .get_updated_settings()
+    }
 
-        let progress = RecoveryProgress::load(&checkpoint, &settings.recovery_data)
-            .unwrap_or_else(|error| {
-                panic!(
-                    "The saved chain recovery progress cannot be read ({error}). Remove the node's state and sync again."
-                )
-            });
+    fn open_nullifier_store(settings: &KvStoreSettings) -> Result<DynKvStore, DynError>
+    where
+        NullifierStore: OpenKvStore,
+    {
+        NullifierStore::open(settings)
+            .map(ErasedKv::into_dyn)
+            .map_err(|error| {
+                DynError::from(format!(
+                    "failed to open the nullifier store at {}: {error}",
+                    settings.path.display()
+                ))
+            })
+    }
 
-        (checkpoint, progress)
+    fn notify_service_ready(&self) {
+        self.service_resources_handle.status_updater.notify_ready();
+        info!(
+            target: LOG_TARGET,
+            "Service '{}' is ready.",
+            <RuntimeServiceId as AsServiceId<Self>>::SERVICE_ID
+        );
     }
 
     /// Get current slot and slot timer from time service.
@@ -1091,7 +1202,7 @@ where
     /// # Arguments
     ///
     /// * `bootstrap_config` - The bootstrap configuration.
-    /// * `era_schedule` - The ledger configuration for each era.
+    /// * `ledger_config` - The ledger configuration.
     /// * `relays` - The relays object containing all the necessary relays for
     ///   the consensus.
     ///
@@ -1108,9 +1219,14 @@ where
         clippy::cognitive_complexity,
         reason = "TODO: address this in a dedicated refactor"
     )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the recovery needs each of them; TODO: group the relays and senders"
+    )]
     async fn initialize_cryptarchia(
-        checkpoint: &LibCheckpoint,
-        progress: &RecoveryProgress,
+        recovery_state: &CryptarchiaConsensusState,
+        nullifier_store: &DynKvStore,
+        starting_state: &StartingState,
         bootstrap_config: &BootstrapConfig,
         era_schedule: Arc<EraScheduledConfig>,
         relays: &CryptarchiaConsensusRelays<Tx>,
@@ -1118,23 +1234,24 @@ where
         lib_subscription_sender: &broadcast::Sender<LibUpdate>,
     ) -> Result<InitializedCryptarchia, Error> {
         info!(
-            target: LOG_TARGET, tip = ?progress.tip, lib = ?progress.lib, lib_height = progress.lib_height, checkpoint_lib = ?checkpoint.lib, genesis = ?checkpoint.genesis_id,
+            target: LOG_TARGET, tip = ?recovery_state.tip, lib = ?recovery_state.lib, lib_height = recovery_state.lib_block_length, genesis = ?recovery_state.genesis_id,
             "recovering Cryptarchia",
         );
 
-        let lib_id = progress.lib;
-        let state = choose_engine_state(
-            lib_id,
-            checkpoint.genesis_id,
+        let mut cryptarchia = Self::cryptarchia_from_store(
+            recovery_state,
+            nullifier_store,
+            starting_state,
             bootstrap_config,
-            progress.last_engine_state.as_ref(),
-        );
-
-        let mut cryptarchia =
-            Self::cryptarchia_from_recovered_lib(checkpoint, era_schedule, state, relays.storage())
-                .await?;
-
-        Self::restore_latest_lib(&mut cryptarchia, progress, state, relays.storage()).await?;
+            era_schedule,
+        )?;
+        let lib_id = cryptarchia.lib();
+        if lib_id != recovery_state.lib {
+            info!(
+                target: LOG_TARGET, saved_lib = ?recovery_state.lib, lib = ?lib_id,
+                "starting from the LIB of the nullifier store, newer than the saved one",
+            );
+        }
 
         // Stream the already applied state.
         let init_tip = cryptarchia.tip_branch();
@@ -1155,14 +1272,14 @@ where
 
         // Phase 1: Collect and load blocks in (LIB, tip].
         info!(
-            target: LOG_TARGET, lib = ?lib_id, tip = ?progress.tip,
+            target: LOG_TARGET, lib = ?lib_id, tip = ?recovery_state.tip,
             "loading stored blocks for chain recovery",
         );
         let RecoveryBlocks {
             blocks,
             fell_back_to_lib,
         } = Self::load_recovery_blocks_or_fall_back_to_lib(
-            progress.tip,
+            recovery_state.tip,
             lib_id,
             relays.storage().clone(),
         )
@@ -1172,10 +1289,10 @@ where
             "found {} stored blocks to replay during chain recovery",
             blocks.len()
         );
+        let n_blocks = blocks.len();
 
         // Phase 2: Apply each block in lib->tip order.
         let mut pruned_blocks = PrunedBlocks::new();
-        let n_blocks = blocks.len();
         for (i, block) in blocks.into_iter().enumerate() {
             let block_id = block.header().id();
             let outcome = process_block(
@@ -1184,7 +1301,6 @@ where
                 relays,
                 new_block_subscription_sender,
                 lib_subscription_sender,
-                None,
             )
             .await
             .inspect_err(|error| {
@@ -1192,6 +1308,13 @@ where
             })?;
             debug!(target: LOG_TARGET, "{}/{} blocks applied during initialization", i + 1, n_blocks);
             pruned_blocks.extend(&outcome.pruned_blocks);
+        }
+
+        // What the blocks not replayed wrote in the nullifier store: forks lost
+        // with the stop, or blocks of a pruning the stop interrupted.
+        let discarded = cryptarchia.ledger.discard_lost_blocks()?;
+        if discarded > 0 {
+            info!(target: LOG_TARGET, "discarded the nullifier trees of {discarded} blocks not replayed");
         }
 
         info!(
@@ -1206,132 +1329,57 @@ where
         })
     }
 
-    /// Replay the finalized prefix directly into the ledger. The startup
-    /// engine's fork-choice floor is the saved LIB, even in bootstrap mode.
-    async fn restore_latest_lib(
-        cryptarchia: &mut Cryptarchia,
-        progress: &RecoveryProgress,
-        state: State,
-        storage: &StorageApi<Tx>,
-    ) -> Result<(), Error> {
-        let checkpoint_lib = cryptarchia.lib();
-        let checkpoint_branch = cryptarchia.lib_branch();
-        let expected_blocks = progress
-            .lib_height
-            .checked_sub(checkpoint_branch.length())
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or_else(|| Error::Storage("Recovered LIB height precedes the checkpoint".into()))?;
-
-        if expected_blocks == 0 && progress.lib == checkpoint_lib {
-            return Ok(());
-        }
-
-        let ids = load_block_ids_from_storage(progress.lib, checkpoint_lib, storage.clone())
-            .take(expected_blocks.saturating_add(1))
-            .try_collect::<Vec<_>>()
-            .await?;
-
-        if ids.last() != Some(&checkpoint_lib) || ids.len() != expected_blocks.saturating_add(1) {
-            return Err(Error::Storage(
-                "Recovered LIB ancestry does not match the checkpoint".into(),
-            ));
-        }
-
-        let mut parent = checkpoint_lib;
-        let mut slot = checkpoint_branch.slot();
-        for id in ids.into_iter().rev().skip(1) {
-            let block = storage
-                .try_get_block(&id)
-                .await
-                .map_err(|error| {
-                    Error::Storage(format!("Failed to load finalized block {id}: {error}"))
-                })?
-                .ok_or(Error::HeaderIdNotFound(id))?;
-
-            let header = block.header();
-            if header.id() != id || header.parent() != parent || header.slot() <= slot {
-                return Err(Error::InvalidBlock(format!(
-                    "Unexpected header for finalized block {id}"
-                )));
-            }
-
-            slot = header.slot();
-            let leader_proof = header.leader_proof();
-            let uncle_slots = block.uncle_headers().slots();
-            let update = cryptarchia
-                .ledger
-                .prepare_update(
-                    id,
-                    parent,
-                    slot,
-                    &leader_proof.entropy(),
-                    *leader_proof.voucher_cm(),
-                    &uncle_slots,
-                    block.transactions_iter().cloned(),
-                )?
-                .verify_batch_proofs()?;
-
-            cryptarchia.ledger.commit_update(update);
-            cryptarchia.ledger.prune_state_at(&parent);
-
-            if id == progress.lib {
-                cryptarchia.consensus = lb_cryptarchia_engine::Cryptarchia::from_lib(
-                    id,
-                    parent,
-                    Arc::new(cryptarchia.consensus.era_schedule().clone()),
-                    state,
-                    slot,
-                    progress.lib_height,
-                    uncle_slots,
-                );
-            }
-
-            parent = id;
-        }
-
-        Ok(())
-    }
-
-    /// Creates [`Cryptarchia`] with the recovered LIB as its only block.
+    /// Creates [`Cryptarchia`] from the LIB state saved in the nullifier DB,
+    /// with that LIB as its only block. The LIB in `recovery_state` may be
+    /// older, since it is saved on a timer, and the DB may have deleted
+    /// its trees.
     ///
-    /// A non-genesis LIB gets its parent from storage, so that header
-    /// traversals can continue from storage past LIB.
+    /// A DB without a LIB state never moved its base: the chain starts from
+    /// genesis, after clearing what the DB holds.
     ///
     /// # Errors
     ///
-    /// Returns an error if the parent of a non-genesis LIB is not found in
-    /// storage.
-    async fn cryptarchia_from_recovered_lib(
-        recovery_state: &LibCheckpoint,
+    /// Returns [`Error::NoLibState`] if the DB has no LIB state while
+    /// `recovery_state` starts above genesis: the trees of its LIB are gone.
+    fn cryptarchia_from_store(
+        recovery_state: &CryptarchiaConsensusState,
+        nullifier_store: &DynKvStore,
+        starting_state: &StartingState,
+        bootstrap_config: &BootstrapConfig,
         era_schedule: Arc<EraScheduledConfig>,
-        state: State,
-        storage: &StorageApi<Tx>,
     ) -> Result<Cryptarchia, Error> {
-        let lib_id = recovery_state.lib;
         let genesis_id = recovery_state.genesis_id;
-        if lib_id == genesis_id {
-            return Ok(Cryptarchia::from_genesis(
+        let engine_state = |lib| {
+            choose_engine_state(
+                lib,
                 genesis_id,
-                recovery_state.lib_ledger_state.clone(),
-                era_schedule,
-                state,
-            ));
+                bootstrap_config,
+                recovery_state.last_engine_state.as_ref(),
+            )
+        };
+        if let Some(restored) =
+            lb_ledger::Ledger::restore(nullifier_store, Arc::clone(&era_schedule))?
+        {
+            let state = engine_state(restored.lib);
+            return Ok(Cryptarchia::from_restored(restored, genesis_id, state));
         }
-
-        let lib_parent = storage
-            .get_block_parent(&lib_id)
-            .await
-            .ok_or(Error::ParentIdNotFound(lib_id))?;
-        Ok(Cryptarchia::from_lib(
-            lib_id,
-            lib_parent,
-            recovery_state.lib_ledger_state.clone(),
+        if recovery_state.lib != genesis_id {
+            return Err(Error::NoLibState(recovery_state.lib));
+        }
+        NullifierStorage::clear(nullifier_store).map_err(LedgerError::from)?;
+        let StartingState::Genesis { genesis_block } = starting_state;
+        let (genesis_state, _events) = LedgerState::from_genesis_tx(
+            genesis_block.genesis_tx().clone(),
+            era_schedule.genesis().parameters,
+        )?;
+        let genesis_state = genesis_state
+            .with_nullifier_store(nullifier_store)
+            .map_err(LedgerError::from)?;
+        Cryptarchia::from_genesis(
             genesis_id,
+            genesis_state,
             era_schedule,
-            state,
-            recovery_state.lib_block_slot,
-            recovery_state.lib_block_length,
-            recovery_state.lib_block_uncle_slots.clone(),
-        ))
+            engine_state(genesis_id),
+        )
     }
 }

@@ -135,10 +135,10 @@ where
         let kms = KmsServiceApi::<PreloadKmsService<_>, RuntimeServiceId>::new(
             overwatch_handle.relay::<PreloadKmsService<_>>().await?,
         );
-        let PublicKeyEncoding::Ed25519(signing_public_key) = kms
-            .public_key(non_ephemeral_signing_key_id)
-            .await
-            .expect("KMS does not have key with the specified ID.")
+        let PublicKeyEncoding::Ed25519(signing_public_key) =
+            Box::pin(kms.public_key(non_ephemeral_signing_key_id))
+                .await
+                .expect("KMS does not have key with the specified ID.")
         else {
             panic!("Non-ephemeral signing key must be an Ed25519 key");
         };
@@ -402,10 +402,13 @@ mod tests {
         async fn process(&self, _: Self::Message) {}
         async fn rotate_era(&mut self, _: Era) {}
         async fn complete_era_transition(&mut self, _ended_era: Era) {}
-        async fn subscribe_to_pubsub(&mut self) -> BroadcastStream<Self::PubSubEvent> {
+        async fn subscribe_to_pubsub(
+            &mut self,
+            _: std::collections::HashSet<String>,
+        ) -> BroadcastStream<Self::PubSubEvent> {
             unimplemented!()
         }
-        async fn subscribe_to_chainsync(&mut self) -> BroadcastStream<Self::ChainSyncEvent> {
+        async fn subscribe_to_chainsync(&mut self) -> ReceiverStream<Self::ChainSyncEvent> {
             unimplemented!()
         }
     }

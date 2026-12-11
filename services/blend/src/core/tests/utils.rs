@@ -364,7 +364,6 @@ where
 
 pub struct TestNetworkBackend {
     pubsub_sender: broadcast::Sender<()>,
-    chainsync_sender: broadcast::Sender<()>,
 }
 
 #[async_trait]
@@ -380,11 +379,7 @@ impl<RuntimeServiceId> NetworkBackend<RuntimeServiceId> for TestNetworkBackend {
         _overwatch_handle: OverwatchHandle<RuntimeServiceId>,
     ) -> Self {
         let (pubsub_sender, _) = broadcast::channel(CHANNEL_SIZE);
-        let (chainsync_sender, _) = broadcast::channel(CHANNEL_SIZE);
-        Self {
-            pubsub_sender,
-            chainsync_sender,
-        }
+        Self { pubsub_sender }
     }
 
     async fn process(&self, _msg: Self::Message) {}
@@ -393,12 +388,15 @@ impl<RuntimeServiceId> NetworkBackend<RuntimeServiceId> for TestNetworkBackend {
 
     async fn complete_era_transition(&mut self, _ended_era: Era) {}
 
-    async fn subscribe_to_pubsub(&mut self) -> BroadcastStream<Self::PubSubEvent> {
+    async fn subscribe_to_pubsub(
+        &mut self,
+        _: std::collections::HashSet<String>,
+    ) -> BroadcastStream<Self::PubSubEvent> {
         BroadcastStream::new(self.pubsub_sender.subscribe())
     }
 
-    async fn subscribe_to_chainsync(&mut self) -> BroadcastStream<Self::ChainSyncEvent> {
-        BroadcastStream::new(self.chainsync_sender.subscribe())
+    async fn subscribe_to_chainsync(&mut self) -> ReceiverStream<Self::ChainSyncEvent> {
+        ReceiverStream::new(mpsc::channel(CHANNEL_SIZE).1)
     }
 }
 
@@ -474,11 +472,13 @@ pub fn new_epoch_info(
             quota: core_quota,
         },
         poq_leadership_public_inputs: LeaderInputs {
-            pol_ledger_aged: ZkHash::ZERO,
+            pol_eligible_aged: ZkHash::ZERO,
             pol_epoch_nonce: fr_from_bytes_unchecked(&epoch.into_inner().to_le_bytes()),
             message_quota: settings.epoch_leadership_quota(),
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
+            pol_window_first_slot: 0,
+            pol_window_last_slot: 0,
         },
     }
 }
@@ -489,10 +489,14 @@ pub fn dummy_pol_private_inputs() -> ProofOfLeadershipQuotaInputs {
     ProofOfLeadershipQuotaInputs {
         slot: 1,
         note_value: 1,
-        transaction_hash: ZkHash::ZERO,
-        output_number: 1,
-        aged_path_and_selectors: [(ZkHash::ZERO, false); _],
-        secret_key: ZkHash::ZERO,
+        note_nonce: ZkHash::ZERO,
+        commitment_aged_path_and_selectors: [(ZkHash::ZERO, false); _],
+        low_leaf_aged_nullifier: ZkHash::ZERO,
+        low_leaf_aged_next_nullifier: ZkHash::ZERO,
+        low_leaf_aged_path_and_selectors: [(ZkHash::ZERO, false); _],
+        set_aged_path_and_selectors: [(ZkHash::ZERO, false); _],
+        nullifier_key: ZkHash::ZERO,
+        staking_secret_key: ZkHash::ZERO,
     }
 }
 

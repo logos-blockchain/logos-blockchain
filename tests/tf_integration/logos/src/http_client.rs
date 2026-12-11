@@ -8,18 +8,23 @@ use lb_api_common::{
     TimeInfo,
     bodies::{
         blend::JoinBlendRequestBody,
+        channel::{
+            ChannelStepRequestBody, ChannelStepResponseBody, ChannelWithdrawRequestBody,
+            ChannelWithdrawResponseBody,
+        },
         mantle::{GasPricesResponseBody, LimitsResponseBody},
         wallet::{
             aged_notes::LeaderAgedNotesResponseBody,
             balance::WalletBalanceResponseBody,
             fund::{WalletFundRequestBody, WalletFundResponseBody},
-            transfer_funds::{WalletTransferFundsRequestBody, WalletTransferFundsResponseBody},
+            transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
+        zk_channel::{ZkChannelDepositRequestBody, ZkChannelPrepareDepositResponseBody},
     },
     paths::{
         BLEND_NETWORK_INFO, BLEND_STATUS, DIAL_PEER, MANTLE_METRICS, MANTLE_SDP_DECLARATIONS,
         MEMPOOL_VIEW, NETWORK_INFO, POW_CLAIM, POW_CLAIMABLE_REWARDS, POW_START_MINING, POW_STATUS,
-        POW_STOP_MINING,
+        POW_STOP_MINING, SDP_POST_WITHDRAWAL,
     },
     queries::BlocksStreamQuery,
 };
@@ -29,8 +34,10 @@ use lb_core::{
     era::ForkDigest,
     header::HeaderId,
     mantle::{
-        NoteId, SignedOps,
+        SignedOps, Value,
+        channel::ChannelState,
         ledger::verification_mode::StandardMode,
+        ops::channel::ChannelId,
         transactions::{genesis_tx::ChainId, hash::TxHash, states::VerificationState},
     },
     sdp::{Declaration, DeclarationId, Locator},
@@ -38,11 +45,17 @@ use lb_core::{
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_libp2p::{Multiaddr, PeerId};
 use lb_network_service::backends::libp2p::Libp2pInfo;
-use lb_sdp_service::SdpSubmission;
+use lb_sdp_service::{DeclarationRequest, SdpSubmission};
 use lb_tx_service::MempoolMetrics;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
+
+/// How long a `PoW` claim request may take. The node proves one `ZkTransfer`
+/// per four claims, so a batch the size of a Blend payload holds a couple of
+/// dozen proofs. A request that gives up early is no cheaper: the node still
+/// builds and publishes that claim, and a retry queues another one behind it.
+const POW_CLAIM_TIMEOUT: Duration = Duration::from_mins(2);
 
 #[derive(Clone)]
 pub struct NodeHttpClient {
@@ -269,15 +282,23 @@ impl NodeHttpClient {
         .await
     }
 
+    /// Prepare and submit a transfer for integration tests.
+    ///
+    /// This helper keeps the complete prepared reply in memory between the
+    /// two HTTP requests, then returns it after submission succeeds.
     pub async fn transfer_funds(
         &self,
         body: WalletTransferFundsRequestBody,
-    ) -> Result<WalletTransferFundsResponseBody, Error> {
-        self.with_timeout(
-            "Transfer funds request",
-            self.http_client.transfer_funds(self.base_url.clone(), body),
-        )
-        .await
+    ) -> Result<WalletPrepareTransferResponseBody, Error> {
+        let response = self
+            .with_timeout(
+                "Prepare transfer funds request",
+                self.http_client
+                    .prepare_transfer_funds(self.base_url.clone(), body),
+            )
+            .await?;
+        self.submit_transaction(&response.transaction).await?;
+        Ok(response)
     }
 
     pub async fn fund_tx(
@@ -287,6 +308,52 @@ impl NodeHttpClient {
         self.with_timeout(
             "Fund transaction request",
             self.http_client.fund_tx(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    pub async fn channel_step(
+        &self,
+        body: ChannelStepRequestBody,
+    ) -> Result<ChannelStepResponseBody, Error> {
+        self.with_timeout(
+            "Channel step request",
+            self.http_client.channel_step(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    /// The state of the channel `id`, of either kind, `None` when there is
+    /// none.
+    pub async fn channel_state(&self, id: ChannelId) -> Result<Option<ChannelState>, Error> {
+        self.with_timeout(
+            "Channel state request",
+            self.http_client.channel_state(self.base_url.clone(), id),
+        )
+        .await
+    }
+
+    /// Prepares a signed ZK channel deposit, without submitting it.
+    pub async fn prepare_zk_channel_deposit(
+        &self,
+        body: ZkChannelDepositRequestBody,
+    ) -> Result<ZkChannelPrepareDepositResponseBody, Error> {
+        self.with_timeout(
+            "Prepare ZK channel deposit request",
+            self.http_client
+                .prepare_zk_channel_deposit(self.base_url.clone(), body),
+        )
+        .await
+    }
+
+    pub async fn channel_withdraw(
+        &self,
+        body: ChannelWithdrawRequestBody,
+    ) -> Result<ChannelWithdrawResponseBody, Error> {
+        self.with_timeout(
+            "Channel withdraw request",
+            self.http_client
+                .channel_withdraw(self.base_url.clone(), body),
         )
         .await
     }
@@ -304,6 +371,33 @@ impl NodeHttpClient {
 
     pub async fn get_sdp_declarations(&self) -> Result<HashMap<DeclarationId, Declaration>, Error> {
         self.get_sdp_declarations_at(self.base_url.clone()).await
+    }
+
+    /// Posts a declaration the node's wallet funds and proves.
+    pub async fn post_declaration(
+        &self,
+        declaration: &DeclarationRequest,
+    ) -> Result<SdpSubmission, Error> {
+        self.with_timeout(
+            "SDP declaration request",
+            self.http_client
+                .post_declaration(self.base_url.clone(), declaration),
+        )
+        .await
+    }
+
+    /// Withdraws a declaration; the node's wallet spends its service note.
+    pub async fn post_withdrawal(
+        &self,
+        declaration_id: DeclarationId,
+    ) -> Result<SdpSubmission, Error> {
+        let request_url = Self::join_path(&self.base_url, SDP_POST_WITHDRAWAL)?;
+
+        self.with_timeout(
+            "SDP withdrawal request",
+            self.http_client.post(request_url, &declaration_id),
+        )
+        .await
     }
 
     pub async fn get_finalized_sdp_declaration(
@@ -385,13 +479,13 @@ impl NodeHttpClient {
         let request_url = Self::join_path(&self.base_url, POW_CLAIM)?;
         let body = PowClaimRequestBody { claim_address };
 
-        let response: PowClaimResponseBody = self
-            .with_timeout(
-                "PoW claim request",
-                self.http_client
-                    .post::<PowClaimRequestBody, PowClaimResponseBody>(request_url, &body),
-            )
-            .await?;
+        let response: PowClaimResponseBody = Self::with_timeout_of(
+            "PoW claim request",
+            POW_CLAIM_TIMEOUT,
+            self.http_client
+                .post::<PowClaimRequestBody, PowClaimResponseBody>(request_url, &body),
+        )
+        .await?;
 
         Ok(response.tx_hash)
     }
@@ -455,11 +549,25 @@ impl NodeHttpClient {
         .await
     }
 
-    async fn with_timeout<T, F>(&self, operation_name: &str, operation: F) -> Result<T, Error>
+    fn with_timeout<T, F>(
+        &self,
+        operation_name: &str,
+        operation: F,
+    ) -> impl Future<Output = Result<T, Error>>
     where
         F: Future<Output = Result<T, Error>>,
     {
-        let operation_timeout = self.timeout;
+        Self::with_timeout_of(operation_name, self.timeout, operation)
+    }
+
+    async fn with_timeout_of<T, F>(
+        operation_name: &str,
+        operation_timeout: Duration,
+        operation: F,
+    ) -> Result<T, Error>
+    where
+        F: Future<Output = Result<T, Error>>,
+    {
         timeout(operation_timeout, operation)
             .await
             .unwrap_or_else(|_| {
@@ -479,16 +587,10 @@ impl NodeHttpClient {
     pub async fn join_blend_network(
         &self,
         locator: Locator,
-        service_note_id: Option<NoteId>,
+        amount: Option<Value>,
     ) -> Result<SdpSubmission, Error> {
         self.http_client
-            .join_blend_network(
-                &self.base_url,
-                JoinBlendRequestBody {
-                    locator,
-                    service_note_id,
-                },
-            )
+            .join_blend_network(&self.base_url, JoinBlendRequestBody { locator, amount })
             .await
     }
 }

@@ -3,7 +3,7 @@ use lb_key_management_system_keys::keys::ZkPublicKey;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-/// Where a claim request pays the rewards.
+/// Where a claim request pays the rewards: a key of the node wallet.
 ///
 /// The whole body is optional, and so is the key inside it: both omitted mean
 /// "use the node's auto-claim target".

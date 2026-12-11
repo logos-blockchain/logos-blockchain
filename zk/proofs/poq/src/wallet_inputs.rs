@@ -1,72 +1,121 @@
 use lb_groth16::{AdditiveGroup as _, Field as _, Fr, Groth16Input, Groth16InputDeser};
-use lb_pol::AGED_NOTE_MERKLE_TREE_HEIGHT;
+use lb_pol::NOTE_SET_TREE_DEPTH;
 use num_bigint::BigUint;
 use serde::Serialize;
+use serde_with::serde_as;
 
-pub type AgedNotePathAndSelectors = [(Fr, bool); AGED_NOTE_MERKLE_TREE_HEIGHT];
+// note commitment in its set MMR, from the leaf level up
+pub type AgedNotePathAndSelectors = [(Fr, bool); NOTE_SET_TREE_DEPTH];
+// set leaf in the eligible tree, from the leaf level up
+pub type AgedSetPathAndSelectors = [(Fr, bool); NOTE_SET_TREE_DEPTH];
+// low leaf of the note nullifier in the frozen IMT of its set, from the leaf
+// level up
+pub type AgedLowLeafPathAndSelectors = [(Fr, bool); NOTE_SET_TREE_DEPTH];
 
 #[derive(Clone)]
 pub struct PoQWalletInputs {
     pol_slot: Groth16Input,
-    pol_secret_key: Groth16Input,
-    pol_noteid_path_and_selectors: [(Groth16Input, Groth16Input); AGED_NOTE_MERKLE_TREE_HEIGHT],
-    pol_note_tx_hash: Groth16Input,
-    pol_note_output_number: Groth16Input,
+    pol_nullifier_key: Groth16Input,
+    pol_staking_secret_key: Groth16Input,
     pol_note_value: Groth16Input,
+    pol_note_nonce: Groth16Input,
+    pol_commitment_aged_path_and_selectors: [(Groth16Input, Groth16Input); NOTE_SET_TREE_DEPTH],
+    pol_low_leaf_nullifier: Groth16Input,
+    pol_low_leaf_next_nullifier: Groth16Input,
+    pol_low_leaf_path_and_selectors: [(Groth16Input, Groth16Input); NOTE_SET_TREE_DEPTH],
+    pol_set_aged_path_and_selectors: [(Groth16Input, Groth16Input); NOTE_SET_TREE_DEPTH],
 }
 
 pub struct PoQWalletInputsData {
     pub slot: u64,
     pub note_value: u64,
-    pub transaction_hash: Fr,
-    pub output_number: u64,
-    pub aged_path_and_selectors: AgedNotePathAndSelectors,
-    pub pol_secret_key: Fr,
+    pub note_nonce: Fr,
+    pub commitment_aged_path_and_selectors: AgedNotePathAndSelectors,
+    pub low_leaf_aged_nullifier: Fr,
+    pub low_leaf_aged_next_nullifier: Fr,
+    pub low_leaf_aged_path_and_selectors: AgedLowLeafPathAndSelectors,
+    pub set_aged_path_and_selectors: AgedSetPathAndSelectors,
+    // the nullifier key derives the public key and the nullifier of the note,
+    // the staking secret key its staking key and the key nullifier
+    pub pol_nullifier_key: Fr,
+    pub pol_staking_secret_key: Fr,
 }
 
+#[serde_as]
 #[derive(Serialize)]
 pub struct PoQWalletInputsJson {
     #[serde(rename = "pol_sl")]
     pol_slot: Groth16InputDeser,
     #[serde(rename = "pol_note_value")]
     note_value: Groth16InputDeser,
-    #[serde(rename = "pol_note_tx_hash")]
-    transaction_hash: Groth16InputDeser,
-    #[serde(rename = "pol_note_output_number")]
-    output_number: Groth16InputDeser,
-    #[serde(rename = "pol_noteid_path")]
-    aged_path: [Groth16InputDeser; AGED_NOTE_MERKLE_TREE_HEIGHT],
-    #[serde(rename = "pol_noteid_path_selectors")]
-    aged_selector: [Groth16InputDeser; AGED_NOTE_MERKLE_TREE_HEIGHT],
-    #[serde(rename = "pol_secret_key")]
-    pol_secret_key: Groth16InputDeser,
+    #[serde(rename = "pol_note_nonce")]
+    note_nonce: Groth16InputDeser,
+    #[serde(rename = "pol_cm_aged_path")]
+    #[serde_as(as = "[_; NOTE_SET_TREE_DEPTH]")]
+    commitment_aged_path: [Groth16InputDeser; NOTE_SET_TREE_DEPTH],
+    #[serde(rename = "pol_cm_aged_selectors")]
+    #[serde_as(as = "[_; NOTE_SET_TREE_DEPTH]")]
+    commitment_aged_selectors: [Groth16InputDeser; NOTE_SET_TREE_DEPTH],
+    #[serde(rename = "pol_low_leaf_nf")]
+    low_leaf_nullifier: Groth16InputDeser,
+    #[serde(rename = "pol_low_leaf_next_nf")]
+    low_leaf_next_nullifier: Groth16InputDeser,
+    #[serde(rename = "pol_low_leaf_path")]
+    #[serde_as(as = "[_; NOTE_SET_TREE_DEPTH]")]
+    low_leaf_path: [Groth16InputDeser; NOTE_SET_TREE_DEPTH],
+    #[serde(rename = "pol_low_leaf_selectors")]
+    #[serde_as(as = "[_; NOTE_SET_TREE_DEPTH]")]
+    low_leaf_selectors: [Groth16InputDeser; NOTE_SET_TREE_DEPTH],
+    #[serde(rename = "pol_set_aged_path")]
+    #[serde_as(as = "[_; NOTE_SET_TREE_DEPTH]")]
+    set_aged_path: [Groth16InputDeser; NOTE_SET_TREE_DEPTH],
+    #[serde(rename = "pol_set_selectors")]
+    #[serde_as(as = "[_; NOTE_SET_TREE_DEPTH]")]
+    set_selectors: [Groth16InputDeser; NOTE_SET_TREE_DEPTH],
+    pol_nullifier_key: Groth16InputDeser,
+    pol_staking_secret_key: Groth16InputDeser,
 }
 impl From<PoQWalletInputs> for PoQWalletInputsJson {
     fn from(
         PoQWalletInputs {
             pol_slot,
-            pol_secret_key,
-            pol_noteid_path_and_selectors,
-            pol_note_tx_hash,
-            pol_note_output_number,
+            pol_nullifier_key,
+            pol_staking_secret_key,
             pol_note_value,
+            pol_note_nonce,
+            pol_commitment_aged_path_and_selectors,
+            pol_low_leaf_nullifier,
+            pol_low_leaf_next_nullifier,
+            pol_low_leaf_path_and_selectors,
+            pol_set_aged_path_and_selectors,
         }: PoQWalletInputs,
     ) -> Self {
-        let (aged_path, aged_selector) = {
-            let aged_path = pol_noteid_path_and_selectors.map(|(path, _)| (&path).into());
-            let aged_selector =
-                pol_noteid_path_and_selectors.map(|(_, selector)| (&selector).into());
-            (aged_path, aged_selector)
-        };
-
         Self {
             pol_slot: (&pol_slot).into(),
             note_value: (&pol_note_value).into(),
-            transaction_hash: (&pol_note_tx_hash).into(),
-            output_number: (&pol_note_output_number).into(),
-            aged_path,
-            aged_selector,
-            pol_secret_key: (&pol_secret_key).into(),
+            note_nonce: (&pol_note_nonce).into(),
+            commitment_aged_path: pol_commitment_aged_path_and_selectors
+                .each_ref()
+                .map(|(path, _)| path.into()),
+            commitment_aged_selectors: pol_commitment_aged_path_and_selectors
+                .each_ref()
+                .map(|(_, selector)| selector.into()),
+            low_leaf_nullifier: (&pol_low_leaf_nullifier).into(),
+            low_leaf_next_nullifier: (&pol_low_leaf_next_nullifier).into(),
+            low_leaf_path: pol_low_leaf_path_and_selectors
+                .each_ref()
+                .map(|(path, _)| path.into()),
+            low_leaf_selectors: pol_low_leaf_path_and_selectors
+                .each_ref()
+                .map(|(_, selector)| selector.into()),
+            set_aged_path: pol_set_aged_path_and_selectors
+                .each_ref()
+                .map(|(path, _)| path.into()),
+            set_selectors: pol_set_aged_path_and_selectors
+                .each_ref()
+                .map(|(_, selector)| selector.into()),
+            pol_nullifier_key: (&pol_nullifier_key).into(),
+            pol_staking_secret_key: (&pol_staking_secret_key).into(),
         }
     }
 }
@@ -76,24 +125,46 @@ impl From<PoQWalletInputsData> for PoQWalletInputs {
         PoQWalletInputsData {
             slot,
             note_value,
-            transaction_hash,
-            output_number,
-            aged_path_and_selectors,
-            pol_secret_key,
+            note_nonce,
+            commitment_aged_path_and_selectors,
+            low_leaf_aged_nullifier,
+            low_leaf_aged_next_nullifier,
+            low_leaf_aged_path_and_selectors,
+            set_aged_path_and_selectors,
+            pol_nullifier_key,
+            pol_staking_secret_key,
         }: PoQWalletInputsData,
     ) -> Self {
         Self {
             pol_slot: Groth16Input::new(Fr::from(BigUint::from(slot))),
-            pol_secret_key: pol_secret_key.into(),
-            pol_noteid_path_and_selectors: aged_path_and_selectors.map(|(hash, selector)| {
+            pol_nullifier_key: pol_nullifier_key.into(),
+            pol_staking_secret_key: pol_staking_secret_key.into(),
+            pol_note_value: Groth16Input::new(Fr::from(BigUint::from(note_value))),
+            pol_note_nonce: note_nonce.into(),
+            pol_commitment_aged_path_and_selectors: commitment_aged_path_and_selectors.map(
+                |(hash, selector)| {
+                    (
+                        hash.into(),
+                        Groth16Input::new(if selector { Fr::ONE } else { Fr::ZERO }),
+                    )
+                },
+            ),
+            pol_low_leaf_nullifier: low_leaf_aged_nullifier.into(),
+            pol_low_leaf_next_nullifier: low_leaf_aged_next_nullifier.into(),
+            pol_low_leaf_path_and_selectors: low_leaf_aged_path_and_selectors.map(
+                |(hash, selector)| {
+                    (
+                        hash.into(),
+                        Groth16Input::new(if selector { Fr::ONE } else { Fr::ZERO }),
+                    )
+                },
+            ),
+            pol_set_aged_path_and_selectors: set_aged_path_and_selectors.map(|(hash, selector)| {
                 (
                     hash.into(),
                     Groth16Input::new(if selector { Fr::ONE } else { Fr::ZERO }),
                 )
             }),
-            pol_note_tx_hash: transaction_hash.into(),
-            pol_note_output_number: Groth16Input::new(Fr::from(BigUint::from(output_number))),
-            pol_note_value: Groth16Input::new(Fr::from(BigUint::from(note_value))),
         }
     }
 }

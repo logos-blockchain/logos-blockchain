@@ -5,7 +5,7 @@ use core::{
 
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_core::{
-    block::{Block, BlockLimits, Proposal},
+    block::{Block, BlockLimits, BlockNumber, Proposal},
     mantle::gas::{Gas, GasProfile},
     sdp::{InactivityPeriod, MinStake, ServiceType},
 };
@@ -22,6 +22,7 @@ use lb_utils::{
     math::{NonNegativeF64, NonNegativeRatio, ProperFraction},
     net::MAX_WIRE_MESSAGE_SIZE,
 };
+use lb_wallet_service::SPEND_ROOT_DEPTH;
 use serde::{Deserialize, Serialize};
 use strum::{EnumCount as _, IntoEnumIterator as _};
 
@@ -48,11 +49,17 @@ pub struct Settings {
     /// The most bytes a block's transactions may take in their canonical
     /// encoding.
     pub max_transactions_size: u32,
+    /// `ROOT_WINDOW`: how many blocks a commitment root stays referenceable
+    /// once a block supersedes it.
+    pub root_window: BlockNumber,
+    /// `WITHDRAW_DELAY`: the slots between a channel withdrawal and its
+    /// release.
+    pub channel_withdraw_delay: NonZeroU64,
     pub sdp_config: SdpConfig,
     pub pow_config: PoWConfig,
     pub execution_market: ExecutionMarketConfig,
     pub storage_market: StorageMarketConfig,
-    pub block_rewards: BlockRewardsConfig,
+    pub block_rewards: BlockRewardsParameters,
     pub gas_profile: GasProfile,
 }
 
@@ -92,9 +99,10 @@ impl Settings {
         }
 
         self.validate_sizes()?;
+        self.validate_root_window()?;
 
-        // An Operation that costs more than a block may consume could never be
-        // included, the protocol's own (reward claims, SDP activity) included.
+        // A cost above what a block may consume could never be paid, by the
+        // protocol's own Operations (reward claims, SDP activity) included.
         let max_gas_per_block = Gas::from(self.execution_market.max_gas_per_block);
         let GasProfile {
             transfer,
@@ -102,25 +110,39 @@ impl Settings {
             channel_inscribe,
             channel_deposit,
             channel_withdraw,
-            channel_transfer,
             sdp_declare,
             sdp_withdraw,
             sdp_active,
-            leader_claim,
             claim_pow_reward,
+            kilobyte,
+            note_set,
+            proof,
+            root,
+            buffered,
+            nullifier,
+            commitment,
+            signature,
+            user_step,
         } = self.gas_profile;
         for (operation, gas) in [
             ("a transfer", transfer),
-            ("a channel configuration, per key", channel_config),
+            ("a channel configuration", channel_config),
             ("a channel inscription", channel_inscribe),
             ("a channel deposit", channel_deposit),
-            ("a channel withdrawal, per key", channel_withdraw),
-            ("a channel transfer, per key", channel_transfer),
+            ("a channel withdrawal", channel_withdraw),
             ("an SDP declaration", sdp_declare),
             ("an SDP withdrawal", sdp_withdraw),
             ("an SDP activity", sdp_active),
-            ("a leader claim", leader_claim),
             ("a PoW reward claim", claim_pow_reward),
+            ("a kilobyte of a transaction", kilobyte),
+            ("a note set a transaction changes", note_set),
+            ("a spend proof", proof),
+            ("a commitment root extension", root),
+            ("a buffered commitment a root extends over", buffered),
+            ("a nullifier", nullifier),
+            ("a commitment", commitment),
+            ("a signature check", signature),
+            ("a user step", user_step),
         ] {
             ensure!(
                 gas <= max_gas_per_block,
@@ -144,6 +166,18 @@ impl Settings {
         self.pow_config.reward.validate().map_err(|error| {
             InvalidDeployment::new(format!("Invalid PoW reward parameters: {error}."))
         })
+    }
+
+    /// Checks that a transaction of the next block can still reference the root
+    /// a wallet spends against, `SPEND_ROOT_DEPTH` blocks below its tip.
+    fn validate_root_window(&self) -> Result<(), InvalidDeployment> {
+        ensure!(
+            self.root_window > SPEND_ROOT_DEPTH as BlockNumber,
+            "The root window of {} blocks does not reach the root {SPEND_ROOT_DEPTH} blocks below \
+             the tip that a wallet spends against.",
+            self.root_window
+        );
+        Ok(())
     }
 
     /// Checks that the era's largest proposal fits a Blend payload and its
@@ -246,14 +280,14 @@ impl Settings {
     /// uncles as the era allows, with transactions taking all the bytes it
     /// allows them.
     #[must_use]
-    pub fn max_block_size(&self) -> usize {
+    pub const fn max_block_size(&self) -> usize {
         Block::<ValidatedTx>::max_encoded_size(self.block_limits())
     }
 
     /// The size of the largest block proposal of the era: one that references
     /// as many uncles and transactions as the era allows.
     #[must_use]
-    pub fn max_proposal_size(&self) -> usize {
+    pub const fn max_proposal_size(&self) -> usize {
         Proposal::max_encoded_size(self.block_limits())
     }
 
@@ -386,5 +420,5 @@ pub use lb_ledger::config::RewardPoWConfig;
 // the same way: their field types refuse a rate outside (0, 1) and a gas limit
 // without a target.
 pub use lb_ledger::config::{
-    BlockRewardsConfig, ExecutionMarketConfig, MaxGasPerBlock, StorageMarketConfig,
+    BlockRewardsParameters, ExecutionMarketConfig, MaxGasPerBlock, StorageMarketConfig,
 };

@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 use super::MempoolAdapter as MempoolAdapterTrait;
 
+#[derive(Clone)]
 pub struct MempoolAdapter<Tx> {
     mempool_relay: OutboundRelay<MempoolMsg<HeaderId, Tx, Tx, TxHash>>,
 }
@@ -60,21 +61,5 @@ where
             .map_err(|error| format!("Could not remove transactions from mempool: {error}"))?;
 
         Ok(())
-    }
-
-    async fn post_tx(&self, tx: Tx) -> Result<(), overwatch::DynError> {
-        let (reply_channel, receiver) = oneshot::channel();
-        self.mempool_relay
-            .send(MempoolMsg::Add {
-                key: tx.hash(),
-                payload: tx,
-                reply_channel,
-            })
-            .await
-            .map_err(|error| format!("Failed to send MempoolMsg::Add: {error}"))?;
-
-        receiver
-            .await?
-            .map_err(|e| format!("Failed to post transaction to mempool: {e}").into())
     }
 }
