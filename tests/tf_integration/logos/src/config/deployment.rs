@@ -771,7 +771,7 @@ mod tests {
                 .genesis_era_parameters()
                 .cryptarchia
                 .uncle_reference_window_in_block,
-            4
+            12
         );
         assert_cucumber_fixture_parameters(settings.genesis_era_parameters());
     }
@@ -826,16 +826,16 @@ mod tests {
                 .genesis_era_parameters()
                 .cryptarchia
                 .uncle_reference_window_in_block,
-            4
+            12
         );
     }
 
     #[test]
     fn cucumber_parameter_sets_validate_and_derive_expected_deployment_values() {
         for (name, k, f, phases, slots_per_epoch, uncle_window) in [
-            ("cucumber_fixture", 8, (1, 2), (3, 3, 4), 160, 4),
-            ("fast_repro", 3, (1, 10), (1, 1, 1), 90, 1),
-            ("testnet_representative", 10, (1, 30), (3, 3, 4), 3_000, 6),
+            ("cucumber_fixture", 8, (1, 2), (3, 3, 4), 160, 12),
+            ("fast_repro", 3, (1, 10), (1, 1, 1), 90, 3),
+            ("testnet_representative", 10, (1, 30), (3, 3, 4), 3_000, 12),
         ] {
             let parameter_set = CucumberParameterSet::from_name(name)
                 .unwrap_or_else(|| panic!("profile {name} should exist"));
@@ -913,7 +913,7 @@ mod tests {
         assert!(
             settings
                 .update_genesis_era_parameters(|parameters| {
-                    parameters.cryptarchia.uncle_reference_window_in_block = 5;
+                    parameters.cryptarchia.uncle_reference_window_in_block = 33;
                 })
                 .is_err()
         );

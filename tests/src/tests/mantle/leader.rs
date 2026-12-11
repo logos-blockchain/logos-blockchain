@@ -133,8 +133,9 @@ fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConf
                 NonNegativeRatio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
+            // Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 2;
         })
         .expect("The changed deployment must be valid.");
     config.user.cryptarchia.leader.wallet.funding_pk = leader_funding_pk;

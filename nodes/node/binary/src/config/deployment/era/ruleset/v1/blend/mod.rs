@@ -231,14 +231,20 @@ impl Settings {
     /// takes to cross the network: `T ≥ T_M + T_C`, honest clocks differing by
     /// `T_C`, less than a round. A node whose clock runs ahead still processes
     /// the past epoch's messages that are crossing the network.
+    /// `T_M`, the message traversal time, in rounds.
     #[must_use]
-    pub const fn epoch_transition_slots(&self, slots_per_block: u64) -> u64 {
-        let message_traversal = max_data_message_delay_in_rounds(
+    pub const fn message_traversal_rounds(&self) -> u64 {
+        max_data_message_delay_in_rounds(
             self.common.num_blend_layers,
             self.core.scheduler.delayer.maximum_release_delay_in_rounds,
             self.common.network_absorption_in_rounds,
         )
-        .get();
+        .get()
+    }
+
+    #[must_use]
+    pub const fn epoch_transition_slots(&self, slots_per_block: u64) -> u64 {
+        let message_traversal = self.message_traversal_rounds();
         let shortest = message_traversal.saturating_add(1);
         if slots_per_block > shortest {
             slots_per_block

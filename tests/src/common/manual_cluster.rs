@@ -199,8 +199,9 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
                 NonNegativeRatio::new(1, 2.try_into().expect("nonzero"))
                     .try_into()
                     .expect("1/2 is a valid slot activation coefficient");
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
+            // Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 2;
         })
         .expect("The changed deployment must be valid.");
     config
