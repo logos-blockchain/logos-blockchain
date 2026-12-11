@@ -54,6 +54,7 @@ mod tests {
     use core::num::{NonZero, NonZeroU32};
 
     use lb_core::mantle::gas::Gas;
+    use lb_groth16::ModulusShift;
     use lb_pow_service::single_claim_tx_size;
     use lb_utils::math::NonNegativeRatio;
 
@@ -164,6 +165,20 @@ mod tests {
         parameters_with(30, 20, 6)
             .validate(Some(&parameters_with(10, 20, 6)))
             .unwrap();
+        // p/2^237 = 99,106, the smallest base difficulty of at least 2^16.
+        validate(|parameters| {
+            parameters.cryptarchia.pow_config.blend.base_difficulty = ModulusShift::new::<237>();
+        })
+        .unwrap();
+        // Blend damping exponents of 1/4 and 4/4.
+        for (damping_num, damping_den_offset) in [(1, 3), (4, 0)] {
+            validate(|parameters| {
+                let blend = &mut parameters.cryptarchia.pow_config.blend;
+                blend.damping_num = NonZeroU32::new(damping_num).unwrap();
+                blend.damping_den_offset = damping_den_offset;
+            })
+            .unwrap();
+        }
     }
 
     #[test]
@@ -284,13 +299,37 @@ mod tests {
     }
 
     #[test]
-    fn a_blend_damping_denominator_beyond_a_u32_is_refused() {
+    fn a_blend_damping_denominator_above_4_is_refused() {
+        // The last three overflow a u32, which is refused without a panic. A
+        // wrapping sum of the last would be 1.
+        for (damping_num, damping_den_offset) in
+            [(1, 4), (5, 0), (1, u32::MAX), (u32::MAX, 1), (2, u32::MAX)]
+        {
+            let reason = rejection(|parameters| {
+                let blend = &mut parameters.cryptarchia.pow_config.blend;
+                blend.damping_num = NonZeroU32::new(damping_num).unwrap();
+                blend.damping_den_offset = damping_den_offset;
+            });
+            assert!(
+                reason.contains(&format!(
+                    "`BLEND_DAMPING_DEN`, {damping_num} + {damping_den_offset}, must be at most 4."
+                )),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blend_base_difficulty_below_2_to_the_16_is_refused() {
         let reason = rejection(|parameters| {
-            let blend = &mut parameters.cryptarchia.pow_config.blend;
-            blend.damping_num = NonZeroU32::MAX;
-            blend.damping_den_offset = 1;
+            parameters.cryptarchia.pow_config.blend.base_difficulty = ModulusShift::new::<238>();
         });
-        assert!(reason.contains("damping exponent"), "{reason}");
+        assert!(
+            reason.contains(
+                "`BLEND_DIFFICULTY_BASE`, p/2^238 = 49553, must be at least 2^16 and at most p - 1."
+            ),
+            "{reason}"
+        );
     }
 
     #[test]

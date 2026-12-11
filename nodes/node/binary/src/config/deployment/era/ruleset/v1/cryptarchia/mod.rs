@@ -6,7 +6,10 @@ use core::{
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_core::{
     block::{Block, BlockLimits, Proposal},
-    mantle::gas::{Gas, GasProfile},
+    mantle::{
+        gas::{Gas, GasProfile},
+        ops::pow::PowTarget,
+    },
     sdp::{InactivityPeriod, MinStake, ServiceType},
 };
 use lb_cryptarchia_engine::{
@@ -132,14 +135,23 @@ impl Settings {
         }
 
         let BlendPoWConfig {
+            base_difficulty,
             damping_num,
             damping_den_offset,
             ..
         } = self.pow_config.blend;
         ensure!(
-            damping_num.checked_add(damping_den_offset).is_some(),
-            "The denominator of the Blend PoW damping exponent, {damping_num} + \
-             {damping_den_offset}, must fit in a u32."
+            damping_num
+                .checked_add(damping_den_offset)
+                .is_some_and(|damping_den| damping_den.get() <= MAX_BLEND_DAMPING_DEN),
+            "The Blend PoW damping denominator `BLEND_DAMPING_DEN`, {damping_num} + \
+             {damping_den_offset}, must be at most {MAX_BLEND_DAMPING_DEN}."
+        );
+        let base = PowTarget::from(base_difficulty);
+        ensure!(
+            base >= PowTarget::from(MIN_BLEND_DIFFICULTY_BASE),
+            "The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, {base_difficulty} = {base}, \
+             must be at least 2^16 and at most p - 1."
         );
         self.pow_config.reward.validate().map_err(|error| {
             InvalidDeployment::new(format!("Invalid PoW reward parameters: {error}."))
@@ -377,6 +389,24 @@ pub struct BlendPoWConfig {
     pub damping_num: NonZeroU32,
     pub damping_den_offset: u32,
 }
+
+/// The largest `BLEND_DAMPING_DEN`, here `damping_num + damping_den_offset`.
+/// `BLEND_DAMPING_NUM` must be at least 1, and `BLEND_DAMPING_DEN` at least
+/// `BLEND_DAMPING_NUM` and at most 4. The field types hold the first two
+/// bounds. The Blend update raises the base difficulty to the power
+/// `BLEND_DAMPING_DEN`.
+const MAX_BLEND_DAMPING_DEN: u32 = 4;
+
+/// The smallest `BLEND_DIFFICULTY_BASE`. `BLEND_DIFFICULTY_BASE` must be at
+/// least `2^16` and at most `p - 1`. A [`ModulusShift`] holds the upper bound.
+/// A block holds fewer than `2^16` transactions, as
+/// [`Settings::max_transactions`] is a `u16`, and
+/// `target_transactions_per_block` is at least 1, so the load ratio is below
+/// `2^16`. With the damping exponent at most 1, the target before the clamp is
+/// then at least 1. With a smaller base and a damping exponent of 1, a load
+/// ratio above the base gives a target of 0 before the clamp. A run of such
+/// epochs can drive the Blend difficulty to 0, where the clamp keeps it.
+const MIN_BLEND_DIFFICULTY_BASE: u64 = 1 << 16;
 
 // The reward parameters are used verbatim, so the ledger type is reused
 // directly: deserializing the deployment config runs its invariant checks
