@@ -25,7 +25,7 @@ use lb_testing_framework::{
     DeploymentBuilder, LbcNodeConfig, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::wallet::{WalletAccount, WalletConfig},
 };
-use lb_utils::math::{NonNegativeRatio, PositiveRatio};
+use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
     common::{
         chain::wait_for_transactions_inclusion,
@@ -406,8 +406,9 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
                 epoch_period_nonce_stabilization: 1.try_into().unwrap(),
             };
-            parameters.cryptarchia.learning_rate =
-                PositiveRatio::new(1, 2.try_into().unwrap()).unwrap();
+            parameters.cryptarchia.learning_rate = NonNegativeRatio::new(1, 2.try_into().unwrap())
+                .try_into()
+                .unwrap();
 
             let service_params = &mut parameters.cryptarchia.sdp_config.service_params
                 [ServiceType::BlendNetwork as usize];
