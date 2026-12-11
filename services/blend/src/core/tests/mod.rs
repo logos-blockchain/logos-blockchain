@@ -2125,15 +2125,11 @@ async fn test_initialize_recovers_matching_saved_state() {
 async fn test_initialize_submits_activity_proof_for_the_previous_epoch() {
     let minimal_network_size = 2;
     let (membership, local_private_key) = new_membership(minimal_network_size);
-    let (mut settings, local_node) = settings(
+    let (settings, local_node) = settings(
         local_private_key.clone(),
         u64::from(minimal_network_size).try_into().unwrap(),
         0,
     );
-    // A long epoch makes the core quota, and with it the activity threshold,
-    // high enough for a single token to clear it.
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
-
     // Saved under epoch 0; the node comes back up in epoch 1.
     let saved_epoch = 0.into();
     let current_epoch = Epoch::new(1);
@@ -2229,12 +2225,11 @@ async fn test_initialize_submits_activity_proof_for_the_previous_epoch() {
 async fn test_initialize_drops_activity_proof_older_than_one_epoch() {
     let minimal_network_size = 2;
     let (membership, local_private_key) = new_membership(minimal_network_size);
-    let (mut settings, local_node) = settings(
+    let (settings, local_node) = settings(
         local_private_key.clone(),
         u64::from(minimal_network_size).try_into().unwrap(),
         0,
     );
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
 
     let membership_info = MembershipInfo {
         membership: membership.clone(),

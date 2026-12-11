@@ -832,7 +832,9 @@ mod tests {
     use super::*;
     use crate::{
         cryptarchia::tests::note_with_sk,
-        mantle::sdp::test_utils::{epoch_slots, generate_activity_proof},
+        mantle::sdp::test_utils::{
+            epoch_slots, generate_activity_proof, generate_activity_proof_beyond_threshold,
+        },
     };
 
     fn setup(service_params: ServiceParameters) -> Config {
@@ -1407,6 +1409,93 @@ mod tests {
             epoch_snapshot_contains(&declaration_id, 6.into(), &ledger, &config),
             "declaration must be included in the epoch-6 active snapshot"
         );
+    }
+
+    /// An active message whose blending token is beyond the activity
+    /// threshold is accepted and refreshes the declaration, but earns no
+    /// reward.
+    #[test]
+    fn active_message_beyond_the_activity_threshold_refreshes_declaration() {
+        let config = setup(ServiceParameters {
+            inactivity_period: 2.try_into().unwrap(),
+        });
+
+        // Declare at epoch 1.
+        let mut ledger = dummy_sdp_ledger(0.into(), &config);
+        let mut last_epoch = dummy_epoch_state(0.into());
+        let next_epoch = |ledger: SdpLedger, last_epoch: &mut EpochState, epoch: u32| {
+            let epoch = next_epoch_state(epoch.into(), &ledger, &config);
+            let (ledger, effect) = ledger
+                .try_apply_header(
+                    &config,
+                    &config,
+                    last_epoch,
+                    &epoch,
+                    &epoch_slots(epoch.epoch()),
+                )
+                .unwrap();
+            *last_epoch = epoch;
+            (ledger, effect)
+        };
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 1);
+        let utxo = note_with_sk();
+        let signing_key = create_signing_key();
+        let zk_key = create_zk_key(1);
+        let declare_op = &declare_op(&zk_key, &signing_key, &utxo);
+        let declaration_id = declare_op.id();
+        let proof = ZkAndEd25519Proof {
+            zk_proof: ZkTransferProof::new(CompressedGroth16Proof::from_bytes(&[0u8; 128])),
+            ed25519_sig: Ed25519Signature::zero(),
+        };
+        ledger = ledger
+            .try_apply_sdp_declaration(
+                NoteSets::new(),
+                SignedOperation::new(declare_op.clone(), proof).into_state_trusted(),
+                &config,
+            )
+            .map(|(sdp_ledger, _, _)| sdp_ledger)
+            .unwrap();
+
+        // Move to epoch 4, where the provider attests to epoch 3.
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 2);
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 3);
+        let epoch3 = last_epoch.clone();
+        // Income accrued during epoch 3, which a true proof would collect.
+        ledger.add_blend_income(1000);
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 4);
+        let epoch4 = last_epoch.clone();
+        let activity_proof = generate_activity_proof_beyond_threshold(
+            &zk_key,
+            &epoch3,
+            &epoch_slots(epoch3.epoch()),
+            &epoch4,
+            &config.service_rewards_params.blend,
+        );
+        let active_op = SDPActiveOp {
+            declaration_id,
+            nonce: Nonce::new(Epoch::new(0), 1),
+            metadata: ActivityMetadata::Blend(Box::new(activity_proof)),
+        };
+        ledger = ledger
+            .apply_active_msg(
+                SignedOperation::new(active_op, Ed25519Signature::zero()).into_state_trusted(),
+                &config,
+            )
+            .map(|(sdp_ledger, _)| sdp_ledger)
+            .expect("an activity proof beyond the threshold is accepted");
+        assert_eq!(
+            ledger
+                .get_declarations_by_service(ServiceType::BlendNetwork)
+                .unwrap()
+                .get(&declaration_id)
+                .unwrap()
+                .active,
+            Epoch::new(4)
+        );
+
+        // Epoch 3's rewards are distributed at the start of epoch 5: none.
+        let (_, effect) = next_epoch(ledger, &mut last_epoch, 5);
+        assert_eq!(effect.reward_notes, Vec::<Note>::new());
     }
 
     #[test]

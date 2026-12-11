@@ -33,7 +33,7 @@ pub fn epoch_slots(epoch: Epoch) -> RangeInclusive<Slot> {
 
 /// Generates an activity proof with a real `PoQ` + `PoSel` that the
 /// `rewards` module will accept for the single-provider snapshot used
-/// in these tests.
+/// in these tests, and that earns a reward.
 ///
 /// Grinds `message_release_index` until the resulting blending token's
 /// Hamming distance falls within the activity threshold.
@@ -46,6 +46,44 @@ pub fn generate_activity_proof(
     target_epoch_slots: &RangeInclusive<Slot>,
     current_epoch_state: &EpochState,
     blend_params: &RewardsParameters,
+) -> ActivityProof {
+    grind_activity_proof(
+        provider_zk_key,
+        target_epoch_state,
+        target_epoch_slots,
+        current_epoch_state,
+        blend_params,
+        true,
+    )
+}
+
+/// Like [`generate_activity_proof`], but grinds for a blending token whose
+/// Hamming distance is beyond the activity threshold: the `rewards` module
+/// accepts it, but it earns no reward.
+pub fn generate_activity_proof_beyond_threshold(
+    provider_zk_key: &ZkKey,
+    target_epoch_state: &EpochState,
+    target_epoch_slots: &RangeInclusive<Slot>,
+    current_epoch_state: &EpochState,
+    blend_params: &RewardsParameters,
+) -> ActivityProof {
+    grind_activity_proof(
+        provider_zk_key,
+        target_epoch_state,
+        target_epoch_slots,
+        current_epoch_state,
+        blend_params,
+        false,
+    )
+}
+
+fn grind_activity_proof(
+    provider_zk_key: &ZkKey,
+    target_epoch_state: &EpochState,
+    target_epoch_slots: &RangeInclusive<Slot>,
+    current_epoch_state: &EpochState,
+    blend_params: &RewardsParameters,
+    within_activity_threshold: bool,
 ) -> ActivityProof {
     let activity_epoch = target_epoch_state.epoch();
     let zk_id = kdf_public_key(provider_zk_key.as_fr());
@@ -127,6 +165,7 @@ pub fn generate_activity_proof(
         if token_evaluation
             .evaluate(&token, epoch_randomness)
             .is_some()
+            == within_activity_threshold
         {
             return ActivityProof {
                 epoch: activity_epoch,

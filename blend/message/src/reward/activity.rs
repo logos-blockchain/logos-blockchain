@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// An activity proof for an epoch, made of the blending token
-/// that has the smallest Hamming distance satisfying the activity threshold.
+/// that has the smallest Hamming distance to the next epoch randomness.
 #[derive(Educe, Serialize)]
 #[educe(Debug)]
 pub struct ActivityProof {
