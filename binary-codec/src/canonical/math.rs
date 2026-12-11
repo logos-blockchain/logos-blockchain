@@ -1,27 +1,8 @@
 use core::num::NonZero;
 
-use lb_utils::math::{NonNegativeF64, NonNegativeRatio, PositiveRatio, ProperFraction};
+use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
 
 use super::{BinaryEncode, codec_fixtures};
-
-// A non-negative float: its IEEE 754 bits. Negative zero is no non-negative
-// float, so zero encodes one way.
-impl BinaryEncode for NonNegativeF64 {
-    fn encoded_length(&self) -> usize {
-        self.get().to_bits().encoded_length()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        self.get().to_bits().encode_into(out);
-    }
-}
-
-codec_fixtures!(
-    NonNegativeF64,
-    encode_only,
-    NonNegativeF64::try_from(0.5).unwrap() => "000000000000e03f",
-    NonNegativeF64::try_from(0.0).unwrap() => "0000000000000000"
-);
 
 // A ratio: its numerator, then its denominator.
 impl BinaryEncode for NonNegativeRatio {

@@ -1,9 +1,9 @@
 use std::num::{NonZero, NonZeroU64};
 
 use lb_pol::LotteryConstants;
-use lb_utils::math::{NonNegativeF64, NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Config {
     /// The `k` parameter in the Common Prefix property.
     /// Blocks deeper than k are generally considered stable and forks deeper
@@ -12,7 +12,8 @@ pub struct Config {
     security_param: NonZero<u32>,
     /// `f`, the rate of occupied slots
     slot_activation_coeff: ProperFraction,
-    stake_inference_learning_rate: NonNegativeF64,
+    /// `beta`, the share of each correction the total stake inference applies.
+    stake_inference_learning_rate: PositiveRatio,
     /// `W`, the width of the uncle reference window in expected
     /// block-intervals.
     uncle_reference_window_in_block: u32,
@@ -32,7 +33,7 @@ impl<'de> serde::Deserialize<'de> for Config {
         struct RawConfig {
             security_param: NonZero<u32>,
             slot_activation_coeff: ProperFraction,
-            stake_inference_learning_rate: NonNegativeF64,
+            stake_inference_learning_rate: PositiveRatio,
             uncle_reference_window_in_block: u32,
             max_uncles: u8,
         }
@@ -55,7 +56,7 @@ impl Config {
     pub fn new(
         security_param: NonZero<u32>,
         slot_activation_coeff: ProperFraction,
-        stake_inference_learning_rate: NonNegativeF64,
+        stake_inference_learning_rate: PositiveRatio,
         uncle_reference_window_in_block: u32,
         max_uncles: u8,
     ) -> Self {
@@ -116,8 +117,8 @@ impl Config {
     }
 
     #[must_use]
-    pub const fn stake_inference_learning_rate(&self) -> f64 {
-        self.stake_inference_learning_rate.get()
+    pub const fn stake_inference_learning_rate(&self) -> PositiveRatio {
+        self.stake_inference_learning_rate
     }
 
     /// sufficient time measured in slots to measure the density of block
@@ -222,16 +223,18 @@ pub const fn expected_blocks_per_epoch(
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Mul as _;
-
     use super::*;
+
+    fn learning_rate(numerator: u32, denominator: u32) -> PositiveRatio {
+        PositiveRatio::new(numerator, denominator.try_into().unwrap()).unwrap()
+    }
 
     #[test]
     fn test_config() {
         let config = Config::new(
             NonZero::new(10).unwrap(),
             ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
+            learning_rate(1, 10),
             12,
             4,
         );
@@ -240,26 +243,37 @@ mod tests {
         assert_eq!(config.slot_security_param(), NonZero::new(150).unwrap());
         assert_eq!(config.uncle_reference_window_in_slot(), 60);
         assert_eq!(config.s_gen(), NonZero::new(12).unwrap());
-        assert_eq!(
-            config.stake_inference_learning_rate().mul(10.0).floor() as u64,
-            1,
-        );
+        assert_eq!(config.stake_inference_learning_rate(), learning_rate(1, 10));
     }
 
-    /// `k = 12` and `f = 1/75`: `k/f` is 900 and `k/4f` is 225, which a double
-    /// makes 899.9999999999999 and 224.99999999999997, and their floors 899 and
-    /// 224.
+    /// Settings whose `k/f` and `k/4f` a double falls short of, so that its
+    /// floor loses a slot: 899.9999999999999 and 224.99999999999997 at
+    /// `k = 12` and `f = 1/75`, and 196559.99999999997 and 49139.99999999999
+    /// at the `k = 2160` and `f = 1/91` of the total stake inference.
     #[test]
     fn the_base_period_and_s_gen_are_exact() {
-        let config = Config::new(
-            NonZero::new(12).unwrap(),
-            ProperFraction::new(1, 75.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
-            12,
-            4,
-        );
-        assert_eq!(config.base_period_length(), NonZero::new(900).unwrap());
-        assert_eq!(config.s_gen(), NonZero::new(225).unwrap());
+        for (security_param, f_inverse, base_period, s_gen) in
+            [(12, 75, 900, 225), (2160, 91, 196_560, 49_140)]
+        {
+            let config = Config::new(
+                NonZero::new(security_param).unwrap(),
+                ProperFraction::new(1, f_inverse.try_into().unwrap()).unwrap(),
+                learning_rate(1, 10),
+                12,
+                4,
+            );
+
+            assert_eq!(
+                config.base_period_length(),
+                NonZero::new(base_period).unwrap(),
+                "k={security_param}, f=1/{f_inverse}"
+            );
+            assert_eq!(
+                config.s_gen(),
+                NonZero::new(s_gen).unwrap(),
+                "k={security_param}, f=1/{f_inverse}"
+            );
+        }
     }
 
     #[test]
@@ -288,7 +302,7 @@ mod tests {
         let config = Config::new(
             NonZero::new(10).unwrap(),
             ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
+            learning_rate(1, 10),
             0,
             4,
         );

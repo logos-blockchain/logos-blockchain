@@ -463,7 +463,9 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
                 epoch_period_nonce_stabilization: 1.try_into().unwrap(),
             };
-            parameters.cryptarchia.learning_rate = 0.5.try_into().unwrap();
+            parameters.cryptarchia.learning_rate = NonNegativeRatio::new(1, 2.try_into().unwrap())
+                .try_into()
+                .unwrap();
 
             let service_params = &mut parameters.cryptarchia.sdp_config.service_params
                 [ServiceType::BlendNetwork as usize];

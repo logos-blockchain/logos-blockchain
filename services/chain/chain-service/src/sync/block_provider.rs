@@ -580,7 +580,7 @@ mod tests {
     use lb_groth16::Fr;
     use lb_key_management_system_keys::keys::{Ed25519Key, UnsecuredZkKey};
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::{PositiveRatio, ProperFraction};
     use lb_utxotree::UtxoTree;
     use overwatch::{
         derive_services,
@@ -1134,7 +1134,7 @@ mod tests {
                 crate::tests::single_consensus_era(Config::new(
                     NonZero::new(1).unwrap(),
                     slot_activation_coeff,
-                    1f64.try_into().expect("1 > 0"),
+                    PositiveRatio::new(1, NonZero::<u32>::MIN).unwrap(),
                     12.try_into().unwrap(),
                     4,
                 )),

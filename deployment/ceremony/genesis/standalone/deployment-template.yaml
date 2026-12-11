@@ -29,7 +29,9 @@
     slot_activation_coeff:
       numerator: 1
       denominator: 20
-    learning_rate: 0.5
+    learning_rate:
+      numerator: 1
+      denominator: 2
     uncle_reference_window_in_block: 12
     max_uncles: 4
     max_transactions: 1024

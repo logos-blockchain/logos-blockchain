@@ -977,7 +977,7 @@ pub mod tests {
     };
 
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::{PositiveRatio, ProperFraction};
 
     use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
     use crate::{Config, EraSchedule, ReorgedBlocks, State};
@@ -1034,7 +1034,7 @@ pub mod tests {
         Config::new(
             NonZero::new(security_param).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZero::<u32>::MIN).unwrap(),
             12,
             TEST_MAX_UNCLES,
         )
@@ -1833,7 +1833,7 @@ mod uncle_tests {
         sync::Arc,
     };
 
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::{PositiveRatio, ProperFraction};
 
     use crate::{
         Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleSlots,
@@ -2234,7 +2234,7 @@ mod uncle_tests {
         Config::new(
             NonZero::new(10).unwrap(),
             ProperFraction::new(f_numerator, f_denominator).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             uncle_reference_window_in_block,
             max_uncles,
         )

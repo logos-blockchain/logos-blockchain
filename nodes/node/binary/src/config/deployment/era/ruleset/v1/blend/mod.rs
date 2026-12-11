@@ -56,7 +56,7 @@ impl Settings {
         // quota.
         let minimum_network_size = NonZeroU64::from(self.common.minimum_network_size).get();
         core_quota(
-            self.rounds_per_epoch(slots_per_epoch, slot_duration),
+            self.try_rounds_per_epoch(slots_per_epoch, slot_duration)?,
             self.core.scheduler.cover.message_frequency_per_round,
             self.common.num_blend_layers,
             self.core.scheduler.cover.replication_factor.get(),
@@ -80,9 +80,33 @@ impl Settings {
     /// epoch, correctly scaled to account for the slot/round ratio.
     #[must_use]
     pub fn rounds_per_epoch(&self, slots_per_epoch: u64, slot_duration: &Duration) -> NonZeroU64 {
-        ((slots_per_epoch * slot_duration.as_secs()) / self.round_duration(slot_duration).as_secs())
-            .try_into()
-            .expect("There must be at least one round per epoch.")
+        self.try_rounds_per_epoch(slots_per_epoch, slot_duration)
+            .expect("Checked when the deployment loads.")
+    }
+
+    /// [`Self::rounds_per_epoch`], or why the era cannot run with it.
+    ///
+    /// The epoch's duration in seconds is taken in a `u128`, which a `u64`
+    /// of slots times a `u64` of seconds cannot pass. Only the quotient is
+    /// narrowed.
+    fn try_rounds_per_epoch(
+        &self,
+        slots_per_epoch: u64,
+        slot_duration: &Duration,
+    ) -> Result<NonZeroU64, InvalidDeployment> {
+        let round_duration = self.round_duration(slot_duration).as_secs();
+        let rounds = u128::from(slots_per_epoch) * u128::from(slot_duration.as_secs())
+            / u128::from(round_duration);
+        u64::try_from(rounds)
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| {
+                InvalidDeployment::new(format!(
+                    "An epoch of {slots_per_epoch} slots holds {rounds} rounds of \
+                     {round_duration} seconds. The number of rounds must be at least 1 and fit a \
+                     `u64`."
+                ))
+            })
     }
 
     /// `W = ⌈M_W / (F_C · (1 + R_C) · β_C)⌉`: the observation window, the

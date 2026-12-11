@@ -28,19 +28,12 @@ use lb_log_targets::ledger;
 use lb_utils::math::{NonNegativeRatio, ProperFraction};
 use lb_utxotree::MerklePath;
 
-/// The precision the total stake inference scales the slot activation
-/// coefficient and the learning rate by, truncating each: it cannot measure a
-/// coefficient below its inverse, which truncates to zero.
-pub use self::stake::PRECISION as STAKE_INFERENCE_PRECISION;
 use crate::{
     config::{
         ConsensusExcludedKeys, EraScheduledConfig, ExecutionMarketConfig, StorageMarketConfig,
         config_for_epoch, nonce_snapshot, stake_distribution_snapshot,
     },
-    cryptarchia::{
-        block_density::BlockDensity,
-        stake::{PRECISION, StakeInference},
-    },
+    cryptarchia::{block_density::BlockDensity, stake::StakeInference},
     mantle::{
         pow::{PowState, blend_difficulty::compute_epoch_blend_difficulty},
         sdp::SdpLedger,
@@ -295,7 +288,7 @@ impl LedgerState {
 
             // infer new total stake
             let total_stake = StakeInference::after_epoch(eras, current_epoch)
-                .total_stake_inference::<PRECISION>(
+                .total_stake_inference(
                     self.epoch_state.total_stake,
                     self.block_density.current_block_density(),
                 );
@@ -369,7 +362,7 @@ impl LedgerState {
 
             // First, infer total stake using block density of the current epoch
             let mut total_stake = StakeInference::after_epoch(eras, current_epoch)
-                .total_stake_inference::<PRECISION>(
+                .total_stake_inference(
                     self.epoch_state.total_stake,
                     self.block_density.current_block_density(),
                 );
@@ -377,7 +370,7 @@ impl LedgerState {
             // each measured under its era
             for skipped_epoch in u32::from(next_epoch_state.epoch())..u32::from(new_epoch) {
                 total_stake = StakeInference::after_epoch(eras, Epoch::new(skipped_epoch))
-                    .total_stake_inference::<PRECISION>(total_stake, 0);
+                    .total_stake_inference(total_stake, 0);
             }
             let new_config = config_for_epoch(eras, new_epoch);
             let (lottery_0, lottery_1) = new_config
@@ -1093,7 +1086,7 @@ pub mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
             12,
             4,
         );
@@ -1914,7 +1907,7 @@ pub mod tests {
         // slot 100 triggers the transition and also counts in epoch 1's window
         // [100, 159]
         let h5 = update_ledger(&mut ledger, h4, 100, utxo).unwrap();
-        let ts1 = inference.total_stake_inference::<PRECISION>(ts_genesis, 3);
+        let ts1 = inference.total_stake_inference(ts_genesis, 3);
         assert_eq!(ledger.states[&h5].cryptarchia_ledger.epoch_state.epoch, 1);
         assert_eq!(
             ledger.states[&h5]
@@ -1937,7 +1930,7 @@ pub mod tests {
 
         // Epoch 1 -> 2 transition --------------------
         let h7 = update_ledger(&mut ledger, h6, 200, utxo).unwrap();
-        let ts2 = inference.total_stake_inference::<PRECISION>(ts1, 2);
+        let ts2 = inference.total_stake_inference(ts1, 2);
         assert_eq!(ledger.states[&h7].cryptarchia_ledger.epoch_state.epoch, 2);
         assert_eq!(
             ledger.states[&h7]
@@ -2281,7 +2274,7 @@ pub mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(4).unwrap(),
                 ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-                0.5f64.try_into().expect("1/2 > 0"),
+                PositiveRatio::new(1, 2.try_into().unwrap()).unwrap(),
                 12,
                 4,
             ),

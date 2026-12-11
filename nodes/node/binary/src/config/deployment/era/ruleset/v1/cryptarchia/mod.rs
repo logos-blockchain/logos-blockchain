@@ -15,11 +15,10 @@ use lb_cryptarchia_engine::{
     time::epoch_length,
 };
 use lb_groth16::ModulusShift;
-use lb_ledger::cryptarchia::STAKE_INFERENCE_PRECISION;
 use lb_libp2p::cryptarchia_sync::max_blocks_response_size;
 use lb_pow_service::single_claim_tx_size;
 use lb_utils::{
-    math::{NonNegativeF64, NonNegativeRatio, ProperFraction},
+    math::{NonNegativeRatio, PositiveRatio, ProperFraction},
     net::MAX_WIRE_MESSAGE_SIZE,
 };
 use serde::{Deserialize, Serialize};
@@ -37,7 +36,7 @@ pub struct Settings {
     pub epoch_config: EpochConfig,
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
-    pub learning_rate: NonNegativeF64,
+    pub learning_rate: LearningRate,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.
@@ -69,6 +68,26 @@ impl Settings {
             genesis_density_window(security_param, slot_activation_coeff) > 0,
             "The Genesis density window `s_gen = ⌊k/4f⌋` holds no slot at k = {security_param} \
              and f = {}/{}.",
+            slot_activation_coeff.numerator,
+            slot_activation_coeff.denominator
+        );
+
+        // Exactly, since `slots_per_epoch` saturates at `u64::MAX`, which is
+        // also an epoch length below the bound.
+        let EpochConfig {
+            epoch_stake_distribution_stabilization,
+            epoch_period_nonce_buffer,
+            epoch_period_nonce_stabilization,
+        } = self.epoch_config;
+        let phases = u16::from(epoch_stake_distribution_stabilization.get())
+            + u16::from(epoch_period_nonce_buffer.get())
+            + u16::from(epoch_period_nonce_stabilization.get());
+        let epoch_length = u128::from(phases)
+            * u128::from(base_period_length(security_param, slot_activation_coeff).get());
+        ensure!(
+            u64::try_from(epoch_length).is_ok(),
+            "The epoch length of {epoch_length} slots must be below 2^64. It is {phases}·⌊k/f⌋ at \
+             k = {security_param} and f = {}/{}.",
             slot_activation_coeff.numerator,
             slot_activation_coeff.denominator
         );
@@ -262,7 +281,7 @@ impl Settings {
         ConsensusConfig::new(
             self.security_param,
             self.slot_activation_coeff.get(),
-            self.learning_rate,
+            self.learning_rate.get(),
             self.uncle_reference_window_in_block,
             self.max_uncles,
         )
@@ -271,9 +290,7 @@ impl Settings {
 
 /// `f`, the slot activation coefficient.
 ///
-/// Below 1, so that the lottery's `ln(1 - f)` is finite, and at least the
-/// inverse of the precision the total stake inference measures it with, so that
-/// the expected density it divides by is not zero.
+/// Below 1, so that the lottery's `ln(1 - f)` is finite.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
 #[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
 pub struct SlotActivationCoeff(ProperFraction);
@@ -301,24 +318,61 @@ impl TryFrom<NonNegativeRatio> for SlotActivationCoeff {
             numerator,
             denominator,
         } = coeff;
-        match ProperFraction::new(numerator, denominator) {
-            Some(fraction)
-                if (coeff.as_f64() * STAKE_INFERENCE_PRECISION as f64).trunc() >= 1.0 =>
-            {
-                Ok(Self(fraction))
-            }
-            _ => Err(format!(
-                "The slot activation coefficient {numerator}/{denominator} must be below 1, and \
-                 at least 1/{STAKE_INFERENCE_PRECISION}, the precision the total stake \
-                 inference measures it with."
-            )),
-        }
+        ProperFraction::new(numerator, denominator)
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "The slot activation coefficient {numerator}/{denominator} must be above 0 \
+                     and below 1."
+                )
+            })
     }
 }
 
 impl From<SlotActivationCoeff> for NonNegativeRatio {
     fn from(coeff: SlotActivationCoeff) -> Self {
         coeff.0.get()
+    }
+}
+
+/// `beta`, the learning rate of the total stake inference.
+///
+/// Above 0, so that the inference can change the estimate, and at most 2, the
+/// largest learning rate the stability condition of its analysis holds for at
+/// every `f`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
+pub struct LearningRate(PositiveRatio);
+
+impl LearningRate {
+    #[must_use]
+    pub const fn get(self) -> PositiveRatio {
+        self.0
+    }
+}
+
+impl TryFrom<NonNegativeRatio> for LearningRate {
+    type Error = String;
+
+    fn try_from(rate: NonNegativeRatio) -> Result<Self, Self::Error> {
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = rate;
+        PositiveRatio::new(numerator, denominator)
+            .filter(|_| u64::from(numerator) <= 2 * u64::from(denominator.get()))
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "The learning rate {numerator}/{denominator} must be above 0 and at most 2."
+                )
+            })
+    }
+}
+
+impl From<LearningRate> for NonNegativeRatio {
+    fn from(rate: LearningRate) -> Self {
+        rate.0.get()
     }
 }
 

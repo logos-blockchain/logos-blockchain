@@ -57,7 +57,10 @@ mod tests {
     use lb_pow_service::single_claim_tx_size;
     use lb_utils::math::NonNegativeRatio;
 
-    use super::{Parameters, cryptarchia::SlotActivationCoeff};
+    use super::{
+        Parameters,
+        cryptarchia::{LearningRate, SlotActivationCoeff},
+    };
     use crate::config::{DeploymentSettings, deployment::InvalidDeployment};
 
     fn parameters() -> Parameters {
@@ -96,13 +99,43 @@ mod tests {
         parameters
     }
 
+    /// The default parameters with `k`, `f = 1/f_inverse` and every epoch
+    /// phase replaced, and a `W` of 0.
+    fn parameters_with_epoch(security_param: u32, f_inverse: u32, phases: [u8; 3]) -> Parameters {
+        let mut parameters = parameters_with(security_param, f_inverse, 0);
+        let epoch_config = &mut parameters.cryptarchia.epoch_config;
+        let [stabilization, buffer, nonce_stabilization] =
+            phases.map(|phase| NonZero::new(phase).unwrap());
+        epoch_config.epoch_stake_distribution_stabilization = stabilization;
+        epoch_config.epoch_period_nonce_buffer = buffer;
+        epoch_config.epoch_period_nonce_stabilization = nonce_stabilization;
+        parameters
+    }
+
     #[test]
-    fn the_slot_activation_coeff_is_below_1_and_at_least_the_inference_precision() {
-        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2), (1, 1001)] {
+    fn the_slot_activation_coeff_is_below_1() {
+        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_err());
         }
-        for (numerator, denominator) in [(1, 1000), (999, 1000)] {
+        for (numerator, denominator) in [(1, 1001), (999, 1000)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_learning_rate_is_above_0_and_at_most_2() {
+        for (numerator, denominator) in [(0, 1), (3, 1), (5, 2)] {
+            assert!(LearningRate::try_from(ratio(numerator, denominator)).is_err());
+        }
+        // The last case holds the bound to `u64`: `2 · 3_000_000_000` is past
+        // a `u32`, so comparing the parts as `u32` refuses this valid rate.
+        for (numerator, denominator) in [
+            (1, 1_000_000),
+            (1, 2),
+            (2, 1),
+            (4_000_000_000, 3_000_000_000),
+        ] {
+            assert!(LearningRate::try_from(ratio(numerator, denominator)).is_ok());
         }
     }
 
@@ -113,10 +146,8 @@ mod tests {
             parameters.cryptarchia.uncle_reference_window_in_block = 18;
         })
         .unwrap();
-        for coefficient in [coeff(1, 1000), coeff(999, 1000)] {
-            validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coefficient)
-                .unwrap();
-        }
+        validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coeff(999, 1000))
+            .unwrap();
         for degree in [3, 5] {
             validate(|parameters| {
                 parameters.blend.core.target_peering_degree = NonZero::new(degree).unwrap();
@@ -179,6 +210,24 @@ mod tests {
     }
 
     #[test]
+    fn a_core_quota_past_the_poq_circuit_is_refused_when_the_epoch_outlasts_2_to_the_64_seconds() {
+        // 765 · 2,808,083 · 4,293,568,058 = 2^63 + 26,902 slots of 2 seconds:
+        // an epoch below 2^64 slots, whose duration in seconds is not. Its
+        // 2^63 + 26,902 rounds shared by 2 nodes give a quota of
+        // 2^62 + 13,451.
+        let mut parameters = parameters_with_epoch(2_808_083, 4_293_568_058, [255, 255, 255]);
+        parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
+        let reason = parameters.validate(None).unwrap_err().to_string();
+        assert!(
+            reason.contains(
+                "The core quota of a network of 2 nodes must fit the `PoQ` circuit: value \
+                 4611686018427401355 does not fit in 20 bits"
+            ),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn a_genesis_density_window_without_slots_is_refused() {
         // ⌊k/4f⌋ = ⌊1/2⌋.
         let reason = rejection(|parameters| {
@@ -186,6 +235,30 @@ mod tests {
             parameters.cryptarchia.slot_activation_coeff = coeff(1, 2);
         });
         assert!(reason.contains("s_gen"), "{reason}");
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_is_refused() {
+        // 4 · 2^31 · 2^31 = 2^64, which a saturating product would report as
+        // 2^64 − 1, an epoch length below the bound.
+        let reason = parameters_with_epoch(1 << 31, 1 << 31, [1, 1, 2])
+            .validate(None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("The epoch length of 18446744073709551616 slots"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_minus_1_is_accepted() {
+        // 255 · 1,722,007,169 · 42,009,217 = 2^64 − 1. Only the cryptarchia
+        // section is checked: Blend's core quota refuses an epoch this long.
+        parameters_with_epoch(1_722_007_169, 42_009_217, [85, 85, 85])
+            .cryptarchia
+            .validate(None)
+            .unwrap();
     }
 
     #[test]
