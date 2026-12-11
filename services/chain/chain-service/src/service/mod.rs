@@ -43,7 +43,7 @@ use crate::{
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     states::RecoveryRecorder,
     sync::block_provider::BlockProvider,
-    verified::{BlockToApply, StoredBlock, VerifiedBlockHeader},
+    verified::{BlockToApply, StatelessVerifiedBlockHeader, StoredBlock, VerifiedBlockHeader},
 };
 
 pub struct ProcessBlockOutcome<Tx> {
@@ -594,27 +594,31 @@ where
         }
     }
 
-    /// Verifies a block header, after rebuilding the ledger states of its
-    /// parent and of the parents of its uncles if they are not in memory.
+    /// Verifies a block header.
     ///
-    /// The rebuilt states are kept only if the header is valid.
+    /// The ledger states that the verification needs are rebuilt if they are
+    /// not in memory, after the checks that need no ledger state. The rebuilt
+    /// states are kept only if the header is valid.
     async fn verify_header(
         &mut self,
         header: Header,
         uncle_headers: UncleHeaders,
         signature: Ed25519Signature,
     ) -> Result<VerifiedBlockHeader, Error> {
+        let header = StatelessVerifiedBlockHeader::new(
+            header,
+            uncle_headers,
+            signature,
+            &self.cryptarchia,
+            self.current_slot,
+        )?;
+
         let mut candidate = self.cryptarchia.clone();
-        let parents = uncle_headers
-            .iter()
-            .map(|uncle| uncle.header().parent())
-            .chain([header.parent()]);
-        for parent in parents {
-            restore_ledger_state(&mut candidate, parent, self.relays.storage()).await?;
+        for block in header.required_ledger_states() {
+            restore_ledger_state(&mut candidate, block, self.relays.storage()).await?;
         }
 
-        let verified_header =
-            candidate.verify_header(header, uncle_headers, signature, self.current_slot)?;
+        let verified_header = header.verify(&candidate)?;
         self.cryptarchia = candidate;
         Ok(verified_header)
     }

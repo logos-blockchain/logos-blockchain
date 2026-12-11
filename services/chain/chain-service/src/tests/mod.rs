@@ -14,7 +14,7 @@ use lb_binary_codec::{
 };
 use lb_core::{
     block::{
-        Block, BlockTransactions, SignedHeader, TxInBlock, UncleHeaders,
+        Block, BlockTransactions, HeaderError, SignedHeader, TxInBlock, UncleHeaders,
         genesis::GenesisBlockBuilder,
     },
     era::{AcceptedForkDigests, ForkDigest},
@@ -83,7 +83,7 @@ use crate::{
     saved_tip_era,
     service::{get_block_ids, process_block, restore_ledger_state},
     states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
-    verified::StoredBlock,
+    verified::{StatelessVerifiedBlockHeader, StoredBlock},
 };
 
 #[test]
@@ -659,6 +659,35 @@ fn future_block_is_rejected_only_from_network() {
     assert_eq!(cryptarchia.tip(), block.header().id());
 }
 
+/// A header at the slot of its parent is rejected before any ledger state is
+/// read.
+#[test]
+fn header_not_newer_than_its_parent_is_rejected() {
+    let (cryptarchia, b1, u1, u1_key, ..) = chain_with_fork();
+    let block = Block::<SignedOps<Preverified, StandardMode>>::create(
+        b1.header().id(),
+        b1.header().slot(),
+        UncleHeaders::empty(),
+        u1.header().leader_proof().clone(),
+        BlockTransactions::empty(),
+        u32::MAX,
+        &u1_key,
+    )
+    .unwrap();
+
+    let result = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::SlotNotAfterParent))
+    ));
+}
+
 /// A copy of a block whose signature does not verify over its header is
 /// rejected, as is the block ID it carries, which commits to no signature.
 #[test]
@@ -667,13 +696,17 @@ fn tampered_signature_is_rejected() {
     let mut signature = block.signature().to_bytes();
     signature[0] ^= 1;
 
-    let result = cryptarchia.verify_header(
+    let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
         block.uncle_headers().clone(),
         Ed25519Signature::from_bytes(&signature),
+        &cryptarchia,
         block.header().slot(),
     );
-    assert!(matches!(result, Err(Error::InvalidSignature)));
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::Signature))
+    ));
 }
 
 /// A block whose parent this node does not have is reported as missing its
@@ -708,15 +741,41 @@ fn header_of_applied_block_is_reported_already_applied() {
         .try_apply_block(block.clone(), slot)
         .expect("the block should be applied");
 
-    let result = cryptarchia.verify_header(
+    let result = StatelessVerifiedBlockHeader::new(
         block.header().clone(),
         block.uncle_headers().clone(),
         *block.signature(),
+        &cryptarchia,
         slot,
     );
     assert!(matches!(
         result,
         Err(Error::AlreadyApplied(id)) if id == block.header().id()
+    ));
+}
+
+#[test]
+fn stateless_checks_need_no_ledger_state() {
+    let (mut cryptarchia, block) = test_chain_with_next_block();
+    let parent = block.header().parent();
+    cryptarchia.ledger.prune_state_at(&parent);
+
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .expect("the checks should pass without the ledger state of the parent");
+    assert_eq!(
+        header.required_ledger_states().collect::<Vec<_>>(),
+        vec![parent]
+    );
+
+    assert!(matches!(
+        header.verify(&cryptarchia),
+        Err(Error::ParentMissing { .. })
     ));
 }
 
@@ -726,14 +785,15 @@ fn header_of_applied_block_is_reported_already_applied() {
 fn transactions_not_committed_to_are_rejected() {
     let (cryptarchia, block) = test_chain_with_next_block();
     let (zk_key, utxo) = utxo();
-    let header = cryptarchia
-        .verify_header(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            *block.signature(),
-            block.header().slot(),
-        )
-        .expect("the header is valid");
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        *block.signature(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .and_then(|header| header.verify(&cryptarchia))
+    .expect("the header is valid");
 
     let result = BlockWithVerifiedHeader::new(
         header,
