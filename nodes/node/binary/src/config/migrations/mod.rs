@@ -206,6 +206,31 @@ mod tests {
     }
 
     #[test]
+    fn an_upgrade_keeps_existing_backups_and_the_keystore_secrets_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("user_config.yaml");
+        let (_, keystore) = FIXTURE.split_once("\n---\n").unwrap();
+        let config = "kms:\n  keystore: custom-keystore.yaml\n";
+        std::fs::write(&path, config).unwrap();
+        let keystore_path = dir.path().join("custom-keystore.yaml");
+        std::fs::write(&keystore_path, keystore).unwrap();
+        rustix::fs::chmod(&keystore_path, Mode::RUSR | Mode::WUSR).unwrap();
+        let taken = dir.path().join("user_config.yaml.0.3.2.bak");
+        std::fs::write(&taken, "taken").unwrap();
+
+        UserConfig::load(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("version: {}\n{config}", ConfigVersion::current())
+        );
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "taken");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("user_config.yaml.0.3.2.bak.1")).unwrap(),
+            config
+        );
+    }
+
+    #[test]
     fn a_current_config_is_left_as_it_is() {
         let standalone = concat!(
             env!("CARGO_MANIFEST_DIR"),

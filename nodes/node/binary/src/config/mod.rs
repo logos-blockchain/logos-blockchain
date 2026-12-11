@@ -223,11 +223,15 @@ impl UserConfig {
 
     fn write_upgraded(&self, path: &Path, backup: &Path) -> Result<()> {
         let config = serde_yaml::to_value(self)?;
-        let sparse = match Self::load_overrides(path, Value::Mapping(Mapping::new())) {
-            Ok(defaults) => {
-                changed_values(&serde_yaml::to_value(defaults)?, config).unwrap_or_default()
-            }
-            Err(_) => config,
+        let keystore_path = self.kms.keystore_path(path);
+        let sparse = if keystore_path.is_file() {
+            let defaults: Self = deserialize_from_value(
+                Keystore::load(&keystore_path)?.config_values()?,
+                OnUnknownKeys::Fail,
+            )?;
+            changed_values(&serde_yaml::to_value(defaults)?, config).unwrap_or_default()
+        } else {
+            config
         };
         std::fs::copy(path, backup)?;
         std::fs::write(path, serde_yaml::to_string(&with_version(sparse))?)?;
