@@ -866,7 +866,7 @@ fn channel_test_config(mut config: RunConfig) -> RunConfig {
                     .unwrap();
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 2;
+            parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
             // Short enough for a test to see a withdrawal released.
             parameters.cryptarchia.channel_withdraw_delay = NonZero::new(30).unwrap();
         })

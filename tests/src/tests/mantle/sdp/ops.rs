@@ -401,7 +401,7 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
                     .unwrap();
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 2;
+            parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
             parameters.cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),

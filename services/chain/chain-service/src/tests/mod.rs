@@ -2140,7 +2140,7 @@ fn ledger_config_with_uncles(
         security_param,
         ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
         1.0.try_into().unwrap(),
-        uncle_reference_window_in_block,
+        NonZero::new(uncle_reference_window_in_block).expect("W is at least 1"),
         max_uncles,
     );
     let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());

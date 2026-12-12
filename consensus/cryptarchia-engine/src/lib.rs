@@ -1512,7 +1512,7 @@ pub mod tests {
             NonZero::new(security_param).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().expect("1 > 0"),
-            12,
+            NonZero::new(12).unwrap(),
             TEST_MAX_UNCLES,
         )
     }
@@ -1524,7 +1524,7 @@ pub mod tests {
             NonZero::new(security_param).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().expect("1 > 0"),
-            window,
+            NonZero::new(window).expect("W is at least 1"),
             TEST_MAX_UNCLES,
         )
     }
@@ -2488,33 +2488,6 @@ mod uncle_tests {
     }
 
     #[test]
-    fn no_uncle_selected_when_zero_window() {
-        // g(0) ----- b1(2)     <- adding b2(3)
-        //  |
-        //  |-- u1(1)
-        //
-        // `u1` is selected with a window that reaches `g`, but never with
-        // `uncle_reference_window_in_slot = 0`, which disables uncle
-        // references.
-        let [g, b1, u1] = [0u64, 1, 2];
-        let blocks = [(b1, g, 2.into()), (u1, g, 1.into())];
-
-        let engine = build_tree(3, g, blocks);
-        assert_eq!(select(&engine, b1, 3), [u1]);
-
-        let engine = build_tree(0, g, blocks);
-        assert_eq!(
-            engine
-                .era_schedule()
-                .at_slot(3.into())
-                .parameters
-                .uncle_reference_window_in_slot(),
-            0
-        );
-        assert_eq!(select(&engine, b1, 3), Vec::<HeaderId>::new());
-    }
-
-    #[test]
     fn select_uncles_takes_the_window_of_the_era_of_the_block() {
         //               |-- window of the block's era --|
         //               |                               |
@@ -3012,7 +2985,7 @@ mod uncle_tests {
             NonZero::new(10).unwrap(),
             ProperFraction::new(f_numerator, f_denominator).unwrap(),
             1f64.try_into().expect("1 > 0"),
-            uncle_reference_window_in_block,
+            NonZero::new(uncle_reference_window_in_block).expect("W is at least 1"),
             max_uncles,
         )
     }

@@ -201,7 +201,8 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
                     .expect("1/2 is a valid slot activation coefficient");
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 2;
+            parameters.cryptarchia.uncle_reference_window_in_block =
+                NonZero::new(2).expect("nonzero");
         })
         .expect("The changed deployment must be valid.");
     config

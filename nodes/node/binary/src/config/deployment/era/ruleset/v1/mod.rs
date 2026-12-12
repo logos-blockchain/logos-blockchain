@@ -38,7 +38,7 @@ impl Parameters {
         )?;
 
         // Uncle selection waits `T_M` slots for a candidate, so a window of at
-        // most `T_M` slots holds none. This also refuses `W = 0`. A Blend round
+        // most `T_M` slots holds none. A Blend round
         // lasts a slot (`blend_round_duration`), so `T_M` in rounds is `T_M` in
         // slots.
         let window = self.cryptarchia.uncle_reference_window_in_slot();
@@ -105,7 +105,7 @@ mod tests {
         let cryptarchia = &mut parameters.cryptarchia;
         cryptarchia.security_param = NonZero::new(security_param).unwrap();
         cryptarchia.slot_activation_coeff = coeff(1, f_inverse);
-        cryptarchia.uncle_reference_window_in_block = window;
+        cryptarchia.uncle_reference_window_in_block = NonZero::new(window).unwrap();
         parameters
     }
 
@@ -124,13 +124,13 @@ mod tests {
         // k = 30 and f = 1/30: the Lottery Constants Finalization phase is
         // 4 · 900 = 3,600 slots, which 120 blocks span.
         validate(|parameters| {
-            parameters.cryptarchia.uncle_reference_window_in_block = 120;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(120).unwrap();
         })
         .unwrap();
         // At f = 1/4, one block spans 4 slots, one more than `T_M`.
         validate(|parameters| {
             parameters.cryptarchia.slot_activation_coeff = coeff(1, 4);
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(1).unwrap();
         })
         .unwrap();
         for coefficient in [coeff(1, 1000), coeff(999, 1000)] {
@@ -172,7 +172,7 @@ mod tests {
         // within the 3,600 that 120 blocks span.
         validate(|parameters| {
             parameters.blend.common.num_blend_layers = NonZero::new(233).unwrap();
-            parameters.cryptarchia.uncle_reference_window_in_block = 120;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(120).unwrap();
         })
         .unwrap();
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
@@ -213,7 +213,7 @@ mod tests {
     fn an_uncle_reference_window_beyond_the_lottery_constants_finalization_phase_is_refused() {
         // 121 blocks span 3,630 slots at f = 1/30.
         let reason = rejection(|parameters| {
-            parameters.cryptarchia.uncle_reference_window_in_block = 121;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(121).unwrap();
         });
         assert!(
             reason.contains(
@@ -263,7 +263,7 @@ mod tests {
         // `T_M = 1 · (1 + 2) = 3`, and one block spans 3 slots at f = 1/3.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.slot_activation_coeff = coeff(1, 3);
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(1).unwrap();
         });
         assert!(
             reason.contains(
@@ -273,12 +273,16 @@ mod tests {
         );
     }
 
+    /// `W` is at least 1 by its type, so a record with `W = 0` does not parse.
     #[test]
     fn a_zero_uncle_reference_window_is_refused() {
-        let reason = rejection(|parameters| {
-            parameters.cryptarchia.uncle_reference_window_in_block = 0;
-        });
-        assert!(reason.contains("window of 0 slots"), "{reason}");
+        let with_window = |window: u32| {
+            let mut record = serde_yaml::to_value(parameters()).unwrap();
+            record["cryptarchia"]["uncle_reference_window_in_block"] = window.into();
+            serde_yaml::from_value::<Parameters>(record)
+        };
+        assert!(with_window(0).is_err());
+        assert!(with_window(1).is_ok());
     }
 
     #[test]
@@ -287,9 +291,10 @@ mod tests {
             let mut parameters = parameters();
             parameters.cryptarchia.slot_activation_coeff = coeff(numerator, denominator);
             let widest = parameters.cryptarchia.widest_uncle_reference_window();
-            parameters.cryptarchia.uncle_reference_window_in_block = widest;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(widest).unwrap();
             parameters.validate(None).unwrap();
-            parameters.cryptarchia.uncle_reference_window_in_block = widest + 1;
+            parameters.cryptarchia.uncle_reference_window_in_block =
+                NonZero::new(widest + 1).unwrap();
             parameters.validate(None).unwrap_err();
         }
     }

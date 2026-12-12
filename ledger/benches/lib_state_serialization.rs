@@ -174,7 +174,7 @@ fn config() -> Config {
         NonZero::new(1).unwrap(),
         ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
         1f64.try_into().expect("1 > 0"),
-        12,
+        NonZero::new(12).unwrap(),
         4,
     );
     let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());

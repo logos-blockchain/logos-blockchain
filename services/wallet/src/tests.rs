@@ -1131,7 +1131,7 @@ fn ledger_config() -> lb_ledger::Config {
         5.try_into().unwrap(),
         ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
         1.0.try_into().unwrap(),
-        12,
+        NonZeroU32::new(12).unwrap(),
         4,
     );
     let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());

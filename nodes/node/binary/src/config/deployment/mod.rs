@@ -442,7 +442,7 @@ mod tests {
                 .unwrap();
             // 4 slots: above `T_M`, 3, and within the 4-slot Lottery Constants
             // Finalization phase.
-            cryptarchia.uncle_reference_window_in_block = 2;
+            cryptarchia.uncle_reference_window_in_block = NonZero::new(2).unwrap();
             cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
                 epoch_period_nonce_buffer: NonZero::new(1).unwrap(),

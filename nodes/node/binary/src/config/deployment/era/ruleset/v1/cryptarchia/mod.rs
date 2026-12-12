@@ -39,7 +39,7 @@ pub struct Settings {
     pub slot_activation_coeff: SlotActivationCoeff,
     pub learning_rate: NonNegativeF64,
     /// `W`, the uncle reference window in expected block-intervals.
-    pub uncle_reference_window_in_block: u32,
+    pub uncle_reference_window_in_block: NonZeroU32,
     /// The most uncles a block may reference.
     pub max_uncles: u8,
     /// The most transactions a block may hold: at least one, or no block of

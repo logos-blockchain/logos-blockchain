@@ -150,7 +150,7 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
                     .unwrap();
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 4;
+            parameters.cryptarchia.uncle_reference_window_in_block = 4.try_into().unwrap();
 
             // Set a small inactivity period so the inactivity window is short
             // enough for the test to observe `active` being refreshed quickly.

@@ -430,6 +430,7 @@ fn finalize_state(
 mod tests {
     use std::{
         io::Error as IoError,
+        num::NonZero,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
@@ -641,6 +642,7 @@ mod tests {
     #[derive(Clone)]
     struct Applied {
         parent: Id,
+        slot: Slot,
         spent: Vec<(NoteSetIndex, Vec<u64>)>,
     }
 
@@ -654,22 +656,24 @@ mod tests {
         oracles: HashMap<Id, HashMap<NoteSetIndex, Oracle>>,
         applied: HashMap<Id, Applied>,
         next: u8,
+        // The slots between blocks `n` and `n + 1`.
+        spacing: u64,
         snapshot_serialization_passes: AtomicUsize,
     }
 
-    // A block on `parent` spending `spent`, applied on the state of `parent` in
-    // `ledger` after `amend`.
+    // A block of slot `slot` on `parent` spending `spent`, applied on the state
+    // of `parent` in `ledger` after `amend`.
     fn build(
         ledger: &Ledger<Id>,
         id: Id,
         parent: Id,
+        slot: Slot,
         spent: &[(NoteSetIndex, Vec<u64>)],
         amend: impl FnOnce(LedgerState) -> LedgerState,
     ) -> BatchVerifiedUpdate<Id> {
         let mut state = ledger.state(&parent).unwrap().clone();
         state.block_number += 1;
-        // the slot the consensus receives the block at (see `extend_with`)
-        state.cryptarchia_ledger.slot = Slot::from(u64::from(id[0]));
+        state.cryptarchia_ledger.slot = slot;
         let mut state = amend(state);
         let mut note_sets = state.cryptarchia_ledger.note_sets.clone();
         for (index, nullifiers) in spent {
@@ -684,9 +688,11 @@ mod tests {
     }
 
     impl Chain {
-        // A chain with no uncle window, whose base is the LIB.
+        // A chain with the narrowest uncle window, `W = 1`, and a block every
+        // `f⁻¹ = 10` slots: the window spans one block, and the base is the
+        // parent of the LIB.
         fn new() -> Self {
-            Self::with_window(0)
+            Self::with_store(ErasedKv::into_dyn(MemKv::new()))
         }
 
         // A chain whose uncle window spans `10·window` slots, a block per slot.
@@ -694,7 +700,8 @@ mod tests {
             Self::with_config(
                 ErasedKv::into_dyn(MemKv::new()),
                 PendingWithdrawals::new(),
-                window,
+                NonZero::new(window).expect("W is at least 1"),
+                1,
             )
         }
 
@@ -706,13 +713,14 @@ mod tests {
             store: DynKvStore,
             pending_withdrawals: PendingWithdrawals,
         ) -> Self {
-            Self::with_config(store, pending_withdrawals, 0)
+            Self::with_config(store, pending_withdrawals, NonZero::<u32>::MIN, 10)
         }
 
         fn with_config(
             store: DynKvStore,
             pending_withdrawals: PendingWithdrawals,
-            window: u32,
+            window: NonZero<u32>,
+            spacing: u64,
         ) -> Self {
             let config = config_with_window(window);
             // a genesis state is built in memory, then moved to the store
@@ -739,6 +747,7 @@ mod tests {
                 oracles: HashMap::from([(GENESIS, genesis)]),
                 applied: HashMap::new(),
                 next: 1,
+                spacing,
                 snapshot_serialization_passes,
             }
         }
@@ -772,8 +781,10 @@ mod tests {
             amend: impl FnOnce(LedgerState) -> LedgerState,
         ) -> Id {
             let id = self.commit(parent, spent, amend);
-            let slot = Slot::from(u64::from(id[0]));
-            let (pruned, _) = self.engine.receive_block(id, parent, slot, &[]).unwrap();
+            let (pruned, _) = self
+                .engine
+                .receive_block(id, parent, self.slot(id), &[])
+                .unwrap();
             let lib = self.engine.lib();
             let info = CountingInfo {
                 serialization_passes: &self.snapshot_serialization_passes,
@@ -797,12 +808,13 @@ mod tests {
             amend: impl FnOnce(LedgerState) -> LedgerState,
         ) -> Id {
             let id = [self.next; 32];
+            let slot = Slot::from(u64::from(self.next) * self.spacing);
             self.next += 1;
             let spent: Vec<(NoteSetIndex, Vec<u64>)> = spent
                 .iter()
                 .map(|(index, nullifiers)| (*index, nullifiers.to_vec()))
                 .collect();
-            let update = build(&self.ledger, id, parent, &spent, amend);
+            let update = build(&self.ledger, id, parent, slot, &spent, amend);
             self.ledger.commit_update(update).unwrap();
             let mut oracles = self.oracles[&parent].clone();
             for (index, nullifiers) in &spent {
@@ -810,8 +822,42 @@ mod tests {
                 *oracle = insert_all(oracle, nullifiers);
             }
             self.oracles.insert(id, oracles);
-            self.applied.insert(id, Applied { parent, spent });
+            self.applied.insert(
+                id,
+                Applied {
+                    parent,
+                    slot,
+                    spent,
+                },
+            );
             id
+        }
+
+        fn parent(&self, id: Id) -> Id {
+            self.applied[&id].parent
+        }
+
+        // The slot of the block `id`, which the consensus receives it at.
+        fn slot(&self, id: Id) -> Slot {
+            self.applied[&id].slot
+        }
+
+        // Applies again on `ledger` the blocks from the child of `from` to
+        // `to`, as a restart does: those up to the LIB as immutable.
+        fn replay(&self, ledger: &mut Ledger<Id>, from: Id, to: Id, immutable: bool) {
+            for id in self.path(from, to) {
+                let Applied {
+                    parent,
+                    slot,
+                    spent,
+                } = self.applied[&id].clone();
+                let update = build(ledger, id, parent, slot, &spent, |state| state);
+                if immutable {
+                    ledger.commit_immutable_update(update).unwrap();
+                } else {
+                    ledger.commit_update(update).unwrap();
+                }
+            }
         }
 
         // The blocks from the child of `lib` to `tip`, in order.
@@ -883,14 +929,18 @@ mod tests {
             tip = chain.extend(tip, &nullifiers);
             chain.check(&PROBES);
         }
-        assert_ne!(chain.engine.lib(), GENESIS, "the LIB advanced");
+        let lib = chain.engine.lib();
+        assert_ne!(lib, GENESIS, "the LIB advanced");
+        let base = chain.ledger.base();
+        assert_eq!(base, chain.parent(lib));
         assert!(
             chain.ledger.state(&GENESIS).is_none(),
-            "below the LIB is pruned"
+            "below the base is pruned"
         );
-        let lib = chain.state(&chain.engine.lib());
         assert!(
-            lib.note_sets
+            chain
+                .state(&base)
+                .note_sets
                 .get(LEDGER_SET)
                 .unwrap()
                 .nullifiers()
@@ -982,11 +1032,13 @@ mod tests {
             "the serialized backlog retains posting order"
         );
 
+        let base = chain.parent(lib);
+        assert_eq!(persisted.base, base);
         let expected_snapshot = LibState {
             lib,
             info: lib[0],
-            base: lib,
-            base_state: chain.ledger.state(&lib).unwrap().clone(),
+            base,
+            base_state: chain.ledger.state(&base).unwrap().clone(),
         };
         assert_eq!(
             persisted_bytes,
@@ -994,8 +1046,9 @@ mod tests {
             "the benchmark LibState format must match the actual persisted snapshot"
         );
 
-        let restored = chain.restore();
+        let mut restored = chain.restore();
         assert_eq!(restored.lib, lib);
+        chain.replay(&mut restored.ledger, base, lib, true);
         let restored_state = restored
             .ledger
             .state(&lib)
@@ -1072,7 +1125,7 @@ mod tests {
         }
         assert!(
             chain.ledger.state(&b1).is_none(),
-            "the snapshot is below the LIB"
+            "the snapshot is below the base"
         );
         let held = &chain.state(&tip).epoch_state.note_sets;
         check_set(
@@ -1117,7 +1170,8 @@ mod tests {
         let right_version = chain.version(right);
         chain.check(&PROBES);
         let mut tip = left;
-        while chain.ledger.state(&right).is_some() {
+        // until the fork is pruned, and the base holds the set
+        while chain.ledger.state(&right).is_some() || chain.ledger.base() != left {
             let nullifier = u64::from(tip[0]) + 10;
             tip = chain.extend_with(tip, &[(channel_set(), &[nullifier])], |state| state);
         }
@@ -1125,7 +1179,7 @@ mod tests {
         chain.check(&[1, 4, 6, 9, 12, 15]);
         assert!(
             chain
-                .state(&chain.engine.lib())
+                .state(&chain.ledger.base())
                 .note_sets
                 .get(channel_set())
                 .unwrap()
@@ -1166,22 +1220,23 @@ mod tests {
             tip = chain.extend(tip, &nullifiers);
         }
         let lib = chain.engine.lib();
-        assert_ne!(lib, GENESIS);
+        let base = chain.parent(lib);
+        assert_ne!(base, GENESIS);
         let Restored {
             ledger,
             lib: restored_lib,
             info,
         } = chain.restore();
-        assert_eq!((restored_lib, info), (lib, lib[0]));
-        let state = &ledger.state(&lib).unwrap().cryptarchia_ledger;
-        let oracle = &chain.oracles[&lib][&LEDGER_SET];
+        assert_eq!((restored_lib, info, ledger.base()), (lib, lib[0], base));
+        let state = &ledger.state(&base).unwrap().cryptarchia_ledger;
+        let oracle = &chain.oracles[&base][&LEDGER_SET];
         check_set(
             "restored",
             state.note_sets.get(LEDGER_SET).unwrap(),
             oracle,
             &PROBES,
         );
-        assert_eq!(*state, *chain.state(&lib));
+        assert_eq!(*state, *chain.state(&base));
     }
 
     #[test]
@@ -1191,8 +1246,9 @@ mod tests {
         for nullifiers in [[3, 9], [1, 7], [5, 2]] {
             tip = chain.extend(tip, &nullifiers);
         }
-        let lib = chain.engine.lib();
-        let saved = chain.ledger.state(&lib).unwrap().to_bytes().unwrap();
+        let base = chain.ledger.base();
+        assert_eq!(base, chain.parent(chain.engine.lib()));
+        let saved = chain.ledger.state(&base).unwrap().to_bytes().unwrap();
         let decoded = LedgerState::from_bytes(&saved).unwrap();
         let set = decoded.latest_note_sets().get(LEDGER_SET).unwrap();
         assert!(matches!(
@@ -1200,7 +1256,7 @@ mod tests {
             Err(NoteSetError::Imt(ImtError::Storage(_)))
         ));
         let attached = attach_state(decoded.cryptarchia_ledger, &chain.dyn_store()).unwrap();
-        assert_eq!(attached, *chain.state(&lib));
+        assert_eq!(attached, *chain.state(&base));
         // a tree above the base is not a canonical state to attach
         let saved = chain.ledger.state(&tip).unwrap().to_bytes().unwrap();
         let above = LedgerState::from_bytes(&saved).unwrap();
@@ -1224,11 +1280,18 @@ mod tests {
         tip = chain.commit(tip, &[(LEDGER_SET, &[11])], |state| state);
         tip = chain.commit(tip, &[(LEDGER_SET, &[12, 13])], |state| state);
 
+        let base = chain.parent(lib);
         let Restored { mut ledger, .. } = chain.restore();
+        assert_eq!(ledger.base(), base);
+        chain.replay(&mut ledger, base, lib, true);
         for id in chain.path(lib, tip) {
             let version = chain.version(id);
-            let Applied { parent, spent } = chain.applied[&id].clone();
-            let update = build(&ledger, id, parent, &spent, |state| state);
+            let Applied {
+                parent,
+                slot,
+                spent,
+            } = chain.applied[&id].clone();
+            let update = build(&ledger, id, parent, slot, &spent, |state| state);
             ledger.commit_update(update).unwrap();
             assert_eq!(chain.version(id), version, "the version is reused");
             assert_eq!(
@@ -1281,7 +1344,7 @@ mod tests {
             );
             let (pruned, _) = chain
                 .engine
-                .receive_block(id, tip, Slot::from(n), &[])
+                .receive_block(id, tip, chain.slot(id), &[])
                 .unwrap();
             if !pruned.is_empty() {
                 pruning += 1;
@@ -1312,12 +1375,10 @@ mod tests {
         let Restored {
             mut ledger, lib, ..
         } = chain.restore();
-        for id in chain.path(lib, tip) {
-            let Applied { parent, spent } = chain.applied[&id].clone();
-            ledger
-                .commit_update(build(&ledger, id, parent, &spent, |state| state))
-                .unwrap();
-        }
+        let base = chain.parent(lib);
+        assert_eq!(ledger.base(), base);
+        chain.replay(&mut ledger, base, lib, true);
+        chain.replay(&mut ledger, lib, tip, false);
 
         let check = |ledger: &Ledger<Id>| {
             for (id, state) in &ledger.states {
@@ -1360,7 +1421,7 @@ mod tests {
         let tip = chain.commit(parent, &[(LEDGER_SET, &[40])], |state| state);
         let (pruned, _) = chain
             .engine
-            .receive_block(tip, parent, Slot::from(u64::from(tip[0])), &[])
+            .receive_block(tip, parent, chain.slot(tip), &[])
             .unwrap();
         assert!(pruned.stale_blocks().any(|block| *block == fork));
         let lib = chain.engine.lib();
@@ -1418,7 +1479,7 @@ mod tests {
         tip = chain.commit(parent, &[(LEDGER_SET, &[50])], |state| state);
         let (pruned, _) = chain
             .engine
-            .receive_block(tip, parent, Slot::from(u64::from(tip[0])), &[])
+            .receive_block(tip, parent, chain.slot(tip), &[])
             .unwrap();
         let lib = chain.engine.lib();
         assert_ne!(lib, old_lib);
@@ -1434,12 +1495,10 @@ mod tests {
             mut ledger, lib, ..
         } = chain.restore();
         assert_eq!(lib, old_lib);
-        for id in chain.path(lib, tip) {
-            let Applied { parent, spent } = chain.applied[&id].clone();
-            ledger
-                .commit_update(build(&ledger, id, parent, &spent, |state| state))
-                .unwrap();
-        }
+        let base = chain.parent(old_lib);
+        assert_eq!(ledger.base(), base);
+        chain.replay(&mut ledger, base, lib, true);
+        chain.replay(&mut ledger, lib, tip, false);
         assert_eq!(ledger.discard_lost_blocks().unwrap(), 0);
         for (id, state) in &ledger.states {
             check_set(
@@ -1458,7 +1517,7 @@ mod tests {
         let mut heights = HashMap::from([(GENESIS, 0usize)]);
         for n in 1..=12 {
             let parent = tip;
-            let base = heights[&chain.engine.lib()];
+            let base = heights[&chain.ledger.base()];
             tip = chain.extend(parent, &[n * 10]);
             heights.insert(tip, heights[&parent] + 1);
             // The blocks the base held when the block was committed are
@@ -1473,7 +1532,7 @@ mod tests {
                 .count();
             assert_eq!(above_base, heights[&tip] - base, "block {n}");
         }
-        assert_ne!(chain.engine.lib(), GENESIS);
+        assert_ne!(chain.ledger.base(), GENESIS);
         for (id, state) in &chain.ledger.states {
             check_set(
                 "kept state",
@@ -1497,7 +1556,7 @@ mod tests {
         tip = chain.commit(parent, &[(LEDGER_SET, &[50])], |state| state);
         let (pruned, _) = chain
             .engine
-            .receive_block(tip, parent, Slot::from(u64::from(tip[0])), &[])
+            .receive_block(tip, parent, chain.slot(tip), &[])
             .unwrap();
         assert!(!pruned.is_empty());
         let lib = chain.engine.lib();
@@ -1516,27 +1575,24 @@ mod tests {
             lib: restored_lib,
             ..
         } = chain.restore();
-        assert_eq!(restored_lib, lib);
+        let base = chain.parent(lib);
+        assert_eq!((restored_lib, ledger.base()), (lib, base));
         assert_eq!(
-            chain.ledger.storage.versions.lookup(BlockId(lib)).unwrap(),
+            chain.ledger.storage.versions.lookup(BlockId(base)).unwrap(),
             None
         );
-        for id in chain.path(lib, tip) {
-            let Applied { parent, spent } = chain.applied[&id].clone();
-            ledger
-                .commit_update(build(&ledger, id, parent, &spent, |state| state))
-                .unwrap();
-        }
+        chain.replay(&mut ledger, base, lib, true);
+        chain.replay(&mut ledger, lib, tip, false);
         assert_eq!(ledger.discard_lost_blocks().unwrap(), 0);
         check_set(
             "finalized despite collection error",
             ledger
-                .state(&lib)
+                .state(&base)
                 .unwrap()
                 .latest_note_sets()
                 .get(LEDGER_SET)
                 .unwrap(),
-            &chain.oracles[&lib][&LEDGER_SET],
+            &chain.oracles[&base][&LEDGER_SET],
             &PROBES,
         );
 
@@ -1561,10 +1617,11 @@ mod tests {
         let lost = chain.commit(chain.engine.lib(), &[(LEDGER_SET, &[60])], |state| state);
         tip = chain.commit(tip, &[(LEDGER_SET, &[11])], |state| state);
         let lib = chain.engine.lib();
-        let path = chain.path(lib, tip);
+        let base = chain.parent(lib);
+        let path = chain.path(base, tip);
         let (applied, oracles) = (chain.applied.clone(), chain.oracles.clone());
         // a state holds its store: its encoding is kept instead
-        let lib_state = chain.state(&lib).to_bytes().unwrap();
+        let base_state = chain.state(&base).to_bytes().unwrap();
         let eras = Arc::clone(chain.ledger.era_schedule());
         // the stop: every handle of the database is dropped, closing it
         drop(chain);
@@ -1577,25 +1634,32 @@ mod tests {
         } = Ledger::<Id>::restore::<u8>(&store, eras)
             .unwrap()
             .expect("the store has a LIB state");
-        assert_eq!((restored_lib, info), (lib, lib[0]));
+        assert_eq!((restored_lib, info, ledger.base()), (lib, lib[0], base));
         assert_eq!(
             ledger
-                .state(&lib)
+                .state(&base)
                 .unwrap()
                 .cryptarchia_ledger
                 .to_bytes()
                 .unwrap(),
-            lib_state
+            base_state
         );
         for id in &path {
-            let Applied { parent, spent } = applied[id].clone();
-            ledger
-                .commit_update(build(&ledger, *id, parent, &spent, |state| state))
-                .unwrap();
+            let Applied {
+                parent,
+                slot,
+                spent,
+            } = applied[id].clone();
+            let update = build(&ledger, *id, parent, slot, &spent, |state| state);
+            if id[0] <= lib[0] {
+                ledger.commit_immutable_update(update).unwrap();
+            } else {
+                ledger.commit_update(update).unwrap();
+            }
         }
         assert_eq!(ledger.discard_lost_blocks().unwrap(), 1);
         assert!(ledger.state(&lost).is_none());
-        for id in path.iter().chain([&lib]) {
+        for id in path.iter().chain([&base]) {
             check_set(
                 &format!("block {} after the restart", id[0]),
                 ledger
@@ -1789,8 +1853,12 @@ mod tests {
         } = chain.restore();
         assert_eq!((restored_lib, info, ledger.base()), (lib, lib[0], base));
         let replay = |ledger: &mut Ledger<Id>, id: Id, immutable: bool| {
-            let Applied { parent, spent } = chain.applied[&id].clone();
-            let update = build(ledger, id, parent, &spent, |state| state);
+            let Applied {
+                parent,
+                slot,
+                spent,
+            } = chain.applied[&id].clone();
+            let update = build(ledger, id, parent, slot, &spent, |state| state);
             if immutable {
                 ledger.commit_immutable_update(update).unwrap();
             } else {

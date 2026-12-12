@@ -72,7 +72,7 @@ fn config(mut config: RunConfig) -> RunConfig {
             parameters.cryptarchia.security_param = 5.try_into().unwrap();
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 3;
+            parameters.cryptarchia.uncle_reference_window_in_block = 3.try_into().unwrap();
             // Fast block production to speed up the test
             parameters.cryptarchia.slot_activation_coeff =
                 NonNegativeRatio::new(1, 2.try_into().unwrap())
