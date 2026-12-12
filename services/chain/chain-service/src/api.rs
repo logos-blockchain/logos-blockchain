@@ -363,7 +363,7 @@ where
         })
     }
 
-    /// One declaration from the last irreversible block's SDP registry.
+    /// One declaration from the current SDP snapshot (epoch − 2).
     pub async fn get_finalized_sdp_declaration(
         &self,
         declaration_id: DeclarationId,
@@ -390,8 +390,8 @@ where
         })
     }
 
-    /// All declarations for a service from the last irreversible block's SDP
-    /// registry.
+    /// All declarations for a service from the current SDP snapshot (epoch −
+    /// 2).
     pub async fn get_finalized_sdp_declarations(
         &self,
         service_type: lb_core::sdp::ServiceType,

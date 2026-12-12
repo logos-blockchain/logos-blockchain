@@ -333,6 +333,7 @@ mod tests {
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
             active_declarations: Arc::new(Declarations::default()),
+            sdp_registry: crate::mantle::sdp::SdpRegistry::default(),
         }
     }
 

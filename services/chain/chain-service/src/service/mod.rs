@@ -149,24 +149,31 @@ const MAX_QUERY_SOURCE_TIPS: usize = 64;
 const MAX_QUEUED_JOBS: usize = 16;
 const MAX_PENDING_QUERIES: usize = 64;
 
-/// Shared implementation for the live-tip and finalized-LIB declaration
-/// queries. The test fixture exercises these same methods against two state
-/// snapshots, so a query cannot accidentally bypass the tip/LIB selection.
+/// Shared implementation for the live and the snapshot declaration queries.
+/// The live queries read the tip's registry. The finalized queries read the
+/// SDP snapshot the tip's chain holds for the epoch of the clock's slot: the
+/// registry at the last block of epoch `n − 2`. The test fixture exercises
+/// these same methods, so a query cannot bypass that selection.
 trait SdpQuerySource {
     type Declaration: Clone;
 
     fn tip_state_id(&self) -> HeaderId;
-    fn lib_state_id(&self) -> HeaderId;
     fn live_declarations_at(&self, state_id: HeaderId)
     -> HashMap<DeclarationId, Self::Declaration>;
-    fn finalized_declaration_at(
+    /// The declaration `id` in the snapshot that `state_id` holds for the
+    /// epoch of `slot`.
+    fn snapshot_declaration_at(
         &self,
         state_id: HeaderId,
+        slot: Slot,
         id: &DeclarationId,
     ) -> Option<Self::Declaration>;
-    fn finalized_declarations_at(
+    /// The declarations of `service_type` in the snapshot that `state_id`
+    /// holds for the epoch of `slot`.
+    fn snapshot_declarations_at(
         &self,
         state_id: HeaderId,
+        slot: Slot,
         service_type: ServiceType,
     ) -> Option<HashMap<DeclarationId, Self::Declaration>>;
 
@@ -174,15 +181,20 @@ trait SdpQuerySource {
         self.live_declarations_at(self.tip_state_id())
     }
 
-    fn finalized_sdp_declaration(&self, id: &DeclarationId) -> Option<Self::Declaration> {
-        self.finalized_declaration_at(self.lib_state_id(), id)
+    fn finalized_sdp_declaration(
+        &self,
+        slot: Slot,
+        id: &DeclarationId,
+    ) -> Option<Self::Declaration> {
+        self.snapshot_declaration_at(self.tip_state_id(), slot, id)
     }
 
     fn finalized_sdp_declarations(
         &self,
+        slot: Slot,
         service_type: ServiceType,
     ) -> Option<HashMap<DeclarationId, Self::Declaration>> {
-        self.finalized_declarations_at(self.lib_state_id(), service_type)
+        self.snapshot_declarations_at(self.tip_state_id(), slot, service_type)
     }
 }
 
@@ -191,10 +203,6 @@ impl SdpQuerySource for Cryptarchia {
 
     fn tip_state_id(&self) -> HeaderId {
         self.tip()
-    }
-
-    fn lib_state_id(&self) -> HeaderId {
-        self.lib()
     }
 
     fn live_declarations_at(
@@ -216,30 +224,25 @@ impl SdpQuerySource for Cryptarchia {
         })
     }
 
-    fn finalized_declaration_at(
+    fn snapshot_declaration_at(
         &self,
         state_id: HeaderId,
+        slot: Slot,
         id: &DeclarationId,
     ) -> Option<Self::Declaration> {
-        self.ledger
-            .state(&state_id)?
-            .mantle_ledger()
-            .sdp
+        self.snapshot_at(state_id, slot)?
             .get_declaration(id)
             .cloned()
     }
 
-    fn finalized_declarations_at(
+    fn snapshot_declarations_at(
         &self,
         state_id: HeaderId,
+        slot: Slot,
         service_type: ServiceType,
     ) -> Option<HashMap<DeclarationId, Self::Declaration>> {
-        let declarations = self
-            .ledger
-            .state(&state_id)?
-            .mantle_ledger()
-            .sdp
-            .get_declarations_by_service(service_type)?;
+        let registry = self.snapshot_at(state_id, slot)?;
+        let declarations = registry.get_declarations_by_service(service_type)?;
         Some(
             declarations
                 .iter()
@@ -754,7 +757,9 @@ where
                 declaration_id,
                 reply_channel,
             } => {
-                let declaration = self.cryptarchia.finalized_sdp_declaration(&declaration_id);
+                let declaration = self
+                    .cryptarchia
+                    .finalized_sdp_declaration(self.current_slot, &declaration_id);
                 reply_channel.send(declaration).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send finalized SDP declaration through channel");
                 });
@@ -763,7 +768,9 @@ where
                 service_type,
                 reply_channel,
             } => {
-                let declarations = self.cryptarchia.finalized_sdp_declarations(service_type);
+                let declarations = self
+                    .cryptarchia
+                    .finalized_sdp_declarations(self.current_slot, service_type);
                 reply_channel.send(declarations).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send finalized SDP declarations through channel");
                 });
@@ -2867,13 +2874,14 @@ mod tests {
         });
     }
 
-    type SdpQueryFixtureStates =
-        HashMap<HeaderId, HashMap<ServiceType, HashMap<DeclarationId, &'static str>>>;
+    type SdpQueryFixtureRegistry = HashMap<ServiceType, HashMap<DeclarationId, &'static str>>;
 
+    /// The live registry of each state, and the snapshot each state holds for
+    /// the epoch of a slot.
     struct SdpQueryFixture {
         tip: HeaderId,
-        lib: HeaderId,
-        states: SdpQueryFixtureStates,
+        live: HashMap<HeaderId, SdpQueryFixtureRegistry>,
+        snapshots: HashMap<(HeaderId, Slot), SdpQueryFixtureRegistry>,
     }
 
     impl SdpQuerySource for SdpQueryFixture {
@@ -2883,15 +2891,11 @@ mod tests {
             self.tip
         }
 
-        fn lib_state_id(&self) -> HeaderId {
-            self.lib
-        }
-
         fn live_declarations_at(
             &self,
             state_id: HeaderId,
         ) -> HashMap<DeclarationId, Self::Declaration> {
-            self.states
+            self.live
                 .get(&state_id)
                 .into_iter()
                 .flat_map(HashMap::values)
@@ -2900,94 +2904,98 @@ mod tests {
                 .collect()
         }
 
-        fn finalized_declaration_at(
+        fn snapshot_declaration_at(
             &self,
             state_id: HeaderId,
+            slot: Slot,
             id: &DeclarationId,
         ) -> Option<Self::Declaration> {
-            self.states
-                .get(&state_id)?
+            self.snapshots
+                .get(&(state_id, slot))?
                 .values()
                 .find_map(|declarations| declarations.get(id).copied())
         }
 
-        fn finalized_declarations_at(
+        fn snapshot_declarations_at(
             &self,
             state_id: HeaderId,
+            slot: Slot,
             service_type: ServiceType,
         ) -> Option<HashMap<DeclarationId, Self::Declaration>> {
-            self.states.get(&state_id)?.get(&service_type).cloned()
+            self.snapshots
+                .get(&(state_id, slot))?
+                .get(&service_type)
+                .cloned()
         }
     }
 
-    /// The same declaration query methods used by `Cryptarchia` read TIP for
-    /// live queries and LIB for finalized queries. Missing values stay absent,
-    /// while an existing empty service registry stays successful.
+    /// The live query reads the tip's registry. The finalized queries read
+    /// the snapshot the tip holds for the epoch of the clock's slot, not the
+    /// tip's registry and not the LIB's. Missing values stay absent, while an
+    /// existing empty service registry stays successful.
     #[test]
-    fn finalized_sdp_queries_are_distinct_from_tip_registry_queries() {
+    fn finalized_sdp_queries_read_the_snapshot_of_the_clock_slot() {
         let id = DeclarationId([9; 32]);
         let tip_id = HeaderId::from([2; 32]);
         let lib_id = HeaderId::from([1; 32]);
+        let clock = Slot::from(40);
+        let registry = |declaration| {
+            HashMap::from([(
+                ServiceType::BlendNetwork,
+                HashMap::from([(id, declaration)]),
+            )])
+        };
         let source = SdpQueryFixture {
             tip: tip_id,
-            lib: lib_id,
-            states: HashMap::from([
-                (
-                    tip_id,
-                    HashMap::from([(
-                        ServiceType::BlendNetwork,
-                        HashMap::from([(id, "tip declaration B")]),
-                    )]),
-                ),
-                (
-                    lib_id,
-                    HashMap::from([(
-                        ServiceType::BlendNetwork,
-                        HashMap::from([(id, "finalized declaration A")]),
-                    )]),
-                ),
+            live: HashMap::from([
+                (tip_id, registry("tip declaration B")),
+                (lib_id, registry("LIB declaration C")),
+            ]),
+            snapshots: HashMap::from([
+                ((tip_id, clock), registry("snapshot declaration A")),
+                ((lib_id, clock), registry("LIB snapshot declaration D")),
             ]),
         };
 
         assert_eq!(
             source.live_sdp_declarations().get(&id),
             Some(&"tip declaration B"),
-            "the live declaration query returns TIP state B"
+            "the live declaration query returns the tip's registry"
         );
         assert_eq!(
-            source.finalized_sdp_declaration(&id),
-            Some("finalized declaration A"),
-            "the finalized by-ID query returns LIB state A"
+            source.finalized_sdp_declaration(clock, &id),
+            Some("snapshot declaration A"),
+            "the finalized by-ID query returns the tip's snapshot"
         );
         assert_eq!(
-            source.finalized_sdp_declarations(ServiceType::BlendNetwork),
-            Some(HashMap::from([(id, "finalized declaration A")]))
+            source.finalized_sdp_declarations(clock, ServiceType::BlendNetwork),
+            Some(HashMap::from([(id, "snapshot declaration A")]))
         );
         assert_eq!(
-            source.finalized_sdp_declaration(&DeclarationId([8; 32])),
+            source.finalized_sdp_declaration(clock, &DeclarationId([8; 32])),
             None,
             "a missing declaration is an absence/error, not an empty result"
         );
         let missing_service_source = SdpQueryFixture {
             tip: tip_id,
-            lib: lib_id,
-            states: HashMap::from([(lib_id, HashMap::new())]),
+            live: HashMap::new(),
+            snapshots: HashMap::from([((tip_id, clock), HashMap::new())]),
         };
         assert_eq!(
-            missing_service_source.finalized_sdp_declarations(ServiceType::BlendNetwork),
+            missing_service_source.finalized_sdp_declarations(clock, ServiceType::BlendNetwork),
             None,
             "a missing service registry is an absence/error"
         );
         let empty_service_source = SdpQueryFixture {
             tip: tip_id,
-            lib: lib_id,
-            states: HashMap::from([(
-                lib_id,
+            live: HashMap::new(),
+            snapshots: HashMap::from([(
+                (tip_id, clock),
                 HashMap::from([(ServiceType::BlendNetwork, HashMap::new())]),
             )]),
         };
         assert_eq!(
-            empty_service_source.finalized_sdp_declarations(ServiceType::BlendNetwork),
+            empty_service_source.finalized_sdp_declarations(clock, ServiceType::BlendNetwork),
             Some(HashMap::<DeclarationId, &'static str>::new()),
             "an existing service with no declarations is distinct from absence"
         );

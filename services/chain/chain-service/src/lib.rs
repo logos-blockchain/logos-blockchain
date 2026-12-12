@@ -44,8 +44,10 @@ use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_kv_store::{DynKvStore, ErasedKv, KvStoreSettings, OpenKvStore};
 pub use lb_ledger::EpochState;
 use lb_ledger::{
-    LedgerError, LedgerState, Restored, config::EraScheduledConfig,
-    mantle::sdp::rewards::blend::RewardEstimate, nullifier_storage::NullifierStorage,
+    LedgerError, LedgerState, Restored,
+    config::EraScheduledConfig,
+    mantle::sdp::{SdpRegistry, rewards::blend::RewardEstimate},
+    nullifier_storage::NullifierStorage,
 };
 use lb_log_targets::chain;
 use lb_network_service::message::ChainSyncEvent;
@@ -261,12 +263,14 @@ pub enum Query {
     GetSdpDeclarations {
         reply_channel: oneshot::Sender<HashMap<DeclarationId, Declaration>>,
     },
-    /// Returns one declaration from the finalized registry (the LIB state).
+    /// Returns one declaration from the current SDP snapshot: the registry at
+    /// the last block of epoch `n − 2`, for the epoch `n` of the clock.
     GetFinalizedSdpDeclaration {
         declaration_id: DeclarationId,
         reply_channel: oneshot::Sender<Option<Declaration>>,
     },
-    /// Returns every declaration for one service from the finalized registry.
+    /// Returns every declaration for one service from the current SDP
+    /// snapshot.
     GetFinalizedSdpDeclarations {
         service_type: lb_core::sdp::ServiceType,
         reply_channel: oneshot::Sender<Option<HashMap<DeclarationId, Declaration>>>,
@@ -599,6 +603,15 @@ impl Cryptarchia {
             parent,
             info: Box::new(self.info()),
         }
+    }
+
+    /// The SDP snapshot that `state_id` holds for the epoch of `slot`: `None`
+    /// if the state is unknown or `slot` precedes it.
+    fn snapshot_at(&self, state_id: HeaderId, slot: Slot) -> Option<SdpRegistry> {
+        self.ledger
+            .state(&state_id)?
+            .sdp_snapshot_for_slot::<HeaderId>(slot, self.ledger.era_schedule())
+            .ok()
     }
 
     #[must_use]

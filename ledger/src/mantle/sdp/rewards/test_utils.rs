@@ -54,6 +54,7 @@ pub fn create_epoch_state(
         lottery_1: Fr::ZERO,
         blend_pow_difficulty: Fr::ZERO,
         active_declarations: Arc::new(active_declarations),
+        sdp_registry: crate::mantle::sdp::SdpRegistry::default(),
     }
 }
 

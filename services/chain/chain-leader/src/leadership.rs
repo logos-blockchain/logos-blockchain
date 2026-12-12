@@ -608,6 +608,7 @@ mod pol_tests {
             lottery_0,
             lottery_1,
             active_declarations: Arc::new(lb_core::sdp::Declarations::default()),
+            sdp_registry: lb_ledger::mantle::sdp::SdpRegistry::default(),
         };
 
         let owned = OwnedNote {

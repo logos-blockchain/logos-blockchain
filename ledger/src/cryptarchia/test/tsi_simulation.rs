@@ -218,6 +218,7 @@ fn genesis_ledger(config: &Config, leader_utxo: Note) -> Ledger<HeaderId> {
         lottery_0,
         lottery_1,
         active_declarations: Arc::new(Declarations::default()),
+        sdp_registry: crate::mantle::sdp::SdpRegistry::default(),
         blend_pow_difficulty: Fr::ZERO,
     };
     let cryptarchia_ledger = LedgerState {
