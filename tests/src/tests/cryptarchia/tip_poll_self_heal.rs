@@ -110,6 +110,7 @@ fn config(mut config: RunConfig) -> RunConfig {
             // for the declarations, which would then expire mid-test.
             parameters.cryptarchia.sdp_config.service_params[ServiceType::BlendNetwork as usize]
                 .inactivity_period = BLEND_INACTIVITY_PERIOD_IN_EPOCHS.try_into().unwrap();
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     // A Blend signing key that no declaration lists puts the node in edge mode.

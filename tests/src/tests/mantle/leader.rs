@@ -144,6 +144,7 @@ fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConf
             // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
             // Lottery Constants Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     config.user.cryptarchia.leader.wallet.funding_pk = leader_funding_pk;

@@ -31,11 +31,88 @@ use crate::{
 
 pub(crate) mod codec;
 
+/// `ε` of Finality Floor: the chance allowed that the chain misses the floor.
+const FINALITY_FLOOR_EPSILON: f64 = 1e-9;
+
+/// Whether the chance that fewer than `n` blocks fit in `finality_window`
+/// slots is at most `ε`, as Finality Floor computes it.
+///
+/// Each slot is won with chance `f`, and each block is delivered
+/// `message_traversal` slots late. `n` blocks fit only if the slots left after
+/// `n` delays hold at least `n` wins. `ln C(slots, i)` is built term by term,
+/// in place of `lgamma`. The sum stops once it exceeds `ε`.
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "The specification's arithmetic, in its order."
+)]
+fn blocks_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> bool {
+    let Some(slots) = n
+        .checked_mul(message_traversal)
+        .and_then(|delays| finality_window.checked_sub(delays))
+    else {
+        return false;
+    };
+    if slots < n {
+        return false;
+    }
+    let (ln_f, ln_not_f) = (f.ln(), (1.0 - f).ln());
+    let mut ln_binomial = 0.0;
+    let mut chance = 0.0;
+    for i in 0..n {
+        chance += (ln_binomial + i as f64 * ln_f + (slots - i) as f64 * ln_not_f).exp();
+        if chance > FINALITY_FLOOR_EPSILON {
+            return false;
+        }
+        ln_binomial += ((slots - i) as f64).ln() - ((i + 1) as f64).ln();
+    }
+    true
+}
+
+/// `finality_floor()` of Finality Floor: the largest `n` for which
+/// [`blocks_fit`] holds.
+///
+/// [`blocks_fit`] holds at 0 and fails once `n` blocks no longer fit, above
+/// `⌊K/(T_M + 1)⌋`. It fails for every `n` above one where it fails, so a
+/// binary search finds the `n` the specification's linear search finds.
+#[must_use]
+pub fn finality_floor(finality_window: u64, f: f64, message_traversal: u64) -> u64 {
+    let (mut holds, mut fails) = (0, finality_window / message_traversal.saturating_add(1) + 1);
+    while fails - holds > 1 {
+        let n = holds + (fails - holds) / 2;
+        if blocks_fit(finality_window, f, message_traversal, n) {
+            holds = n;
+        } else {
+            fails = n;
+        }
+    }
+    holds
+}
+
+/// Whether `finality_floor` is the value [`finality_floor`] returns, checked
+/// at `finality_floor` and the value above it alone.
+#[must_use]
+pub fn is_finality_floor(
+    finality_window: u64,
+    f: f64,
+    message_traversal: u64,
+    finality_floor: u64,
+) -> bool {
+    blocks_fit(finality_window, f, message_traversal, finality_floor)
+        && finality_floor
+            .checked_add(1)
+            .is_none_or(|above| !blocks_fit(finality_window, f, message_traversal, above))
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
 pub struct Settings {
     pub epoch_config: EpochConfig,
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
+    /// `K`, the finality window, in slots.
+    pub finality_window_in_slots: NonZeroU64,
+    /// `φ`, the finality floor, in occupied slots: the value Finality Floor
+    /// derives from `K`, `f` and `T_M`.
+    pub finality_floor_in_slots: u64,
     pub learning_rate: NonNegativeF64,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: NonZeroU32,
@@ -77,6 +154,8 @@ impl Settings {
             slot_activation_coeff.numerator,
             slot_activation_coeff.denominator
         );
+
+        self.validate_finality_window()?;
 
         // Otherwise the uncle of a valid entry can be won under an epoch state
         // other than that of the chain that references it.
@@ -166,6 +245,96 @@ impl Settings {
         })
     }
 
+    /// Checks the bounds Finality Window puts on `K` within the era: `2·s_gen ≤
+    /// K`, and each epoch phase that waits for a value to finalize lasts longer
+    /// than `K`.
+    fn validate_finality_window(&self) -> Result<(), InvalidDeployment> {
+        let finality_window = self.finality_window_in_slots.get();
+        // Otherwise the Bootstrap rule compares densities before the two
+        // windows of `s_gen` slots after the common ancestor have passed.
+        let s_gen = genesis_density_window(self.security_param, self.slot_activation_coeff.get());
+        ensure!(
+            u128::from(s_gen) * 2 <= u128::from(finality_window),
+            "The finality window of {finality_window} slots is shorter than twice the Genesis \
+             density window, 2·{s_gen} slots."
+        );
+        // Otherwise Commit cannot make the value the phase waits for final
+        // within the phase.
+        for (phase, phase_length) in self.waiting_phases() {
+            ensure!(
+                phase_length > finality_window,
+                "The {phase} phase of {phase_length} slots does not last longer than the \
+                 finality window of {finality_window} slots."
+            );
+        }
+        Ok(())
+    }
+
+    /// The epoch phases that wait for a value to finalize, each with its length
+    /// in slots: Stake Distribution Snapshot and Lottery Constants
+    /// Finalization.
+    fn waiting_phases(&self) -> [(&'static str, u64); 2] {
+        let base_period =
+            base_period_length(self.security_param, self.slot_activation_coeff.get()).get();
+        [
+            (
+                "Stake Distribution Snapshot",
+                NonZeroU64::from(self.epoch_config.epoch_stake_distribution_stabilization)
+                    .get()
+                    .saturating_mul(base_period),
+            ),
+            (
+                "Lottery Constants Finalization",
+                self.lottery_constants_finalization_slots(),
+            ),
+        ]
+    }
+
+    /// The widest finality window `K` the era's waiting phases allow: one slot
+    /// shorter than the shorter of them.
+    #[must_use]
+    pub fn widest_finality_window(&self) -> NonZeroU64 {
+        let shortest = self
+            .waiting_phases()
+            .into_iter()
+            .map(|(_, phase_length)| phase_length)
+            .min()
+            .expect("there are two waiting phases");
+        NonZeroU64::new(shortest.saturating_sub(1)).unwrap_or(NonZeroU64::MIN)
+    }
+
+    /// `φ` as Finality Floor derives it from the era's `K` and `f`, with
+    /// each block delivered `message_traversal` slots late.
+    #[must_use]
+    pub fn derived_finality_floor(&self, message_traversal: u64) -> u64 {
+        finality_floor(
+            self.finality_window_in_slots.get(),
+            self.slot_activation_chance(),
+            message_traversal,
+        )
+    }
+
+    /// Whether the era's `φ` is the value Finality Floor derives from its `K`
+    /// and `f`, with each block delivered `message_traversal` slots late.
+    #[must_use]
+    pub fn finality_floor_is_derived(&self, message_traversal: u64) -> bool {
+        is_finality_floor(
+            self.finality_window_in_slots.get(),
+            self.slot_activation_chance(),
+            message_traversal,
+            self.finality_floor_in_slots,
+        )
+    }
+
+    /// `f`, as Finality Floor reads it.
+    fn slot_activation_chance(&self) -> f64 {
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.get().get();
+        f64::from(numerator) / f64::from(denominator.get())
+    }
+
     /// Checks that a transaction of the next block can still reference the root
     /// a wallet spends against, `SPEND_ROOT_DEPTH` blocks below its tip.
     fn validate_root_window(&self) -> Result<(), InvalidDeployment> {
@@ -230,8 +399,9 @@ impl Settings {
     /// last phase of the era's epochs.
     #[must_use]
     pub const fn lottery_constants_finalization_slots(&self) -> u64 {
-        self.epoch_config.epoch_period_nonce_stabilization.get() as u64
-            * base_period_length(self.security_param, self.slot_activation_coeff.get()).get()
+        (self.epoch_config.epoch_period_nonce_stabilization.get() as u64).saturating_mul(
+            base_period_length(self.security_param, self.slot_activation_coeff.get()).get(),
+        )
     }
 
     /// The widest uncle reference window `W` the era's own Lottery Constants
@@ -316,6 +486,8 @@ impl Settings {
         ConsensusConfig::new(
             self.security_param,
             self.slot_activation_coeff.get(),
+            self.finality_window_in_slots,
+            self.finality_floor_in_slots,
             self.learning_rate,
             self.uncle_reference_window_in_block,
             self.max_uncles,

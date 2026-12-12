@@ -1576,7 +1576,10 @@ pub mod tests {
     use lb_utils::math::ProperFraction;
 
     use super::{Branch, Cryptarchia, Error, Slot, UncleEntry, maxvalid_bg};
-    use crate::{Config, EraSchedule, ReorgedBlocks, State, widest_uncle_window};
+    use crate::{
+        Config, EraSchedule, FinalityParameters, ReorgedBlocks, State, finality_parameters_at,
+        widest_uncle_window,
+    };
 
     /// The most uncles a block may reference in the tests' eras.
     pub const TEST_MAX_UNCLES: u8 = 4;
@@ -1630,6 +1633,8 @@ pub mod tests {
         Config::new(
             NonZero::new(security_param).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            NonZero::new(30 * u64::from(security_param)).unwrap(),
+            u64::from(security_param),
             1f64.try_into().expect("1 > 0"),
             NonZero::new(12).unwrap(),
             TEST_MAX_UNCLES,
@@ -1642,6 +1647,8 @@ pub mod tests {
         Config::new(
             NonZero::new(security_param).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            NonZero::new(30 * u64::from(security_param)).unwrap(),
+            u64::from(security_param),
             1f64.try_into().expect("1 > 0"),
             NonZero::new(window).expect("W is at least 1"),
             TEST_MAX_UNCLES,
@@ -2580,6 +2587,27 @@ pub mod tests {
             10
         );
     }
+
+    #[test]
+    fn the_finality_parameters_are_those_of_the_era_of_the_slot() {
+        // k = 10 until slot 50, in era 0, then k = 20 in era 1; f = 1/10.
+        let schedule = schedule(50, config_with(10), [(1, config_with(20))]);
+        let at = |slot: u64| finality_parameters_at(&schedule, slot.into(), |config| config);
+        let era_0 = FinalityParameters {
+            finality_window: NonZero::new(300).unwrap(),
+            finality_floor: 10,
+            s_gen: NonZero::new(25).unwrap(),
+        };
+        let era_1 = FinalityParameters {
+            finality_window: NonZero::new(600).unwrap(),
+            finality_floor: 20,
+            s_gen: NonZero::new(50).unwrap(),
+        };
+        assert_eq!(at(0), era_0);
+        assert_eq!(at(49), era_0);
+        assert_eq!(at(50), era_1);
+        assert_eq!(at(99), era_1);
+    }
 }
 
 #[cfg(test)]
@@ -3418,9 +3446,14 @@ mod uncle_tests {
         let uncle_reference_window_in_block =
             (uncle_reference_window_in_slot * f_numerator).div_ceil(f_denominator.get());
 
+        let security_param = NonZero::new(10).unwrap();
+        let slot_activation_coeff = ProperFraction::new(f_numerator, f_denominator).unwrap();
         Config::new(
-            NonZero::new(10).unwrap(),
-            ProperFraction::new(f_numerator, f_denominator).unwrap(),
+            security_param,
+            slot_activation_coeff,
+            crate::base_period_length(security_param, slot_activation_coeff)
+                .saturating_mul(NonZero::new(3).unwrap()),
+            10,
             1f64.try_into().expect("1 > 0"),
             NonZero::new(uncle_reference_window_in_block).expect("W is at least 1"),
             max_uncles,

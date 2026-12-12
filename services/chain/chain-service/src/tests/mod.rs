@@ -2963,6 +2963,8 @@ fn ledger_config_with_uncles(
     let consensus_config = lb_cryptarchia_engine::Config::new(
         security_param,
         ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+        NonZero::new(30 * u64::from(security_param.get())).unwrap(),
+        security_param.get().into(),
         1.0.try_into().unwrap(),
         NonZero::new(uncle_reference_window_in_block).expect("W is at least 1"),
         max_uncles,

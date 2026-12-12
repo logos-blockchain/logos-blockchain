@@ -868,6 +868,7 @@ fn channel_test_config(mut config: RunConfig) -> RunConfig {
             parameters.cryptarchia.uncle_reference_window_in_block = 9.try_into().unwrap();
             // Short enough for a test to see a withdrawal released.
             parameters.cryptarchia.channel_withdraw_delay = NonZero::new(30).unwrap();
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     config

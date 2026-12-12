@@ -40,7 +40,8 @@ use crate::{
     DeploymentPlan, LOG_LEVEL, LbcEnv, LbcNodeConfig, NodeHttpClient, NodePlan,
     config::{
         Config, Libp2pNetworkLayout, NetworkParams, create_node_config_for_node,
-        deployment::TopologyConfig, deployment_settings_for_topology,
+        deployment::{TopologyConfig, fit_offline_grace_period},
+        deployment_settings_for_topology,
     },
     configs::deployment::NodeBinaryProfile,
     diagnostics::{
@@ -181,6 +182,9 @@ impl LocalDeployerEnv for LbcEnv {
             config.user.tracing.logger = configure_logging(dir, &log_prefix);
         }
 
+        // A test may change the deployment's eras after the run config is
+        // built.
+        fit_offline_grace_period(&mut config);
         config.user.state.base_folder = dir.to_path_buf();
         NODE_DB_FOLDER.clone_into(&mut config.user.storage.backend.folder_name);
 
@@ -672,7 +676,9 @@ pub fn build_node_run_config(
     descriptor_override: Option<&RunConfig>,
 ) -> Result<RunConfig, DynError> {
     if let Some(override_config) = descriptor_override {
-        return Ok(override_config.clone());
+        let mut run_config = override_config.clone();
+        fit_offline_grace_period(&mut run_config);
+        return Ok(run_config);
     }
 
     let genesis_block = topology
@@ -790,10 +796,12 @@ fn build_run_config(config: Config, deployment_settings: &DeploymentSettings) ->
         state: state::Config::default(),
     };
 
-    RunConfig {
+    let mut run_config = RunConfig {
         deployment: deployment_settings.clone(),
         user: user_config,
-    }
+    };
+    fit_offline_grace_period(&mut run_config);
+    run_config
 }
 
 fn build_cryptarchia_user_config(
@@ -980,6 +988,7 @@ mod tests {
                 .deployment
                 .update_genesis_era_parameters(|parameters| {
                     parameters.cryptarchia.security_param = std::num::NonZeroU32::new(30).unwrap();
+                    crate::fit_finality_window(parameters);
                 })
                 .unwrap();
             assert_eq!(

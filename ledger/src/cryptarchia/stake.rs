@@ -189,6 +189,12 @@ mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 SECURITY_PARAM.try_into().unwrap(),
                 slot_activation_coeff,
+                lb_cryptarchia_engine::base_period_length(
+                    SECURITY_PARAM.try_into().unwrap(),
+                    slot_activation_coeff,
+                )
+                .saturating_mul(3.try_into().unwrap()),
+                SECURITY_PARAM.into(),
                 LEARNING_RATE.try_into().unwrap(),
                 12.try_into().unwrap(),
                 4,

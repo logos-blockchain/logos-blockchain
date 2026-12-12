@@ -203,6 +203,7 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
             // Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block =
                 NonZero::new(9).expect("nonzero");
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     config

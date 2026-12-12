@@ -433,6 +433,9 @@ mod tests {
                 NonNegativeRatio::new(1, NonZero::new(20).unwrap())
                     .try_into()
                     .unwrap();
+            parameters.cryptarchia.finality_window_in_slots =
+                parameters.cryptarchia.widest_finality_window();
+            parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
         });
         let short_epochs = ruleset(|parameters| {
             let cryptarchia = &mut parameters.cryptarchia;
@@ -449,6 +452,9 @@ mod tests {
                 epoch_period_nonce_buffer: NonZero::new(1).unwrap(),
                 epoch_period_nonce_stabilization: NonZero::new(1).unwrap(),
             };
+            parameters.cryptarchia.finality_window_in_slots =
+                parameters.cryptarchia.widest_finality_window();
+            parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
         });
         deployment([
             (0, genesis),

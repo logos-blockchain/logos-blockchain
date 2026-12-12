@@ -1305,6 +1305,8 @@ pub mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            NonZero::new(30).unwrap(),
+            1,
             1f64.try_into().expect("1 > 0"),
             window,
             4,
@@ -2595,6 +2597,8 @@ pub mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(4).unwrap(),
                 ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
+                NonZero::new(60).unwrap(),
+                4,
                 0.5f64.try_into().expect("1/2 > 0"),
                 NonZero::new(12).unwrap(),
                 4,

@@ -40,6 +40,48 @@ fn constrain_default_uncle_reference_window(
     );
 }
 
+/// Sets `K` to the widest the era's waiting phases allow, and `φ` to the value
+/// Finality Floor derives from `K`, `f` and the era's `T_M`.
+///
+/// Call it last, after changing `k`, `f`, the epoch phases or the Blend
+/// settings: the shipped `K` is longer than the phases of a test era.
+pub fn fit_finality_window(
+    parameters: &mut lb_node::config::deployment::era::ruleset::v1::Parameters,
+) {
+    parameters.cryptarchia.finality_window_in_slots =
+        parameters.cryptarchia.widest_finality_window();
+    parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
+}
+
+/// Shortens the offline grace period to one slot less than the finality window
+/// of every era, which the node requires at start.
+pub fn fit_offline_grace_period(config: &mut RunConfig) {
+    let Some(longest_grace_period) = config
+        .deployment
+        .era_schedule()
+        .iter()
+        .map(|era| {
+            let EraRuleset::V1(parameters) = &era.parameters.ruleset;
+            let slots = parameters.cryptarchia.finality_window_in_slots.get() - 1;
+            parameters
+                .time
+                .slot_duration()
+                .saturating_mul(u32::try_from(slots).unwrap_or(u32::MAX))
+        })
+        .min()
+    else {
+        return;
+    };
+    let grace_period = &mut config
+        .user
+        .cryptarchia
+        .service
+        .bootstrap
+        .offline_grace_period
+        .grace_period;
+    *grace_period = (*grace_period).min(longest_grace_period);
+}
+
 static RESERVED_AUTOMATIC_GENESIS_TIMES: LazyLock<Mutex<HashSet<GenesisTime>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -201,6 +243,7 @@ impl CucumberParameterSet {
                 parameters.time.slot_duration_in_seconds = NonZero::new(self.slot_duration_secs)
                     .expect("named Cucumber slot duration must be non-zero");
                 constrain_default_uncle_reference_window(cryptarchia);
+                fit_finality_window(parameters);
             })
             .expect("The selected Cucumber parameter set must be valid.");
     }
@@ -437,6 +480,7 @@ impl TopologyConfig {
                         .try_into()
                         .expect("The topology's slot activation coefficient must be valid.");
                     constrain_default_uncle_reference_window(cryptarchia);
+                    fit_finality_window(parameters);
                 })
                 .expect("The changed deployment must be valid.");
         }
@@ -832,10 +876,21 @@ mod tests {
 
     #[test]
     fn cucumber_parameter_sets_validate_and_derive_expected_deployment_values() {
-        for (name, k, f, phases, slots_per_epoch, uncle_window) in [
-            ("cucumber_fixture", 8, (1, 2), (3, 3, 4), 160, 12),
-            ("fast_repro", 3, (1, 10), (1, 1, 1), 90, 3),
-            ("testnet_representative", 10, (1, 30), (3, 3, 4), 3_000, 12),
+        // `K` is one slot shorter than the shorter of the Stake Distribution
+        // Snapshot and Lottery Constants Finalization phases, and `φ` is the
+        // value Finality Floor derives at `T_M = 17` slots.
+        for (name, k, f, phases, slots_per_epoch, uncle_window, finality) in [
+            ("cucumber_fixture", 8, (1, 2), (3, 3, 4), 160, 12, (47, 1)),
+            ("fast_repro", 3, (1, 10), (1, 1, 1), 90, 3, (29, 0)),
+            (
+                "testnet_representative",
+                10,
+                (1, 30),
+                (3, 3, 4),
+                3_000,
+                12,
+                (899, 3),
+            ),
         ] {
             let parameter_set = CucumberParameterSet::from_name(name)
                 .unwrap_or_else(|| panic!("profile {name} should exist"));
@@ -884,6 +939,14 @@ mod tests {
             assert_eq!(
                 cryptarchia.uncle_reference_window_in_block.get(),
                 uncle_window,
+                "profile {name}"
+            );
+            assert_eq!(
+                (
+                    cryptarchia.finality_window_in_slots.get(),
+                    cryptarchia.finality_floor_in_slots,
+                ),
+                finality,
                 "profile {name}"
             );
         }
@@ -986,5 +1049,59 @@ mod tests {
             (3, 3, 4)
         );
         assert_eq!(cryptarchia.slots_per_epoch(), 160);
+    }
+
+    #[test]
+    fn the_offline_grace_period_is_shortened_to_within_every_finality_window() {
+        fn grace_period(config: &mut RunConfig) -> &mut Duration {
+            &mut config
+                .user
+                .cryptarchia
+                .service
+                .bootstrap
+                .offline_grace_period
+                .grace_period
+        }
+
+        // k = 3, f = 1/2 and 2-second slots: the Stake Distribution Snapshot
+        // phase is 3 · 6 = 18 slots, so `K = 17` and the grace period at most
+        // 16 slots, 32 seconds. `K` is no longer than `T_M = 17` slots, so
+        // `φ = 0`.
+        let plan = DeploymentBuilder::new(TopologyConfig::with_node_numbers(1))
+            .build()
+            .unwrap();
+        let mut config =
+            crate::local::build_node_run_config(&plan, &plan.nodes()[0], None).unwrap();
+        config
+            .deployment
+            .update_genesis_era_parameters(|parameters| {
+                parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
+                parameters.cryptarchia.security_param = NonZeroU32::new(3).unwrap();
+                parameters.cryptarchia.slot_activation_coeff =
+                    NonNegativeRatio::new(1, NonZeroU32::new(2).unwrap())
+                        .try_into()
+                        .unwrap();
+                let widest = parameters.cryptarchia.widest_uncle_reference_window();
+                parameters.cryptarchia.uncle_reference_window_in_block =
+                    NonZeroU32::new(widest).unwrap();
+                fit_finality_window(parameters);
+            })
+            .unwrap();
+        let cryptarchia = &config.deployment.genesis_era_parameters().cryptarchia;
+        assert_eq!(
+            (
+                cryptarchia.finality_window_in_slots.get(),
+                cryptarchia.finality_floor_in_slots
+            ),
+            (17, 0)
+        );
+
+        *grace_period(&mut config) = Duration::from_mins(20);
+        fit_offline_grace_period(&mut config);
+        assert_eq!(*grace_period(&mut config), Duration::from_secs(32));
+        // A shorter grace period is kept.
+        *grace_period(&mut config) = Duration::from_secs(5);
+        fit_offline_grace_period(&mut config);
+        assert_eq!(*grace_period(&mut config), Duration::from_secs(5));
     }
 }

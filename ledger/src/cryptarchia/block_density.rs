@@ -164,6 +164,8 @@ mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 5.try_into().unwrap(),
                 ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                30.try_into().unwrap(),
+                5,
                 1f64.try_into().unwrap(),
                 12.try_into().unwrap(),
                 4,

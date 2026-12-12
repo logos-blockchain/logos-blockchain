@@ -1140,6 +1140,12 @@ mod tests {
                 crate::tests::single_consensus_era(Config::new(
                     NonZero::new(1).unwrap(),
                     slot_activation_coeff,
+                    lb_cryptarchia_engine::base_period_length(
+                        NonZero::new(1).unwrap(),
+                        slot_activation_coeff,
+                    )
+                    .saturating_mul(NonZero::new(3).unwrap()),
+                    1,
                     1f64.try_into().expect("1 > 0"),
                     12.try_into().unwrap(),
                     4,
