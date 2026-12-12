@@ -33,6 +33,7 @@ use super::{InitialBlockDownload, Phase, PhaseTag};
 use crate::{
     AppliedBlock, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, Error, LOG_TARGET,
     LibUpdate, ProcessedBlockEvent, StartingState,
+    bootstrap::state::BootstrapEntry,
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
     service::{Service, reject_chain_sync_event},
@@ -92,7 +93,7 @@ where
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
         (timing, clock, offline_limit): (EraTimingSchedule, Clock, Duration),
-        prolonged_bootstrap_period: Duration,
+        (bootstrap_entry, prolonged_bootstrap_period): (BootstrapEntry, Duration),
     ) -> Self {
         let StartingState::Genesis { genesis_block } = &starting_state;
         let genesis_block = genesis_block.clone();
@@ -116,6 +117,7 @@ where
             timing,
             clock,
             offline_limit,
+            bootstrap_entry,
             prolonged_bootstrap_period,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
             genesis_block,

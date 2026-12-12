@@ -80,7 +80,7 @@ pub use crate::{
     verified::{BlockWithVerifiedHeader, StatelessVerifiedBlockHeader, VerifiedBlockHeader},
 };
 use crate::{
-    bootstrap::state::{Start, choose_engine_state},
+    bootstrap::state::{BootstrapEntry, Start, choose_engine_state},
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
     service::{
@@ -1217,7 +1217,15 @@ where
                 clock,
                 bootstrap_config.offline_grace_period.grace_period,
             ),
-            bootstrap_config.prolonged_bootstrap_period,
+            (
+                BootstrapEntry::at_start(
+                    self.state.last_engine_state.as_ref(),
+                    bootstrap_config.force_bootstrap,
+                    self.state.tip_era.slot,
+                    current_slot,
+                ),
+                bootstrap_config.prolonged_bootstrap_period,
+            ),
         );
 
         // Run all phases in order. Each phase consumes the service and

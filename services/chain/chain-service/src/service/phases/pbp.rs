@@ -1,4 +1,7 @@
-use core::fmt::{self, Debug};
+use core::{
+    fmt::{self, Debug},
+    time::Duration,
+};
 
 use futures::{StreamExt as _, future::OptionFuture};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
@@ -58,17 +61,35 @@ where
             return self.with_phase(Following);
         }
 
-        self.run_event_loop().await;
+        // The block that the last round before the switch names to its peers.
+        let recorded = self.cryptarchia.consensus.block_k_behind_tip();
+        let period = self.period();
+        self.run_event_loop(period).await;
 
-        info!(target: LOG_TARGET, "Prolonged Bootstrap Period completed: switching chain to online");
+        info!(target: LOG_TARGET, ?recorded, "Prolonged Bootstrap Period completed: switching chain to online");
         self = self.switch_to_online().await;
         self.record_recovery_state();
 
         self.with_phase(Following)
     }
 
-    async fn run_event_loop(&mut self) {
-        let mut pbp_timer = Box::pin(tokio::time::sleep(self.prolonged_bootstrap_period));
+    /// The length of the period: none if the node skips it.
+    fn period(&self) -> Duration {
+        if self
+            .bootstrap_entry
+            .skips_prolonged_bootstrap_period(self.cryptarchia.consensus.era_schedule(), |config| {
+                config
+            })
+        {
+            info!(target: LOG_TARGET, entry = ?self.bootstrap_entry, "skipping the Prolonged Bootstrap Period");
+            return Duration::ZERO;
+        }
+        self.prolonged_bootstrap_period
+    }
+
+    /// Runs until `period` has passed and no block is underway.
+    async fn run_event_loop(&mut self, period: Duration) {
+        let mut pbp_timer = Box::pin(tokio::time::sleep(period));
         loop {
             tokio::select! {
                 // Going online changes the chain, which a block underway

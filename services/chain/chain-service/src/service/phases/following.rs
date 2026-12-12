@@ -8,13 +8,14 @@ use lb_core::mantle::{
     traits::{PreverifiedMantleTransaction, SignedMantleTx, StorageSize},
     transactions::states::Preverified,
 };
+use lb_cryptarchia_engine::State;
 use lb_cryptarchia_sync::{ProviderResponse, TipResponse};
 use lb_network_service::message::ChainSyncEvent;
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::{debug, error, info, trace};
 
 use super::{InitialBlockDownload, Phase, PhaseTag};
-use crate::{ConsensusMsg, LOG_TARGET, service::Service};
+use crate::{ConsensusMsg, LOG_TARGET, bootstrap::state::BootstrapEntry, service::Service};
 
 /// `Following` phase: Follow the chain in real time, until the node has been
 /// offline for longer than `T_offline`.
@@ -102,6 +103,16 @@ where
     /// Switches the chain to the Bootstrap rule, tells the subscribers, which
     /// stops the leader, and stores the record.
     fn switch_to_bootstrap(mut self) -> Service<InitialBlockDownload, Tx> {
+        // The node continues as a restart that loaded the Online rule, with
+        // the tip and the clock of the switch. The operator's flag governs
+        // only the start it was given for.
+        self.bootstrap_entry = BootstrapEntry {
+            loaded_rule: Some(State::Online),
+            force_bootstrap: false,
+            tip_slot: self.cryptarchia.tip_branch().slot(),
+            clock: self.current_slot,
+            switched_to_online_at: self.cryptarchia.switched_to_online_at,
+        };
         self.cryptarchia = self.cryptarchia.bootstrap();
         info!(target: LOG_TARGET, slot = ?self.current_slot, "chain switched to bootstrapping");
         self.chain_online_notifier.notify(false);

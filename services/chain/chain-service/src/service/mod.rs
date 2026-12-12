@@ -55,7 +55,7 @@ use crate::{
     ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
     Error, LOG_TARGET, LibUpdate, LotteryWin, MissingUncle, MissingUncles, ProcessedBlockEvent,
     PrunedBlocksInfo, Query, TryApplyBlockOutcome,
-    bootstrap::state::{last_online, offline_longer_than},
+    bootstrap::state::{BootstrapEntry, last_online, offline_longer_than},
     metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
@@ -334,6 +334,8 @@ pub struct Service<Phase, Tx> {
     clock: Clock,
     /// `T_offline`.
     offline_limit: Duration,
+    /// What the skip of the Prolonged Bootstrap Period reads.
+    bootstrap_entry: BootstrapEntry,
     prolonged_bootstrap_period: Duration,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
     genesis_block: Box<GenesisBlock>,
@@ -385,6 +387,7 @@ where
             timing: self.timing,
             clock: self.clock,
             offline_limit: self.offline_limit,
+            bootstrap_entry: self.bootstrap_entry,
             prolonged_bootstrap_period: self.prolonged_bootstrap_period,
             epoch_state_query_sources: self.epoch_state_query_sources,
             genesis_block: self.genesis_block,
@@ -2412,6 +2415,7 @@ mod tests {
             timing: test_timing(),
             clock: Clock::system(),
             offline_limit: TEST_OFFLINE_LIMIT,
+            bootstrap_entry: BootstrapEntry::at_start(None, false, current_slot, current_slot),
             prolonged_bootstrap_period,
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
             genesis_block: Box::new(genesis_block_with(&[])),
@@ -2670,6 +2674,65 @@ mod tests {
                 switched_to_online_at: Some(Slot::new(16)),
             }
         );
+    }
+
+    /// Whether a node is under the Online rule again soon after IBD, with a
+    /// Prolonged Bootstrap Period of an hour, after it switched to the
+    /// Bootstrap rule while running, with the tip `beyond_k` slots further
+    /// behind the clock than `K` of the era of the tip. `flagged_start` sets
+    /// the operator's flag at the start.
+    async fn online_soon_after_a_drop(beyond_k: u64, flagged_start: bool) -> bool {
+        let (_, note) = note();
+        let chain =
+            genesis_cryptarchia_on(note, single_era(ledger_config(100.try_into().unwrap())));
+        let k = lb_cryptarchia_engine::finality_parameters_at(
+            chain.consensus.era_schedule(),
+            Slot::genesis(),
+            |config| config,
+        )
+        .finality_window
+        .get();
+        // The tip is genesis. At the clock, the switch to the Online rule lies
+        // 11 slots behind, more than `T_offline` of 10.
+        let clock = k + beyond_k;
+        let (mut service, mut handle, mut online, _) = following(chain, clock - 11, 10, 0);
+        service.prolonged_bootstrap_period = Duration::from_secs(3600);
+        service.bootstrap_entry.force_bootstrap = flagged_start;
+        tokio::spawn(async move {
+            service
+                .process_following()
+                .await
+                .process_initial_block_download()
+                .await
+                .process_prolonged_bootstrap_period()
+                .await
+                .process_following()
+                .await;
+        });
+
+        handle.tick(Slot::new(clock));
+        timeout(REPLY_TIMEOUT, online.wait_for(|online| !online))
+            .await
+            .expect("the chain switches to bootstrapping")
+            .unwrap();
+        handle.send(ConsensusMsg::IbdCompleted).await;
+        sleep(SETTLE_TIME).await;
+        *online.borrow()
+    }
+
+    #[tokio::test]
+    async fn a_drop_with_the_tip_at_most_k_behind_skips_the_period() {
+        assert!(online_soon_after_a_drop(0, false).await);
+    }
+
+    #[tokio::test]
+    async fn a_drop_after_a_start_with_the_operator_flag_skips_the_period() {
+        assert!(online_soon_after_a_drop(0, true).await);
+    }
+
+    #[tokio::test]
+    async fn a_drop_with_the_tip_more_than_k_behind_runs_the_period() {
+        assert!(!online_soon_after_a_drop(1, false).await);
     }
 
     /// Switching to the Bootstrap rule changes the chain, and a block underway

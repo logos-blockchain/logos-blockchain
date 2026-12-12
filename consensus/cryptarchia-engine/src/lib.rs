@@ -1323,6 +1323,25 @@ where
         &self.state
     }
 
+    /// The latest block of the local chain in the tree whose slot lies at
+    /// least `K` slots behind the slot of the tip, with `K` of the era of that
+    /// block, or the LIB if there is none.
+    #[must_use]
+    pub fn block_k_behind_tip(&self) -> Id {
+        let tip = self.tip_branch();
+        let mut current = Some(tip);
+        while let Some(branch) = current {
+            let k = finality_parameters_at(&self.era_schedule, branch.slot, |config| config)
+                .finality_window
+                .get();
+            if tip.slot.into_inner() - branch.slot.into_inner() >= k {
+                return branch.id;
+            }
+            current = self.branches.parent(branch);
+        }
+        self.lib()
+    }
+
     /// Switches to the Bootstrap rule. The LIB stays where it is.
     #[must_use]
     pub const fn bootstrap(mut self) -> Self {
@@ -2605,6 +2624,32 @@ pub mod tests {
             widest_uncle_window(&narrowing, 60.into(), |config| config),
             10
         );
+    }
+
+    #[test]
+    fn the_block_k_behind_the_tip_reads_k_of_its_own_era() {
+        // K = 10 until slot 50, in era 0, then K = 20 in era 1. Block `i` is at
+        // slot `i`, and the LIB stays at genesis under the Bootstrap rule.
+        let schedule = schedule(50, config_with(10), [(1, config_with(20))]);
+        let k = |slot: u64| {
+            finality_parameters_at(&schedule, slot.into(), |config| config)
+                .finality_window
+                .get()
+        };
+        let behind = |tip: u64| {
+            create_canonical_chain_over(NonZero::new(tip + 1).unwrap(), Arc::clone(&schedule))
+                .block_k_behind_tip()
+        };
+
+        assert_eq!((k(20), k(49), k(50)), (10, 10, 20));
+        assert_eq!(behind(30), hash(&20u64), "30 - 20 is K of slot 20");
+        assert_eq!(
+            behind(65),
+            hash(&49u64),
+            "no block of era 1 lies its K behind, and 65 - 49 > K of slot 49"
+        );
+        assert_eq!(behind(75), hash(&55u64), "75 - 55 is K of slot 55");
+        assert_eq!(behind(5), hash(&0u64), "none: the LIB");
     }
 
     #[test]

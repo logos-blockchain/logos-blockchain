@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use lb_cryptarchia_engine::{Slot, State, finality_parameters_at};
+use lb_cryptarchia_engine::{EraSchedule, Slot, State, finality_parameters_at};
 use lb_ledger::config::EraScheduledConfig;
 use lb_log_targets::chain;
 use lb_time::era::EraTimingSchedule;
@@ -65,6 +65,68 @@ pub fn choose_engine_state(start: &Start<'_>) -> (State, Option<Slot>) {
     (State::Online, switched)
 }
 
+/// What the skip of the Prolonged Bootstrap Period reads, as it was when the
+/// node last set or switched to the Bootstrap rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootstrapEntry {
+    /// The fork choice rule the node loaded: the stored record's at a start,
+    /// `None` without one, and the Online rule at a switch while running.
+    pub loaded_rule: Option<State>,
+    /// Whether the operator set the Bootstrap rule.
+    pub force_bootstrap: bool,
+    /// The slot of the tip of the loaded `c_loc`.
+    pub tip_slot: Slot,
+    /// The slot of the clock.
+    pub clock: Slot,
+    /// The slot at which the node last switched to the Online rule.
+    pub switched_to_online_at: Option<Slot>,
+}
+
+impl BootstrapEntry {
+    /// The entry of a start that loaded `record` and the tip at `tip_slot`.
+    #[must_use]
+    pub fn at_start(
+        record: Option<&LastEngineState>,
+        force_bootstrap: bool,
+        tip_slot: Slot,
+        clock: Slot,
+    ) -> Self {
+        Self {
+            loaded_rule: record.map(|record| record.state),
+            force_bootstrap,
+            tip_slot,
+            clock,
+            switched_to_online_at: record.and_then(|record| record.switched_to_online_at),
+        }
+    }
+
+    /// Whether the node skips the Prolonged Bootstrap Period. `config` reads
+    /// the consensus config of an era of `eras`.
+    pub fn skips_prolonged_bootstrap_period<Parameters>(
+        &self,
+        eras: &EraSchedule<Parameters>,
+        config: impl Fn(&Parameters) -> &lb_cryptarchia_engine::Config,
+    ) -> bool {
+        if self.loaded_rule != Some(State::Online) || self.force_bootstrap {
+            return false;
+        }
+        if self.clock < self.tip_slot
+            || self
+                .switched_to_online_at
+                .is_some_and(|switched| self.clock < switched)
+        {
+            return false;
+        }
+        let k = finality_parameters_at(eras, self.tip_slot, config)
+            .finality_window
+            .get();
+        self.clock
+            .into_inner()
+            .saturating_sub(self.tip_slot.into_inner())
+            <= k
+    }
+}
+
 /// The later of the slot of the tip and the slot of the last switch to the
 /// Online rule.
 pub fn last_online(tip_slot: Slot, switched_to_online_at: Option<Slot>) -> Slot {
@@ -96,7 +158,7 @@ mod tests {
     use std::num::NonZero;
 
     use lb_cryptarchia_engine::State::{Bootstrapping, Online};
-    use lb_time::era::{EraEntriesAfterGenesis, EraSchedule, EraTiming};
+    use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
     use lb_utils::math::ProperFraction;
     use time::OffsetDateTime;
 
@@ -174,6 +236,100 @@ mod tests {
             eras: &eras,
             timing: &timing,
         })
+    }
+
+    /// A start that loaded the Online rule, without the operator's flag, with
+    /// the tip at `tip_slot` and the clock at `clock`.
+    fn online_entry(tip_slot: u64, clock: u64) -> BootstrapEntry {
+        BootstrapEntry {
+            loaded_rule: Some(Online),
+            force_bootstrap: false,
+            tip_slot: Slot::new(tip_slot),
+            clock: Slot::new(clock),
+            switched_to_online_at: None,
+        }
+    }
+
+    fn skips(entry: BootstrapEntry) -> bool {
+        let (eras, _) = eras();
+        entry.skips_prolonged_bootstrap_period(&eras, |config| &config.consensus_config)
+    }
+
+    #[test]
+    fn the_period_is_skipped_while_the_tip_lies_at_most_k_behind_the_clock() {
+        assert!(skips(online_entry(10, 10 + GENESIS_K)));
+        assert!(!skips(online_entry(10, 11 + GENESIS_K)));
+    }
+
+    #[test]
+    fn the_period_reads_k_of_the_era_of_the_tip() {
+        // The tip in the Genesis era, the clock in the later era.
+        assert!(skips(online_entry(90, 90 + GENESIS_K)));
+        assert!(!skips(online_entry(90, 91 + GENESIS_K)));
+        // The tip in the later era.
+        assert!(skips(online_entry(120, 120 + LATER_K)));
+        assert!(!skips(online_entry(120, 121 + LATER_K)));
+    }
+
+    #[test]
+    fn the_period_is_not_skipped_without_a_loaded_online_rule() {
+        let entry = online_entry(10, 20);
+        assert!(skips(entry));
+        assert!(!skips(BootstrapEntry {
+            loaded_rule: Some(Bootstrapping),
+            ..entry
+        }));
+        assert!(!skips(BootstrapEntry {
+            loaded_rule: None,
+            ..entry
+        }));
+    }
+
+    #[test]
+    fn the_period_is_not_skipped_with_the_operator_flag() {
+        assert!(!skips(BootstrapEntry {
+            force_bootstrap: true,
+            ..online_entry(10, 20)
+        }));
+    }
+
+    #[test]
+    fn the_period_is_not_skipped_with_the_clock_before_the_tip() {
+        assert!(skips(online_entry(50, 50)));
+        assert!(!skips(online_entry(50, 49)));
+    }
+
+    #[test]
+    fn the_period_is_not_skipped_with_the_clock_before_the_switch() {
+        let at_switch = |clock| BootstrapEntry {
+            switched_to_online_at: Some(Slot::new(30)),
+            ..online_entry(10, clock)
+        };
+        assert!(skips(at_switch(30)));
+        assert!(!skips(at_switch(29)));
+    }
+
+    #[test]
+    fn a_start_reads_the_loaded_record() {
+        assert_eq!(
+            BootstrapEntry::at_start(
+                Some(&record(Online, Some(7))),
+                true,
+                Slot::new(9),
+                Slot::new(11)
+            ),
+            BootstrapEntry {
+                loaded_rule: Some(Online),
+                force_bootstrap: true,
+                tip_slot: Slot::new(9),
+                clock: Slot::new(11),
+                switched_to_online_at: Some(Slot::new(7)),
+            }
+        );
+        assert_eq!(
+            BootstrapEntry::at_start(None, false, Slot::new(9), Slot::new(11)).loaded_rule,
+            None
+        );
     }
 
     #[test]
