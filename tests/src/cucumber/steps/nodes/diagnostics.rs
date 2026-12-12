@@ -1603,7 +1603,8 @@ mod tests {
                 settings
                     .genesis_era_parameters()
                     .cryptarchia
-                    .uncle_reference_window_in_block,
+                    .uncle_reference_window_in_block
+                    .get(),
                 uncle_reference_window
             );
             assert_eq!(

@@ -79,7 +79,7 @@ fn blocks_streaming_config(mut config: RunConfig) -> RunConfig {
             parameters.cryptarchia.security_param = NonZero::new(SECURITY_PARAM).unwrap();
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 4;
+            parameters.cryptarchia.uncle_reference_window_in_block = 4.try_into().unwrap();
         })
         .expect("The changed deployment must be valid.");
     config

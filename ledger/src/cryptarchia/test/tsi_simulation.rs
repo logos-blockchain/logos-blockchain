@@ -66,7 +66,7 @@ const GENESIS: HeaderId = [0; 32];
 const SECURITY_PARAM: u32 = 100;
 /// `f`, as a `(numerator, denominator)` pair.
 const SLOT_ACTIVATION_COEFF: (u32, u32) = (1, 10);
-const UNCLE_REFERENCE_WINDOW_IN_BLOCK: u32 = 12;
+const UNCLE_REFERENCE_WINDOW_IN_BLOCK: NonZero<u32> = NonZero::new(12).unwrap();
 /// Epochs to simulate. The inference is a multiplicative update, so a handful
 /// of epochs is enough for the estimate to settle.
 const EPOCHS: u64 = 6;

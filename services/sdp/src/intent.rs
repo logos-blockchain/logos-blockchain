@@ -568,7 +568,7 @@ mod tests {
             NonZero::new(2).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().unwrap(),
-            12,
+            NonZero::new(12).unwrap(),
             4,
         );
         let epoch_config = lb_cryptarchia_engine::EpochConfig {

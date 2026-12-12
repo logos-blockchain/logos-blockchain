@@ -16,8 +16,10 @@ pub struct Config {
     slot_activation_coeff: ProperFraction,
     stake_inference_learning_rate: NonNegativeF64,
     /// `W`, the width of the uncle reference window in expected
-    /// block-intervals.
-    uncle_reference_window_in_block: u32,
+    /// block-intervals. At least 1, so that `w(B) ≥ 1`: with `w(B) = 0`, rule
+    /// 7 of Block Header Validation would refuse every block, a child of the
+    /// LIB included, and fork pruning would prune the forks from the LIB.
+    uncle_reference_window_in_block: NonZero<u32>,
     /// The most uncles a block may reference.
     max_uncles: u8,
     /// Lottery approximation constants computed from `slot_activation_coeff`
@@ -35,7 +37,7 @@ impl<'de> serde::Deserialize<'de> for Config {
             security_param: NonZero<u32>,
             slot_activation_coeff: ProperFraction,
             stake_inference_learning_rate: NonNegativeF64,
-            uncle_reference_window_in_block: u32,
+            uncle_reference_window_in_block: NonZero<u32>,
             max_uncles: u8,
         }
 
@@ -58,7 +60,7 @@ impl Config {
         security_param: NonZero<u32>,
         slot_activation_coeff: ProperFraction,
         stake_inference_learning_rate: NonNegativeF64,
-        uncle_reference_window_in_block: u32,
+        uncle_reference_window_in_block: NonZero<u32>,
         max_uncles: u8,
     ) -> Self {
         Self {
@@ -78,15 +80,15 @@ impl Config {
     }
 
     /// `W * f^-1`, the maximum number of slots by which the parent of a
-    /// referenced uncle may precede the block referencing it.
-    ///
-    /// Zero when `W` is zero, which disables uncle references.
+    /// referenced uncle may precede the block referencing it. At least `W`, as
+    /// `f < 1`.
     #[must_use]
     pub const fn uncle_reference_window_in_slot(&self) -> u64 {
-        match NonZero::new(self.uncle_reference_window_in_block) {
-            Some(window) => average_slots_for_blocks(window, self.slot_activation_coeff).get(),
-            None => 0,
-        }
+        average_slots_for_blocks(
+            self.uncle_reference_window_in_block,
+            self.slot_activation_coeff,
+        )
+        .get()
     }
 
     /// Whether `slots` is `W * f^-1` or more, compared without rounding.
@@ -97,7 +99,7 @@ impl Config {
             denominator,
         } = self.slot_activation_coeff.get();
         let window_times_denominator =
-            self.uncle_reference_window_in_block as u128 * denominator.get() as u128;
+            self.uncle_reference_window_in_block.get() as u128 * denominator.get() as u128;
         slots as u128 * numerator as u128 >= window_times_denominator
     }
 
@@ -253,7 +255,7 @@ mod tests {
             NonZero::new(10).unwrap(),
             ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
             0.1.try_into().unwrap(),
-            12,
+            NonZero::new(12).unwrap(),
             4,
         );
         assert_eq!(config.security_param(), NonZero::new(10).unwrap());
@@ -276,23 +278,11 @@ mod tests {
             NonZero::new(12).unwrap(),
             ProperFraction::new(1, 75.try_into().unwrap()).unwrap(),
             0.1.try_into().unwrap(),
-            12,
+            NonZero::new(12).unwrap(),
             4,
         );
         assert_eq!(config.base_period_length(), NonZero::new(900).unwrap());
         assert_eq!(config.s_gen(), NonZero::new(225).unwrap());
-    }
-
-    #[test]
-    fn test_zero_uncle_reference_window() {
-        let config = Config::new(
-            NonZero::new(10).unwrap(),
-            ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
-            0,
-            4,
-        );
-        assert_eq!(config.uncle_reference_window_in_slot(), 0);
     }
 
     #[test]
