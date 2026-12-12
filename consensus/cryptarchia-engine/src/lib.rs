@@ -844,22 +844,15 @@ where
         blocks
     }
 
-    /// Rule 7 of Block Header Validation, for a block extending `parent`: the
-    /// block descends from the LIB, or its fork point with the LIB lies less
-    /// than `w(LIB)` slots before the LIB.
+    /// Rule 7 of Block Header Validation, for a block extending `parent`: its
+    /// fork point with the LIB lies less than `w(LIB)` slots before the LIB.
+    /// The fork point of a descendant of the LIB is the LIB, which passes as
+    /// `w(LIB) ≥ 1`.
     #[must_use]
     pub fn admits_child_of(&self, parent: &Branch<Id>) -> bool {
-        let lib = self.lib_branch();
-        if self.branches.is_ancestor(lib, parent) {
-            return true;
-        }
-        self.branches.lca(parent, lib).is_some_and(|fork_point| {
-            fork_point
-                .slot
-                .into_inner()
-                .saturating_add(self.widest_uncle_window(lib.slot))
-                > lib.slot.into_inner()
-        })
+        self.branches
+            .lca(parent, self.lib_branch())
+            .is_some_and(|fork_point| self.within_uncle_window(fork_point.slot))
     }
 
     /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
@@ -867,23 +860,23 @@ where
     /// parent, as its fork point with the LIB is no later than it.
     #[must_use]
     pub fn admits_block_at(&self, slot: Slot) -> bool {
+        self.within_uncle_window(slot)
+    }
+
+    /// Whether a block that forks from the chain of the LIB at `fork_point`
+    /// lies on a fork that no further block can extend: `fork_point` lies
+    /// `w(LIB)` or more slots before the LIB.
+    fn is_beyond_uncle_window(&self, fork_point: &Branch<Id>) -> bool {
+        !self.within_uncle_window(fork_point.slot)
+    }
+
+    /// `slot + w(LIB) > sl(LIB)`: the comparison of rule 7 of Block Header
+    /// Validation, for a fork point at `slot`.
+    fn within_uncle_window(&self, slot: Slot) -> bool {
         let lib = self.lib_branch();
         slot.into_inner()
             .saturating_add(self.widest_uncle_window(lib.slot))
             > lib.slot.into_inner()
-    }
-
-    /// Whether a block that forks from the chain of the LIB at `fork_point`
-    /// lies on a fork that no further block can extend: `fork_point` is not
-    /// the LIB and lies `w(LIB)` or more slots before it.
-    fn is_beyond_uncle_window(&self, fork_point: &Branch<Id>) -> bool {
-        let lib = self.lib_branch();
-        fork_point.id != lib.id
-            && fork_point
-                .slot
-                .into_inner()
-                .saturating_add(self.widest_uncle_window(lib.slot))
-                <= lib.slot.into_inner()
     }
 
     /// Runs the fork choice rule over the adoptable tips `C_T`.
@@ -2510,6 +2503,34 @@ pub mod tests {
             .expect("a block descending from the LIB should be admitted");
     }
 
+    /// Rule 7 reads `w(B_imm)`, the widest window of the eras from the slot of
+    /// the LIB on, not the window of the era of the block.
+    #[test]
+    fn rule_7_reads_the_widest_window_from_the_lib() {
+        // A window of 10 slots up to slot 49, and of 30 slots from slot 50.
+        // b0 - b1 - ... - b40(LIB) - ... - b46, block `i` at slot `i`.
+        let eras = schedule(
+            50,
+            config_with_window(10, 1),
+            [(1, config_with_window(10, 3))],
+        );
+        let mut cryptarchia = create_canonical_chain_over(47.try_into().unwrap(), eras);
+        cryptarchia.branches.lib = hash(&40u64);
+
+        // A block at slot 46, of the era with a window of 10 slots, forking at
+        // b15: 15 + 30 is above 40.
+        cryptarchia
+            .receive_block(hash(&100u64), hash(&15u64), 46.into(), &[])
+            .expect("the fork point lies within w(B_imm)");
+        // Forking at b10: 10 + 30 is not above 40.
+        assert_eq!(
+            cryptarchia
+                .receive_block(hash(&101u64), hash(&10u64), 46.into(), &[])
+                .err(),
+            Some(Error::OutsideUncleWindow(hash(&101u64)))
+        );
+    }
+
     #[test]
     fn the_widest_uncle_window_covers_the_later_eras() {
         // 10 slots in era 0, 30 from slot 50 in era 1.
@@ -2655,6 +2676,46 @@ mod uncle_tests {
         );
 
         assert_eq!(select(&engine, b1, 11), Vec::<HeaderId>::new());
+    }
+
+    /// Rule 7 and fork pruning at the narrowest window, `w(LIB) = 1` slot,
+    /// with the LIB at b3: `sl + w` is below `sl(LIB)` for b1, equal to it for
+    /// b2, and above it for the LIB itself.
+    #[test]
+    fn rule_7_and_fork_pruning_compare_at_the_minimum_window() {
+        // g(0) - b1(1) - b2(2) - b3(3) - ... - b13(13)
+        //         \       \       \
+        //          x1(2)   x2(3)   x3(4)
+        let [x1, x2, x3] = [101u64, 102, 103];
+        let blocks: Vec<(HeaderId, HeaderId, Slot)> = (1..=13u64)
+            .map(|i| (i, i - 1, i.into()))
+            .chain([(x1, 1, 2.into()), (x2, 2, 3.into()), (x3, 3, 4.into())])
+            .collect();
+
+        let mut engine = build_tree(1, 0, blocks.clone());
+        engine.branches.lib = 3;
+        for (parent, admitted) in [(1, false), (2, false), (3, true), (x3, true), (4, true)] {
+            let parent = engine.branches.get(&parent).unwrap().clone();
+            assert_eq!(
+                engine.admits_child_of(&parent),
+                admitted,
+                "a child of {}",
+                parent.id
+            );
+        }
+        for (slot, admitted) in [(1u64, false), (2, false), (3, true)] {
+            assert_eq!(
+                engine.admits_block_at(slot.into()),
+                admitted,
+                "a block at {slot}"
+            );
+        }
+
+        // k = 10 puts the LIB at b3.
+        let (engine, pruned) = build_tree(1, 0, blocks).online();
+        assert_eq!(engine.lib(), 3);
+        assert_eq!(pruned.stale_blocks, [x1, x2].into());
+        assert!(engine.branches.tips.contains(&x3));
     }
 
     #[test]
