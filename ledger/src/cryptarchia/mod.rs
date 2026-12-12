@@ -1305,7 +1305,9 @@ pub mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            NonZero::new(30).unwrap(),
+            // `K = k` slots and `φ = k`: with a block in every slot, the LIB
+            // lies `k` blocks below the tip.
+            NonZero::new(1).unwrap(),
             1,
             1f64.try_into().expect("1 > 0"),
             window,
@@ -2597,7 +2599,7 @@ pub mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(4).unwrap(),
                 ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-                NonZero::new(60).unwrap(),
+                NonZero::new(4).unwrap(),
                 4,
                 0.5f64.try_into().expect("1/2 > 0"),
                 NonZero::new(12).unwrap(),

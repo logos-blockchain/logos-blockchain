@@ -29,7 +29,8 @@ use tokio::time::timeout;
 
 const NODE_COUNT: usize = 2;
 const SECURITY_PARAM: u32 = 7;
-const MIN_LIB_HEIGHT: usize = 3;
+/// The cases read heights down to `lib_height − 3`, which must be at least 1.
+const MIN_LIB_HEIGHT: usize = 4;
 const MIN_BLOCKS_ABOVE_LIB: usize = 2;
 const WAIT_FOR_LIB_AND_TIP_TIMEOUT: Duration = Duration::from_mins(10);
 
@@ -93,8 +94,10 @@ fn blocks_streaming_config(mut config: RunConfig) -> RunConfig {
     config
 }
 
+/// The LIB trails the tip by `K` slots, not by a number of blocks, so the tip
+/// height bounds only the heights the wait checks.
 fn required_tip_height() -> u64 {
-    u64::from(SECURITY_PARAM) + MIN_LIB_HEIGHT as u64 + MIN_BLOCKS_ABOVE_LIB as u64
+    MIN_LIB_HEIGHT as u64 + MIN_BLOCKS_ABOVE_LIB as u64
 }
 
 async fn wait_for_lib_and_tip(nodes: &[StartedNode<LbcEnv>]) -> lb_chain_service::CryptarchiaInfo {
@@ -118,7 +121,9 @@ async fn wait_for_lib_and_tip(nodes: &[StartedNode<LbcEnv>]) -> lb_chain_service
                     .iter()
                     .all(|info| info.height >= min_height);
 
-                if all_reached_min_height {
+                // The walk of `canonical_chain` stops at height 1, so it finds
+                // the LIB only once the LIB has left genesis.
+                if all_reached_min_height && infos[0].lib_slot.into_inner() >= 1 {
                     let chain = canonical_chain(&nodes[0].client, &infos[0]).await;
                     if chain.lib_height >= MIN_LIB_HEIGHT
                         && chain.tip_height >= chain.lib_height + MIN_BLOCKS_ABOVE_LIB

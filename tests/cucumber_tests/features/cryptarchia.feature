@@ -67,7 +67,9 @@ Feature: Cryptarchia
     And the cluster uses prolonged bootstrap period of 0 seconds
     And I start node "NODE_1"
     And I start peer node "NODE_2" connected to node "NODE_1"
-    Then all nodes share the same LIB at or above height 5 in 300 seconds
+    # K = 3·⌊k/f⌋ − 1 = 149 slots at k 5, f 1/10 and 1-second slots: block 5
+    # comes about 50 seconds after genesis and becomes the LIB 149 seconds later.
+    Then all nodes share the same LIB at or above height 5 in 420 seconds
     Then I stop all nodes
 
   @cryptarchia_ci @cryptarchia_recovery
