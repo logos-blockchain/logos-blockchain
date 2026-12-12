@@ -796,6 +796,17 @@ mod tests {
         assert_eq!(Proposal::max_encoded_size(limits), 16_819);
     }
 
+    /// The smallest proposal, with no uncle and no reference: the header, the
+    /// count of the uncles and the count of the references.
+    #[test]
+    fn minimum_proposal_matches_the_specified_size() {
+        use lb_binary_codec::canonical::BinaryEncode as _;
+
+        let proposal = block_with_uncles(Uncles::empty(), create_proof()).to_proposal();
+        assert_eq!(proposal.encode().len(), 272 + 1 + 2);
+        assert_eq!(proposal.encode().len(), 275);
+    }
+
     /// An entry is its block ID then its slot, in 40 bytes.
     #[test]
     fn uncle_reference_encodes_block_id_then_slot() {
@@ -812,19 +823,23 @@ mod tests {
     /// The `body_root` vector with two entries of the protocol's Test Vectors.
     #[test]
     fn body_root_matches_the_two_entry_vector() {
-        let entry = |id: &str, slot: u64| {
-            let id: [u8; 32] = hex::decode(id).unwrap().try_into().unwrap();
-            UncleReference::new(HeaderId::from(id), Slot::from(slot))
+        use lb_binary_codec::canonical::BinaryEncode as _;
+
+        let entry = |encoded: &str| {
+            let bytes = hex::decode(encoded).unwrap();
+            let id: [u8; 32] = bytes[..32].try_into().unwrap();
+            let slot = u64::from_le_bytes(bytes[32..].try_into().unwrap());
+            let entry = UncleReference::new(HeaderId::from(id), Slot::from(slot));
+            assert_eq!(hex::encode(entry.encode()), encoded);
+            entry
         };
         let uncles = Uncles::try_new(
             vec![
                 entry(
-                    "230edaf37b40e7014c135450c4722381d96a6e6eaf1347cde7cbc9abfafc2229",
-                    0x66,
+                    "62146e1c23813799d7922496b9291ed7371a7993a52b93e2cfd5df2ba2a753d16600000000000000",
                 ),
                 entry(
-                    "086fb1fcc2187d7c039da8ae90d11fc9112d1bad7dd7ce8a6a6742ca3fa45770",
-                    0x77,
+                    "3da8c63599fec7727069f38987a889156792cb36c0c44ea09bcd009208ab764c7700000000000000",
                 ),
             ],
             TEST_MAX_UNCLES,
@@ -835,14 +850,14 @@ mod tests {
         h.update(uncles.encode_to_vec());
         h.update(
             <[u8; 32]>::try_from(
-                hex::decode("aa382ffaf21cb089a1f53cec361e61fe140bc6c06b13629a06027431cc8d802d")
+                hex::decode("8725387724b3777c48ee176f774a14e6e73c95059c53dbf37cff174f654262a4")
                     .unwrap(),
             )
             .unwrap(),
         );
         assert_eq!(
             hex::encode(<[u8; 32]>::from(h.finalize())),
-            "1c46a67bef0fa1543b8d9ab95d5ee891c7939c5d5e0f9f44c72d00c0074c59a7"
+            "ad63af1969f78874e6a080e97d17c68285ec5879b46079d896ba1b57bdcd7ac2"
         );
     }
 

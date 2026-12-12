@@ -812,6 +812,19 @@ mod body_root_test_vectors {
             hex::encode(crate::block::body_root(&Uncles::empty(), &txs).0),
             "4287950a06e4729b6e312124f9843dd3799a47fa0ddd6e37434d4a340b715b48"
         );
+        // The entries of the headers `uncle_header` builds from 0x66 and 0x77.
+        for (byte, entry) in [
+            (
+                0x66,
+                "62146e1c23813799d7922496b9291ed7371a7993a52b93e2cfd5df2ba2a753d16600000000000000",
+            ),
+            (
+                0x77,
+                "3da8c63599fec7727069f38987a889156792cb36c0c44ea09bcd009208ab764c7700000000000000",
+            ),
+        ] {
+            assert_eq!(hex::encode(uncle(byte).encode_to_vec()), entry);
+        }
         let uncles = Uncles::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         assert_eq!(
             hex::encode(crate::block::body_root(&uncles, &txs).0),
