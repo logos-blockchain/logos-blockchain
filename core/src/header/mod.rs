@@ -644,9 +644,9 @@ mod body_root_test_vectors {
         "decfa2ccf3441f0fea77a42e2af47a49045261bd4b3d0c89eda8017e9cbb04a0",
     ];
 
-    /// The specification's `uncle_headers[0]` and `uncle_headers[1]`, the
-    /// encodings of `uncle_header(0x66)` and `uncle_header(0x77)`.
-    const SPEC_UNCLE_HEADERS: [&str; 2] = [
+    /// The encodings of `uncle_header(0x66)` and `uncle_header(0x77)`. They pin
+    /// the node's header encoding. The specification lists no header vector.
+    const UNCLE_HEADERS: [&str; 2] = [
         concat!(
             "6600000000000000",
             "6768",
@@ -858,12 +858,12 @@ mod body_root_test_vectors {
     }
 
     #[test]
-    fn header_encoding_matches_the_spec_vectors() {
-        for (byte, spec) in [0x66, 0x77].into_iter().zip(SPEC_UNCLE_HEADERS) {
+    fn uncle_header_encoding_matches_the_pinned_bytes() {
+        for (byte, encoded) in [0x66, 0x77].into_iter().zip(UNCLE_HEADERS) {
             let header = uncle_header(byte);
-            assert_eq!(hex::encode(header.encode_to_vec()), spec);
+            assert_eq!(hex::encode(header.encode_to_vec()), encoded);
             assert_eq!(
-                Header::decode_all(&hex::decode(spec).unwrap(), &()).unwrap(),
+                Header::decode_all(&hex::decode(encoded).unwrap(), &()).unwrap(),
                 header
             );
         }
