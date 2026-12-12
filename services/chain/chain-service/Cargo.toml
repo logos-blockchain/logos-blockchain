@@ -57,4 +57,5 @@ tempfile                      = { workspace = true }
 
 [features]
 openapi          = ["dep:utoipa", "lb-core/openapi", "lb-cryptarchia-engine/openapi"]
+test-utils       = []
 tokio-task-names = ["lb-utils/tokio-task-names"]

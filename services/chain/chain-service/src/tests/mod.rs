@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use lb_binary_codec::canonical::BinaryEncode as _;
 use lb_core::{
     block::{
-        Block, BlockTransactions, TxInBlock, UncleHeaders, body_root,
+        Block, BlockTransactions, TxInBlock, UncleReference, Uncles, body_root,
         genesis::{GenesisBlock, GenesisBlockBuilder},
     },
     crypto::ZkHasher,
@@ -47,7 +47,7 @@ use lb_core::{
     },
     sdp::ServiceParameters,
 };
-use lb_cryptarchia_engine::{EpochConfig, EraSchedule, Slot, UncleSlots};
+use lb_cryptarchia_engine::{EpochConfig, EraSchedule, Slot};
 use lb_cryptarchia_sync::HeaderId;
 use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Fr};
 use lb_imt::store::ImtError;
@@ -97,7 +97,7 @@ fn bootstrapping_chain_of_three_blocks() -> (Cryptarchia, Vec<(Slot, HeaderId)>)
     let k = NonZero::<u32>::new(1).unwrap();
     let config = ledger_config(k);
 
-    let (secret_key, note) = note();
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
     let genesis_id: HeaderId = [0; 32].into();
     let mut cryptarchia = Cryptarchia::from_genesis(
         genesis_id,
@@ -118,7 +118,7 @@ fn bootstrapping_chain_of_three_blocks() -> (Cryptarchia, Vec<(Slot, HeaderId)>)
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .expect("should find a winning slot");
 
@@ -148,7 +148,7 @@ fn cryptarchia_switch_to_online() {
     let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
     cryptarchia.prune_ledger_states(&pruned_blocks);
     assert_eq!(cryptarchia.lib(), block_ids[2]);
-    // All immutable blocks (G, B1, excluding LIB) should have been pruned
+    // G and B1 became immutable.
     assert_eq!(
         pruned_blocks
             .immutable_blocks()
@@ -157,9 +157,100 @@ fn cryptarchia_switch_to_online() {
         HashSet::from([&block_ids[0], &block_ids[1]])
     );
 
-    // Check the ledger states of immutable blocks have been pruned
-    assert!(cryptarchia.ledger.state(&block_ids[0]).is_none());
-    assert!(cryptarchia.ledger.state(&block_ids[1]).is_none());
+    // The uncle window of the LIB, 120 slots, still reaches the immutable
+    // blocks: the base of the nullifier store stays at genesis, and their
+    // states are kept.
+    assert_eq!(cryptarchia.ledger.base(), block_ids[0]);
+    assert!(cryptarchia.ledger.state(&block_ids[1]).is_some());
+}
+
+#[test]
+fn block_extending_a_kept_ancestor_of_the_lib_is_applied() {
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let genesis_id: HeaderId = GENESIS_ID.into();
+    let mut cryptarchia =
+        genesis_cryptarchia_on(note, single_era(ledger_config(NonZero::new(1).unwrap())));
+
+    // G - B1 - B2 - B3
+    let mut block_ids = vec![genesis_id];
+    let mut slot = Slot::new(1);
+    while block_ids.len() < 4 {
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            *block_ids.last().unwrap(),
+            &note,
+            secret_key,
+            slot,
+            Uncles::empty(),
+        )
+        .expect("should find a winning slot");
+        block_ids.push(block.header().id());
+        slot = block.header().slot().strict_add(1.into());
+        let block_slot = block.header().slot();
+        cryptarchia.try_apply_block(block, block_slot).unwrap();
+    }
+
+    // With k=1 the LIB moves to B2, and B1 stays within its uncle window.
+    let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
+    cryptarchia.prune_ledger_states(&pruned_blocks);
+    assert_eq!(cryptarchia.lib(), block_ids[2]);
+
+    // A block extending B1 is applied.
+    let (fork, _) = try_build_block(
+        &cryptarchia,
+        block_ids[1],
+        &note,
+        secret_key,
+        slot,
+        Uncles::empty(),
+    )
+    .expect("should find a winning slot");
+    let fork_id = fork.header().id();
+    let fork_slot = fork.header().slot();
+    cryptarchia.try_apply_block(fork, fork_slot).unwrap();
+    assert!(cryptarchia.has_block(&fork_id));
+    assert!(cryptarchia.ledger.state(&fork_id).is_some());
+}
+
+#[test]
+fn the_base_of_the_ledger_is_the_newest_ancestor_the_engine_removed() {
+    let (secret_key, note) = note();
+    // `k = 1`, and `W = 1` at `f = 1/10`: a window of 10 slots.
+    let (mut cryptarchia, _) = genesis_cryptarchia_on(
+        note,
+        single_era(ledger_config_with_uncles(NonZero::<u32>::MIN, 1, 4)),
+    )
+    .online();
+    let mut tip: HeaderId = GENESIS_ID.into();
+    let mut slot = Slot::new(1);
+    for _ in 0..12 {
+        let (block, _) =
+            try_build_block(&cryptarchia, tip, &note, secret_key, slot, Uncles::empty())
+                .expect("should find a winning slot");
+        let block_slot = block.header().slot();
+        (tip, slot) = (block.header().id(), block_slot.strict_add(1.into()));
+        cryptarchia.try_apply_block(block, block_slot).unwrap();
+
+        // The oldest block of the tree is genesis while genesis is inside the
+        // uncle window of the LIB, and the base's child once it is not.
+        let branches = cryptarchia.consensus.branches();
+        let mut root = branches.get(&tip).unwrap();
+        while let Some(parent) = branches.get(&root.parent())
+            && parent.id() != root.id()
+        {
+            root = parent;
+        }
+        let base = cryptarchia.ledger.base();
+        let lib_slot = cryptarchia.info().lib_slot;
+        if cryptarchia.consensus.widest_uncle_window(lib_slot) > lib_slot.into_inner() {
+            assert_eq!(root.id(), HeaderId::from(GENESIS_ID));
+            assert_eq!(base, root.id());
+        } else {
+            assert_eq!(root.parent(), base);
+            assert!(branches.get(&base).is_none());
+        }
+    }
+    assert_ne!(cryptarchia.ledger.base(), HeaderId::from(GENESIS_ID));
 }
 
 /// An immutable index write as the storage received it.
@@ -315,7 +406,7 @@ async fn get_block_ids_from_memory_and_storage() {
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .unwrap();
         verify_and_process_block(
@@ -368,7 +459,7 @@ async fn get_block_ids_from_memory_and_storage() {
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .unwrap();
         verify_and_process_block(
@@ -427,27 +518,33 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
         OutboundRelay::new(time_tx),
     );
 
-    let lib = [0; 32].into();
+    let (_, note) = note();
+    let cryptarchia = genesis_cryptarchia(note);
     let missing_tip = [1; 32].into();
 
-    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, MemKv, TestRuntimeServiceId>::load_recovery_blocks_or_fall_back_to_lib(
-        missing_tip, lib, relays.storage().clone()
-    )
-    .await;
+    let recovery_blocks =
+        CryptarchiaConsensus::<_, SystemTimeBackend, MemKv, TestRuntimeServiceId>::load_tree_blocks(
+            &cryptarchia,
+            missing_tip,
+            &[missing_tip],
+            relays.storage(),
+        )
+        .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
     assert_eq!(recovery_blocks.blocks, []);
 }
 
-/// The chain must be recovered successfully from storage by skipping the uncle
-/// validation.
+/// A restart restores the chain of the tip when an entry of it names a fork
+/// block whose parent is older than the LIB.
 ///
 /// Build a chain:
 /// G -- B1 -- B2(uncles=[U1])
 ///    \
 ///      U1
-/// and recover the chain from the state persisted with `LIB = B1` and
-/// `tip = B2`, where `U1`'s parent `G` is older than LIB.
+/// and recover the chain from the state persisted with `LIB = B1`, the base of
+/// the nullifier store at `G`, and tips `B2` and `U1`, where `U1`'s parent `G`
+/// is older than LIB. `B2` is adopted again once `U1` is restored.
 #[tokio::test(flavor = "multi_thread")]
 async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     type Tx = SignedOps<Preverified, StandardMode>;
@@ -471,23 +568,40 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         &note,
         secret_key,
         u1.header().slot().strict_add(1.into()),
-        UncleHeaders::try_new(vec![signed_header(&u1)], 4).unwrap(),
+        Uncles::try_new(vec![uncle_entry(&u1)], 4).unwrap(),
     )
     .unwrap();
     let (b1_id, b2_id, b2_slot) = (b1.header().id(), b2.header().id(), b2.header().slot());
+    let u1_id = u1.header().id();
 
-    // Before the restart: `B1` and `B2` are verified and stored.
+    // Before the restart: `B1`, `U1` and `B2` are verified and stored.
     let mut stored = genesis_cryptarchia(note);
-    for block in [b1.clone(), b2] {
+    for block in [b1.clone(), u1, b2] {
         verify_and_process_block(&mut stored, block, b2_slot, &relays, &new_block_tx, &lib_tx)
             .await
             .expect("the block should be valid before the restart");
     }
 
-    // The store was finalized at `B1` before the restart.
-    write_lib_state_at(&stored, &b1);
+    // The LIB moved to `B1` before the restart. `G` lies within its uncle
+    // window, so the base of the nullifier store stays at `G`.
+    stored
+        .ledger
+        .prune_with_lib_state(
+            b1_id,
+            &lb_cryptarchia_engine::PrunedBlocks::new(),
+            &LibInfo {
+                parent: GENESIS_ID.into(),
+                slot: b1.header().slot(),
+                length: 1,
+                uncles: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(stored.ledger.base(), HeaderId::from(GENESIS_ID));
     let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
+        tips: vec![b2_id, u1_id],
+        broadcast: Vec::new(),
         tip_era: TipEra {
             slot: b2_slot,
             fork_digest: ForkDigest::from([0; 32]),
@@ -495,7 +609,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         lib: b1_id,
         lib_block_length: 1,
         lib_block_slot: b1.header().slot(),
-        lib_block_uncle_slots: UncleSlots::default(),
+        lib_block_uncles: Vec::new(),
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
@@ -522,10 +636,339 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         &lib_tx,
     )
     .await;
+    assert_eq!(stored.tip(), b2_id);
     let initialized = initialized.expect("the chain should be recovered");
     assert!(!initialized.fell_back_to_lib);
     assert_eq!(initialized.cryptarchia.lib(), b1_id);
     assert_eq!(initialized.cryptarchia.tip(), b2_id);
+}
+
+/// A restart restores the base of the nullifier store, applies the canonical
+/// blocks from the base to the LIB on the ledger alone, then the blocks above
+/// the LIB, and comes back with the same states.
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    // Room for every block this test broadcasts: nothing reads them.
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(100);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    // `k = 1`, and `W = 3` at `f = 1/10`: a window of 30 slots.
+    let era_schedule = single_era(ledger_config_with_uncles(NonZero::<u32>::MIN, 3, 4));
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let (mut chain, _) = genesis_cryptarchia_on(note, Arc::clone(&era_schedule)).online();
+    let mut blocks = Vec::new();
+    let mut tip = HeaderId::from(GENESIS_ID);
+    let mut next_slot = Slot::new(1);
+    for _ in 0..12 {
+        let (block, _) =
+            try_build_block(&chain, tip, &note, secret_key, next_slot, Uncles::empty()).unwrap();
+        let slot = block.header().slot();
+        (tip, next_slot) = (block.header().id(), slot.strict_add(1.into()));
+        blocks.push(block.clone());
+        verify_and_process_block(&mut chain, block, slot, &relays, &new_block_tx, &lib_tx)
+            .await
+            .expect("the block should be valid");
+    }
+    let (lib, base) = (chain.lib(), chain.ledger.base());
+    let lib_slot = chain.lib_branch().slot().into_inner();
+    // The newest block at least 30 slots before the LIB.
+    let expected_base = blocks
+        .iter()
+        .rev()
+        .find(|block| block.header().slot().into_inner() + 30 <= lib_slot)
+        .expect("the LIB is more than 30 slots above the first block");
+    assert_eq!(base, expected_base.header().id());
+    assert_ne!(base, lib);
+
+    let recovery_state = CryptarchiaConsensusState {
+        tip,
+        tips: vec![tip],
+        broadcast: Vec::new(),
+        tip_era: TipEra {
+            slot: chain.tip_branch().slot(),
+            fork_digest: ForkDigest::from([0; 32]),
+        },
+        lib,
+        lib_block_length: chain.lib_branch().length(),
+        lib_block_slot: lib_slot.into(),
+        lib_block_uncles: Vec::new(),
+        genesis_id: GENESIS_ID.into(),
+        storage_blocks_to_remove: HashSet::new(),
+        immutable_blocks_to_index: BTreeMap::new(),
+        last_engine_state: None,
+    };
+    let restored = CryptarchiaConsensus::<
+        Tx,
+        SystemTimeBackend,
+        MemKv,
+        TestRuntimeServiceId,
+    >::initialize_cryptarchia(
+        &recovery_state,
+        chain.ledger.store(),
+        &genesis_block_with(&[note]).into(),
+        &BootstrapConfig {
+            prolonged_bootstrap_period: std::time::Duration::ZERO,
+            force_bootstrap: false,
+            offline_grace_period: OfflineGracePeriodConfig::default(),
+        },
+        era_schedule,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the chain should be recovered")
+    .cryptarchia;
+
+    assert_eq!((restored.lib(), restored.tip()), (lib, tip));
+    assert_eq!(restored.ledger.base(), base);
+    for block in &blocks {
+        let id = block.header().id();
+        assert_eq!(
+            restored.ledger.state(&id),
+            chain.ledger.state(&id),
+            "the state of the block of slot {}",
+            block.header().slot().into_inner()
+        );
+    }
+}
+
+/// Rule 7 refuses a block 120 slots (`W·f⁻¹`) or more before the LIB as
+/// outside the uncle window, even once its parent is pruned, instead of
+/// reporting its parent missing.
+///
+/// G -- B1 -- B2(LIB) -- B3
+///        \
+///         X
+#[test]
+fn block_too_far_before_the_lib_is_outside_the_uncle_window() {
+    let (secret_key, note) = note();
+    let (mut chain, _) =
+        genesis_cryptarchia_on(note, single_era(ledger_config(NonZero::<u32>::MIN))).online();
+    let build = |chain: &Cryptarchia, parent, slot: Slot| {
+        try_build_block(chain, parent, &note, secret_key, slot, Uncles::empty())
+            .unwrap()
+            .0
+    };
+    let apply = |chain: &mut Cryptarchia, parent, slot: Slot| {
+        let block = build(chain, parent, slot);
+        let (id, slot) = (block.header().id(), block.header().slot());
+        chain.try_apply_block(block, slot).unwrap();
+        (id, slot)
+    };
+
+    let (b1, b1_slot) = apply(&mut chain, GENESIS_ID.into(), Slot::new(1));
+    let x = build(&chain, b1, b1_slot.strict_add(1.into()));
+    let x_id = x.header().id();
+    let (b2, b2_slot) = apply(&mut chain, b1, x.header().slot().strict_add(120.into()));
+    let (_, b3_slot) = apply(&mut chain, b2, b2_slot.strict_add(1.into()));
+    assert_eq!(chain.lib(), b2);
+    assert!(!chain.has_block(&b1));
+
+    assert!(matches!(
+        chain.verify_block(x, b3_slot),
+        Err(Error::OutsideUncleWindow(id)) if id == x_id
+    ));
+}
+
+/// A restart rebuilds the block tree: an ancestor of the LIB above the base of
+/// the nullifier store, and a fork from it, come back with their ledger states
+/// and whether `broadcast` holds for them.
+/// A block applied after the restart on that fork reads the fork's own past, as
+/// on a node that did not restart.
+///
+/// G - .. - P - Ba(spends a) - Bc(spends c)
+///           \
+///            F(spends a) - C(spends b)
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a restart test builds its whole chain"
+)]
+async fn restart_keeps_the_tree_within_the_window() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    // Room for every block this test broadcasts: nothing reads them.
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(100);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    // `W = 10` at `f = 1/10`: a window of 100 slots. `k = 3` makes epochs of
+    // 300 slots, so the chain stays in the first epoch, where the aged path of
+    // the leader at genesis is valid.
+    let config = ledger_config_with_uncles(NonZero::new(3).unwrap(), 10, 4);
+    let era_schedule = single_era(config.clone());
+    let (secret_key, mut leader) = note_with_key(Fr::from(1u64));
+    // Nearly all the stake, so that the leader wins about one slot in ten.
+    leader.value *= 100;
+    let (key_a, note_a) = note_with_key(Fr::from(2u64));
+    let (key_b, note_b) = note_with_key(Fr::from(3u64));
+    let (key_c, note_c) = note_with_key(Fr::from(4u64));
+    let notes = [leader, note_a, note_b, note_c];
+    let paths = commitment_paths(&notes);
+    let nullifiers = [(note_a, key_a), (note_b, key_b), (note_c, key_c)].map(|(note, key)| {
+        derive_note_nullifier(&note.commitment(), &ZkKey::new(key).nullifier_key())
+    });
+    let spent = |state: &LedgerState| {
+        nullifiers.map(|nullifier| {
+            state
+                .latest_note_sets()
+                .ledger()
+                .contains_nullifier(&nullifier)
+                .unwrap()
+        })
+    };
+    let (mut chain, _) = Cryptarchia::from_genesis(
+        GENESIS_ID.into(),
+        LedgerState::from_notes(notes, &config, &genesis_parameters()),
+        Arc::clone(&era_schedule),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    )
+    .unwrap()
+    .online();
+
+    let apply = async |chain: &mut Cryptarchia, parent: HeaderId, start_slot: Slot, txs| {
+        let (block, _) = try_build_block_with_transactions(
+            chain,
+            parent,
+            &leader,
+            secret_key,
+            &paths[0],
+            start_slot,
+            Uncles::empty(),
+            BlockTransactions::try_new(txs, u16::MAX).unwrap(),
+        )
+        .expect("should find a winning slot");
+        let slot = block.header().slot();
+        verify_and_process_block(chain, block.clone(), slot, &relays, &new_block_tx, &lib_tx)
+            .await
+            .expect("the block should be valid");
+        (block.header().id(), slot, block)
+    };
+    let next = |slot: Slot| slot.strict_add(1.into());
+
+    // P lies more than the window after the first block, so the base of the
+    // nullifier store leaves genesis once the LIB passes P.
+    let (mut p, mut p_slot, _) = apply(&mut chain, GENESIS_ID.into(), Slot::new(1), vec![]).await;
+    let first_slot = p_slot.into_inner();
+    while p_slot.into_inner() < first_slot + 100 {
+        (p, p_slot, _) = apply(&mut chain, p, next(p_slot), vec![]).await;
+    }
+    let (ba, ba_slot, _) = apply(
+        &mut chain,
+        p,
+        next(p_slot),
+        vec![burn_tx(&note_a, key_a, &paths[1])],
+    )
+    .await;
+    let (mut tip, mut tip_slot, _) = apply(
+        &mut chain,
+        ba,
+        next(ba_slot),
+        vec![burn_tx(&note_c, key_c, &paths[3])],
+    )
+    .await;
+    while chain.lib() != ba {
+        (tip, tip_slot, _) = apply(&mut chain, tip, next(tip_slot), vec![]).await;
+    }
+    let base = chain.ledger.base();
+    assert_ne!(base, HeaderId::from(GENESIS_ID));
+    assert_ne!(base, p);
+    assert!(chain.has_block(&p), "P lies within the window of the LIB");
+
+    let (f, f_slot, _) = apply(
+        &mut chain,
+        p,
+        next(tip_slot),
+        vec![burn_tx(&note_a, key_a, &paths[1])],
+    )
+    .await;
+    let f_state = chain.ledger.state(&f).unwrap().clone();
+    assert_eq!(spent(&f_state), [true, false, false]);
+    assert!(chain.consensus.mark_broadcast(f));
+    let saved = CryptarchiaConsensusState::from_cryptarchia_and_unpruned_blocks(
+        &chain,
+        HashSet::new(),
+        BTreeMap::new(),
+        &era_schedule.map(|_| ForkDigest::from([0; 32])),
+    )
+    .unwrap();
+    assert!(saved.tips.contains(&f));
+
+    // The oracle: C applied on the node that does not restart.
+    let (c, c_slot, c_block) = apply(
+        &mut chain,
+        f,
+        next(f_slot),
+        vec![burn_tx(&note_b, key_b, &paths[2])],
+    )
+    .await;
+    assert!(
+        c_slot.into_inner() < EpochLength::epoch_length(&config).get(),
+        "every block lies in the first epoch"
+    );
+    let c_state = chain.ledger.state(&c).unwrap().clone();
+    assert_eq!(spent(&c_state), [true, true, false]);
+    let (lib, tip) = (chain.lib(), chain.tip());
+
+    let mut restored = CryptarchiaConsensus::<
+        Tx,
+        SystemTimeBackend,
+        MemKv,
+        TestRuntimeServiceId,
+    >::initialize_cryptarchia(
+        &saved,
+        chain.ledger.store(),
+        &genesis_block_with(&notes).into(),
+        &BootstrapConfig {
+            prolonged_bootstrap_period: std::time::Duration::ZERO,
+            force_bootstrap: false,
+            offline_grace_period: OfflineGracePeriodConfig::default(),
+        },
+        era_schedule,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the chain should be recovered")
+    .cryptarchia;
+
+    assert_eq!((restored.lib(), restored.tip()), (lib, tip));
+    assert_eq!(restored.ledger.base(), base);
+    assert!(restored.has_block(&p));
+    assert!(!restored.has_block(&c));
+    assert!(restored.consensus.is_broadcast(&f));
+    assert!(!restored.consensus.is_broadcast(&p));
+    let restored_f_state = restored.ledger.state(&f).expect("the fork is replayed");
+    assert_eq!(restored_f_state, &f_state);
+    assert_eq!(spent(restored_f_state), spent(&f_state));
+
+    restored
+        .try_apply_block(c_block, c_slot)
+        .expect("C extends the fork");
+    let restored_c_state = restored.ledger.state(&c).unwrap();
+    assert_eq!(restored_c_state, &c_state);
+    assert_eq!(spent(restored_c_state), [true, true, false]);
 }
 
 /// A block from the network must still be rejected if its slot is ahead of the
@@ -563,7 +1006,7 @@ fn unknown_parent_is_reported_missing() {
         &note,
         secret_key,
         b1.header().slot().strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
 
@@ -571,6 +1014,54 @@ fn unknown_parent_is_reported_missing() {
     assert!(matches!(
         result,
         Err(Error::ParentMissing { parent, .. }) if parent == b1.header().id()
+    ));
+}
+
+/// A block missing its parent reports `best_tip()`, which a download of the
+/// parent sends as the local tip, even where it is not the local tip.
+#[test]
+fn missing_parent_reports_the_best_tip() {
+    let (mut cryptarchia, b1, u1, _, secret_key, note) = chain_with_fork();
+
+    // A child of u1, built on a copy of the tree that holds u1.
+    let mut with_u1 = cryptarchia.clone();
+    with_u1
+        .try_apply_block(u1.clone(), u1.header().slot())
+        .unwrap();
+    let (orphan, _) = try_build_block(
+        &with_u1,
+        u1.header().id(),
+        &note,
+        secret_key,
+        u1.header().slot().strict_add(1.into()),
+        Uncles::empty(),
+    )
+    .unwrap();
+
+    // b2 references u1, which is not in the block tree, so the chain of b2 is
+    // not adoptable: the local tip stays at b1, and b2 is the best tip.
+    let (b2, _) = try_build_block(
+        &cryptarchia,
+        b1.header().id(),
+        &note,
+        secret_key,
+        u1.header()
+            .slot()
+            .max(b1.header().slot())
+            .strict_add(1.into()),
+        Uncles::try_new(vec![uncle_entry(&u1)], 4).unwrap(),
+    )
+    .unwrap();
+    cryptarchia
+        .try_apply_block(b2.clone(), b2.header().slot())
+        .unwrap();
+    assert_eq!(cryptarchia.info().tip, b1.header().id());
+
+    let result = cryptarchia.verify_block(orphan.clone(), orphan.header().slot());
+    assert!(matches!(
+        result,
+        Err(Error::ParentMissing { parent, best_tip, .. })
+            if parent == u1.header().id() && best_tip == b2.header().id()
     ));
 }
 
@@ -584,8 +1075,7 @@ fn header_of_applied_block_is_reported_already_applied() {
         .try_apply_block(block.clone(), slot)
         .expect("the block should be applied");
 
-    let result =
-        cryptarchia.verify_header(block.header().clone(), block.uncle_headers().clone(), slot);
+    let result = cryptarchia.verify_header(block.header().clone(), block.uncles().clone(), slot);
     assert!(matches!(
         result,
         Err(Error::AlreadyApplied(id)) if id == block.header().id()
@@ -602,7 +1092,7 @@ fn transactions_not_committed_to_are_rejected() {
     let header = cryptarchia
         .verify_header(
             block.header().clone(),
-            block.uncle_headers().clone(),
+            block.uncles().clone(),
             block.header().slot(),
         )
         .expect("the header is valid");
@@ -654,7 +1144,7 @@ async fn get_block_ids_past_recovered_lib() {
             &note,
             secret_key,
             slot,
-            UncleHeaders::empty(),
+            Uncles::empty(),
         )
         .unwrap();
         slot = block.header().slot().strict_add(1.into());
@@ -677,6 +1167,8 @@ async fn get_block_ids_past_recovered_lib() {
     write_lib_state_at(&stored, b1);
     let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
+        tips: vec![b2_id],
+        broadcast: Vec::new(),
         tip_era: TipEra {
             slot: b2.header().slot(),
             fork_digest: ForkDigest::from([0; 32]),
@@ -684,7 +1176,7 @@ async fn get_block_ids_past_recovered_lib() {
         lib: b1_id,
         lib_block_length: 1,
         lib_block_slot: b1.header().slot(),
-        lib_block_uncle_slots: UncleSlots::default(),
+        lib_block_uncles: Vec::new(),
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
@@ -951,7 +1443,7 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![tx1.clone()], u16::MAX).unwrap(),
     )
     .unwrap();
@@ -965,7 +1457,7 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
         secret_key,
         &paths[0],
         f1.header().slot().strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![tx2.clone()], u16::MAX).unwrap(),
     )
     .unwrap();
@@ -978,7 +1470,7 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![tx1.clone(), tx3.clone()], u16::MAX).unwrap(),
     )
     .unwrap();
@@ -1043,7 +1535,7 @@ fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
         secret_key,
         &commitment_paths(&[note])[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![transfer_tx_with_fake_sig(&note, &fake_key)], u16::MAX)
             .unwrap(),
     )
@@ -1087,7 +1579,7 @@ fn a_copy_failing_an_operation_proof_leaves_the_genuine_block_applicable() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![burn_tx(&funding_note, funding_key, &paths[1])],
             u16::MAX,
@@ -1103,7 +1595,7 @@ fn a_copy_failing_an_operation_proof_leaves_the_genuine_block_applicable() {
     ))]);
     let copy: Block<SignedOps<Preverified, StandardMode>> = Block::reconstruct(
         block.header().clone(),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![
                 SignedOps::from_parts(
@@ -1196,7 +1688,7 @@ fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
         secret_key,
         &paths[0],
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![channel_config_tx(
                 &create_note,
@@ -1230,7 +1722,7 @@ fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
         secret_key,
         &paths[0],
         parent_slot.strict_add(1.into()),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(vec![update_tx(&[&channel_keys[0]])], u16::MAX).unwrap(),
     )
     .expect("should find a winning slot");
@@ -1239,7 +1731,7 @@ fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
 
     let copy: Block<SignedOps<Preverified, StandardMode>> = Block::reconstruct(
         block.header().clone(),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::try_new(
             vec![update_tx(&[&channel_keys[0], &channel_keys[1]])],
             u16::MAX,
@@ -1283,14 +1775,14 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .expect("should find a winning slot");
     let header = block.header();
     let slot = header.slot();
     let check = |header: &Header, current_slot: Slot| {
         cryptarchia
-            .verify_header(header.clone(), UncleHeaders::empty(), current_slot)
+            .verify_header(header.clone(), Uncles::empty(), current_slot)
             .map(|_| ())
             .map_err(ApiError::from)
     };
@@ -1488,7 +1980,7 @@ fn test_chain_with_next_block() -> (Cryptarchia, Block<SignedOps<Preverified, St
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
 
@@ -1576,15 +2068,6 @@ pub fn ledger_config(security_param: NonZero<u32>) -> lb_ledger::Config {
     ledger_config_with_uncles(security_param, 12, 4)
 }
 
-/// [`ledger_config`] with `W`, the uncle reference window in blocks.
-#[must_use]
-pub fn ledger_config_with_uncle_reference_window(
-    security_param: NonZero<u32>,
-    uncle_reference_window_in_block: u32,
-) -> lb_ledger::Config {
-    ledger_config_with_uncles(security_param, uncle_reference_window_in_block, 4)
-}
-
 /// [`ledger_config`], with blocks carrying at most `max_uncles` uncles.
 #[must_use]
 pub fn ledger_config_with_max_uncles(
@@ -1657,7 +2140,7 @@ fn ledger_config_with_uncles(
         security_param,
         ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
         1.0.try_into().unwrap(),
-        uncle_reference_window_in_block,
+        NonZero::new(uncle_reference_window_in_block).expect("W is at least 1"),
         max_uncles,
     );
     let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
@@ -1744,7 +2227,7 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
         secret_key,
         &aged_path,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         BlockTransactions::empty(),
         1,
     )
@@ -1752,7 +2235,7 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
     let (id, slot) = (block.header().id(), block.header().slot());
 
     cryptarchia
-        .verify_header(block.header().clone(), block.uncle_headers().clone(), slot)
+        .verify_header(block.header().clone(), block.uncles().clone(), slot)
         .expect("the proof holds for the value the header carries");
     let err = cryptarchia.try_apply_block(block, slot).err().unwrap();
     assert!(matches!(
@@ -1772,7 +2255,7 @@ pub fn try_build_block(
     note: &Note,
     secret_key: Fr,
     start_slot: Slot,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
     // The reward key of the block is returned with it: its header does not show it.
 ) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
     // The aged path of the note of a one note genesis.
@@ -1786,7 +2269,7 @@ pub fn try_build_block(
         secret_key,
         &aged_path,
         start_slot,
-        uncle_headers,
+        uncles,
         BlockTransactions::empty(),
     )
 }
@@ -1800,7 +2283,7 @@ pub fn try_build_block_with_transactions(
     secret_key: Fr,
     aged_path: &MerklePath,
     start_slot: Slot,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
     transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
     // The reward key of the block is returned with it: its header does not show it.
 ) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
@@ -1811,7 +2294,7 @@ pub fn try_build_block_with_transactions(
         secret_key,
         aged_path,
         start_slot,
-        uncle_headers,
+        uncles,
         transactions,
         0,
     )
@@ -1822,7 +2305,7 @@ fn computed_reward_value(
     cryptarchia: &Cryptarchia,
     parent: HeaderId,
     slot: Slot,
-    uncle_headers: &UncleHeaders,
+    uncles: &Uncles,
     transactions: &BlockTransactions<SignedOps<Preverified, StandardMode>>,
 ) -> Value {
     let eras = cryptarchia.ledger.era_schedule();
@@ -1831,7 +2314,7 @@ fn computed_reward_value(
         .state(&parent)
         .expect("the parent of the block is applied")
         .clone()
-        .try_apply_proposal_header::<HeaderId>(slot, &uncle_headers.slots(), eras)
+        .try_apply_proposal_header::<HeaderId>(slot, &uncles.slots(), eras)
         .and_then(|(state, _)| {
             state.try_apply_block_transactions::<_, HeaderId>(eras, transactions.iter().cloned())
         })
@@ -1848,19 +2331,25 @@ fn build_block_paying(
     secret_key: Fr,
     aged_path: &MerklePath,
     start_slot: Slot,
-    uncle_headers: UncleHeaders,
+    uncles: Uncles,
     transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
     excess_reward: Value,
 ) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
     let start_slot: u64 = start_slot.into();
     let nullifier_key = ZkKey::new(secret_key).nullifier_key();
     let nullifier = derive_note_nullifier(&note.commitment(), &nullifier_key);
+    // The proof verifies against the state of `parent`, as the header does.
+    let parent_state = cryptarchia
+        .ledger
+        .state(&parent)
+        .expect("the parent of the block is applied");
     for slot in start_slot..=(start_slot + 1000) {
-        let epoch_state = cryptarchia.epoch_state_for_slot(slot.into()).unwrap();
-        let tip_state = cryptarchia.ledger.state(&cryptarchia.tip()).unwrap();
+        let epoch_state = parent_state
+            .epoch_state_for_slot::<HeaderId>(slot.into(), cryptarchia.ledger.era_schedule())
+            .unwrap();
         let public_inputs = LeaderPublic::new(
             epoch_state.eligible_root(),
-            tip_state.latest_note_sets().eligible_root(),
+            parent_state.latest_note_sets().eligible_root(),
             epoch_state.nonce,
             slot,
             epoch_state.lottery_0,
@@ -1875,13 +2364,8 @@ fn build_block_paying(
         // reward commitments, and so distinct IDs.
         let reward_key = ZkPublicKey::new(Fr::from(rand::rng().next_u64()));
         let reward = Note::new(
-            computed_reward_value(
-                cryptarchia,
-                parent,
-                slot.into(),
-                &uncle_headers,
-                &transactions,
-            ) + excess_reward,
+            computed_reward_value(cryptarchia, parent, slot.into(), &uncles, &transactions)
+                + excess_reward,
             Fr::from(rand::rng().next_u64()),
             reward_key,
         );
@@ -1891,7 +2375,7 @@ fn build_block_paying(
             &nullifier,
             aged_path,
             &epoch_state.note_sets,
-            tip_state.latest_note_sets(),
+            parent_state.latest_note_sets(),
         )
         .unwrap();
         wallet.nullifier_key = nullifier_key;
@@ -1903,7 +2387,7 @@ fn build_block_paying(
         let id = block_id(
             &parent,
             slot.into(),
-            &body_root(&uncle_headers, transactions.as_slice()),
+            &body_root(&uncles, transactions.as_slice()),
             &reward.commitment(),
             reward.value,
             &unbound.entropy_contribution(),
@@ -1913,7 +2397,7 @@ fn build_block_paying(
         let block = Block::create(
             parent,
             slot.into(),
-            uncle_headers,
+            uncles,
             proof,
             transactions,
             config_for_slot(cryptarchia.ledger.era_schedule(), slot.into()).max_transactions_size,
@@ -1952,7 +2436,7 @@ pub fn chain_with_fork_on(
     Note,
 ) {
     let genesis_id = GENESIS_ID.into();
-    let (secret_key, note) = note();
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
     let mut cryptarchia = genesis_cryptarchia_on(note, era_schedule);
 
     // Both extend the genesis, and the same key wins the same slot, so the
@@ -1963,7 +2447,7 @@ pub fn chain_with_fork_on(
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
     let (b1, _) = try_build_block(
@@ -1972,7 +2456,7 @@ pub fn chain_with_fork_on(
         &note,
         secret_key,
         Slot::new(1),
-        UncleHeaders::empty(),
+        Uncles::empty(),
     )
     .unwrap();
     let b1_header_slot = b1.header().slot();
@@ -1998,7 +2482,7 @@ fn write_lib_state_at(stored: &Cryptarchia, lib: &Block<SignedOps<Preverified, S
             parent: header.parent(),
             slot: header.slot(),
             length: 1,
-            uncle_slots: UncleSlots::default(),
+            uncles: Vec::new(),
         },
     )
     .unwrap();
@@ -2073,13 +2557,18 @@ pub fn commitment_paths(notes: &[Note]) -> Vec<MerklePath> {
     paths
 }
 
-pub fn signed_header(block: &Block<SignedOps<Preverified, StandardMode>>) -> Header {
-    block.header().clone()
+pub fn uncle_entry(block: &Block<SignedOps<Preverified, StandardMode>>) -> UncleReference {
+    UncleReference::new(block.header().id(), block.header().slot())
 }
 
 // A note under a random secret key, so that the notes of one test differ.
 pub fn note() -> (Fr, Note) {
-    let secret_key = Fr::from(rand::rng().next_u64());
+    note_with_key(Fr::from(rand::rng().next_u64()))
+}
+
+// A note under `secret_key`. A test whose result depends on the slots its
+// leader wins takes a fixed key, so that it wins the same slots on every run.
+pub fn note_with_key(secret_key: Fr) -> (Fr, Note) {
     // 10_000 LOGOS, enough to pay a transfer at the genesis gas prices.
     let note = Note::new(
         10_000_000_000_000,

@@ -1,7 +1,9 @@
-use std::num::{NonZero, NonZeroU64};
+use std::num::NonZero;
 
 use lb_pol::LotteryConstants;
 use lb_utils::math::{NonNegativeF64, NonNegativeRatio, ProperFraction};
+
+use crate::{EraSchedule, Slot};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Config {
@@ -14,8 +16,10 @@ pub struct Config {
     slot_activation_coeff: ProperFraction,
     stake_inference_learning_rate: NonNegativeF64,
     /// `W`, the width of the uncle reference window in expected
-    /// block-intervals.
-    uncle_reference_window_in_block: u32,
+    /// block-intervals. At least 1, so that `w(B) ≥ 1`: with `w(B) = 0`, rule
+    /// 7 of Block Header Validation would refuse every block, a child of the
+    /// LIB included, and fork pruning would prune the forks from the LIB.
+    uncle_reference_window_in_block: NonZero<u32>,
     /// The most uncles a block may reference.
     max_uncles: u8,
     /// Lottery approximation constants computed from `slot_activation_coeff`
@@ -33,7 +37,7 @@ impl<'de> serde::Deserialize<'de> for Config {
             security_param: NonZero<u32>,
             slot_activation_coeff: ProperFraction,
             stake_inference_learning_rate: NonNegativeF64,
-            uncle_reference_window_in_block: u32,
+            uncle_reference_window_in_block: NonZero<u32>,
             max_uncles: u8,
         }
 
@@ -56,7 +60,7 @@ impl Config {
         security_param: NonZero<u32>,
         slot_activation_coeff: ProperFraction,
         stake_inference_learning_rate: NonNegativeF64,
-        uncle_reference_window_in_block: u32,
+        uncle_reference_window_in_block: NonZero<u32>,
         max_uncles: u8,
     ) -> Self {
         Self {
@@ -76,15 +80,27 @@ impl Config {
     }
 
     /// `W * f^-1`, the maximum number of slots by which the parent of a
-    /// referenced uncle may precede the block referencing it.
-    ///
-    /// Zero when `W` is zero, which disables uncle references.
+    /// referenced uncle may precede the block referencing it. At least `W`, as
+    /// `f < 1`.
     #[must_use]
     pub const fn uncle_reference_window_in_slot(&self) -> u64 {
-        match NonZero::new(self.uncle_reference_window_in_block) {
-            Some(window) => average_slots_for_blocks(window, self.slot_activation_coeff).get(),
-            None => 0,
-        }
+        average_slots_for_blocks(
+            self.uncle_reference_window_in_block,
+            self.slot_activation_coeff,
+        )
+        .get()
+    }
+
+    /// Whether `slots` is `W * f^-1` or more, compared without rounding.
+    #[must_use]
+    pub const fn reaches_uncle_reference_window(&self, slots: u64) -> bool {
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.get();
+        let window_times_denominator =
+            self.uncle_reference_window_in_block.get() as u128 * denominator.get() as u128;
+        slots as u128 * numerator as u128 >= window_times_denominator
     }
 
     #[must_use]
@@ -130,17 +146,6 @@ impl Config {
         ))
         .expect("s_gen with proper configuration should never be zero")
     }
-}
-
-/// `⌊0.6k⌋`, the upper bound on uncle reference window (`W` blocks).
-///
-/// Keeping the uncle reference window within the finalization window ensures
-/// the parent of any uncle a block may reference is still above LIB.
-#[must_use]
-pub fn max_allowed_uncle_reference_window_in_block(security_param: NonZero<u32>) -> u32 {
-    // Widen `k` to `u64` first, because `6k` can overflow `u32`.
-    let k = NonZeroU64::from(security_param);
-    u32::try_from(k.get() * 6 / 10).expect("floor(0.6k) <= k, so it fits in u32")
 }
 
 /// `⌊k/4f⌋`: the slots [`Config::s_gen`] measures block density over, which a
@@ -220,6 +225,24 @@ pub const fn expected_blocks_per_epoch(
         .expect("expected_blocks_per_epoch with proper configuration should never be zero")
 }
 
+/// `w(B)` of a block `B` of `slot`: the largest uncle reference window, in
+/// slots, over the era of `slot` and every later era of `era_schedule`.
+/// `config` reads the consensus config of an era.
+#[must_use]
+pub fn widest_uncle_window<Parameters>(
+    era_schedule: &EraSchedule<Parameters>,
+    slot: Slot,
+    config: impl Fn(&Parameters) -> &Config,
+) -> u64 {
+    let first_slot = era_schedule.at_slot(slot).first_slot;
+    era_schedule
+        .iter()
+        .filter(|era| era.first_slot >= first_slot)
+        .map(|era| config(era.parameters).uncle_reference_window_in_slot())
+        .max()
+        .expect("The era of `slot` is in the schedule.")
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Mul as _;
@@ -232,7 +255,7 @@ mod tests {
             NonZero::new(10).unwrap(),
             ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
             0.1.try_into().unwrap(),
-            12,
+            NonZero::new(12).unwrap(),
             4,
         );
         assert_eq!(config.security_param(), NonZero::new(10).unwrap());
@@ -255,44 +278,11 @@ mod tests {
             NonZero::new(12).unwrap(),
             ProperFraction::new(1, 75.try_into().unwrap()).unwrap(),
             0.1.try_into().unwrap(),
-            12,
+            NonZero::new(12).unwrap(),
             4,
         );
         assert_eq!(config.base_period_length(), NonZero::new(900).unwrap());
         assert_eq!(config.s_gen(), NonZero::new(225).unwrap());
-    }
-
-    #[test]
-    fn test_max_allowed_uncle_reference_window_in_block() {
-        for (k, expected) in [
-            (1, 0),
-            (2, 1),
-            (3, 1),
-            (4, 2),
-            (5, 3),
-            (10, 6),
-            (30, 18),
-            (120, 72),
-            (u32::MAX, 2_576_980_377),
-        ] {
-            assert_eq!(
-                max_allowed_uncle_reference_window_in_block(NonZero::new(k).unwrap()),
-                expected,
-                "k={k}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_zero_uncle_reference_window() {
-        let config = Config::new(
-            NonZero::new(10).unwrap(),
-            ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
-            0,
-            4,
-        );
-        assert_eq!(config.uncle_reference_window_in_slot(), 0);
     }
 
     #[test]

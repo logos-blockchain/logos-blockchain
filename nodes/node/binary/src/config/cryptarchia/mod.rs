@@ -82,6 +82,7 @@ impl ServiceConfig {
                 let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                 lb_chain_network_service::ChainNetworkEraSettings {
                     slot_activation_coeff: parameters.cryptarchia.slot_activation_coeff.get(),
+                    slot_duration: parameters.time.slot_duration(),
                     block_limits: parameters.cryptarchia.block_limits(),
                 }
             }),
@@ -137,6 +138,11 @@ impl ServiceConfig {
         };
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
             era_schedule,
+            // A Blend round lasts a slot, so `T_M` in rounds is `T_M` in slots.
+            message_traversal: eras.map(|era| {
+                let EraRuleset::V1(parameters) = &era.parameters.ruleset;
+                parameters.blend.message_traversal_rounds()
+            }),
             wallet_config: lb_chain_leader_service::LeaderWalletConfig {
                 funding_pk: user.leader.wallet.funding_pk,
             },

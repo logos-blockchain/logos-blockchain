@@ -49,7 +49,8 @@ impl<BlendService> BlendAdapter<BlendService>
 where
     BlendService: BlendServiceData<NodeId: Send>,
 {
-    pub async fn publish_proposal(&self, proposal: Proposal) {
+    /// Publishes `proposal` through Blend. Returns whether Blend took it.
+    pub async fn publish_proposal(&self, proposal: Proposal) -> bool {
         let payload = DataPayload::from_proposal(&proposal);
         let payload_clone = payload.clone();
 
@@ -60,10 +61,11 @@ where
             .await
         {
             error!(target: LOG_TARGET, "Failed to publish our block proposal through Blend: {error}");
-            return;
+            return false;
         }
 
         log_proposal_submitted(&proposal, &payload_clone);
+        true
     }
 }
 

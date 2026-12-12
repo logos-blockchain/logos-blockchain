@@ -54,7 +54,7 @@ use lb_core::{
     },
     proofs::leader_proof::LeaderPublic,
 };
-use lb_cryptarchia_engine::{Epoch, PrunedBlocks, Slot, UncleSlots};
+use lb_cryptarchia_engine::{Epoch, PrunedBlocks, Slot, UncleSlots, widest_uncle_window};
 use lb_groth16::Fr;
 use lb_imt::store::BlockId;
 use lb_kv_store::{Bytes, DynKvStore};
@@ -63,7 +63,7 @@ use mantle::LedgerState as MantleLedger;
 use nullifier_storage::{
     LIB_STATE_KEY, NullifierStorage, PrunedVersions, attach_state, move_state,
 };
-use rpds::{HashTrieMapSync, HashTrieSetSync};
+use rpds::{HashTrieMapSync, HashTrieSetSync, RedBlackTreeMapSync};
 use thiserror::Error;
 
 use crate::{
@@ -270,22 +270,24 @@ fn block_id<Id: Into<BlockHash>>(id: Id) -> BlockId {
     BlockId(id.into())
 }
 
-/// The LIB, its ledger state, and what the consensus keeps of the LIB block
-/// (`info`), saved in the nullifier DB (`RocksDB`) so that a restarted node can
-/// start from the LIB.
+/// The base of the nullifier DB (`RocksDB`) with its ledger state, and the
+/// LIB with what the consensus keeps of the LIB block (`info`), saved in the
+/// DB so that a restarted node can start from them.
 ///
 /// The nullifier trees are kept in the DB, not in [`LedgerState`], and the
-/// DB deletes old tree nodes each time the LIB moves. The LIB state is saved
-/// together with that move, in one atomic write, so after a restart it always
-/// matches the trees in the DB.
+/// DB deletes old tree nodes each time the base moves. The record is saved
+/// together with that move, in one atomic write, so after a restart its base
+/// always matches the trees in the DB.
 ///
 /// Written by [`Ledger::new_with_lib_state`] and
 /// [`Ledger::prune_with_lib_state`], read by [`Ledger::restore`].
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LibState<Id, Info> {
     pub lib: Id,
-    pub state: LedgerState,
     pub info: Info,
+    /// The base of the DB (see [`Ledger::base`]).
+    pub base: Id,
+    pub base_state: LedgerState,
 }
 
 // Serializes as a [`LibState`] without cloning its fields.
@@ -293,17 +295,24 @@ pub struct LibState<Id, Info> {
 #[serde(rename = "LibState")]
 struct LibStateRef<'a, Id, Info> {
     lib: &'a Id,
-    state: &'a LedgerState,
     info: &'a Info,
+    base: &'a Id,
+    base_state: &'a LedgerState,
 }
 
 fn encode_lib_state<Id: serde::Serialize, Info: serde::Serialize>(
     lib: &Id,
-    state: &LedgerState,
     info: &Info,
+    base: &Id,
+    base_state: &LedgerState,
 ) -> Result<Bytes, LedgerError<Id>> {
-    lb_binary_codec::bincode::SerializeOp::to_bytes(&LibStateRef { lib, state, info })
-        .map_err(|error| LedgerError::LibState(error.to_string()))
+    lb_binary_codec::bincode::SerializeOp::to_bytes(&LibStateRef {
+        lib,
+        info,
+        base,
+        base_state,
+    })
+    .map_err(|error| LedgerError::LibState(error.to_string()))
 }
 
 /// A ledger rebuilt from the LIB state saved in its DB (see
@@ -314,11 +323,17 @@ pub struct Restored<Id: Eq + Hash, Info> {
     pub info: Info,
 }
 
-/// The states of the blocks the chain holds: the LIB and the blocks above it.
+/// The states of the blocks the chain holds: the base of the nullifier DB, the
+/// canonical blocks from the base to the LIB, and the blocks above the LIB.
+///
+/// The base is the newest canonical block at least `w(LIB)` slots before the
+/// LIB, `w` being the widest uncle window
+/// ([`lb_cryptarchia_engine::widest_uncle_window`]). Every block that a block
+/// admitted by the uncle window can extend descends from it.
 ///
 /// The nullifier trees of the states are kept in the nullifier DB, not in
 /// memory (see [`nullifier_storage`]): [`Self::commit_update`] writes the trees
-/// of each block, and [`Self::prune`] moves the LIB up and deletes the
+/// of each block, and [`Self::prune`] moves the base up and deletes the
 /// pruned blocks.
 #[derive(Clone)]
 pub struct Ledger<Id: Eq + Hash> {
@@ -327,38 +342,15 @@ pub struct Ledger<Id: Eq + Hash> {
     /// era of its slot, and each epoch is settled under the config of its era.
     era_schedule: Arc<EraScheduledConfig>,
     storage: NullifierStorage,
-    pending_pruning: PendingPruning<Id>,
-}
-
-// Consensus reports each pruned block once. Keep its storage work until the
-// finalization batch succeeds, even if consensus advances the LIB meanwhile.
-#[derive(Clone)]
-struct PendingPruning<Id: Eq + Hash> {
+    base: Id,
+    /// The LIB of the last [`Self::prune`] that completed.
+    lib: Id,
+    /// The canonical blocks above the base up to the LIB, by slot.
+    immutable: RedBlackTreeMapSync<Slot, Id>,
+    /// The blocks of pruned forks whose storage work has not completed yet.
+    /// Consensus reports each pruned block once: its work is kept until the
+    /// pruning batch succeeds, even if consensus advances the LIB meanwhile.
     stale: HashTrieSetSync<Id>,
-    immutable: HashTrieSetSync<Id>,
-}
-
-impl<Id: Eq + Hash + Copy> PendingPruning<Id> {
-    fn new() -> Self {
-        Self {
-            stale: HashTrieSetSync::new_sync(),
-            immutable: HashTrieSetSync::new_sync(),
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.stale.is_empty() && self.immutable.is_empty()
-    }
-
-    fn extend(&mut self, lib: Id, pruned: &PrunedBlocks<Id>) {
-        for block in pruned.stale_blocks() {
-            self.stale.insert_mut(*block);
-        }
-        for block in pruned.immutable_blocks().values() {
-            self.immutable.insert_mut(*block);
-        }
-        self.immutable.insert_mut(lib);
-    }
 }
 
 impl<Id: Eq + Hash + core::fmt::Debug> core::fmt::Debug for Ledger<Id> {
@@ -381,9 +373,9 @@ impl<Id> Ledger<Id>
 where
     Id: Eq + Hash + Copy,
 {
-    /// A ledger with the state of block `id` as its LIB. The nullifier trees of
-    /// the state become the base of the nullifier DB: the trees every later
-    /// block builds on.
+    /// A ledger with the state of block `id` as its LIB and its base. The
+    /// nullifier trees of the state become the base of the nullifier DB: the
+    /// trees every later block builds on.
     pub fn new(
         id: Id,
         state: LedgerState,
@@ -392,7 +384,7 @@ where
     where
         Id: Into<BlockHash>,
     {
-        Self::with_lib(id, state, era_schedule, |_, _| Ok(None))
+        Self::with_lib(id, state, era_schedule, id, |_, _| Ok(None))
     }
 
     /// Like [`Self::new`], and also saves the [`LibState`] with `info`, in the
@@ -406,17 +398,19 @@ where
     where
         Id: Into<BlockHash> + serde::Serialize,
     {
-        Self::with_lib(id, state, era_schedule, |id, state| {
-            encode_lib_state(id, state, info).map(Some)
+        Self::with_lib(id, state, era_schedule, id, |id, state| {
+            encode_lib_state(id, info, id, state).map(Some)
         })
     }
 
-    /// Rebuilds the ledger from the [`LibState`] saved in `store`, with its LIB
-    /// as the only block, or returns `None` if `store` has none.
+    /// Rebuilds the ledger from the [`LibState`] saved in `store`, with its
+    /// base as the only block, or returns `None` if `store` has none.
     ///
-    /// The caller then applies the blocks above the LIB again with
-    /// [`Self::commit_update`], which reuses what they already wrote, and calls
-    /// [`Self::discard_lost_blocks`] to delete what other blocks wrote.
+    /// The caller then applies the canonical blocks from the base to the LIB
+    /// again with [`Self::commit_immutable_update`], and the blocks above the
+    /// LIB with [`Self::commit_update`]. Both reuse what the blocks already
+    /// wrote. It then calls [`Self::discard_lost_blocks`] to delete what other
+    /// blocks wrote.
     pub fn restore<Info: serde::de::DeserializeOwned>(
         store: &DynKvStore,
         era_schedule: Arc<EraScheduledConfig>,
@@ -427,18 +421,22 @@ where
         let Some(bytes) = NullifierStorage::read_lib_state(store)? else {
             return Ok(None);
         };
-        let LibState { lib, state, info } =
-            <LibState<Id, Info> as lb_binary_codec::bincode::DeserializeOp>::from_bytes(&bytes)
-                .map_err(|error| LedgerError::LibState(error.to_string()))?;
-        let mut state = state;
+        let LibState {
+            lib,
+            info,
+            base,
+            base_state,
+        } = <LibState<Id, Info> as lb_binary_codec::bincode::DeserializeOp>::from_bytes(&bytes)
+            .map_err(|error| LedgerError::LibState(error.to_string()))?;
+        let mut state = base_state;
         state.cryptarchia_ledger = attach_state(state.cryptarchia_ledger, store)?;
-        let ledger = Self::with_lib(lib, state, era_schedule, |_, _| Ok(None))?;
+        let ledger = Self::with_lib(base, state, era_schedule, lib, |_, _| Ok(None))?;
         Ok(Some(Restored { ledger, lib, info }))
     }
 
-    // Creates a ledger with `state` as its LIB, and saves the nullifier trees
-    // of `state` in the DB as the base: the trees all later blocks build
-    // on.
+    // Creates a ledger with `state`, the state of block `id`, as its base, and
+    // saves the nullifier trees of `state` in the DB as the base: the trees all
+    // later blocks build on. `lib` is the LIB.
     //
     // `lib_state_bytes` encodes the [`LibState`] to save in the same atomic
     // write, or returns `None` if it is already saved.
@@ -446,12 +444,13 @@ where
         id: Id,
         mut state: LedgerState,
         era_schedule: Arc<EraScheduledConfig>,
+        lib: Id,
         lib_state_bytes: impl FnOnce(&Id, &LedgerState) -> Result<Option<Bytes>, LedgerError<Id>>,
     ) -> Result<Self, LedgerError<Id>>
     where
         Id: Into<BlockHash>,
     {
-        // Record the LIB block among the recently seen blocks, so early
+        // Record the base block among the recently seen blocks, so early
         // `PoW` reward claims can anchor to it. Later blocks are recorded
         // as they are applied in `try_update`.
         let slot = state.slot();
@@ -473,13 +472,16 @@ where
             states: HashTrieMapSync::new_sync().insert(id, state),
             era_schedule,
             storage,
-            pending_pruning: PendingPruning::new(),
+            base: id,
+            lib,
+            immutable: RedBlackTreeMapSync::new_sync(),
+            stale: HashTrieSetSync::new_sync(),
         })
     }
 
     /// Deletes what the blocks with a version but no state wrote, and forgets
     /// their versions: after a restart and the replay of the blocks above the
-    /// LIB, the blocks of forks lost with the stop, or pruned by a pruning
+    /// base, the blocks of forks lost with the stop, or pruned by a pruning
     /// the stop interrupted.
     ///
     /// Returns the number of blocks discarded.
@@ -556,8 +558,31 @@ where
         Ok(events)
     }
 
+    /// Commits, like [`Self::commit_update`], the state of a canonical block
+    /// between the base and the LIB, applied again after a restart (see
+    /// [`Self::restore`]). The ledger keeps it until the base passes it.
+    pub fn commit_immutable_update(
+        &mut self,
+        update: BatchVerifiedUpdate<Id>,
+    ) -> Result<Events, LedgerError<Id>>
+    where
+        Id: Into<BlockHash>,
+    {
+        let (id, slot) = (update.id, update.state.slot());
+        let events = self.commit_update(update)?;
+        self.immutable.insert_mut(slot, id);
+        Ok(events)
+    }
+
     pub fn state(&self, id: &Id) -> Option<&LedgerState> {
         self.states.get(id)
+    }
+
+    /// The base of the nullifier DB: the newest canonical block at least
+    /// `w(LIB)` slots before the LIB, once the LIB is that far from genesis.
+    #[must_use]
+    pub const fn base(&self) -> Id {
+        self.base
     }
 
     /// The store the nullifier trees of the states are kept in.
@@ -581,29 +606,33 @@ where
     }
 
     /// Moves the LIB up to `lib` after the consensus pruned the `pruned`
-    /// blocks.
+    /// blocks, and the base of the nullifier DB up to the newest canonical
+    /// block at least `w(lib)` slots before `lib`.
     ///
-    /// - The states of the pruned blocks are deleted from memory.
+    /// - The states of the pruned stale blocks, and of the canonical blocks
+    ///   below the new base, are deleted from memory.
     /// - The tree nodes written by pruned forks are deleted from the DB.
-    /// - The trees of `lib` become the base of the DB: the trees all later
-    ///   blocks build on.
+    /// - The trees of the new base become the base of the DB: the trees all
+    ///   later blocks build on.
     /// - Old tree nodes that no remaining state reads are then deleted (see
     ///   [`nullifier_storage::retention_floors`]).
     ///
-    /// The pruned blocks must be every block that is not `lib` or one of its
-    /// descendants, as [`lb_cryptarchia_engine::Cryptarchia`] prunes them.
-    /// Failed pruning work is retried even when no new blocks are pruned.
+    /// The stale blocks must be every block that does not descend from the
+    /// new base, and the immutable blocks the canonical blocks below `lib`
+    /// that are not yet reported, as [`lb_cryptarchia_engine::Cryptarchia`]
+    /// prunes them. Failed pruning work is retried even when no new blocks
+    /// are pruned.
     ///
     /// Returns the number of states removed.
     pub fn prune(&mut self, lib: Id, pruned: &PrunedBlocks<Id>) -> Result<usize, LedgerError<Id>>
     where
         Id: Into<BlockHash>,
     {
-        self.prune_inner(lib, pruned, |_, _| Ok(None))
+        self.prune_inner(lib, pruned, |_, _, _| Ok(None))
     }
 
-    /// Like [`Self::prune`], and also saves the [`LibState`] of `lib`
-    /// with `info`, in the same write that moves the base to `lib`.
+    /// Like [`Self::prune`], and also saves the [`LibState`] of `lib` and the
+    /// base with `info`, in the same write that moves the base.
     pub fn prune_with_lib_state<Info: serde::Serialize>(
         &mut self,
         lib: Id,
@@ -613,84 +642,131 @@ where
     where
         Id: Into<BlockHash> + serde::Serialize,
     {
-        self.prune_inner(lib, pruned, |lib, state| {
-            encode_lib_state(lib, state, info).map(Some)
+        self.prune_inner(lib, pruned, |lib, base, base_state| {
+            encode_lib_state(lib, info, base, base_state).map(Some)
         })
+    }
+
+    // The newest canonical block at least `w(lib)` slots before `lib`, of slot
+    // `lib_slot`, or the current base if there is none above it.
+    fn next_base(&self, lib_slot: Slot) -> Id {
+        let window = widest_uncle_window(&self.era_schedule, lib_slot, |config| {
+            &config.consensus_config
+        });
+        lib_slot
+            .into_inner()
+            .checked_sub(window)
+            .and_then(|last_slot| {
+                self.immutable
+                    .range(..=Slot::from(last_slot))
+                    .next_back()
+                    .map(|(_, block)| *block)
+            })
+            .unwrap_or(self.base)
     }
 
     fn prune_inner(
         &mut self,
         lib: Id,
         pruned: &PrunedBlocks<Id>,
-        lib_state_bytes: impl FnOnce(&Id, &LedgerState) -> Result<Option<Bytes>, LedgerError<Id>>,
+        lib_state_bytes: impl FnOnce(&Id, &Id, &LedgerState) -> Result<Option<Bytes>, LedgerError<Id>>,
     ) -> Result<usize, LedgerError<Id>>
     where
         Id: Into<BlockHash>,
     {
-        if pruned.is_empty() && self.pending_pruning.is_empty() {
-            return Ok(0);
-        }
-        self.pending_pruning.extend(lib, pruned);
-        let lib_state = self
+        let lib_slot = self
             .states
             .get(&lib)
             .ok_or(LedgerError::LibNotFound(lib))?
-            .clone();
-        let stale: Vec<BlockId> = self
-            .pending_pruning
-            .stale
+            .slot();
+        let base_slot = self.base_state().slot();
+        for block in pruned.stale_blocks() {
+            self.stale.insert_mut(*block);
+        }
+        for (slot, block) in pruned
+            .immutable_blocks()
             .iter()
-            .copied()
-            .map(block_id)
-            .collect();
-        let immutable: Vec<BlockId> = self
-            .pending_pruning
+            .chain(std::iter::once((&lib_slot, &lib)))
+        {
+            if *slot > base_slot {
+                self.immutable.insert_mut(*slot, *block);
+            }
+        }
+        let base = self.next_base(lib_slot);
+        if base == self.base && lib == self.lib && self.stale.is_empty() {
+            return Ok(0);
+        }
+        let new_base_slot = self
+            .states
+            .get(&base)
+            .expect("the state of each block above the base is kept")
+            .slot();
+        let finalized: Vec<Id> = self
             .immutable
-            .iter()
-            .copied()
-            .filter(|block| *block != lib)
-            .map(block_id)
+            .range(..=new_base_slot)
+            .map(|(_, block)| *block)
+            .filter(|block| *block != base)
             .collect();
-        let (lib_ledger, mut batch) = self.storage.prune(
-            block_id(lib),
-            lib_state.cryptarchia_ledger.clone(),
+
+        let base_state = self
+            .states
+            .get(&base)
+            .expect("the state of each block above the base is kept")
+            .clone();
+        let stale: Vec<BlockId> = self.stale.iter().copied().map(block_id).collect();
+        let immutable: Vec<BlockId> = finalized.iter().copied().map(block_id).collect();
+        let (base_ledger, mut batch) = self.storage.prune(
+            block_id(base),
+            base_state.cryptarchia_ledger.clone(),
             &PrunedVersions {
                 stale: &stale,
                 immutable: &immutable,
             },
         )?;
-        let lib_state = LedgerState {
-            cryptarchia_ledger: lib_ledger,
-            ..lib_state
+        let base_state = LedgerState {
+            cryptarchia_ledger: base_ledger,
+            ..base_state
         };
-        if let Some(bytes) = lib_state_bytes(&lib, &lib_state)? {
+        if let Some(bytes) = lib_state_bytes(&lib, &base, &base_state)? {
             batch.put(Bytes::from_static(LIB_STATE_KEY), bytes);
         }
         self.storage.write(batch)?;
 
-        // Registry releases and the LIB state have committed. Later rebase or
-        // GC failures must not leave this completed work pending.
-        let completed = replace(&mut self.pending_pruning, PendingPruning::new());
+        // Registry releases and the saved state have committed. Later rebase
+        // or GC failures must not leave this completed work pending.
+        let old_base = replace(&mut self.base, base);
+        self.lib = lib;
+        let stale = replace(&mut self.stale, HashTrieSetSync::new_sync());
         let mut removed = 0usize;
-        for block in completed.stale.iter().chain(completed.immutable.iter()) {
-            if *block != lib && self.states.remove_mut(block) {
+        let dropped_base = (old_base != base).then_some(old_base);
+        for block in stale.iter().chain(&finalized).chain(&dropped_base) {
+            if self.states.remove_mut(block) {
                 removed = removed.saturating_add(1);
             }
         }
+        while let Some(slot) = self
+            .immutable
+            .first()
+            .map(|(slot, _)| *slot)
+            .filter(|slot| *slot <= new_base_slot)
+        {
+            self.immutable.remove_mut(&slot);
+        }
         // The kept states are left as they are: each dropped what the base
         // held when its block was committed, and holds its blocks since.
-        self.states.insert_mut(lib, lib_state);
+        self.states.insert_mut(base, base_state);
 
-        let lib_ledger = &self
-            .states
-            .get(&lib)
-            .expect("the LIB state was just kept")
-            .cryptarchia_ledger;
         self.storage.collect_garbage(
-            lib_ledger,
+            &self.base_state().cryptarchia_ledger,
             self.states.values().map(|state| &state.cryptarchia_ledger),
         )?;
         Ok(removed)
+    }
+
+    fn base_state(&self) -> &LedgerState {
+        self.states
+            .get(&self.base)
+            .expect("the state of the base is kept")
     }
 }
 

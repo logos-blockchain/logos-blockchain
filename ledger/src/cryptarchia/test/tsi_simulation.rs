@@ -33,7 +33,7 @@ use lb_core::{
     proofs::leader_proof::LeaderProof as _,
     sdp::Declarations,
 };
-use lb_cryptarchia_engine::{Branch, Cryptarchia, Slot, State, UncleSlots};
+use lb_cryptarchia_engine::{Cryptarchia, Slot, State, UncleEntry, UncleSlots};
 use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::ZkKey;
 use lb_utils::math::ProperFraction;
@@ -66,7 +66,7 @@ const GENESIS: HeaderId = [0; 32];
 const SECURITY_PARAM: u32 = 100;
 /// `f`, as a `(numerator, denominator)` pair.
 const SLOT_ACTIVATION_COEFF: (u32, u32) = (1, 10);
-const UNCLE_REFERENCE_WINDOW_IN_BLOCK: u32 = 12;
+const UNCLE_REFERENCE_WINDOW_IN_BLOCK: NonZero<u32> = NonZero::new(12).unwrap();
 /// Epochs to simulate. The inference is a multiplicative update, so a handful
 /// of epochs is enough for the estimate to settle.
 const EPOCHS: u64 = 6;
@@ -162,13 +162,13 @@ fn simulate(scenario: Scenario) -> Outcome {
         }
 
         let parent = pick_parent(&engine, scenario.fork_rate, &mut rng);
-        let uncle_slots = select_uncles(&engine, parent, slot, scenario.uncle_enabled);
+        let uncles = select_uncles(&engine, parent, slot, scenario.uncle_enabled);
 
         total_blocks += 1;
         blocks_on_forks += usize::from(parent != engine.tip());
-        uncle_refs += uncle_slots.len();
+        uncle_refs += uncles.len();
 
-        apply_block(&mut ledger, &mut engine, parent, slot, utxo, uncle_slots);
+        apply_block(&mut ledger, &mut engine, parent, slot, utxo, &uncles);
     }
 
     Outcome {
@@ -320,22 +320,25 @@ fn diverging_parent(engine: &Cryptarchia<HeaderId>, rng: &mut StdRng) -> HeaderI
 }
 
 /// Selects the uncles that a block extending `parent` at `slot` references,
-/// or none if uncle referencing is disabled.
+/// or none if uncle referencing is disabled. Every block reaches every node at
+/// once, so `T_M` is 0.
 fn select_uncles(
     engine: &Cryptarchia<HeaderId>,
     parent: HeaderId,
     slot: Slot,
     uncle_enabled: bool,
-) -> UncleSlots {
+) -> Vec<UncleEntry<HeaderId>> {
     if !uncle_enabled {
-        return UncleSlots::default();
+        return Vec::new();
     }
-    let uncle_slots = engine
-        .select_uncles(engine.branches().get(&parent).unwrap(), slot)
+    engine
+        .select_uncles(engine.branches().get(&parent).unwrap(), slot, 0)
         .into_iter()
-        .map(Branch::slot)
-        .collect::<Vec<_>>();
-    UncleSlots::try_new(uncle_slots, 4).unwrap()
+        .map(|uncle| UncleEntry {
+            id: uncle.id(),
+            slot: uncle.slot(),
+        })
+        .collect()
 }
 
 /// Applies a block to both the ledger and the engine, and drops the ledger
@@ -346,12 +349,16 @@ fn apply_block(
     parent: HeaderId,
     slot: Slot,
     leader_utxo: Note,
-    uncle_slots: UncleSlots,
+    uncles: &[UncleEntry<HeaderId>],
 ) {
+    let uncle_slots =
+        UncleSlots::try_new(uncles.iter().map(|uncle| uncle.slot).collect(), 4).unwrap();
     let block = apply_block_to_ledger(ledger, parent, slot, leader_utxo, &uncle_slots);
     let (pruned, _) = engine
-        .receive_block(block, parent, slot, uncle_slots)
+        .receive_block(block, parent, slot, uncles)
         .expect("engine update");
+    // Every block reaches every node at once: it is broadcast.
+    engine.mark_broadcast(block);
     ledger
         .prune(engine.lib(), &pruned)
         .expect("the pruned states are removed");

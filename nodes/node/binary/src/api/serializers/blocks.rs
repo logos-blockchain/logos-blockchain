@@ -1,6 +1,6 @@
 use lb_chain_service::Slot;
 use lb_core::{
-    block::Block,
+    block::{Block, UncleReference},
     header::{ContentId, Header, HeaderId},
     mantle::{
         SignedOps, ledger::verification_mode::VerificationMode,
@@ -18,7 +18,7 @@ use crate::api::{
 pub struct ApiBlock<'block> {
     #[serde(with = "ApiHeaderSerializer")]
     header: &'block Header,
-    uncle_headers: Vec<ApiUncleHeader<'block>>,
+    uncles: Vec<&'block UncleReference>,
     transactions: Vec<ApiSignedTransaction<'block>>,
 }
 
@@ -45,16 +45,11 @@ impl<'block, State: VerificationState, Mode: VerificationMode>
             .collect();
         Self {
             header: value.header(),
-            uncle_headers: value.uncle_headers().iter().map(ApiUncleHeader).collect(),
+            uncles: value.uncles().iter().collect(),
             transactions,
         }
     }
 }
-
-/// The header of an uncle a block references.
-#[derive(Serialize)]
-#[serde(transparent)]
-pub struct ApiUncleHeader<'block>(#[serde(with = "ApiHeaderSerializer")] &'block Header);
 
 #[derive(Serialize)]
 #[serde(transparent)]

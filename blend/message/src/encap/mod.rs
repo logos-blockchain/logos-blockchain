@@ -138,4 +138,27 @@ mod encoded_size_tests {
             );
         }
     }
+
+    /// The largest proposal of an era of 4 uncles and 1,024 references as a
+    /// payload body, its payload, and a message of 3 blending headers
+    /// carrying it.
+    #[test]
+    fn the_message_of_the_largest_proposal_matches_the_specified_sizes() {
+        let body = lb_core::block::Proposal::max_encoded_size(lb_core::block::BlockLimits {
+            max_uncles: 4,
+            max_transactions: 1024,
+            max_transactions_size: 2 * 1024 * 1024,
+        });
+        assert_eq!(body, 16_819);
+        let body = u16::try_from(body).unwrap();
+        assert_eq!(super::payload_encoded_size(body), 16_822);
+        assert_eq!(
+            encapsulated_message_encoded_size(MessageLayout {
+                num_blend_layers: NonZeroU64::new(3).unwrap(),
+                payload_body_size: body,
+            })
+            .get(),
+            17_945
+        );
+    }
 }

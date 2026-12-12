@@ -35,9 +35,9 @@ const DEFAULT_SECURITY_PARAM: NonZeroU32 = NonZeroU32::new(20).unwrap();
 fn constrain_default_uncle_reference_window(
     cryptarchia: &mut lb_node::config::deployment::era::ruleset::v1::cryptarchia::Settings,
 ) {
-    cryptarchia.uncle_reference_window_in_block = cryptarchia
-        .uncle_reference_window_in_block
-        .min(cryptarchia.widest_uncle_reference_window());
+    cryptarchia.uncle_reference_window_in_block = cryptarchia.uncle_reference_window_in_block.min(
+        NonZeroU32::new(cryptarchia.widest_uncle_reference_window()).unwrap_or(NonZeroU32::MIN),
+    );
 }
 
 static RESERVED_AUTOMATIC_GENESIS_TIMES: LazyLock<Mutex<HashSet<GenesisTime>>> =
@@ -770,8 +770,9 @@ mod tests {
             settings
                 .genesis_era_parameters()
                 .cryptarchia
-                .uncle_reference_window_in_block,
-            4
+                .uncle_reference_window_in_block
+                .get(),
+            12
         );
         assert_cucumber_fixture_parameters(settings.genesis_era_parameters());
     }
@@ -825,17 +826,18 @@ mod tests {
             settings
                 .genesis_era_parameters()
                 .cryptarchia
-                .uncle_reference_window_in_block,
-            4
+                .uncle_reference_window_in_block
+                .get(),
+            12
         );
     }
 
     #[test]
     fn cucumber_parameter_sets_validate_and_derive_expected_deployment_values() {
         for (name, k, f, phases, slots_per_epoch, uncle_window) in [
-            ("cucumber_fixture", 8, (1, 2), (3, 3, 4), 160, 4),
-            ("fast_repro", 3, (1, 10), (1, 1, 1), 90, 1),
-            ("testnet_representative", 10, (1, 30), (3, 3, 4), 3_000, 6),
+            ("cucumber_fixture", 8, (1, 2), (3, 3, 4), 160, 12),
+            ("fast_repro", 3, (1, 10), (1, 1, 1), 90, 3),
+            ("testnet_representative", 10, (1, 30), (3, 3, 4), 3_000, 12),
         ] {
             let parameter_set = CucumberParameterSet::from_name(name)
                 .unwrap_or_else(|| panic!("profile {name} should exist"));
@@ -882,7 +884,8 @@ mod tests {
                 "profile {name}"
             );
             assert_eq!(
-                cryptarchia.uncle_reference_window_in_block, uncle_window,
+                cryptarchia.uncle_reference_window_in_block.get(),
+                uncle_window,
                 "profile {name}"
             );
         }
@@ -899,21 +902,24 @@ mod tests {
 
         settings
             .update_genesis_era_parameters(|parameters| {
-                parameters.cryptarchia.uncle_reference_window_in_block = 3;
+                parameters.cryptarchia.uncle_reference_window_in_block =
+                    NonZeroU32::new(3).unwrap();
             })
             .expect("valid explicit W override should be retained");
         assert_eq!(
             settings
                 .genesis_era_parameters()
                 .cryptarchia
-                .uncle_reference_window_in_block,
+                .uncle_reference_window_in_block
+                .get(),
             3
         );
 
         assert!(
             settings
                 .update_genesis_era_parameters(|parameters| {
-                    parameters.cryptarchia.uncle_reference_window_in_block = 5;
+                    parameters.cryptarchia.uncle_reference_window_in_block =
+                        NonZeroU32::new(33).unwrap();
                 })
                 .is_err()
         );
@@ -921,7 +927,8 @@ mod tests {
             settings
                 .genesis_era_parameters()
                 .cryptarchia
-                .uncle_reference_window_in_block,
+                .uncle_reference_window_in_block
+                .get(),
             3
         );
     }

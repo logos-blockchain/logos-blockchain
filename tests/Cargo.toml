@@ -87,6 +87,10 @@ name = "test_cryptarchia_blocks_streaming"
 path = "src/tests/cryptarchia/blocks_streaming.rs"
 
 [[test]]
+name = "test_cryptarchia_uncle_download"
+path = "src/tests/cryptarchia/uncle_download.rs"
+
+[[test]]
 name              = "test_cryptarchia_tip_poll_self_heal"
 path              = "src/tests/cryptarchia/tip_poll_self_heal.rs"
 required-features = ["tip-poll-self-heal"]

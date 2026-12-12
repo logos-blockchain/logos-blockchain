@@ -6,7 +6,7 @@ use std::{
 
 use futures::{Stream, TryStreamExt as _};
 use lb_core::{
-    block::{UncleHeaders, genesis::GenesisBlock},
+    block::{Uncles, genesis::GenesisBlock},
     events::Events,
     header::{Header, HeaderId},
     sdp::{Declaration, DeclarationId},
@@ -23,8 +23,8 @@ use tokio::sync::{broadcast, oneshot};
 
 use crate::{
     AppliedBlock, BlendRewards, BlendStatus, BlockWithVerifiedHeader, ChainServiceInfo,
-    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LibUpdate, ProcessedBlockEvent, Query,
-    VerifiedBlockHeader,
+    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LibUpdate, MissingUncle, MissingUncles,
+    ProcessedBlockEvent, Query, VerifiedBlockHeader,
 };
 
 pub trait CryptarchiaServiceData:
@@ -45,6 +45,8 @@ pub enum ApiError {
     ParentMissing {
         parent: HeaderId,
         info: Box<CryptarchiaInfo>,
+        /// `best_tip()`, the local tip a download of the parent sends.
+        best_tip: HeaderId,
     },
     #[error("Block from future slot({block_slot:?}): current_slot:{current_slot:?}")]
     FutureBlock {
@@ -68,7 +70,12 @@ pub enum ApiError {
     /// the proofs, so only the received copy is invalid, not the block.
     #[error("Invalid Operation proof in block {0}")]
     InvalidOperationProof(HeaderId),
-    /// The uncles carried with the header are invalid.
+    /// The block forks from the chain of the latest immutable block too far
+    /// before that block (rule 7 of Block Header Validation). This depends on
+    /// the latest immutable block of this node, not on the block alone.
+    #[error("Block {0} forks too far before the latest immutable block")]
+    OutsideUncleWindow(HeaderId),
+    /// The header comes with more uncles than the era of its slot allows.
     #[error("Invalid uncles: {0}")]
     InvalidUncles(String),
     /// The uncles or transactions carried are not the ones the header commits
@@ -534,12 +541,14 @@ where
         })
     }
 
-    /// Selects uncles for a new block extending `parent` at `slot`.
+    /// Selects uncles for a new block extending `parent` at `slot`, with
+    /// `message_traversal` as `T_M` in slots.
     pub async fn select_uncles(
         &self,
         parent: HeaderId,
         slot: Slot,
-    ) -> Result<UncleHeaders, ApiError> {
+        message_traversal: u64,
+    ) -> Result<Uncles, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
 
         self.relay
@@ -547,6 +556,7 @@ where
                 Query::SelectUncles {
                     parent,
                     slot,
+                    message_traversal,
                     reply_channel,
                 }
                 .into(),
@@ -565,14 +575,14 @@ where
     pub async fn verify_header(
         &self,
         header: Header,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
     ) -> Result<VerifiedBlockHeader, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
         self.relay
             .send(
                 Query::VerifyHeader {
                     header: Box::new(header),
-                    uncle_headers: Box::new(uncle_headers),
+                    uncles: Box::new(uncles),
                     reply_channel,
                 }
                 .into(),
@@ -640,6 +650,105 @@ where
         Ok(())
     }
 
+    /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
+    pub async fn admits_block_at(&self, slot: Slot) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(
+                Query::AdmitsBlockAt {
+                    slot,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending AdmitsBlockAt"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving AdmitsBlockAt"))
+        })
+    }
+
+    /// The missing uncles to download, as Downloading Uncles defines.
+    /// Returns `best_tip()`: the block the fork choice rule would select if
+    /// every chain containing the LIB were adoptable.
+    pub async fn best_tip(&self) -> Result<HeaderId, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(Query::BestTip { reply_channel }.into())
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending BestTip")))?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving BestTip"))
+        })
+    }
+
+    pub async fn missing_uncles(&self) -> Result<MissingUncles, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(Query::MissingUncles { reply_channel }.into())
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending MissingUncles"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving MissingUncles"))
+        })
+    }
+
+    /// Whether a download of `entry.uncle` stops before it adds `candidate`,
+    /// which extends `candidate_parent` at `candidate_slot`: `outside_window`
+    /// of Downloading Uncles.
+    pub async fn uncle_download_stops(
+        &self,
+        entry: &MissingUncle,
+        candidate: HeaderId,
+        candidate_parent: HeaderId,
+        candidate_slot: Slot,
+    ) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(
+                Query::UncleDownloadStops {
+                    block: entry.block,
+                    uncle: entry.uncle,
+                    candidate,
+                    candidate_parent,
+                    candidate_slot,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending UncleDownloadStops"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving UncleDownloadStops"))
+        })
+    }
+
+    /// Record that `broadcast` holds for `block`, a block of the tree: the
+    /// node received a proposal with its header on the broadcasting channel,
+    /// or sent one there. Nothing is recorded for a block outside the tree.
+    /// Returns whether `block` is in the tree.
+    pub async fn mark_broadcast(&self, block: HeaderId) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(ConsensusMsg::MarkBroadcast {
+                block,
+                reply_channel,
+            })
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending MarkBroadcast"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving MarkBroadcast"))
+        })
+    }
+
     /// Wait until the chain becomes the Online mode.
     /// For details, see [`Query::SubscribeChainOnline`].
     pub async fn wait_until_chain_becomes_online(&self) -> Result<(), ApiError> {
@@ -673,7 +782,15 @@ where
 impl From<crate::Error> for ApiError {
     fn from(err: crate::Error) -> Self {
         match err {
-            crate::Error::ParentMissing { parent, info } => Self::ParentMissing { parent, info },
+            crate::Error::ParentMissing {
+                parent,
+                info,
+                best_tip,
+            } => Self::ParentMissing {
+                parent,
+                info,
+                best_tip,
+            },
             crate::Error::FutureBlock {
                 block_slot,
                 current_slot,
@@ -685,9 +802,8 @@ impl From<crate::Error> for ApiError {
             crate::Error::InvalidHeader(err) => Self::InvalidHeader(err.to_string()),
             crate::Error::InvalidSlot { parent, block } => Self::InvalidSlot { parent, block },
             crate::Error::InvalidLeaderProof => Self::InvalidLeaderProof,
-            err @ (crate::Error::InvalidUncle { .. } | crate::Error::TooManyUncles { .. }) => {
-                Self::InvalidUncles(err.to_string())
-            }
+            crate::Error::OutsideUncleWindow(id) => Self::OutsideUncleWindow(id),
+            err @ crate::Error::TooManyUncles { .. } => Self::InvalidUncles(err.to_string()),
             err => Self::Unexpected(format!("Failure while applying block: {err:?}")),
         }
     }

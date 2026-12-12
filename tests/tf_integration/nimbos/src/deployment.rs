@@ -76,7 +76,7 @@ cryptarchia:
         leader_key: leader-key
         voucher_cm: voucher
     signature: genesis-signature
-    uncle_headers: []
+    uncles: []
     transactions:
       - mantle_tx:
           ops:

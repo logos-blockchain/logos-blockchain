@@ -24,7 +24,7 @@ use lb_chain_service::{
     api::{CryptarchiaServiceApi, CryptarchiaServiceData},
 };
 use lb_core::{
-    block::{Block, BlockTransactions, Error as BlockError, UncleHeaders},
+    block::{Block, BlockTransactions, Error as BlockError, Uncles},
     header::HeaderId,
     mantle::{
         Note, OpRef, SignedOps,
@@ -35,7 +35,7 @@ use lb_core::{
     proofs::leader_proof::{Error as LeaderProofError, LeaderPrivate},
     sdp::blend::PolEpochState,
 };
-use lb_cryptarchia_engine::Slot;
+use lb_cryptarchia_engine::{EraSchedule, Slot};
 use lb_key_management_system_service::{api::KmsServiceApi, keys::ZkPublicKey};
 use lb_ledger::{
     LedgerState,
@@ -250,6 +250,8 @@ impl Debug for LeaderMsg {
 pub struct LeaderSettings {
     /// The ledger config of every era.
     pub era_schedule: Arc<EraScheduledConfig>,
+    /// `T_M`, the message traversal time, in slots, of every era.
+    pub message_traversal: EraSchedule<u64>,
     pub wallet_config: LeaderWalletConfig,
 }
 
@@ -471,6 +473,7 @@ where
 
         let LeaderSettings {
             era_schedule,
+            message_traversal,
             wallet_config,
         } = self
             .service_resources_handle
@@ -529,6 +532,7 @@ where
                         &mempool,
                         &era_schedule,
                         wallet_config.funding_pk,
+                        *message_traversal.at_slot(slot).parameters,
                     )
                 },
                 |(block, reward)| {
@@ -537,6 +541,7 @@ where
                         reward,
                         &wallet_api,
                         &chain_network_api,
+                        &cryptarchia_api,
                         &blend_adapter,
                     )
                 },
@@ -668,7 +673,12 @@ where
         + AsServiceId<PreloadKmsService<RuntimeServiceId>>,
 {
     /// Builds the block of `slot` on the current tip, if a note of the node's
-    /// wins it, with its reward note.
+    /// wins it, with its reward note. `message_traversal` is `T_M` in slots,
+    /// of the era of `slot`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "A block needs the chain, the wallet, the keys, the mempool and the era's parameters"
+    )]
     async fn build_block_for(
         slot: Slot,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
@@ -677,6 +687,7 @@ where
         mempool: &MempoolAdapter<Mempool::Item>,
         era_schedule: &EraScheduledConfig,
         reward_public_key: ZkPublicKey,
+        message_traversal: u64,
     ) -> Option<(Block<Mempool::Item>, Note)> {
         if Self::tip_has_passed(slot, cryptarchia_api).await {
             return None;
@@ -724,6 +735,7 @@ where
             tip_state,
             era_schedule,
             reward_public_key,
+            message_traversal,
         ))
         .await
         .map_err(|e| {
@@ -819,19 +831,20 @@ where
         ledger_state: LedgerState,
         era_schedule: &EraScheduledConfig,
         reward_public_key: ZkPublicKey,
+        message_traversal: u64,
     ) -> Result<(Block<Mempool::Item>, Note), Error> {
         let view = mempool
             .get_mempool_view([0; 32].into())
             .await
             .map_err(Error::FetchBlockTransactions)?;
 
-        let uncle_headers = cryptarchia_api
-            .select_uncles(parent, slot)
+        let uncles = cryptarchia_api
+            .select_uncles(parent, slot, message_traversal)
             .await
             .unwrap_or_else(|err| {
                 error!(target: LOG_TARGET, ?slot, %err, "failed to select uncles");
                 // A proposal without uncles is still valid
-                UncleHeaders::empty()
+                Uncles::empty()
             });
 
         // The witness proves the note unspent in the note sets of the parent.
@@ -839,7 +852,7 @@ where
 
         // Selection decodes, applies and verifies every candidate, reading the
         // nullifier store as it goes, so it runs on the blocking pool.
-        let uncle_slots = uncle_headers.slots();
+        let uncle_slots = uncles.slots();
         let schedule = era_schedule.clone();
         let selection = spawn_blocking("logos/chain/leader-selection-blocking", move || {
             // The proof is produced once the body is fixed, so the transactions
@@ -906,7 +919,7 @@ where
             let msg = block_msg(
                 &parent,
                 slot,
-                &uncle_headers,
+                &uncles,
                 txs.as_slice(),
                 &reward.commitment(),
                 reward.value,
@@ -915,7 +928,7 @@ where
             assemble_block(
                 parent,
                 slot,
-                uncle_headers,
+                uncles,
                 txs,
                 max_transactions_size,
                 private.with_msg(msg),
@@ -957,6 +970,7 @@ where
         reward: Note,
         wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
         chain_network_api: &ChainNetworkServiceApi<ChainNetwork>,
+        cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
         blend_adapter: &BlendAdapter<BlendService>,
     ) {
         if let Err(e) = wallet_api.track_leader_reward(reward).await {
@@ -976,7 +990,14 @@ where
         if cfg!(feature = "testing-disable-proposal-publish") {
             tracing::warn!(target: LOG_TARGET, "proposal publishing is disabled by the `testing-disable-proposal-publish` feature");
         } else {
-            blend_adapter.publish_proposal(block.to_proposal()).await;
+            let block_id = block.header().id();
+            // The block is sent on the broadcasting channel once Blend takes
+            // it.
+            if blend_adapter.publish_proposal(block.to_proposal()).await
+                && let Err(e) = cryptarchia_api.mark_broadcast(block_id).await
+            {
+                error!(target: LOG_TARGET, "Failed to record that our own proposed block {block_id:?} was broadcast: {e:?}");
+            }
         }
 
         metrics::consensus_proposals_created_local();

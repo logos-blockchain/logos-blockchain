@@ -19,7 +19,7 @@ use futures::{
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::{BlockBroadcastMsg, BlockInfo};
 use lb_core::{
-    block::{Block, TxInBlock, UncleHeaders, genesis::GenesisBlock},
+    block::{Block, TxInBlock, UncleReference, Uncles, genesis::GenesisBlock},
     era::ForkDigest,
     header::HeaderId,
     mantle::{
@@ -30,7 +30,7 @@ use lb_core::{
     },
     sdp::{Declaration, DeclarationId, ServiceType},
 };
-use lb_cryptarchia_engine::{Branch, Epoch, EraSchedule, PrunedBlocks, Slot};
+use lb_cryptarchia_engine::{Epoch, EraSchedule, PrunedBlocks, Slot};
 use lb_cryptarchia_sync::{BlocksUnavailableReason, ProviderResponse, TipResponseFailureReason};
 use lb_ledger::config::{config_for_slot, stake_distribution_snapshot};
 use lb_log_targets::diagnostic::BLEND_REACHABILITY;
@@ -48,8 +48,8 @@ use tracing::{debug, error, info, instrument, trace, warn};
 use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
     ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
-    Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query,
-    TryApplyBlockOutcome, metrics,
+    Error, LOG_TARGET, LibUpdate, LotteryWin, MissingUncle, MissingUncles, ProcessedBlockEvent,
+    PrunedBlocksInfo, Query, TryApplyBlockOutcome, metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
@@ -707,7 +707,7 @@ where
             }
             Query::VerifyHeader {
                 header,
-                uncle_headers,
+                uncles,
                 reply_channel,
             } => {
                 // The header's leader proof and its uncles' take a while to
@@ -718,7 +718,7 @@ where
                 self.pending_queries.push(Box::pin(async move {
                     let result = spawn_blocking(
                         "logos/chain/header-verification-blocking",
-                        move || cryptarchia.verify_header(*header, *uncle_headers, current_slot),
+                        move || cryptarchia.verify_header(*header, *uncles, current_slot),
                     )
                     .await
                     .expect("Header verification should not fail");
@@ -730,24 +730,13 @@ where
             Query::SelectUncles {
                 parent,
                 slot,
+                message_traversal,
                 reply_channel,
             } => {
-                let candidates = self.uncle_candidates(parent, slot);
-                let max_uncles = self
-                    .cryptarchia
-                    .ledger
-                    .era_schedule()
-                    .at_slot(slot)
-                    .parameters
-                    .consensus_config
-                    .max_uncles();
-                let storage = self.relays.storage().clone();
-                self.pending_queries.push(Box::pin(async move {
-                    let uncles = load_uncles(&candidates, max_uncles, &storage).await;
-                    reply_channel.send(uncles).unwrap_or_else(|_| {
-                        error!(target: LOG_TARGET, "Could not send uncles through channel");
-                    });
-                }));
+                let uncles = self.select_uncles(parent, slot, message_traversal);
+                reply_channel.send(uncles).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send uncles through channel");
+                });
             }
             Query::SubscribeChainOnline { sender } => {
                 sender
@@ -755,6 +744,107 @@ where
                     .unwrap_or_else(|_| {
                         error!(target: LOG_TARGET, "Could not subscribe to new block channel");
                     });
+            }
+            Query::AdmitsBlockAt {
+                slot,
+                reply_channel,
+            } => {
+                reply_channel
+                    .send(self.cryptarchia.consensus.admits_block_at(slot))
+                    .unwrap_or_else(|_| {
+                        error!(target: LOG_TARGET, "Could not send whether rule 7 admits a slot through channel");
+                    });
+            }
+            Query::BestTip { reply_channel } => {
+                let best_tip = self.cryptarchia.consensus.best_tip().id();
+                reply_channel.send(best_tip).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send the best tip through channel");
+                });
+            }
+            Query::MissingUncles { reply_channel } => {
+                let missing_uncles = self.missing_uncles();
+                self.pending_queries.push(Box::pin(async move {
+                    reply_channel
+                        .send(missing_uncles.await)
+                        .unwrap_or_else(|_| {
+                            error!(target: LOG_TARGET, "Could not send the missing uncles through channel");
+                        });
+                }));
+            }
+            Query::UncleDownloadStops {
+                block,
+                uncle,
+                candidate,
+                candidate_parent,
+                candidate_slot,
+                reply_channel,
+            } => {
+                reply_channel
+                    .send(self.cryptarchia.consensus.uncle_download_stops(
+                        &block,
+                        &uncle,
+                        &candidate,
+                        &candidate_parent,
+                        candidate_slot,
+                    ))
+                    .unwrap_or_else(|_| {
+                        error!(target: LOG_TARGET, "Could not send whether an uncle download stops through channel");
+                    });
+            }
+        }
+    }
+
+    /// The missing uncles of the engine, each with the parent and the lottery
+    /// win of its block. An entry whose block cannot be read from storage is
+    /// left out.
+    /// The missing uncles, as the tree holds them now. The lottery wins of
+    /// their blocks are read from storage in the returned future.
+    fn missing_uncles(&self) -> impl Future<Output = MissingUncles> + Send + 'static {
+        let consensus = &self.cryptarchia.consensus;
+        let missing = consensus
+            .missing_uncles()
+            .into_iter()
+            .map(|(block, uncle)| {
+                let block_parent = consensus
+                    .branches()
+                    .get(&block)
+                    .expect("a block with a missing uncle is in the tree")
+                    .parent();
+                (block, block_parent, uncle)
+            })
+            .collect::<Vec<_>>();
+        let (best_tip, lib) = (consensus.best_tip().id(), consensus.lib());
+        let storage = self.relays.storage().clone();
+        async move {
+            let mut wins = HashMap::new();
+            let mut entries = Vec::new();
+            for (block, block_parent, uncle) in missing {
+                let lottery_win = if let Some(win) = wins.get(&block) {
+                    *win
+                } else {
+                    let Ok(Some(stored)) = storage.try_get_block(&block).await else {
+                        warn!(target: LOG_TARGET, ?block, "could not read a block with a missing uncle from storage");
+                        continue;
+                    };
+                    let header = stored.header();
+                    let win = LotteryWin {
+                        slot: header.slot(),
+                        entropy: header.leader_proof().entropy(),
+                    };
+                    wins.insert(block, win);
+                    win
+                };
+                entries.push(MissingUncle {
+                    block,
+                    block_parent,
+                    lottery_win,
+                    uncle,
+                });
+            }
+            MissingUncles {
+                best_tip,
+                lib,
+                entries,
             }
         }
     }
@@ -810,18 +900,47 @@ where
         })
     }
 
-    /// The blocks that a new block extending `parent` at `slot` can carry as
-    /// uncles.
-    fn uncle_candidates(&self, parent: HeaderId, slot: Slot) -> Vec<HeaderId> {
+    /// Selects uncles for a new block extending `parent` at `slot`, at most as
+    /// many as the era of `slot` allows, with `message_traversal` as `T_M` in
+    /// slots.
+    fn select_uncles(&self, parent: HeaderId, slot: Slot, message_traversal: u64) -> Uncles {
         let Some(parent_branch) = self.cryptarchia.consensus.branches().get(&parent) else {
-            return Vec::new();
+            return Uncles::empty();
         };
-        self.cryptarchia
+
+        let uncles = self
+            .cryptarchia
             .consensus
-            .select_uncles(parent_branch, slot)
+            .select_uncles(parent_branch, slot, message_traversal)
             .into_iter()
-            .map(Branch::id)
-            .collect()
+            .map(|candidate| UncleReference::new(candidate.id(), candidate.slot()))
+            .collect();
+
+        let max_uncles = self
+            .cryptarchia
+            .ledger
+            .era_schedule()
+            .at_slot(slot)
+            .parameters
+            .consensus_config
+            .max_uncles();
+        Uncles::try_new(uncles, max_uncles)
+            .expect("at most as many uncles as the era allows are selected")
+    }
+
+    /// Records that `broadcast` holds for `block`, and persists it if it is
+    /// new. Replies whether `block` is in the tree.
+    pub(crate) fn mark_broadcast(&mut self, block: HeaderId, reply_channel: oneshot::Sender<bool>) {
+        if self.cryptarchia.consensus.mark_broadcast(block) {
+            self.record_recovery_state();
+        } else {
+            debug!(target: LOG_TARGET, ?block, "broadcast not recorded: block already recorded or not in the tree");
+        }
+        reply_channel
+            .send(self.cryptarchia.has_block(&block))
+            .unwrap_or_else(|_| {
+                error!(target: LOG_TARGET, "Could not send whether a broadcast block is in the tree through channel");
+            });
     }
 
     /// Record the current service state.
@@ -1367,38 +1486,6 @@ async fn commit_block<Tx>(
     outcome
 }
 
-/// The headers of the `candidates`, as many of them as a block can carry, which
-/// is at most `max_uncles`.
-///
-/// Every block accepted into the block tree is stored, so a candidate should be
-/// there. If it isn't, a proposal is still valid with fewer uncles.
-async fn load_uncles<Tx>(
-    candidates: &[HeaderId],
-    max_uncles: u8,
-    storage: &StorageApi<Tx>,
-) -> UncleHeaders {
-    // Only their headers are read, as only those go into the proposal.
-    let uncles = join_all(candidates.iter().map(async |block_id| {
-        match storage.try_get_block_header(block_id).await {
-            Ok(Some(header)) => Some(header),
-            Ok(None) => {
-                warn!(target: LOG_TARGET, %block_id, "Could not load an uncle from storage");
-                None
-            }
-            Err(error) => {
-                warn!(target: LOG_TARGET, %block_id, %error, "Could not load an uncle from storage");
-                None
-            }
-        }
-    }))
-    .await
-    .into_iter()
-    .flatten()
-    .collect();
-    UncleHeaders::try_new(uncles, max_uncles)
-        .expect("at most as many uncles as the era allows are selected")
-}
-
 /// Blocks of `block_ids`, loaded from storage.
 async fn load_blocks<'a, Tx>(
     block_ids: impl Iterator<Item = &'a HeaderId>,
@@ -1923,8 +2010,8 @@ mod tests {
         CryptarchiaInfo,
         sync::config::BlockProviderConfig,
         tests::{
-            genesis_block_with, genesis_cryptarchia, note, signed_header, spawn_storage_service,
-            try_build_block,
+            genesis_block_with, genesis_cryptarchia, note, spawn_storage_service, try_build_block,
+            uncle_entry,
         },
     };
 
@@ -2086,16 +2173,9 @@ mod tests {
     fn two_blocks(chain: &Cryptarchia, note: &Note, secret_key: Fr) -> (TestBlock, TestBlock) {
         let block_on = |chain: &Cryptarchia, start_slot| {
             let tip = chain.tip();
-            try_build_block(
-                chain,
-                tip,
-                note,
-                secret_key,
-                start_slot,
-                UncleHeaders::empty(),
-            )
-            .expect("should find a winning slot")
-            .0
+            try_build_block(chain, tip, note, secret_key, start_slot, Uncles::empty())
+                .expect("should find a winning slot")
+                .0
         };
         let first = block_on(chain, Slot::new(1));
         let mut chain = chain.clone();
@@ -2255,7 +2335,7 @@ mod tests {
     }
 
     /// The uncle has a slot of its own: a block can't take as an uncle one in
-    /// a slot its chain has filled.
+    /// a slot its chain has filled. It is broadcast, and `T_M` is 0.
     #[tokio::test]
     async fn a_fork_off_an_ancestor_is_offered_as_an_uncle() {
         let (secret_key, note) = note();
@@ -2268,7 +2348,7 @@ mod tests {
                 &note,
                 secret_key,
                 start_slot,
-                UncleHeaders::empty(),
+                Uncles::empty(),
             )
             .expect("should find a winning slot")
             .0
@@ -2284,6 +2364,14 @@ mod tests {
         tokio::spawn(service.process_following());
         assert!(replied(handle.apply(parent).await).await.is_ok());
         assert!(replied(handle.apply(uncle.clone()).await).await.is_ok());
+        let (reply_channel, in_tree) = oneshot::channel();
+        handle
+            .send(ConsensusMsg::MarkBroadcast {
+                block: uncle.header().id(),
+                reply_channel,
+            })
+            .await;
+        assert!(replied(in_tree).await);
 
         let (reply_channel, uncles) = oneshot::channel();
         handle
@@ -2291,6 +2379,7 @@ mod tests {
                 Query::SelectUncles {
                     parent: parent_id,
                     slot: next_slot,
+                    message_traversal: 0,
                     reply_channel,
                 }
                 .into(),
@@ -2299,7 +2388,7 @@ mod tests {
 
         assert_eq!(
             replied(uncles).await.iter().collect::<Vec<_>>(),
-            [&signed_header(&uncle)]
+            [&uncle_entry(&uncle)]
         );
     }
 

@@ -47,7 +47,7 @@ where
     /// Maximum number of orphans to queue
     max_pending_orphans: NonZeroUsize,
     /// Negative cache of block IDs the orphan pipeline should skip
-    /// (known-invalid or older-than-LIB).
+    /// (known-invalid or outside the uncle window).
     rejected_blocks: RejectedBlocks,
     /// Waker to notify when new work is available
     waker: Option<Waker>,
@@ -63,7 +63,7 @@ pub struct OrphanInfo {
     /// `None` for orphans enqueued from a peer-polled tip where the parent is
     /// not yet known locally.
     parent_id: Option<HeaderId>,
-    /// Local tip
+    /// The local tip the download sends: `best_tip()`.
     tip: HeaderId,
     /// The latest immutable block
     lib: HeaderId,

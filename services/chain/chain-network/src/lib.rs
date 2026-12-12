@@ -7,7 +7,7 @@ pub mod network;
 mod relays;
 mod sync;
 
-use core::{fmt::Debug, num::NonZeroUsize, pin::pin};
+use core::{fmt::Debug, num::NonZeroUsize, pin::pin, time::Duration};
 use std::{collections::HashMap, fmt::Display, hash::Hash};
 
 use bootstrap::ibd::ChainNetworkIbdBlockProcessor;
@@ -40,7 +40,11 @@ use lb_tx_service::{
     TxMempoolService, backend::RecoverableMempool,
     network::NetworkAdapter as MempoolNetworkAdapter, storage::MempoolStorageAdapter,
 };
-use lb_utils::{bounded::BoundedError, math::ProperFraction, tokio::task::spawn};
+use lb_utils::{
+    bounded::BoundedError,
+    math::{NonNegativeRatio, ProperFraction},
+    tokio::task::spawn,
+};
 use network::NetworkAdapter;
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
@@ -64,7 +68,7 @@ pub use crate::{
 };
 use crate::{
     bootstrap::ibd::InitialBlockDownload,
-    ingestion::{BlockIngestion, IngestionHandle},
+    ingestion::{BlockIngestion, IngestionHandle, UncleSettings},
     mempool::{MempoolAdapter as MempoolAdapterTrait, adapter::MempoolAdapter},
     relays::ChainNetworkRelays,
     sync::{
@@ -150,6 +154,8 @@ pub struct ChainNetworkEraSettings {
     /// apart, which sets how often the tip poll runs and how far the local tip
     /// may lag before it polls.
     pub slot_activation_coeff: ProperFraction,
+    /// The duration of a slot of the era.
+    pub slot_duration: Duration,
     /// The most uncles, transactions and transaction bytes a block of the era
     /// may hold: what a block rebuilt from a proposal of the era is held to.
     pub block_limits: BlockLimits,
@@ -372,6 +378,13 @@ where
                 sync_config.orphan.max_rejected_cache_size,
             ),
             era_schedule.map(|era| era.parameters.block_limits),
+            UncleSettings {
+                network: network_adapter.clone(),
+                // `T_round`: the delay between IBD rounds.
+                first_wait: bootstrap_config.ibd.round_delay,
+                wait_caps: era_schedule.map(|era| uncle_wait_cap(era.parameters)),
+                era: current_era,
+            },
         )
         .start();
         let mut ingestion_run = pin!(ingestion_run);
@@ -410,6 +423,7 @@ where
                 if let Err(e) = relays.cryptarchia().notify_ibd_completed().await {
                     error!(target: LOG_TARGET, "Failed to notify chain-service of IBD completion: {e:?}");
                 }
+                ingestion.ibd_completed();
             }
             Err(e) => {
                 error!(
@@ -666,8 +680,8 @@ where
     Cryptarchia: CryptarchiaServiceData,
     Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
 {
-    if !is_after_lib(cryptarchia, block_id, block_slot).await {
-        return Err(DoNotProcessBlock::OlderThanLib);
+    if !admits_block(cryptarchia, block_id, block_slot).await {
+        return Err(DoNotProcessBlock::OutsideUncleWindow);
     }
 
     match cryptarchia.get_ledger_state(block_id).await {
@@ -685,11 +699,44 @@ where
 /// Errors that indicate why a block should not be processed.
 #[derive(Debug)]
 enum DoNotProcessBlock {
-    OlderThanLib,
+    /// Rule 7 of Block Header Validation refuses the block whatever its
+    /// parent.
+    OutsideUncleWindow,
     AlreadyApplied,
 }
 
-async fn is_after_lib<Cryptarchia>(
+/// The longest wait before a failed download of an uncle is repeated in an
+/// era: `f⁻¹` slots, with the `f` of the era.
+fn uncle_wait_cap(settings: &ChainNetworkEraSettings) -> Duration {
+    let NonNegativeRatio {
+        numerator,
+        denominator,
+    } = settings.slot_activation_coeff.get();
+    settings.slot_duration.saturating_mul(denominator.get()) / numerator.max(1)
+}
+
+/// Records that `broadcast` holds for `block`, a block of the block tree.
+async fn mark_broadcast<Cryptarchia>(
+    cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
+    block: HeaderId,
+) where
+    Cryptarchia: CryptarchiaServiceData,
+    Cryptarchia::Tx: Send,
+{
+    match cryptarchia.mark_broadcast(block).await {
+        Ok(true) => {}
+        Ok(false) => {
+            debug!(target: LOG_TARGET, ?block, "Not recording that a block outside the block tree was broadcast");
+        }
+        Err(error) => {
+            error!(target: LOG_TARGET, ?block, %error, "Failed to record that a block was broadcast");
+        }
+    }
+}
+
+/// Whether rule 7 of Block Header Validation can admit a block at
+/// `block_slot`, with some parent. Blocks it cannot admit are not downloaded.
+async fn admits_block<Cryptarchia>(
     cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
     block_id: HeaderId,
     block_slot: Slot,
@@ -698,24 +745,17 @@ where
     Cryptarchia: CryptarchiaServiceData,
     Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
 {
-    match cryptarchia.info().await {
-        Ok(info) => {
-            if !is_at_or_before_lib(block_slot, info.cryptarchia_info.lib_slot) {
-                return true;
-            }
-
+    match cryptarchia.admits_block_at(block_slot).await {
+        Ok(true) => true,
+        Ok(false) => {
             trace!(
-                target: LOG_TARGET,
-                ?block_id,
-                ?block_slot,
-                lib = ?info.cryptarchia_info.lib,
-                lib_slot = ?info.cryptarchia_info.lib_slot,
-                "Ignoring block at or before local LIB"
+                target: LOG_TARGET, ?block_id, ?block_slot,
+                "Ignoring block outside the uncle window of the local LIB"
             );
             false
         }
         Err(err) => {
-            error!(target: LOG_TARGET, err = ?err, "Failure when checking local LIB");
+            error!(target: LOG_TARGET, err = ?err, "Failure when checking the uncle window of the local LIB");
             true
         }
     }
@@ -750,6 +790,9 @@ fn is_at_or_before_lib(block_slot: Slot, lib_slot: Slot) -> bool {
 ///
 /// Other apply errors (e.g. validation failures surfaced as
 /// `ApiError::Unexpected`) are treated as terminal for the orphan pipeline.
+/// So is `OutsideUncleWindow`: the block can never pass rule 7 again, as its
+/// fork point with the LIB is fixed, the LIB only moves forward and `w(LIB)`
+/// never grows when it does.
 const fn is_recoverable_apply_error(err: &Error) -> bool {
     matches!(
         err,
@@ -831,7 +874,7 @@ where
     trace!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.header().id());
 
     let header = cryptarchia
-        .verify_header(block.header().clone(), block.uncle_headers().clone())
+        .verify_header(block.header().clone(), block.uncles().clone())
         .await?;
     // The count of the transactions was held to the block's era when the block
     // was decoded, and the ledger holds it to that era again when applying it.
@@ -926,7 +969,7 @@ async fn reconcile_mempool<Tx>(
 /// reads the mempool for every reference, so an unauthenticated proposal has
 /// to be discarded before it gets here. The block is held to the transaction
 /// count of `block_limits`, those of the era of the proposal's slot: the
-/// proposal's uncle headers were decoded under them, which the rebuilt block
+/// proposal's uncles were decoded under them, which the rebuilt block
 /// keeps. The ledger holds the transactions, and the data of their Operations,
 /// to the block's era when it applies the block.
 async fn reconstruct_block_from_proposal<Item>(
@@ -1008,7 +1051,7 @@ mod tests {
     use futures::stream;
     use lb_binary_codec::canonical::BinaryDecodeExt as _;
     use lb_core::{
-        block::{TxInBlock, UncleHeaders},
+        block::{TxInBlock, Uncles},
         mantle::{traits::Hasher, transactions::hash::REFERENCE_PREFIX_BYTES},
         proofs::leader_proof::Groth16LeaderProof,
     };
@@ -1197,6 +1240,7 @@ mod tests {
                 parent: Slot::new(1),
                 block: Slot::new(1),
             },
+            ApiError::OutsideUncleWindow(HeaderId::from([0; 32])),
             ApiError::Unexpected(String::new()),
         ] {
             assert!(!is_recoverable_apply_error(&Error::Cryptarchia(err)));
@@ -1237,10 +1281,18 @@ mod tests {
     where
         Tx: Hashable<Hash = TxHash> + StorageSize,
     {
+        child(HeaderId::from([0; 32]), slot)
+    }
+
+    /// An empty block on `parent` at `slot`.
+    pub fn child<Tx>(parent: HeaderId, slot: u64) -> Block<Tx>
+    where
+        Tx: Hashable<Hash = TxHash> + StorageSize,
+    {
         Block::create(
-            HeaderId::from([0; 32]),
+            parent,
             Slot::new(slot),
-            UncleHeaders::empty(),
+            Uncles::empty(),
             leader_proof(),
             BlockTransactions::empty(),
             u32::MAX,

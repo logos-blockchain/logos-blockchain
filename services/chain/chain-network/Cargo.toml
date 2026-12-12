@@ -42,6 +42,7 @@ tracing               = { workspace = true }
 tracing-futures       = { workspace = true }
 
 [dev-dependencies]
+lb-chain-service   = { features = ["test-utils"], workspace = true }
 lb-core            = { workspace = true }
 lb-groth16         = { workspace = true }
 lb-network-service = { workspace = true }

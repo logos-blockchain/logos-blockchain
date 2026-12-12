@@ -13,7 +13,7 @@ mod verified;
 
 use core::fmt::Debug;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Display,
     marker::PhantomData,
     ops::RangeInclusive,
@@ -26,7 +26,7 @@ use futures::{Stream, TryStreamExt as _};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::BlockBroadcastService;
 use lb_core::{
-    block::{HeaderError, TxInBlock, UncleHeaders, genesis::GenesisBlock},
+    block::{HeaderError, TxInBlock, Uncles, genesis::GenesisBlock},
     era::ForkDigest,
     events::Events,
     header::{Header, HeaderId},
@@ -38,7 +38,7 @@ use lb_core::{
     },
     sdp::{Declaration, DeclarationId},
 };
-use lb_cryptarchia_engine::{Branch, EraSchedule, PrunedBlocks, ReorgedBlocks, UncleSlots};
+use lb_cryptarchia_engine::{Branch, EraSchedule, PrunedBlocks, ReorgedBlocks, UncleEntry};
 pub use lb_cryptarchia_engine::{Epoch, Slot, State};
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_kv_store::{DynKvStore, ErasedKv, KvStoreSettings, OpenKvStore};
@@ -75,7 +75,6 @@ pub use crate::{
     service::phases::PhaseTag,
     states::{CryptarchiaConsensusState, TipEra, saved_tip_era},
     sync::config::{BlockProviderConfig, SyncConfig},
-    uncle::UncleError,
     verified::{BlockWithVerifiedHeader, VerifiedBlockHeader},
 };
 use crate::{
@@ -106,6 +105,8 @@ pub enum Error {
     ParentMissing {
         parent: HeaderId,
         info: Box<CryptarchiaInfo>,
+        /// `best_tip()`, the local tip a download of the parent sends.
+        best_tip: HeaderId,
     },
     #[error("Block from future slot({block_slot:?}): current_slot:{current_slot:?}")]
     FutureBlock {
@@ -132,8 +133,10 @@ pub enum Error {
     ParentIdNotFound(HeaderId),
     #[error("Awaiting genesis time")]
     AwaitingGenesisTime,
-    #[error("Invalid uncle {uncle}: {reason}")]
-    InvalidUncle { uncle: HeaderId, reason: UncleError },
+    #[error(
+        "Block {0} forks from the chain of the latest immutable block too far before that block"
+    )]
+    OutsideUncleWindow(HeaderId),
     #[error("Block carries {count} uncles, more than the {max} its era allows")]
     TooManyUncles { count: usize, max: u8 },
     #[error("Batch deferred proof verification error: {0}")]
@@ -151,7 +154,7 @@ pub struct LibInfo {
     pub parent: HeaderId,
     pub slot: Slot,
     pub length: u64,
-    pub uncle_slots: UncleSlots,
+    pub uncles: Vec<UncleEntry<HeaderId>>,
 }
 
 impl LibInfo {
@@ -160,7 +163,7 @@ impl LibInfo {
             parent: branch.parent(),
             slot: branch.slot(),
             length: branch.length(),
-            uncle_slots: branch.uncle_slots().clone(),
+            uncles: branch.uncles().map(|(entry, _)| entry).collect(),
         }
     }
 }
@@ -195,6 +198,13 @@ pub enum ConsensusMsg<Tx> {
     /// Notification from chain-network that Initial Block Download has
     /// completed.
     IbdCompleted,
+    /// Records that `broadcast` holds for a block of the tree: the node
+    /// received a proposal with its header on the broadcasting channel, or
+    /// sent one there. Replies whether the block is in the tree.
+    MarkBroadcast {
+        block: HeaderId,
+        reply_channel: oneshot::Sender<bool>,
+    },
 }
 
 impl<Tx> From<Query> for ConsensusMsg<Tx> {
@@ -286,14 +296,40 @@ pub enum Query {
     /// Verifies a block header against the block tree and the current slot.
     VerifyHeader {
         header: Box<Header>,
-        uncle_headers: Box<UncleHeaders>,
+        uncles: Box<Uncles>,
         reply_channel: oneshot::Sender<Result<VerifiedBlockHeader, Error>>,
     },
-    /// Selects uncles for a new block extending `parent` at `slot`.
+    /// Selects uncles for a new block extending `parent` at `slot`, with
+    /// `message_traversal` as `T_M` in slots.
     SelectUncles {
         parent: HeaderId,
         slot: Slot,
-        reply_channel: oneshot::Sender<UncleHeaders>,
+        message_traversal: u64,
+        reply_channel: oneshot::Sender<Uncles>,
+    },
+    /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
+    AdmitsBlockAt {
+        slot: Slot,
+        reply_channel: oneshot::Sender<bool>,
+    },
+    /// Returns `best_tip()`: the block the fork choice rule would select if
+    /// every chain containing the LIB were adoptable.
+    BestTip {
+        reply_channel: oneshot::Sender<HeaderId>,
+    },
+    /// Returns the missing uncles to download, as Downloading Uncles defines.
+    MissingUncles {
+        reply_channel: oneshot::Sender<MissingUncles>,
+    },
+    /// Whether a download of `uncle`, an entry of `block`, stops before it
+    /// adds `candidate`: `outside_window` of Downloading Uncles.
+    UncleDownloadStops {
+        block: HeaderId,
+        uncle: UncleEntry<HeaderId>,
+        candidate: HeaderId,
+        candidate_parent: HeaderId,
+        candidate_slot: Slot,
+        reply_channel: oneshot::Sender<bool>,
     },
     /// Subscribe to be notified when the chain becomes online mode.
     /// Since chain never goes back after entering online,
@@ -302,6 +338,35 @@ pub enum Query {
     SubscribeChainOnline {
         sender: oneshot::Sender<watch::Receiver<bool>>,
     },
+}
+
+/// The missing uncles to download, as Downloading Uncles defines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingUncles {
+    /// The block the fork choice rule would select if every chain containing
+    /// the LIB were adoptable.
+    pub best_tip: HeaderId,
+    pub lib: HeaderId,
+    /// The entries to download, in the order to download them.
+    pub entries: Vec<MissingUncle>,
+}
+
+/// An entry whose uncle is missing, with the block that holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingUncle {
+    pub block: HeaderId,
+    pub block_parent: HeaderId,
+    /// The lottery win of `block`.
+    pub lottery_win: LotteryWin,
+    pub uncle: UncleEntry<HeaderId>,
+}
+
+/// A lottery win: the slot and the entropy contribution that the blocks of
+/// one win share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LotteryWin {
+    pub slot: Slot,
+    pub entropy: lb_groth16::Fr,
 }
 
 pub(crate) type HeaderIdStream =
@@ -470,7 +535,7 @@ impl Cryptarchia {
             parent: genesis_id,
             slot: Slot::genesis(),
             length: 0,
-            uncle_slots: UncleSlots::default(),
+            uncles: Vec::new(),
         };
         let ledger = <lb_ledger::Ledger<_>>::new_with_lib_state(
             genesis_id,
@@ -483,8 +548,9 @@ impl Cryptarchia {
         ))
     }
 
-    /// Creates the chain from a LIB state read from the nullifier DB, with
-    /// that LIB as its only block (see [`lb_ledger::Ledger::restore`]).
+    /// Creates the chain from a LIB state read from the nullifier DB: the
+    /// consensus with the LIB as its only block, and the ledger with the base
+    /// of the DB as its only state (see [`lb_ledger::Ledger::restore`]).
     #[must_use]
     pub fn from_restored(
         restored: Restored<HeaderId, LibInfo>,
@@ -515,10 +581,19 @@ impl Cryptarchia {
                 state,
                 info.slot,
                 info.length,
-                info.uncle_slots.clone(),
+                &info.uncles,
             ),
             ledger,
             genesis_id,
+        }
+    }
+
+    /// The error for a block whose parent `parent` is not in the block tree.
+    fn parent_missing(&self, parent: HeaderId) -> Error {
+        Error::ParentMissing {
+            parent,
+            info: Box::new(self.info()),
+            best_tip: self.consensus.best_tip().id(),
         }
     }
 
@@ -595,7 +670,7 @@ impl Cryptarchia {
     pub fn verify_header(
         &self,
         header: Header,
-        uncle_headers: UncleHeaders,
+        uncles: Uncles,
         current_slot: Slot,
     ) -> Result<VerifiedBlockHeader, Error> {
         let id = header.id();
@@ -603,7 +678,7 @@ impl Cryptarchia {
             return Err(Error::AlreadyApplied(id));
         }
 
-        VerifiedBlockHeader::new(header, uncle_headers, self, current_slot)
+        VerifiedBlockHeader::new(header, uncles, self, current_slot)
     }
 
     /// Verifies the header of `block` against the block tree at
@@ -617,11 +692,8 @@ impl Cryptarchia {
     where
         Tx: StorageSize + lb_core::mantle::traits::Hashable<Hash = TxHash>,
     {
-        let header = self.verify_header(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            current_slot,
-        )?;
+        let header =
+            self.verify_header(block.header().clone(), block.uncles().clone(), current_slot)?;
         let transactions =
             lb_core::block::BlockTransactions::try_new(block.into_transactions(), u16::MAX)
                 .map_err(|err| Error::InvalidBlock(err.to_string()))?;
@@ -647,7 +719,7 @@ impl Cryptarchia {
             return Err(Error::AlreadyApplied(id));
         }
 
-        let block_uncle_headers_slots = block.uncle_headers().slots();
+        let block_uncle_slots = block.uncles().slots();
         let leader_proof = header.leader_proof();
 
         // Apply the block to the ledger, and batch-verify ZK proofs.
@@ -663,26 +735,23 @@ impl Cryptarchia {
                 &leader_proof.entropy(),
                 leader_proof.reward_commitment(),
                 leader_proof.reward_value(),
-                &block_uncle_headers_slots,
+                &block_uncle_slots,
                 block.transactions_iter().cloned(),
             )
             .map_err(|err| match err {
-                LedgerError::ParentNotFound(parent) => Error::ParentMissing {
-                    parent,
-                    info: Box::new(self.info()),
-                },
+                LedgerError::ParentNotFound(parent) => self.parent_missing(parent),
                 err => Error::Ledger(err),
             })?
             .verify_batch_proofs()?;
 
         let outcome = self
             .consensus
-            .receive_block_with_canonical_change(id, parent, slot, block_uncle_headers_slots)
+            .receive_block_with_canonical_change(id, parent, slot, &block.uncles().entries())
             .map_err(|err| match err {
-                lb_cryptarchia_engine::Error::ParentMissing(parent) => Error::ParentMissing {
-                    parent,
-                    info: Box::new(self.info()),
-                },
+                lb_cryptarchia_engine::Error::ParentMissing(parent) => self.parent_missing(parent),
+                lb_cryptarchia_engine::Error::OutsideUncleWindow(id) => {
+                    Error::OutsideUncleWindow(id)
+                }
                 err => Error::Consensus(err),
             })?;
 
@@ -698,6 +767,98 @@ impl Cryptarchia {
             newly_canonical_blocks: outcome.newly_canonical_blocks,
             events,
         })
+    }
+
+    /// Applies `block`, a canonical block between the base of the nullifier DB
+    /// and the LIB, on the ledger alone, after a restart (see
+    /// [`lb_ledger::Ledger::restore`]).
+    fn replay_immutable_block<Tx>(
+        &mut self,
+        block: &BlockWithVerifiedHeader<Tx>,
+    ) -> Result<(), Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        let header = block.header();
+        let leader_proof = header.leader_proof();
+        let update = self
+            .ledger
+            .prepare_update(
+                header.id(),
+                header.parent(),
+                header.slot(),
+                &leader_proof.entropy(),
+                leader_proof.reward_commitment(),
+                leader_proof.reward_value(),
+                &block.uncles().slots(),
+                block.transactions_iter().cloned(),
+            )?
+            .verify_batch_proofs()?;
+        self.ledger.commit_immutable_update(update)?;
+        Ok(())
+    }
+
+    /// Rebuilds the consensus from `base`, the base of the nullifier DB, after
+    /// a restart. `base` is `None` at genesis. `blocks` are the canonical
+    /// blocks after it up to the LIB, parents first: the consensus takes them
+    /// again and the ledger applies them (see
+    /// [`Self::replay_immutable_block`]). The LIB is then restored in the
+    /// state the consensus held, which prunes as its move would. Returns
+    /// the blocks this prunes.
+    fn restore_from_base<Tx>(
+        &mut self,
+        base: Option<&BlockWithVerifiedHeader<Tx>>,
+        blocks: &[BlockWithVerifiedHeader<Tx>],
+    ) -> Result<PrunedBlocks<HeaderId>, Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        let lib = self.lib_branch().clone();
+        let state = *self.consensus.state();
+        let era_schedule = Arc::new(self.consensus.era_schedule().clone());
+        self.consensus = match base {
+            None => <lb_cryptarchia_engine::Cryptarchia<_>>::from_genesis(
+                self.genesis_id,
+                era_schedule,
+                State::Bootstrapping,
+            ),
+            Some(base) => {
+                let header = base.header();
+                let length = u64::try_from(blocks.len())
+                    .ok()
+                    .and_then(|count| lib.length().checked_sub(count))
+                    .ok_or_else(|| {
+                        Error::Storage("The base of the nullifier DB precedes genesis".into())
+                    })?;
+                <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
+                    header.id(),
+                    header.parent(),
+                    era_schedule,
+                    State::Bootstrapping,
+                    header.slot(),
+                    length,
+                    &base.uncles().entries(),
+                )
+            }
+        };
+        for block in blocks {
+            self.replay_immutable_block(block)?;
+            let header = block.header();
+            self.consensus.receive_block(
+                header.id(),
+                header.parent(),
+                header.slot(),
+                &block.uncles().entries(),
+            )?;
+        }
+        if self.consensus.branches().get(&lib.id()) != Some(&lib) {
+            return Err(Error::Storage(
+                "The blocks from the base of the nullifier DB do not lead to the LIB".into(),
+            ));
+        }
+        let pruned_blocks = self.consensus.restore_lib(lib.id(), state);
+        self.prune_ledger_states(&pruned_blocks);
+        Ok(pruned_blocks)
     }
 
     fn epoch_state_for_slot(&self, slot: Slot) -> Result<EpochState, Error> {
@@ -727,14 +888,13 @@ impl Cryptarchia {
         })
     }
 
-    /// Remove the ledger states associated with blocks that have been pruned by
-    /// the [`lb_cryptarchia_engine::Cryptarchia`], making the state of the
-    /// current LIB the finalized base of the nullifier trees.
+    /// Prunes the ledger states of the `pruned_blocks` and of the canonical
+    /// blocks the uncle window no longer reaches, moves the base of the
+    /// nullifier DB up behind the LIB (see [`lb_ledger::Ledger::prune`]), and
+    /// saves the LIB state.
     ///
     /// Details on which blocks are pruned can be found in the
     /// [`lb_cryptarchia_engine::Cryptarchia::receive_block`].
-    /// Prunes the ledger states of the `pruned_blocks`, moves the base of the
-    /// nullifier DB to the LIB, and saves the LIB state.
     pub(crate) fn prune_ledger_states(&mut self, pruned_blocks: &PrunedBlocks<HeaderId>) {
         let info = LibInfo::of(self.lib_branch());
         match self
@@ -1154,50 +1314,92 @@ where
         Ok(blocks)
     }
 
-    async fn load_recovery_blocks_or_fall_back_to_lib(
+    /// Loads the stored blocks of the chain of each of `tips` that the tree
+    /// of `cryptarchia` does not hold, parents first.
+    ///
+    /// The chain of a tip is skipped if a block of it is missing from storage
+    /// or lies at or before the root of the tree. `fell_back_to_lib` reports
+    /// whether this happened to the chain of `tip`.
+    async fn load_tree_blocks(
+        cryptarchia: &Cryptarchia,
         tip: HeaderId,
-        lib: HeaderId,
-        storage: StorageApi<Tx>,
+        tips: &[HeaderId],
+        storage: &StorageApi<Tx>,
     ) -> RecoveryBlocks<Tx> {
-        if tip == lib {
-            // Cryptarchia already starts from LIB, so there is no branch to
-            // replay.
-            return RecoveryBlocks {
-                blocks: Vec::new(),
-                fell_back_to_lib: false,
-            };
-        }
-
-        match Self::load_recovery_blocks_from_storage(tip, lib, storage).await {
-            Ok(blocks) => RecoveryBlocks {
-                blocks,
-                fell_back_to_lib: false,
-            },
-            // TODO: Check if it's safe to remove this. We shouldn't fall back to LIB
-            // since uncle validations would fail without enough ancestor blocks.
-            Err(error @ (Error::ParentIdNotFound(_) | Error::HeaderIdNotFound(_))) => {
-                warn!(
-                    target: LOG_TARGET, ?tip, ?lib, ?error,
-                    "could not reconstruct recovered tip branch from storage; falling back to recovered LIB",
-                );
-
-                RecoveryBlocks {
-                    blocks: Vec::new(),
-                    fell_back_to_lib: true,
+        let root_slot = cryptarchia.consensus.root_branch().slot();
+        let mut loaded = HashMap::new();
+        let mut fell_back_to_lib = false;
+        for &chain_tip in core::iter::once(&tip).chain(tips) {
+            let mut chain = Vec::new();
+            let mut current = chain_tip;
+            let attached = loop {
+                if cryptarchia.has_block(&current) || loaded.contains_key(&current) {
+                    break true;
                 }
-            }
-            Err(error) => {
-                panic!(
-                    "failed to load recovery blocks from storage during initialization: {error:?}"
+                let Some(block) = BlockWithVerifiedHeader::load_stored(storage, &current).await
+                else {
+                    break false;
+                };
+                if block.header().slot() <= root_slot {
+                    break false;
+                }
+                current = block.header().parent();
+                chain.push(block);
+            };
+            if attached {
+                loaded.extend(chain.into_iter().map(|block| (block.header().id(), block)));
+            } else {
+                warn!(
+                    target: LOG_TARGET, tip = ?chain_tip,
+                    "could not reconstruct a recovered chain from storage; skipping it",
                 );
+                fell_back_to_lib |= chain_tip == tip;
             }
+        }
+        let mut blocks = loaded.into_values().collect::<Vec<_>>();
+        // A block's slot is after that of its parent.
+        blocks.sort_by_key(|block| block.header().slot());
+        RecoveryBlocks {
+            blocks,
+            fell_back_to_lib,
         }
     }
 
+    /// Replays the canonical blocks in (base, LIB] from storage: the consensus
+    /// takes them again from the base, so that it holds the ancestors of the
+    /// LIB a fork may still extend (see [`Cryptarchia::restore_from_base`]).
+    /// Without them the LIB has no state, so a missing block fails the
+    /// recovery. Returns the blocks this prunes.
+    async fn restore_from_base(
+        cryptarchia: &mut Cryptarchia,
+        storage: &StorageApi<Tx>,
+    ) -> Result<PrunedBlocks<HeaderId>, Error> {
+        let (base, lib) = (cryptarchia.ledger.base(), cryptarchia.lib());
+        if base == lib {
+            return Ok(PrunedBlocks::new());
+        }
+        let blocks = Self::load_recovery_blocks_from_storage(lib, base, storage.clone()).await?;
+        let base_block = if base == cryptarchia.genesis_id {
+            None
+        } else {
+            Some(
+                BlockWithVerifiedHeader::load_stored(storage, &base)
+                    .await
+                    .ok_or(Error::HeaderIdNotFound(base))?,
+            )
+        };
+        info!(
+            target: LOG_TARGET, ?base, ?lib,
+            "replaying {} stored blocks from the base of the nullifier store to the LIB",
+            blocks.len()
+        );
+        cryptarchia.restore_from_base(base_block.as_ref(), &blocks)
+    }
+
     /// Initialize cryptarchia
-    /// It initialize cryptarchia from the LIB (initially genesis) +
-    /// (optionally) known blocks which were received before the service
-    /// restarted.
+    /// It rebuilds the block tree from the base of the nullifier DB (initially
+    /// genesis): it replays the canonical blocks up to the LIB, then the other
+    /// stored blocks of the tree received before the service restarted.
     ///
     /// # Arguments
     ///
@@ -1211,10 +1413,10 @@ where
     /// Returns an error if the parent of a non-genesis LIB is not found in
     /// storage.
     ///
-    /// Returns an error if any stored block fails to be replayed, without
-    /// continuing with a partially recovered chain. Otherwise, the remaining
-    /// blocks are downloaded from peers, and their uncles can't be verified if
-    /// the parent of an uncle is older than LIB.
+    /// Returns an error if a canonical block up to the LIB or a block of the
+    /// chain of the recovered tip fails to be replayed, without continuing
+    /// with a partially recovered chain. A block of another chain that fails
+    /// to be replayed is skipped.
     #[expect(
         clippy::cognitive_complexity,
         reason = "TODO: address this in a dedicated refactor"
@@ -1253,6 +1455,8 @@ where
             );
         }
 
+        let mut pruned_blocks = Self::restore_from_base(&mut cryptarchia, relays.storage()).await?;
+
         // Stream the already applied state.
         let init_tip = cryptarchia.tip_branch();
         let init_event = {
@@ -1270,18 +1474,19 @@ where
             debug!(target: LOG_TARGET, "No new-block subscribers to notify: {e}");
         }
 
-        // Phase 1: Collect and load blocks in (LIB, tip].
+        // Phase 1: Load the other stored blocks of the tree.
         info!(
-            target: LOG_TARGET, lib = ?lib_id, tip = ?recovery_state.tip,
+            target: LOG_TARGET, lib = ?lib_id, tip = ?recovery_state.tip, tips = recovery_state.tips.len(),
             "loading stored blocks for chain recovery",
         );
         let RecoveryBlocks {
             blocks,
             fell_back_to_lib,
-        } = Self::load_recovery_blocks_or_fall_back_to_lib(
+        } = Self::load_tree_blocks(
+            &cryptarchia,
             recovery_state.tip,
-            lib_id,
-            relays.storage().clone(),
+            &recovery_state.tips,
+            relays.storage(),
         )
         .await;
         info!(
@@ -1291,11 +1496,15 @@ where
         );
         let n_blocks = blocks.len();
 
-        // Phase 2: Apply each block in lib->tip order.
-        let mut pruned_blocks = PrunedBlocks::new();
+        // Phase 2: Apply each block, parents first.
+        let tip_chain = if fell_back_to_lib {
+            HashSet::new()
+        } else {
+            chain_of(recovery_state.tip, &blocks)
+        };
         for (i, block) in blocks.into_iter().enumerate() {
             let block_id = block.header().id();
-            let outcome = process_block(
+            match process_block(
                 &mut cryptarchia,
                 block,
                 relays,
@@ -1303,11 +1512,21 @@ where
                 lib_subscription_sender,
             )
             .await
-            .inspect_err(|error| {
-                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", i + 1);
-            })?;
+            {
+                Ok(outcome) => pruned_blocks.extend(&outcome.pruned_blocks),
+                Err(error) if !tip_chain.contains(&block_id) => {
+                    warn!(target: LOG_TARGET, ?block_id, ?error, "skipped a stored fork block ({}/{n_blocks})", i + 1);
+                }
+                Err(error) => {
+                    error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", i + 1);
+                    return Err(error);
+                }
+            }
             debug!(target: LOG_TARGET, "{}/{} blocks applied during initialization", i + 1, n_blocks);
-            pruned_blocks.extend(&outcome.pruned_blocks);
+        }
+
+        for &block in &recovery_state.broadcast {
+            cryptarchia.consensus.mark_broadcast(block);
         }
 
         // What the blocks not replayed wrote in the nullifier store: forks lost
@@ -1330,7 +1549,8 @@ where
     }
 
     /// Creates [`Cryptarchia`] from the LIB state saved in the nullifier DB,
-    /// with that LIB as its only block. The LIB in `recovery_state` may be
+    /// with that LIB as the only block of the consensus and the base of the DB
+    /// as the only state of the ledger. The LIB in `recovery_state` may be
     /// older, since it is saved on a timer, and the DB may have deleted
     /// its trees.
     ///
@@ -1382,4 +1602,15 @@ where
             engine_state(genesis_id),
         )
     }
+}
+
+/// The blocks of `blocks` on the chain of `tip`.
+fn chain_of<Tx>(tip: HeaderId, blocks: &[BlockWithVerifiedHeader<Tx>]) -> HashSet<HeaderId> {
+    let mut chain = HashSet::new();
+    let mut current = tip;
+    while let Some(block) = blocks.iter().find(|block| block.header().id() == current) {
+        chain.insert(current);
+        current = block.header().parent();
+    }
+    chain
 }

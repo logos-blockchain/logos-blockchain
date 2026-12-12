@@ -70,8 +70,9 @@ fn config(mut config: RunConfig) -> RunConfig {
         .update_genesis_era_parameters(|parameters| {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.security_param = 5.try_into().unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 3;
+            // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
+            // Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 3.try_into().unwrap();
             // Fast block production to speed up the test
             parameters.cryptarchia.slot_activation_coeff =
                 NonNegativeRatio::new(1, 2.try_into().unwrap())

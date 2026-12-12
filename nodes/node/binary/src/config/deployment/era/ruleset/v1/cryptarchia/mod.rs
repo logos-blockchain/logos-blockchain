@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64},
+    num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128},
     ops::Deref,
 };
 
@@ -11,8 +11,7 @@ use lb_core::{
 };
 use lb_cryptarchia_engine::{
     Config as ConsensusConfig, average_slots_for_blocks, base_period_length,
-    expected_blocks_per_epoch, genesis_density_window, max_allowed_uncle_reference_window_in_block,
-    time::epoch_length,
+    expected_blocks_per_epoch, genesis_density_window, time::epoch_length,
 };
 use lb_groth16::ModulusShift;
 use lb_ledger::cryptarchia::STAKE_INFERENCE_PRECISION;
@@ -40,7 +39,7 @@ pub struct Settings {
     pub slot_activation_coeff: SlotActivationCoeff,
     pub learning_rate: NonNegativeF64,
     /// `W`, the uncle reference window in expected block-intervals.
-    pub uncle_reference_window_in_block: u32,
+    pub uncle_reference_window_in_block: NonZeroU32,
     /// The most uncles a block may reference.
     pub max_uncles: u8,
     /// The most transactions a block may hold: at least one, or no block of
@@ -80,21 +79,21 @@ impl Settings {
             slot_activation_coeff.denominator
         );
 
-        let window = self.uncle_reference_window_in_block;
-        let widest = self.widest_uncle_reference_window();
+        // Otherwise the uncle of a valid entry can be won under an epoch state
+        // other than that of the chain that references it.
+        let window = self.uncle_reference_window_in_slot();
+        let finalization = self.lottery_constants_finalization_slots();
         ensure!(
-            window <= widest,
-            "The uncle reference window of {window} blocks is wider than ⌊0.6k⌋, {widest} blocks."
+            window <= finalization,
+            "The uncle reference window of {window} slots is longer than the era's Lottery \
+             Constants Finalization phase, {finalization} slots."
         );
-        // While the latest immutable block still lies in the previous era, an
-        // uncle's parent must not lie below it.
         if let Some(previous) = previous {
-            let window = self.consensus_config().uncle_reference_window_in_slot();
-            let finalization_window = previous.consensus_config().slot_security_param().get();
+            let previous_finalization = previous.lottery_constants_finalization_slots();
             ensure!(
-                u128::from(window) * 5 <= u128::from(finalization_window),
-                "The uncle reference window of {window} slots is wider than a fifth of the \
-                 previous era's finalization window, {finalization_window} slots."
+                window <= previous_finalization,
+                "The uncle reference window of {window} slots is longer than the previous era's \
+                 Lottery Constants Finalization phase, {previous_finalization} slots."
             );
         }
 
@@ -222,12 +221,34 @@ impl Settings {
         Ok(())
     }
 
-    /// `⌊0.6k⌋`: the widest uncle reference window `W` the era allows, in
-    /// blocks, whose `W·f⁻¹` slots then span about a fifth of the slots a block
-    /// takes to become immutable.
+    /// `⌊W·f⁻¹⌋`: the uncle reference window of the era, in slots.
+    #[must_use]
+    pub fn uncle_reference_window_in_slot(&self) -> u64 {
+        self.consensus_config().uncle_reference_window_in_slot()
+    }
+
+    /// The length in slots of the Lottery Constants Finalization phase, the
+    /// last phase of the era's epochs.
+    #[must_use]
+    pub const fn lottery_constants_finalization_slots(&self) -> u64 {
+        self.epoch_config.epoch_period_nonce_stabilization.get() as u64
+            * base_period_length(self.security_param, self.slot_activation_coeff.get()).get()
+    }
+
+    /// The widest uncle reference window `W` the era's own Lottery Constants
+    /// Finalization phase allows, in blocks: the largest `W` with `⌊W·f⁻¹⌋`
+    /// at most the length of that phase.
     #[must_use]
     pub fn widest_uncle_reference_window(&self) -> u32 {
-        max_allowed_uncle_reference_window_in_block(self.security_param)
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.get().get();
+        // `⌊W·d/n⌋ ≤ L` holds exactly when `W·d ≤ (L + 1)·n − 1`.
+        let finalization = u128::from(self.lottery_constants_finalization_slots());
+        let widest =
+            ((finalization + 1) * u128::from(numerator) - 1) / NonZeroU128::from(denominator);
+        u32::try_from(widest).unwrap_or(u32::MAX)
     }
 
     #[must_use]

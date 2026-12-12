@@ -2,7 +2,7 @@
 //! other inputs, so that however long a block takes, the service keeps taking
 //! in what peers and other services send it.
 
-use core::{convert::Infallible, fmt::Debug, future, pin::Pin};
+use core::{convert::Infallible, fmt::Debug, future, pin::Pin, time::Duration};
 use std::time::Instant;
 
 use futures::{
@@ -29,11 +29,17 @@ use tracing::{Level, debug, error, info, trace, warn};
 use crate::{
     DoNotProcessBlock, Error, LOG_TARGET, apply_block_and_reconcile_mempool, apply_block_to_chain,
     apply_block_with_verified_header_and_reconcile_mempool, is_recoverable_apply_error,
+    mark_broadcast,
     mempool::{MempoolAdapter as _, adapter::MempoolAdapter},
     metrics,
     network::NetworkAdapter,
     reconcile_mempool, reconstruct_block_from_proposal, should_process_block,
-    sync::{orphan_handler::OrphanBlocksDownloader, tip_poll::PolledTip},
+    sync::{
+        orphan_handler::OrphanBlocksDownloader,
+        tip_poll::PolledTip,
+        uncle_downloader::{UncleDownloadOutcome, UncleDownloads, UncleEvent},
+        unmarked_broadcasts::{self, UnmarkedBroadcasts},
+    },
 };
 
 /// How many received proposals wait for ingestion. They're dropped past this,
@@ -71,6 +77,7 @@ enum NetworkInput<Tx> {
     Proposal(Proposal),
     PolledTip(PolledTip),
     Orphan(Block<Tx>),
+    Uncle(UncleEvent<Tx>),
 }
 
 /// A block from the network being checked, and, if it came as a proposal, its
@@ -88,11 +95,25 @@ enum Prepared<Tx> {
     /// A proposal whose header failed verification, which the orphan
     /// downloader hears of as of a block that failed to apply.
     Unverified { block_id: HeaderId, error: Error },
-    /// A block at or before the LIB, which the orphan downloader isn't to
-    /// fetch again.
-    OlderThanLib(HeaderId),
-    /// A block in the chain already, or a proposal that couldn't be rebuilt.
+    /// A block that rule 7 refuses whatever its parent, which the orphan
+    /// downloader isn't to fetch again.
+    OutsideUncleWindow(HeaderId),
+    /// A block in the block tree already.
+    InTree(HeaderId),
+    /// A proposal that couldn't be rebuilt.
     Skipped,
+}
+
+/// What ingestion needs to download missing uncles.
+pub struct UncleSettings<NetAdapter> {
+    pub network: NetAdapter,
+    /// The wait before a failed download is repeated the first time:
+    /// `T_round`.
+    pub first_wait: Duration,
+    /// The longest wait before a failed download is repeated, in each era.
+    pub wait_caps: EraSchedule<Duration>,
+    /// The era in force.
+    pub era: Era,
 }
 
 /// Block ingestion, as seen by the service, which hands it inputs without ever
@@ -103,6 +124,7 @@ pub struct IngestionHandle<Tx> {
     polled_tips: mpsc::Sender<PolledTip>,
     /// Unbounded, as there are two era changes per era.
     era_changes: mpsc::UnboundedSender<EraChange>,
+    ibd_completed: mpsc::Sender<()>,
 }
 
 impl<Tx> IngestionHandle<Tx> {
@@ -145,6 +167,14 @@ impl<Tx> IngestionHandle<Tx> {
             error!(target: LOG_TARGET, "Block ingestion is gone: dropping an era change");
         }
     }
+
+    /// Reports that the initial block download completed, which starts the
+    /// downloads of missing uncles.
+    pub fn ibd_completed(&self) {
+        if let Err(error) = self.ibd_completed.try_send(()) {
+            error!(target: LOG_TARGET, %error, "Dropping the completion of the initial block download");
+        }
+    }
 }
 
 struct Inputs<Tx> {
@@ -152,32 +182,37 @@ struct Inputs<Tx> {
     proposals: mpsc::Receiver<Proposal>,
     polled_tips: mpsc::Receiver<PolledTip>,
     era_changes: mpsc::UnboundedReceiver<EraChange>,
+    ibd_completed: mpsc::Receiver<()>,
 }
 
-type Senders<Tx> = (
-    mpsc::Sender<LocalBlock<Tx>>,
-    mpsc::Sender<Proposal>,
-    mpsc::Sender<PolledTip>,
-    mpsc::UnboundedSender<EraChange>,
-);
+struct Senders<Tx> {
+    local_blocks: mpsc::Sender<LocalBlock<Tx>>,
+    proposals: mpsc::Sender<Proposal>,
+    polled_tips: mpsc::Sender<PolledTip>,
+    era_changes: mpsc::UnboundedSender<EraChange>,
+    ibd_completed: mpsc::Sender<()>,
+}
 
 fn channels<Tx>() -> (Senders<Tx>, Inputs<Tx>) {
     let (local_blocks_tx, local_blocks) = mpsc::channel(MAX_QUEUED_LOCAL_BLOCKS);
     let (proposals_tx, proposals) = mpsc::channel(MAX_QUEUED_PROPOSALS);
     let (polled_tips_tx, polled_tips) = mpsc::channel(MAX_QUEUED_POLLED_TIPS);
     let (era_changes_tx, era_changes) = mpsc::unbounded_channel();
+    let (ibd_completed_tx, ibd_completed) = mpsc::channel(1);
     (
-        (
-            local_blocks_tx,
-            proposals_tx,
-            polled_tips_tx,
-            era_changes_tx,
-        ),
+        Senders {
+            local_blocks: local_blocks_tx,
+            proposals: proposals_tx,
+            polled_tips: polled_tips_tx,
+            era_changes: era_changes_tx,
+            ibd_completed: ibd_completed_tx,
+        },
         Inputs {
             local_blocks,
             proposals,
             polled_tips,
             era_changes,
+            ibd_completed,
         },
     )
 }
@@ -193,6 +228,16 @@ where
     /// What a block of each era may hold, which a proposal of the era is
     /// rebuilt under.
     block_limits: EraSchedule<BlockLimits>,
+    network: NetAdapter,
+    /// The proposals received on the broadcasting channel whose block is not
+    /// in the block tree yet.
+    unmarked: UnmarkedBroadcasts,
+    uncle_downloads: UncleDownloads<Cryptarchia::Tx>,
+    uncle_wait_caps: EraSchedule<Duration>,
+    era: Era,
+    /// Whether the initial block download completed, after which missing
+    /// uncles are downloaded.
+    downloads_uncles: bool,
 }
 
 impl<Cryptarchia, NetAdapter, RuntimeServiceId>
@@ -218,12 +263,19 @@ where
         mempool: MempoolAdapter<Cryptarchia::Tx>,
         orphan_downloader: OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
         block_limits: EraSchedule<BlockLimits>,
+        uncles: UncleSettings<NetAdapter>,
     ) -> Self {
         Self {
             cryptarchia,
             mempool,
             orphan_downloader: Box::pin(orphan_downloader),
             block_limits,
+            network: uncles.network,
+            unmarked: UnmarkedBroadcasts::new(unmarked_broadcasts::CAPACITY),
+            uncle_downloads: UncleDownloads::new(uncles.first_wait),
+            uncle_wait_caps: uncles.wait_caps,
+            era: uncles.era,
+            downloads_uncles: false,
         }
     }
 
@@ -236,12 +288,22 @@ where
         IngestionHandle<Cryptarchia::Tx>,
         impl Future<Output = Infallible> + Send,
     ) {
-        let ((local_blocks, proposals, polled_tips, era_changes), inputs) = channels();
+        let (
+            Senders {
+                local_blocks,
+                proposals,
+                polled_tips,
+                era_changes,
+                ibd_completed,
+            },
+            inputs,
+        ) = channels();
         let handle = IngestionHandle {
             local_blocks,
             proposals,
             polled_tips,
             era_changes,
+            ibd_completed,
         };
         (handle, self.run(inputs))
     }
@@ -257,7 +319,9 @@ where
     /// chain recovery. Only applying a block takes its turn. The next proposal
     /// waits for the one being prepared, and the next downloaded block for its
     /// own, so blocks are still applied one at a time, and those from one
-    /// source in the order they're taken.
+    /// source in the order they're taken. The blocks of a download of a
+    /// missing uncle take their turns with what peers send, and are applied
+    /// as they come.
     async fn run(mut self, mut inputs: Inputs<Cryptarchia::Tx>) -> Infallible {
         let mut proposal: Option<Preparation<Cryptarchia::Tx>> = None;
         let mut orphan: Option<Preparation<Cryptarchia::Tx>> = None;
@@ -271,6 +335,13 @@ where
                 }
 
                 Some(change) = inputs.era_changes.recv() => self.follow_era(change).await,
+
+                Some(()) = inputs.ibd_completed.recv() => {
+                    // The blocks applied during the initial block download, or
+                    // before a restart, can have missing uncles too.
+                    self.downloads_uncles = true;
+                    self.schedule_uncles(None).await;
+                }
 
                 Some(prepared) = OptionFuture::from(proposal.as_mut()) => {
                     proposal = None;
@@ -286,26 +357,35 @@ where
                     &mut inputs.proposals,
                     &mut inputs.polled_tips,
                     &mut self.orphan_downloader,
+                    &mut self.uncle_downloads,
                     take_proposal,
                     take_orphan,
                 ) => match input {
                     NetworkInput::Proposal(received) => {
+                        self.remember_proposal(&received).await;
                         proposal = Some(self.prepare_proposal(received));
                     }
                     NetworkInput::PolledTip(polled) => self.enqueue_polled_tip(polled),
                     NetworkInput::Orphan(block) => orphan = Some(self.prepare_orphan(block)),
+                    NetworkInput::Uncle(UncleEvent::Block(block)) => self.apply_uncle_block(block).await,
+                    NetworkInput::Uncle(UncleEvent::Ended(outcome)) => {
+                        self.uncle_download_ended(outcome).await;
+                    }
+                    NetworkInput::Uncle(UncleEvent::WaitEnded) => self.schedule_uncles(None).await,
                 },
             }
         }
     }
 
-    /// The next proposal, polled tip or downloaded orphan, picked at random
-    /// among those ready. Proposals are taken only if `take_proposal`, and
-    /// downloaded blocks only if `take_orphan`.
+    /// The next proposal, polled tip, downloaded orphan or event of the
+    /// uncle downloads, picked at random among those ready. Proposals are
+    /// taken only if `take_proposal`, and downloaded orphans only if
+    /// `take_orphan`.
     async fn next_network_input(
         proposals: &mut mpsc::Receiver<Proposal>,
         polled_tips: &mut mpsc::Receiver<PolledTip>,
         orphan_downloader: &mut Pin<Box<OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>>>,
+        uncle_downloads: &mut UncleDownloads<Cryptarchia::Tx>,
         take_proposal: bool,
         take_orphan: bool,
     ) -> NetworkInput<Cryptarchia::Tx> {
@@ -315,6 +395,7 @@ where
             Some(block) = orphan_downloader.next(), if take_orphan && orphan_downloader.should_poll() => {
                 NetworkInput::Orphan(block)
             }
+            event = uncle_downloads.next_event() => NetworkInput::Uncle(event),
             // Their senders are gone only as the service stops.
             else => future::pending().await,
         }
@@ -327,6 +408,7 @@ where
     async fn follow_era(&mut self, change: EraChange) {
         match change {
             EraChange::Started(era) => {
+                self.era = era;
                 self.orphan_downloader().rotate_era(era).await;
                 self.mempool.rotate_era(era).await;
             }
@@ -354,19 +436,19 @@ where
             let block_id = proposal.header().id();
             match should_process_block(&cryptarchia, block_id, proposal.header().slot()).await {
                 Ok(()) => {}
-                Err(DoNotProcessBlock::OlderThanLib) => {
-                    metrics::consensus_proposals_ignored_total("older_than_lib", "network");
-                    return Prepared::OlderThanLib(block_id);
+                Err(DoNotProcessBlock::OutsideUncleWindow) => {
+                    metrics::consensus_proposals_ignored_total("outside_uncle_window", "network");
+                    return Prepared::OutsideUncleWindow(block_id);
                 }
                 Err(DoNotProcessBlock::AlreadyApplied) => {
                     metrics::consensus_proposals_ignored_total("already_processed", "network");
-                    return Prepared::Skipped;
+                    return Prepared::InTree(block_id);
                 }
             }
 
             // Verify the whole header before any mempool scanning.
             let header = match cryptarchia
-                .verify_header(proposal.header().clone(), proposal.uncle_headers().clone())
+                .verify_header(proposal.header().clone(), proposal.uncles().clone())
                 .await
                 .map_err(Error::from)
             {
@@ -374,7 +456,7 @@ where
                 // Applied since it was checked, as a downloaded block.
                 Err(Error::Cryptarchia(ApiError::AlreadyApplied(_))) => {
                     metrics::consensus_proposals_ignored_total("already_processed", "network");
-                    return Prepared::Skipped;
+                    return Prepared::InTree(block_id);
                 }
                 Err(error) => {
                     metrics::consensus_observe_proposal_reconstruct_err("network", &error);
@@ -428,8 +510,10 @@ where
 
             match should_process_block(&cryptarchia, header_id, block.header().slot()).await {
                 Ok(()) => Prepared::Orphan(block),
-                Err(DoNotProcessBlock::OlderThanLib) => Prepared::OlderThanLib(header_id),
-                Err(DoNotProcessBlock::AlreadyApplied) => Prepared::Skipped,
+                Err(DoNotProcessBlock::OutsideUncleWindow) => {
+                    Prepared::OutsideUncleWindow(header_id)
+                }
+                Err(DoNotProcessBlock::AlreadyApplied) => Prepared::InTree(header_id),
             }
         }
         .boxed()
@@ -447,7 +531,9 @@ where
                     &self.mempool,
                 )
                 .await;
-                self.finish_applying(result, block_id, BlockSource::Proposal { started_at });
+                if self.finish_applying(result, block_id, BlockSource::Proposal { started_at }) {
+                    self.block_added(block_id).await;
+                }
             }
             Prepared::Orphan(block) => {
                 log_received_block(block.transactions_iter());
@@ -456,11 +542,103 @@ where
             Prepared::Unverified { block_id, error } => {
                 self.handle_proposal_processing_error(error, block_id);
             }
-            Prepared::OlderThanLib(block_id) => {
+            Prepared::OutsideUncleWindow(block_id) => {
+                self.unmarked.take(&block_id);
                 self.orphan_downloader().insert_rejected_block(block_id);
             }
+            Prepared::InTree(block_id) => self.mark_if_broadcast(block_id).await,
             Prepared::Skipped => {}
         }
+    }
+
+    /// Remembers that `proposal` was received on the broadcasting channel,
+    /// until its block is in the block tree. Forgets the proposals of slots
+    /// that rule 7 refuses whatever their parent.
+    async fn remember_proposal(&mut self, proposal: &Proposal) {
+        let header = proposal.header();
+        self.unmarked.insert(header.id(), header.slot());
+        while let Some(oldest) = self.unmarked.oldest_slot() {
+            match self.cryptarchia.admits_block_at(oldest).await {
+                Ok(true) => break,
+                Ok(false) => self.unmarked.drop_slot(oldest),
+                Err(error) => {
+                    error!(target: LOG_TARGET, %error, "Failure when checking the uncle window of the local LIB");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Records `broadcast` for `block`, which is in the block tree, if its
+    /// proposal was received.
+    async fn mark_if_broadcast(&mut self, block: HeaderId) {
+        if self.unmarked.take(&block) {
+            mark_broadcast(&self.cryptarchia, block).await;
+        }
+    }
+
+    /// Follows `block` being added to the block tree: records `broadcast` for
+    /// it if its proposal was received, and downloads the next missing uncle.
+    async fn block_added(&mut self, block: HeaderId) {
+        self.mark_if_broadcast(block).await;
+        self.schedule_uncles(None).await;
+    }
+
+    /// Applies `block`, of the running download of a missing uncle.
+    async fn apply_uncle_block(&mut self, block: Block<Cryptarchia::Tx>) {
+        log_received_block(block.transactions_iter());
+        let block_id = block.header().id();
+        let result =
+            apply_block_and_reconcile_mempool(block, &self.cryptarchia, &self.mempool).await;
+        let outcome = match result {
+            Ok(()) => {
+                trace!(target: LOG_TARGET, {
+                    counter.consensus_processed_blocks = 1
+                }, "Processed consensus block");
+                self.mark_if_broadcast(block_id).await;
+                self.uncle_downloads.block_applied(block_id)
+            }
+            Err(Error::Cryptarchia(ApiError::AlreadyApplied(_))) => {
+                self.uncle_downloads.block_applied(block_id)
+            }
+            Err(error) => {
+                debug!(target: LOG_TARGET, ?block_id, %error, "Error processing a block of an uncle download");
+                if !is_recoverable_apply_error(&error) {
+                    self.orphan_downloader().insert_rejected_block(block_id);
+                }
+                self.uncle_downloads.block_failed()
+            }
+        };
+        match outcome {
+            Some(outcome) => self.uncle_download_ended(outcome).await,
+            None => self.schedule_uncles(None).await,
+        }
+    }
+
+    async fn uncle_download_ended(&mut self, outcome: UncleDownloadOutcome) {
+        let failed = (!outcome.succeeded).then_some(outcome.entry);
+        self.schedule_uncles(failed.as_ref()).await;
+    }
+
+    /// Starts the download of the next missing uncle, once the initial block
+    /// download completed. `failed` is an entry whose download just failed.
+    async fn schedule_uncles(&mut self, failed: Option<&lb_chain_service::MissingUncle>) {
+        if !self.downloads_uncles {
+            return;
+        }
+        let cap = self
+            .uncle_wait_caps
+            .get(self.era)
+            .unwrap_or_else(|| self.uncle_wait_caps.genesis())
+            .parameters;
+        self.uncle_downloads
+            .schedule::<Cryptarchia, NetAdapter, RuntimeServiceId>(
+                failed,
+                *cap,
+                &self.cryptarchia,
+                &self.network,
+            )
+            .await;
     }
 
     /// Applies the node's own `block` and replies as soon as it's in the chain,
@@ -491,15 +669,19 @@ where
         let block_id = block.header().id();
         let result =
             apply_block_and_reconcile_mempool(block, &self.cryptarchia, &self.mempool).await;
-        self.finish_applying(result, block_id, source);
+        if self.finish_applying(result, block_id, source) {
+            self.block_added(block_id).await;
+        }
     }
 
+    /// Handles the outcome of applying a block. Returns whether the block was
+    /// added to the block tree.
     fn finish_applying(
         &mut self,
         result: Result<(), Error>,
         block_id: HeaderId,
         source: BlockSource,
-    ) {
+    ) -> bool {
         match result {
             // A proposal and a downloaded block are prepared side by side, so
             // the same block can come both ways, and the second to be applied
@@ -507,8 +689,13 @@ where
             // download.
             Err(Error::Cryptarchia(ApiError::AlreadyApplied(_))) => {
                 debug!(target: LOG_TARGET, ?block_id, "Block applied already");
+                false
             }
-            result => self.finish_block(result, block_id, source),
+            result => {
+                let added = result.is_ok();
+                self.finish_block(result, block_id, source);
+                added
+            }
         }
     }
 
@@ -546,7 +733,11 @@ where
     )]
     fn handle_proposal_processing_error(&mut self, err: Error, block_id: HeaderId) {
         match err {
-            Error::Cryptarchia(ApiError::ParentMissing { parent, info }) => {
+            Error::Cryptarchia(ApiError::ParentMissing {
+                parent,
+                info,
+                best_tip,
+            }) => {
                 debug!(
                     target: LOG_TARGET, ?block_id, ?parent,
                     "Parent block missing. Trying to enqueue block for orphan processing",
@@ -554,7 +745,7 @@ where
                 if let Err(e) = self.orphan_downloader().enqueue_orphan(
                     block_id,
                     Some(parent),
-                    info.tip,
+                    best_tip,
                     info.lib,
                 ) {
                     error!(
@@ -587,10 +778,15 @@ where
     /// Hand a tip discovered by the watchdog to the orphan downloader and
     /// record the outcome.
     fn enqueue_polled_tip(&mut self, polled: PolledTip) {
-        let PolledTip { tip, height, local } = polled;
+        let PolledTip {
+            tip,
+            height,
+            best_tip,
+            local,
+        } = polled;
         match self
             .orphan_downloader()
-            .enqueue_orphan(tip, None, local.tip, local.lib)
+            .enqueue_orphan(tip, None, best_tip, local.lib)
         {
             Ok(()) => {
                 info!(
@@ -635,15 +831,21 @@ where
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::{HashMap, HashSet},
         num::{NonZero, NonZeroUsize},
-        time::Duration,
+        sync::{Arc, Mutex},
     };
 
     use lb_chain_service::{
-        ConsensusMsg, CryptarchiaInfo, Error as ChainError, Query, VerifiedBlockHeader,
+        AppliedBlock, ConsensusMsg, CryptarchiaInfo, Error as ChainError, LotteryWin, MissingUncle,
+        MissingUncles, Query, VerifiedBlockHeader,
     };
-    use lb_core::mantle::{SignedOps, TxHash};
-    use lb_cryptarchia_engine::{Slot, State};
+    use lb_core::{
+        block::BlockTransactionReferences,
+        mantle::{SignedOps, TxHash, transactions::hash::TxHashPrefix},
+    };
+    use lb_cryptarchia_engine::{Slot, State, UncleEntry};
+    use lb_groth16::Fr;
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
     use lb_tx_service::MempoolMsg;
     use lb_utils::tokio::task::{CancellableHandle, spawn};
@@ -655,7 +857,10 @@ mod tests {
     use tokio::time::timeout;
 
     use super::*;
-    use crate::tests::{NoopNetworkAdapter, block};
+    use crate::{
+        sync::orphan_handler::OrphanEnqueueError,
+        tests::{NoopNetworkAdapter, block, child},
+    };
 
     const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -720,6 +925,7 @@ mod tests {
             MempoolAdapter::new(mempool_relay),
             OrphanBlocksDownloader::new(NoopNetworkAdapter::new(download), NonZeroUsize::MIN, 1),
             block_limits(),
+            uncle_settings(Vec::new()),
         );
         Started {
             chain: StubChain(chain),
@@ -728,8 +934,8 @@ mod tests {
         }
     }
 
-    /// A single era, whose blocks may hold anything.
-    fn block_limits() -> EraSchedule<BlockLimits> {
+    /// A single era.
+    fn one_era() -> EraSchedule<EraTiming> {
         let timing = EraTiming {
             slot_duration: Duration::from_secs(1),
             epoch_length: NonZero::new(100).unwrap(),
@@ -740,11 +946,27 @@ mod tests {
             EraEntriesAfterGenesis::empty(),
         )
         .unwrap()
-        .map(|_| BlockLimits {
+    }
+
+    /// A single era, whose blocks may hold anything.
+    fn block_limits() -> EraSchedule<BlockLimits> {
+        one_era().map(|_| BlockLimits {
             max_uncles: u8::MAX,
             max_transactions: u16::MAX,
             max_transactions_size: u32::MAX,
         })
+    }
+
+    /// Uncle downloads that get `download` for whatever they ask.
+    fn uncle_settings(
+        download: Vec<(HeaderId, Block<Tx>)>,
+    ) -> UncleSettings<NoopNetworkAdapter<Block<Tx>>> {
+        UncleSettings {
+            network: NoopNetworkAdapter::new(download),
+            first_wait: Duration::from_secs(1),
+            wait_caps: one_era().map(|_| Duration::from_secs(1)),
+            era: Era::genesis(),
+        }
     }
 
     #[tokio::test]
@@ -754,7 +976,14 @@ mod tests {
             ingestion,
             mempool: _mempool,
         } = started(Vec::new());
-        let ((local_blocks, proposals, _polled_tips, _era_changes), inputs) = channels();
+        let (
+            Senders {
+                local_blocks,
+                proposals,
+                ..
+            },
+            inputs,
+        ) = channels();
         let proposal = block::<Tx>(1);
         let local = block(2);
         let local_id = local.header().id();
@@ -781,7 +1010,14 @@ mod tests {
             ingestion,
             mempool: _mempool,
         } = started(Vec::new());
-        let ((local_blocks, proposals, _polled_tips, _era_changes), inputs) = channels();
+        let (
+            Senders {
+                local_blocks,
+                proposals,
+                ..
+            },
+            inputs,
+        ) = channels();
         let proposal = block::<Tx>(1);
         let proposal_id = proposal.header().id();
         let local = block(2);
@@ -813,7 +1049,14 @@ mod tests {
             ingestion,
             mempool: _mempool,
         } = started(vec![(orphan_id, orphan)]);
-        let ((_local_blocks, proposals, polled_tips, _era_changes), inputs) = channels();
+        let (
+            Senders {
+                proposals,
+                polled_tips,
+                ..
+            },
+            inputs,
+        ) = channels();
         let proposal = block::<Tx>(1);
         let proposal_id = proposal.header().id();
         let _task: CancellableHandle<Infallible> =
@@ -833,6 +1076,7 @@ mod tests {
         PolledTip {
             tip,
             height: 1,
+            best_tip: genesis,
             local: CryptarchiaInfo {
                 lib: genesis,
                 lib_slot: Slot::genesis(),
@@ -847,12 +1091,20 @@ mod tests {
     /// Proposals that never let up still leave chain recovery its turns.
     #[tokio::test]
     async fn proposals_that_keep_coming_leave_recovery_its_turn() {
-        let ((_, proposals, polled_tips, _), mut inputs) = channels::<Tx>();
+        let (
+            Senders {
+                proposals,
+                polled_tips,
+                ..
+            },
+            mut inputs,
+        ) = channels::<Tx>();
         let mut orphan_downloader = Box::pin(OrphanBlocksDownloader::new(
             NoopNetworkAdapter::new(Vec::new()),
             NonZeroUsize::MIN,
             1,
         ));
+        let mut uncle_downloads = UncleDownloads::new(Duration::from_secs(1));
         let proposal = block::<Tx>(1).to_proposal();
         while proposals.try_send(proposal.clone()).is_ok() {}
         polled_tips
@@ -865,6 +1117,7 @@ mod tests {
                     &mut inputs.proposals,
                     &mut inputs.polled_tips,
                     &mut orphan_downloader,
+                    &mut uncle_downloads,
                     true,
                     true,
                 )
@@ -872,7 +1125,7 @@ mod tests {
                 {
                     NetworkInput::PolledTip(_) => break,
                     NetworkInput::Proposal(_) => proposals.try_send(proposal.clone()).unwrap(),
-                    NetworkInput::Orphan(_) => {}
+                    NetworkInput::Orphan(_) | NetworkInput::Uncle(_) => {}
                 }
             }
         };
@@ -880,5 +1133,367 @@ mod tests {
         timeout(REPLY_TIMEOUT, tip_taken)
             .await
             .expect("The polled tip should get its turn.");
+    }
+
+    /// What [`FakeChain`] holds and has been asked.
+    #[derive(Default)]
+    struct FakeChainState {
+        tree: HashSet<HeaderId>,
+        /// The blocks `broadcast` was recorded for, in order.
+        marked: Vec<HeaderId>,
+        /// The blocks whose header was verified.
+        verified: Vec<HeaderId>,
+        /// The missing uncles, until they are in `tree`.
+        missing: Vec<MissingUncle>,
+        missing_uncles_queries: usize,
+        mempool_requests: usize,
+    }
+
+    /// A chain service that keeps a set of blocks: it verifies a header and
+    /// applies a block if its parent is in the set, and rule 7 admits the
+    /// slots from `admits_from` on.
+    #[derive(Clone)]
+    struct FakeChain(Arc<Mutex<FakeChainState>>);
+
+    impl FakeChain {
+        fn state(&self) -> std::sync::MutexGuard<'_, FakeChainState> {
+            self.0.lock().unwrap()
+        }
+
+        async fn until(&self, done: impl Fn(&FakeChainState) -> bool + Send + Sync) {
+            timeout(REPLY_TIMEOUT, async {
+                while !done(&self.state()) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("The chain should reach the expected state.");
+        }
+    }
+
+    /// How [`FakeChain`] in `state` answers `request`.
+    fn answer(state: &mut FakeChainState, request: ConsensusMsg<Tx>, admits_from: Slot) {
+        match request {
+            ConsensusMsg::Query(Query::AdmitsBlockAt {
+                slot,
+                reply_channel,
+            }) => reply_channel.send(slot >= admits_from).unwrap_or_default(),
+            ConsensusMsg::Query(Query::GetLedgerState { reply_channel, .. }) => {
+                reply_channel.send(None).unwrap_or_default();
+            }
+            ConsensusMsg::Query(Query::VerifyHeader {
+                header,
+                uncles,
+                reply_channel,
+            }) => {
+                let id = header.id();
+                state.verified.push(id);
+                let reply = if state.tree.contains(&id) {
+                    Err(ChainError::AlreadyApplied(id))
+                } else if state.tree.contains(&header.parent()) {
+                    Ok(VerifiedBlockHeader::new_unchecked(*header, *uncles))
+                } else {
+                    Err(parent_missing(header.parent()))
+                };
+                reply_channel.send(reply).unwrap_or_default();
+            }
+            ConsensusMsg::ApplyBlock {
+                block,
+                reply_channel,
+            } => {
+                let (id, parent) = (block.header().id(), block.header().parent());
+                let reply = if state.tree.contains(&id) {
+                    Err(ChainError::AlreadyApplied(id))
+                } else if !state.tree.contains(&parent) {
+                    Err(parent_missing(parent))
+                } else {
+                    state.tree.insert(id);
+                    Ok(AppliedBlock {
+                        tip: id,
+                        newly_canonical_txs: HashMap::new(),
+                        reorged_txs: Vec::new(),
+                        lib_slot: Slot::genesis(),
+                    })
+                };
+                reply_channel.send(reply).unwrap_or_default();
+            }
+            ConsensusMsg::MarkBroadcast {
+                block,
+                reply_channel,
+            } => {
+                let in_tree = state.tree.contains(&block);
+                if in_tree {
+                    state.marked.push(block);
+                }
+                reply_channel.send(in_tree).unwrap_or_default();
+            }
+            ConsensusMsg::Query(Query::MissingUncles { reply_channel }) => {
+                state.missing_uncles_queries += 1;
+                let tree = state.tree.clone();
+                state
+                    .missing
+                    .retain(|entry| !tree.contains(&entry.uncle.id));
+                reply_channel
+                    .send(MissingUncles {
+                        best_tip: genesis(),
+                        lib: genesis(),
+                        entries: state.missing.clone(),
+                    })
+                    .unwrap_or_default();
+            }
+            ConsensusMsg::Query(Query::UncleDownloadStops { reply_channel, .. }) => {
+                reply_channel.send(false).unwrap_or_default();
+            }
+            _ => {}
+        }
+    }
+
+    fn genesis() -> HeaderId {
+        HeaderId::from([0; 32])
+    }
+
+    fn parent_missing(parent: HeaderId) -> ChainError {
+        ChainError::ParentMissing {
+            parent,
+            info: Box::new(polled_tip(genesis()).local),
+            best_tip: genesis(),
+        }
+    }
+
+    /// Ingestion with a [`FakeChain`] holding `tree` and genesis, whose
+    /// orphan downloader gets `orphans` and whose uncle downloads get
+    /// `uncles` for whatever they ask. The mempool holds nothing.
+    fn with_fake_chain(
+        tree: &[HeaderId],
+        admits_from: Slot,
+        orphans: Vec<(HeaderId, Block<Tx>)>,
+        uncles: Vec<(HeaderId, Block<Tx>)>,
+    ) -> (FakeChain, Ingestion, Vec<CancellableHandle<()>>) {
+        let Relay {
+            inbound_relay: mut chain_inbound,
+            outbound_relay: chain_relay,
+            ..
+        } = Relay::new(16);
+        let Relay {
+            inbound_relay: mut mempool,
+            outbound_relay: mempool_relay,
+            ..
+        } = Relay::new(16);
+        let chain = FakeChain(Arc::new(Mutex::new(FakeChainState {
+            tree: tree.iter().copied().chain([genesis()]).collect(),
+            ..FakeChainState::default()
+        })));
+        let serving = chain.clone();
+        let chain_task = spawn("test/chain", async move {
+            while let Some(request) = chain_inbound.recv().await {
+                answer(&mut serving.state(), request, admits_from);
+            }
+        })
+        .into();
+        // The mempool drops every request, so that a proposal that
+        // references a transaction is not rebuilt.
+        let counting = chain.clone();
+        let mempool_task = spawn("test/mempool", async move {
+            while mempool.recv().await.is_some() {
+                counting.state().mempool_requests += 1;
+            }
+        })
+        .into();
+        let ingestion = BlockIngestion::new(
+            CryptarchiaServiceApi::new(chain_relay),
+            MempoolAdapter::new(mempool_relay),
+            OrphanBlocksDownloader::new(NoopNetworkAdapter::new(orphans), NonZeroUsize::MIN, 1),
+            block_limits(),
+            uncle_settings(uncles),
+        );
+        (chain, ingestion, vec![chain_task, mempool_task])
+    }
+
+    /// A proposal for `block` that references a transaction the mempool
+    /// doesn't hold, so that it is not rebuilt.
+    fn unrebuildable_proposal(block: &Block<Tx>) -> Proposal {
+        let mut proposal = block.clone().to_proposal();
+        proposal.references.mempool_transactions =
+            BlockTransactionReferences::new_unchecked(vec![TxHashPrefix([1; 16])]);
+        proposal
+    }
+
+    /// A proposal that arrives before its parent is marked once it is applied
+    /// from the orphan path.
+    #[tokio::test]
+    async fn a_proposal_before_its_parent_is_marked_once_applied_as_an_orphan() {
+        let parent = block::<Tx>(1);
+        let parent_id = parent.header().id();
+        let proposed = child::<Tx>(parent_id, 2);
+        let proposed_id = proposed.header().id();
+        let (chain, ingestion, _tasks) = with_fake_chain(
+            &[],
+            Slot::genesis(),
+            vec![(parent_id, parent), (proposed_id, proposed.clone())],
+            Vec::new(),
+        );
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+
+        senders.proposals.try_send(proposed.to_proposal()).unwrap();
+
+        chain
+            .until(|state| state.marked.contains(&proposed_id))
+            .await;
+        assert!(chain.state().tree.contains(&parent_id));
+        assert_eq!(chain.state().marked, vec![proposed_id]);
+    }
+
+    /// A proposal whose block is in the block tree already, as the initial
+    /// block download applied it, is marked.
+    #[tokio::test]
+    async fn a_proposal_of_a_block_in_the_tree_is_marked() {
+        let applied = block::<Tx>(1);
+        let applied_id = applied.header().id();
+        let (chain, ingestion, _tasks) =
+            with_fake_chain(&[applied_id], Slot::genesis(), Vec::new(), Vec::new());
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+
+        senders.proposals.try_send(applied.to_proposal()).unwrap();
+
+        chain
+            .until(|state| state.marked.contains(&applied_id))
+            .await;
+        assert_eq!(chain.state().marked, vec![applied_id]);
+    }
+
+    /// The block `holder` at slot 3 on `B1` holds the entry of `uncle`, a
+    /// block at slot 2 on genesis that the node doesn't have.
+    struct MissingUncleCase {
+        tree: Vec<HeaderId>,
+        uncle: Block<Tx>,
+        entry: MissingUncle,
+    }
+
+    fn missing_uncle_case() -> MissingUncleCase {
+        let b1 = block::<Tx>(1);
+        let holder = child::<Tx>(b1.header().id(), 3);
+        let uncle = block::<Tx>(2);
+        let entry = MissingUncle {
+            block: holder.header().id(),
+            block_parent: b1.header().id(),
+            lottery_win: LotteryWin {
+                slot: Slot::new(3),
+                entropy: Fr::default(),
+            },
+            uncle: UncleEntry {
+                id: uncle.header().id(),
+                slot: Slot::new(2),
+            },
+        };
+        MissingUncleCase {
+            tree: vec![b1.header().id(), holder.header().id()],
+            uncle,
+            entry,
+        }
+    }
+
+    /// A proposal skipped as not rebuilt, then fetched as an uncle, is marked.
+    #[tokio::test]
+    async fn a_proposal_not_rebuilt_then_fetched_as_an_uncle_is_marked() {
+        let MissingUncleCase { tree, uncle, entry } = missing_uncle_case();
+        let uncle_id = uncle.header().id();
+        let (chain, ingestion, _tasks) = with_fake_chain(
+            &tree,
+            Slot::genesis(),
+            Vec::new(),
+            vec![(uncle_id, uncle.clone())],
+        );
+        chain.state().missing.push(entry);
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+
+        senders
+            .proposals
+            .try_send(unrebuildable_proposal(&uncle))
+            .unwrap();
+        chain.until(|state| state.mempool_requests > 0).await;
+        assert!(!chain.state().tree.contains(&uncle_id));
+        senders.ibd_completed.try_send(()).unwrap();
+
+        chain.until(|state| state.marked.contains(&uncle_id)).await;
+        assert_eq!(chain.state().marked, vec![uncle_id]);
+    }
+
+    /// An uncle fetched but never received as a proposal is not marked.
+    #[tokio::test]
+    async fn an_uncle_never_received_as_a_proposal_is_not_marked() {
+        let MissingUncleCase { tree, uncle, entry } = missing_uncle_case();
+        let uncle_id = uncle.header().id();
+        let (chain, ingestion, _tasks) =
+            with_fake_chain(&tree, Slot::genesis(), Vec::new(), vec![(uncle_id, uncle)]);
+        chain.state().missing.push(entry);
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+
+        senders.ibd_completed.try_send(()).unwrap();
+
+        // The missing uncles are read again once the download ends, which is
+        // after the uncle's broadcast would be recorded.
+        chain
+            .until(|state| state.tree.contains(&uncle_id) && state.missing_uncles_queries >= 2)
+            .await;
+        assert_eq!(chain.state().marked, Vec::<HeaderId>::new());
+    }
+
+    /// The chain service admits the slots from 5 on, as it does when the
+    /// uncle window of its LIB starts there, and has no block between
+    /// genesis and the LIB. A block at slot 6 on genesis, below the LIB, is
+    /// applied both as a proposal and as a download.
+    #[tokio::test]
+    async fn a_block_inside_the_uncle_window_is_applied() {
+        let proposed = block::<Tx>(6);
+        let downloaded = block::<Tx>(7);
+        let (chain, mut ingestion, _tasks) =
+            with_fake_chain(&[], Slot::new(5), Vec::new(), Vec::new());
+
+        let prepared = ingestion
+            .prepare_proposal(proposed.clone().to_proposal())
+            .await;
+        assert!(matches!(prepared, Prepared::Proposal(_)));
+        ingestion.apply_prepared(prepared).await;
+        let prepared = ingestion.prepare_orphan(downloaded.clone()).await;
+        assert!(matches!(prepared, Prepared::Orphan(_)));
+        ingestion.apply_prepared(prepared).await;
+
+        assert!(chain.state().tree.contains(&proposed.header().id()));
+        assert!(chain.state().tree.contains(&downloaded.header().id()));
+    }
+
+    /// A block at slot 4, which rule 7 refuses whatever its parent, is
+    /// dropped both as a proposal and as a download, and the orphan
+    /// downloader doesn't fetch it again.
+    #[tokio::test]
+    async fn a_block_outside_the_uncle_window_is_dropped_and_not_fetched_again() {
+        let old = block::<Tx>(4);
+        let old_id = old.header().id();
+        let (chain, mut ingestion, _tasks) =
+            with_fake_chain(&[], Slot::new(5), Vec::new(), Vec::new());
+
+        let prepared = ingestion.prepare_proposal(old.clone().to_proposal()).await;
+        assert!(matches!(prepared, Prepared::OutsideUncleWindow(id) if id == old_id));
+        ingestion.apply_prepared(prepared).await;
+        let prepared = ingestion.prepare_orphan(old).await;
+        assert!(matches!(prepared, Prepared::OutsideUncleWindow(id) if id == old_id));
+        ingestion.apply_prepared(prepared).await;
+
+        assert!(matches!(
+            ingestion
+                .orphan_downloader()
+                .enqueue_orphan(old_id, None, genesis(), genesis()),
+            Err(OrphanEnqueueError::Rejected)
+        ));
+        assert_eq!(chain.state().verified, Vec::<HeaderId>::new());
+        assert!(!chain.state().tree.contains(&old_id));
     }
 }
