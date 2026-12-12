@@ -51,7 +51,7 @@ pub fn choose_engine_state(start: &Start<'_>) -> (State, Option<Slot>) {
     if record.state.is_bootstrapping() {
         return (State::Bootstrapping, switched);
     }
-    let last_online = switched.map_or(start.tip_slot, |slot| slot.max(start.tip_slot));
+    let last_online = last_online(start.tip_slot, switched);
     if start.clock < last_online {
         warn!(
             target: LOG_TARGET, clock = ?start.clock, tip = ?start.tip_slot, ?switched,
@@ -59,15 +59,36 @@ pub fn choose_engine_state(start: &Start<'_>) -> (State, Option<Slot>) {
         );
         return (State::Bootstrapping, switched);
     }
-    let offline = start.timing.time_of(start.clock) - start.timing.time_of(last_online);
-    if offline > start.offline_limit {
-        info!(
-            target: LOG_TARGET, %offline, limit = ?start.offline_limit,
-            "offline longer than allowed, so bootstrapping",
-        );
+    if offline_longer_than(start.timing, last_online, start.clock, start.offline_limit) {
         return (State::Bootstrapping, switched);
     }
     (State::Online, switched)
+}
+
+/// The later of the slot of the tip and the slot of the last switch to the
+/// Online rule.
+pub fn last_online(tip_slot: Slot, switched_to_online_at: Option<Slot>) -> Slot {
+    switched_to_online_at.map_or(tip_slot, |slot| slot.max(tip_slot))
+}
+
+/// Whether the time from the start of the slot `last_online` to the start of
+/// the slot `clock` exceeds `offline_limit`. Each slot counts with the slot
+/// duration of its era.
+pub fn offline_longer_than(
+    timing: &EraTimingSchedule,
+    last_online: Slot,
+    clock: Slot,
+    offline_limit: Duration,
+) -> bool {
+    let offline = timing.time_of(clock) - timing.time_of(last_online);
+    let too_long = offline > offline_limit;
+    if too_long {
+        info!(
+            target: LOG_TARGET, %offline, limit = ?offline_limit,
+            "offline longer than allowed, so bootstrapping",
+        );
+    }
+    too_long
 }
 
 #[cfg(test)]
@@ -153,6 +174,24 @@ mod tests {
             eras: &eras,
             timing: &timing,
         })
+    }
+
+    #[test]
+    fn the_time_offline_counts_each_slot_with_the_duration_of_its_era() {
+        let (_, timing) = eras();
+        // Slots 90 to 100 last 1 s, and slots from 100 on 2 s.
+        assert!(!offline_longer_than(
+            &timing,
+            Slot::new(90),
+            Slot::new(105),
+            OFFLINE_LIMIT
+        ));
+        assert!(offline_longer_than(
+            &timing,
+            Slot::new(90),
+            Slot::new(106),
+            OFFLINE_LIMIT
+        ));
     }
 
     #[test]

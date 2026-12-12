@@ -351,10 +351,9 @@ pub enum Query {
         candidate_slot: Slot,
         reply_channel: oneshot::Sender<bool>,
     },
-    /// Subscribe to be notified when the chain becomes online mode.
-    /// Since chain never goes back after entering online,
-    /// the notification is delivered at most once.
-    /// Late subscribers are notified immediately.
+    /// Subscribe to whether the chain is under the Online rule: `true` after
+    /// each switch to the Online rule, and `false` after each switch to the
+    /// Bootstrap rule. Late subscribers see the current value.
     SubscribeChainOnline {
         sender: oneshot::Sender<watch::Receiver<bool>>,
     },
@@ -973,6 +972,15 @@ impl Cryptarchia {
         )
     }
 
+    /// Switches to the Bootstrap rule, keeping the LIB and the slot of the
+    /// last switch to the Online rule.
+    fn bootstrap(self) -> Self {
+        Self {
+            consensus: self.consensus.bootstrap(),
+            ..self
+        }
+    }
+
     const fn is_bootstrapping(&self) -> bool {
         self.consensus.state().is_bootstrapping()
     }
@@ -1128,7 +1136,7 @@ where
         )
         .await?;
 
-        let (current_slot, timing, slot_timer) = Self::get_slot_timer(&relays).await?;
+        let (current_slot, timing, clock, slot_timer) = Self::get_slot_timer(&relays).await?;
         let fork_digests = Arc::new(era_schedule.map(|era| era.parameters.1));
 
         let InitializedCryptarchia {
@@ -1204,22 +1212,35 @@ where
             relays,
             sync_blocks_provider,
             slot_timer,
+            (
+                timing,
+                clock,
+                bootstrap_config.offline_grace_period.grace_period,
+            ),
             bootstrap_config.prolonged_bootstrap_period,
         );
 
         // Run all phases in order. Each phase consumes the service and
-        // returns it in the next phase, so phases can only advance
-        // one-directionally. Phases that don't apply run as no-ops.
+        // returns it in the next phase. Phases that don't apply run as no-ops.
+        // Following returns to IBD when the chain switches to the Bootstrap
+        // rule.
         let run_service = async {
-            service
+            let mut following = service
                 .process_awaiting_genesis_time()
                 .await
                 .process_initial_block_download()
                 .await
                 .process_prolonged_bootstrap_period()
-                .await
-                .process_following()
                 .await;
+            loop {
+                following = following
+                    .process_following()
+                    .await
+                    .process_initial_block_download()
+                    .await
+                    .process_prolonged_bootstrap_period()
+                    .await;
+            }
         };
 
         // It sucks to use `SERVICE_ID` when we have `<RuntimeServiceId as
@@ -1286,14 +1307,15 @@ where
         );
     }
 
-    /// Get the current slot, the slot timing of each era and the slot timer
-    /// from the time service.
+    /// Get the current slot, the slot timing of each era, the node's clock and
+    /// the slot timer from the time service.
     async fn get_slot_timer(
         relays: &CryptarchiaConsensusRelays<Tx>,
     ) -> Result<
         (
             Slot,
             EraTimingSchedule,
+            lb_time_service::Clock,
             lb_time_service::EpochSlotTickStream,
         ),
         DynError,
@@ -1320,7 +1342,12 @@ where
             receiver.await?
         };
 
-        Ok((info.current_slot, info.era_schedules, slot_timer))
+        Ok((
+            info.current_slot,
+            info.era_schedules,
+            info.clock,
+            slot_timer,
+        ))
     }
 
     async fn load_recovery_block_ids_from_storage(

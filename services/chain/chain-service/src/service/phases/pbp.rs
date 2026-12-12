@@ -96,7 +96,7 @@ where
                     self.finish_job(preparation).await;
                 }
                 Some(()) = self.pending_queries.next() => {}
-                Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
+                Some(tick) = self.slot_timer.next() => self.follow_clock(&tick),
             }
         }
     }
@@ -115,7 +115,7 @@ where
         self.immutable_blocks_to_index = immutable_blocks_to_index;
         info!(target: LOG_TARGET, "chain switched to online");
 
-        self.chain_online_notifier.notify();
+        self.chain_online_notifier.notify(true);
 
         self.storage_blocks_to_remove = delete_stale_blocks_from_storage(
             pruned_blocks.stale_blocks().copied(),

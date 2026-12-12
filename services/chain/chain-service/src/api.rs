@@ -19,7 +19,7 @@ use overwatch::{
     services::{AsServiceId, ServiceData, relay::OutboundRelay},
 };
 use thiserror::Error;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::{
     AppliedBlock, BlendRewards, BlendStatus, BlockWithVerifiedHeader, ChainServiceInfo,
@@ -770,9 +770,9 @@ where
         })
     }
 
-    /// Wait until the chain becomes the Online mode.
+    /// Subscribes to whether the chain is under the Online rule.
     /// For details, see [`Query::SubscribeChainOnline`].
-    pub async fn wait_until_chain_becomes_online(&self) -> Result<(), ApiError> {
+    pub async fn subscribe_chain_online(&self) -> Result<watch::Receiver<bool>, ApiError> {
         let (sender, receiver) = oneshot::channel();
 
         self.relay
@@ -782,11 +782,17 @@ where
                 ApiError::CommsFailure(format!("{error} while sending SubscribeChainOnline"))
             })?;
 
-        let mut subscriber = receiver.await.map_err(|relay_error| {
+        receiver.await.map_err(|relay_error| {
             ApiError::CommsFailure(format!(
                 "{relay_error} while receiving SubscribeChainOnline"
             ))
-        })?;
+        })
+    }
+
+    /// Wait until the chain becomes the Online mode.
+    /// For details, see [`Query::SubscribeChainOnline`].
+    pub async fn wait_until_chain_becomes_online(&self) -> Result<(), ApiError> {
+        let mut subscriber = self.subscribe_chain_online().await?;
 
         // Wait until the channel returns `true`.
         subscriber

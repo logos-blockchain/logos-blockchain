@@ -36,6 +36,8 @@ use lb_ledger::config::{config_for_slot, stake_distribution_snapshot};
 use lb_log_targets::diagnostic::BLEND_REACHABILITY;
 use lb_network_service::message::ChainSyncEvent;
 use lb_storage_service::api::{StorageApi, decode_stored_block};
+use lb_time::era::EraTimingSchedule;
+use lb_time_service::{Clock, SlotTick};
 use lb_utils::tokio::task::spawn_blocking;
 use overwatch::{
     DynError,
@@ -52,7 +54,9 @@ use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
     ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
     Error, LOG_TARGET, LibUpdate, LotteryWin, MissingUncle, MissingUncles, ProcessedBlockEvent,
-    PrunedBlocksInfo, Query, TryApplyBlockOutcome, metrics,
+    PrunedBlocksInfo, Query, TryApplyBlockOutcome,
+    bootstrap::state::{last_online, offline_longer_than},
+    metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
@@ -324,6 +328,12 @@ pub struct Service<Phase, Tx> {
     relays: CryptarchiaConsensusRelays<Tx>,
     sync_blocks_provider: BlockProvider<Tx>,
     slot_timer: lb_time_service::EpochSlotTickStream,
+    /// The slot timing of each era, to read the clock's slot.
+    timing: EraTimingSchedule,
+    /// The node's clock, which the time service corrects.
+    clock: Clock,
+    /// `T_offline`.
+    offline_limit: Duration,
     prolonged_bootstrap_period: Duration,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
     genesis_block: Box<GenesisBlock>,
@@ -372,6 +382,9 @@ where
             relays: self.relays,
             sync_blocks_provider: self.sync_blocks_provider,
             slot_timer: self.slot_timer,
+            timing: self.timing,
+            clock: self.clock,
+            offline_limit: self.offline_limit,
             prolonged_bootstrap_period: self.prolonged_bootstrap_period,
             epoch_state_query_sources: self.epoch_state_query_sources,
             genesis_block: self.genesis_block,
@@ -379,6 +392,31 @@ where
             queued_jobs: self.queued_jobs,
             pending_queries: self.pending_queries,
         }
+    }
+
+    /// Moves the clock to the slot of the node's clock, or to the slot of
+    /// `tick` if that is later. A tick after a suspension can carry a slot
+    /// that the clock has passed.
+    fn follow_clock(&mut self, tick: &SlotTick) {
+        self.current_slot = self
+            .timing
+            .slot_at(self.clock.now())
+            .map_or(tick.slot, |slot| slot.max(tick.slot));
+    }
+
+    /// Whether the node under the Online rule has been offline for longer than
+    /// `T_offline` at the clock's slot.
+    fn offline_too_long(&self) -> bool {
+        !self.cryptarchia.is_bootstrapping()
+            && offline_longer_than(
+                &self.timing,
+                last_online(
+                    self.cryptarchia.tip_branch().slot(),
+                    self.cryptarchia.switched_to_online_at,
+                ),
+                self.current_slot,
+                self.offline_limit,
+            )
     }
 
     /// Whether the service takes messages, or leaves them on the relay until
@@ -502,6 +540,12 @@ where
 
     /// Finish the chain job underway, and move on to the next.
     async fn finish_job(&mut self, outcome: ChainJobOutcome<Tx>) {
+        self.commit_finished_job(outcome).await;
+        self.prepare_next_job();
+    }
+
+    /// Finish the chain job underway, without moving on to the next.
+    async fn commit_finished_job(&mut self, outcome: ChainJobOutcome<Tx>) {
         self.job_underway = None;
         match outcome {
             ChainJobOutcome::ApplyBlock(preparation) => self.finish_block(preparation).await,
@@ -518,7 +562,6 @@ where
                 });
             }
         }
-        self.prepare_next_job();
     }
 
     /// Commit the block that has been prepared.
@@ -2180,9 +2223,9 @@ mod tests {
     use lb_cryptarchia_sync::AdditionalBlocks;
     use lb_groth16::Fr;
     use lb_storage_service::StorageMsg;
-    use lb_time_service::SlotTick;
     use overwatch::services::relay::{OutboundRelay, Relay};
     use tempfile::TempDir;
+    use time::OffsetDateTime;
     use tokio::{
         runtime::{Builder, Runtime},
         sync::watch,
@@ -2191,11 +2234,12 @@ mod tests {
     };
 
     use super::{
-        phases::{Following, ProlongedBootstrapPeriod},
+        phases::{Following, PhaseTag, ProlongedBootstrapPeriod},
         *,
     };
     use crate::{
         CryptarchiaInfo,
+        states::LastEngineState,
         sync::config::BlockProviderConfig,
         tests::{
             LeaderWallet, genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on,
@@ -2204,6 +2248,11 @@ mod tests {
     };
 
     const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+    /// The slot of the tests' clock: long enough that the wall time does not
+    /// move the clock while a test runs.
+    const TEST_SLOT: Duration = Duration::from_secs(3600);
+    /// No test is offline for longer, unless it sets its own.
+    const TEST_OFFLINE_LIMIT: Duration = Duration::MAX;
     /// Long enough for the service to get through what it was sent.
     const SETTLE_TIME: Duration = Duration::from_millis(100);
 
@@ -2261,6 +2310,19 @@ mod tests {
             )
             .await;
             replied(reply).await
+        }
+
+        /// The fork choice rule and the phase.
+        async fn rule_and_phase(&self) -> (State, PhaseTag) {
+            let (reply_channel, reply) = oneshot::channel();
+            assert!(
+                self.relay
+                    .send(Query::Info { reply_channel }.into())
+                    .await
+                    .is_ok()
+            );
+            let info = replied(reply).await;
+            (info.cryptarchia_info.state, info.phase)
         }
 
         fn tick(&mut self, slot: Slot) {
@@ -2347,6 +2409,9 @@ mod tests {
                 },
             ),
             slot_timer: Box::pin(slot_timer),
+            timing: test_timing(),
+            clock: Clock::system(),
+            offline_limit: TEST_OFFLINE_LIMIT,
             prolonged_bootstrap_period,
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
             genesis_block: Box::new(genesis_block_with(&[])),
@@ -2378,6 +2443,334 @@ mod tests {
             .unwrap();
         let second = block_on(&chain, first.header().slot().strict_add(1.into()));
         (first, second)
+    }
+
+    /// The slot timing of the tests: slots of [`TEST_SLOT`], with the wall
+    /// time halfway through the slot `wall_slot`.
+    fn test_timing_at(wall_slot: u32) -> EraTimingSchedule {
+        let genesis = OffsetDateTime::now_utc() - TEST_SLOT * wall_slot - TEST_SLOT / 2;
+        EraSchedule::new(
+            genesis,
+            lb_time::era::EraTiming {
+                slot_duration: TEST_SLOT,
+                epoch_length: core::num::NonZero::new(100).unwrap(),
+            },
+            lb_time::era::EraEntriesAfterGenesis::empty(),
+        )
+        .unwrap()
+    }
+
+    fn test_timing() -> EraTimingSchedule {
+        test_timing_at(0)
+    }
+
+    /// The service following `chain`, which switched to the Online rule at
+    /// the slot `switched`, with `T_offline` of `offline_slots` slots and the
+    /// wall time in the slot `wall_slot`. Also returns the subscription to the
+    /// rule and the stored records.
+    fn following(
+        chain: Cryptarchia,
+        switched: u64,
+        offline_slots: u32,
+        wall_slot: u32,
+    ) -> (
+        Service<Following, TestTx>,
+        ServiceHandle,
+        watch::Receiver<bool>,
+        watch::Receiver<Option<CryptarchiaConsensusState>>,
+    ) {
+        let (mut service, handle) = service_in(
+            Following,
+            online_since(chain, switched),
+            Slot::new(switched),
+            Duration::from_millis(50),
+        );
+        offline_after(&mut service, offline_slots, wall_slot);
+        let (records, records_rx) = watch::channel(None);
+        service.state_updater = StateUpdater::new(Arc::new(records));
+        let online = service.chain_online_notifier.subscribe();
+        (service, handle, online, records_rx)
+    }
+
+    /// `chain` under the Online rule, switched to it at the slot `switched`.
+    fn online_since(chain: Cryptarchia, switched: u64) -> Cryptarchia {
+        let (chain, _) = chain.online();
+        Cryptarchia {
+            switched_to_online_at: Some(Slot::new(switched)),
+            ..chain
+        }
+    }
+
+    /// Sets `service` offline once its clock is more than `offline_slots`
+    /// slots past the last time it was online, with the wall time in the slot
+    /// `wall_slot`.
+    fn offline_after(service: &mut Service<Following, TestTx>, offline_slots: u32, wall_slot: u32) {
+        service.timing = test_timing_at(wall_slot);
+        service.offline_limit = TEST_SLOT * offline_slots;
+    }
+
+    /// The record stored last.
+    fn last_record(
+        records: &watch::Receiver<Option<CryptarchiaConsensusState>>,
+    ) -> LastEngineState {
+        records
+            .borrow()
+            .as_ref()
+            .and_then(|state| state.last_engine_state.clone())
+            .expect("a record is stored")
+    }
+
+    #[tokio::test]
+    async fn a_node_offline_for_longer_than_t_offline_switches_to_bootstrap() {
+        let (_, note) = note();
+        let (service, mut handle, online, records) = following(genesis_cryptarchia(note), 5, 10, 0);
+        tokio::spawn(async move {
+            service
+                .process_following()
+                .await
+                .process_initial_block_download()
+                .await;
+        });
+
+        handle.tick(Slot::new(15));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Online, PhaseTag::Following),
+            "offline for exactly T_offline"
+        );
+        assert!(*online.borrow());
+
+        handle.tick(Slot::new(16));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Bootstrapping, PhaseTag::InitialBlockDownload)
+        );
+        assert!(!*online.borrow(), "the leader is told to stop");
+        assert_eq!(
+            last_record(&records),
+            LastEngineState {
+                state: State::Bootstrapping,
+                switched_to_online_at: Some(Slot::new(5)),
+            }
+        );
+    }
+
+    /// A halt: no block since the switch to the Online rule.
+    #[tokio::test]
+    async fn a_switch_later_than_the_tip_keeps_the_node_online() {
+        let (_, note) = note();
+        let (service, mut handle, ..) = following(genesis_cryptarchia(note), 20, 10, 0);
+        tokio::spawn(async move {
+            service
+                .process_following()
+                .await
+                .process_initial_block_download()
+                .await;
+        });
+
+        handle.tick(Slot::new(30));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Online, PhaseTag::Following),
+            "the tip is 30 slots old, the switch 10"
+        );
+
+        handle.tick(Slot::new(31));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(handle.rule_and_phase().await.0, State::Bootstrapping);
+    }
+
+    /// After a suspension, the first tick can carry a slot the wall time has
+    /// passed.
+    #[tokio::test]
+    async fn a_tick_behind_the_wall_time_is_read_at_the_wall_time() {
+        let (_, note) = note();
+        let (service, mut handle, ..) = following(genesis_cryptarchia(note), 5, 10, 30);
+        tokio::spawn(async move {
+            service
+                .process_following()
+                .await
+                .process_initial_block_download()
+                .await;
+        });
+
+        handle.tick(Slot::new(6));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Bootstrapping, PhaseTag::InitialBlockDownload)
+        );
+    }
+
+    /// The clock's slot is read from the clock the time service corrects, not
+    /// from the system time.
+    #[tokio::test]
+    async fn the_clock_is_read_with_the_time_service_offset() {
+        let (_, note) = note();
+        let (mut service, mut handle, ..) = following(genesis_cryptarchia(note), 5, 10, 0);
+        let offset = time::Duration::try_from(TEST_SLOT * 30).unwrap();
+        service.clock = Clock::new(watch::channel(offset).1);
+        tokio::spawn(async move {
+            service
+                .process_following()
+                .await
+                .process_initial_block_download()
+                .await;
+        });
+
+        handle.tick(Slot::new(6));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Bootstrapping, PhaseTag::InitialBlockDownload),
+            "the clock is 30 slots ahead of the system time"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_node_switches_back_to_online_after_ibd_and_the_pbp() {
+        let (_, note) = note();
+        let (service, mut handle, mut online, records) =
+            following(genesis_cryptarchia(note), 5, 10, 0);
+        tokio::spawn(async move {
+            service
+                .process_following()
+                .await
+                .process_initial_block_download()
+                .await
+                .process_prolonged_bootstrap_period()
+                .await
+                .process_following()
+                .await;
+        });
+
+        handle.tick(Slot::new(16));
+        timeout(REPLY_TIMEOUT, online.wait_for(|online| !online))
+            .await
+            .expect("the chain switches to bootstrapping")
+            .unwrap();
+
+        handle.send(ConsensusMsg::IbdCompleted).await;
+        timeout(REPLY_TIMEOUT, online.wait_for(|online| *online))
+            .await
+            .expect("the chain switches back to online")
+            .unwrap();
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Online, PhaseTag::Following)
+        );
+        assert_eq!(
+            last_record(&records),
+            LastEngineState {
+                state: State::Online,
+                switched_to_online_at: Some(Slot::new(16)),
+            }
+        );
+    }
+
+    /// Switching to the Bootstrap rule changes the chain, and a block underway
+    /// would undo that by replacing it with the copy it was prepared on.
+    #[test]
+    fn switching_to_bootstrap_waits_for_the_block_underway() {
+        runtime().block_on(async {
+            let (secret_key, note) = note();
+            let chain = genesis_cryptarchia(note);
+            let (block, _) = two_blocks(&chain, &note, secret_key);
+            assert!(block.header().slot() < Slot::new(50));
+            let block_id = block.header().id();
+            let (service, mut handle, ..) = following(chain, 50, 10, 0);
+            tokio::spawn(async move {
+                service
+                    .process_following()
+                    .await
+                    .process_initial_block_download()
+                    .await;
+            });
+            let release = hold_block_verification();
+
+            let applied = handle.apply(block).await;
+            sleep(SETTLE_TIME).await;
+            handle.tick(Slot::new(61));
+            sleep(SETTLE_TIME).await;
+            assert_eq!(
+                handle.rule_and_phase().await,
+                (State::Online, PhaseTag::Following)
+            );
+
+            drop(release);
+            assert!(replied(applied).await.is_ok());
+            sleep(SETTLE_TIME).await;
+            assert_eq!(
+                handle.rule_and_phase().await,
+                (State::Bootstrapping, PhaseTag::InitialBlockDownload),
+                "the tick is checked once the block is committed, with no further tick"
+            );
+            assert_eq!(handle.info().await.tip, block_id);
+        });
+    }
+
+    /// A tick that comes while a block is underway is checked once that block
+    /// is committed, before the next queued block starts.
+    #[tokio::test]
+    async fn a_tick_during_a_block_is_checked_before_the_next_queued_block() {
+        let (secret_key, note) = note();
+        let chain = genesis_cryptarchia(note);
+        let (first, second) = two_blocks(&chain, &note, secret_key);
+        assert!(first.header().slot() < Slot::new(50));
+        let first_id = first.header().id();
+        let (storage_tx, mut storage_rx) = mpsc::channel(16);
+        let (mut service, mut handle) = service_on_storage(
+            storage_tx,
+            Following,
+            online_since(chain, 50),
+            Slot::new(50),
+            Duration::from_millis(50),
+        );
+        offline_after(&mut service, 10, 0);
+        tokio::spawn(async move {
+            service
+                .process_following()
+                .await
+                .process_initial_block_download()
+                .await;
+        });
+        let stored = async |storage_rx: &mut mpsc::Receiver<StorageMsg>| {
+            let request = timeout(REPLY_TIMEOUT, storage_rx.recv()).await.unwrap();
+            let Some(StorageMsg::StoreBlockData { response_tx, .. }) = request else {
+                panic!("the block should be stored");
+            };
+            response_tx
+        };
+
+        let applied_first = handle.apply(first).await;
+        let applied_second = handle.apply(second).await;
+        let first_stored = stored(&mut storage_rx).await;
+        handle.tick(Slot::new(61));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Online, PhaseTag::Following)
+        );
+
+        first_stored.send(Ok(())).unwrap();
+        assert!(replied(applied_first).await.is_ok());
+        let second_stored = stored(&mut storage_rx).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Bootstrapping, PhaseTag::InitialBlockDownload),
+            "switched before the second block is through"
+        );
+        assert_eq!(handle.info().await.tip, first_id);
+
+        second_stored.send(Ok(())).unwrap();
+        assert!(
+            replied(applied_second).await.is_ok(),
+            "the queued block goes on"
+        );
     }
 
     /// A runtime whose only blocking thread [`hold_block_verification`] can

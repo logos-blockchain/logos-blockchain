@@ -1323,6 +1323,13 @@ where
         &self.state
     }
 
+    /// Switches to the Bootstrap rule. The LIB stays where it is.
+    #[must_use]
+    pub const fn bootstrap(mut self) -> Self {
+        self.state = State::Bootstrapping;
+        self
+    }
+
     pub fn online(mut self) -> (Self, PrunedBlocks<Id>) {
         self.state = State::Online;
         // Update the LIB to the current local chain's tip

@@ -94,7 +94,7 @@ where
                     self.finish_job(preparation).await;
                 }
                 Some(()) = self.pending_queries.next() => {}
-                Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
+                Some(tick) = self.slot_timer.next() => self.follow_clock(&tick),
             }
         }
     }

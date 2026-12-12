@@ -18,6 +18,8 @@ use lb_core::{
     },
 };
 use lb_cryptarchia_engine::{EraSchedule, Slot};
+use lb_time::era::EraTimingSchedule;
+use lb_time_service::Clock;
 use overwatch::services::{relay::InboundRelay, state::StateUpdater};
 use serde::{Serialize, de::DeserializeOwned};
 use time::OffsetDateTime;
@@ -89,6 +91,7 @@ where
         relays: CryptarchiaConsensusRelays<Tx>,
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
+        (timing, clock, offline_limit): (EraTimingSchedule, Clock, Duration),
         prolonged_bootstrap_period: Duration,
     ) -> Self {
         let StartingState::Genesis { genesis_block } = &starting_state;
@@ -110,6 +113,9 @@ where
             relays,
             sync_blocks_provider,
             slot_timer,
+            timing,
+            clock,
+            offline_limit,
             prolonged_bootstrap_period,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
             genesis_block,
@@ -162,7 +168,7 @@ where
                     }
                 },
                 Some(()) = self.pending_queries.next() => {}
-                Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
+                Some(tick) = self.slot_timer.next() => self.follow_clock(&tick),
             }
         }
     }
