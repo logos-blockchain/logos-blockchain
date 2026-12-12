@@ -27,11 +27,15 @@ use overwatch::{
         relay::{OutboundRelay, OutboundRelayError},
     },
 };
-use tokio::sync::oneshot::{self, error::RecvError};
+use tokio::sync::{
+    broadcast,
+    oneshot::{self, error::RecvError},
+};
 
 use crate::{
     AgedNote, ChannelStep, ChannelStepRequest, ChannelWithdrawal, KnownAddress,
-    LeaderAgedNotesInfo, TipResponse, WalletMsg, WalletServiceError, WalletServiceSettings,
+    LeaderAgedNotesInfo, LeaderReward, TipResponse, WalletMsg, WalletServiceError,
+    WalletServiceSettings,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -129,6 +133,16 @@ where
             .send(WalletMsg::GetKnownAddresses { resp_tx })
             .await?;
         Ok(rx.await??)
+    }
+
+    pub async fn subscribe_leader_rewards(
+        &self,
+    ) -> Result<broadcast::Receiver<LeaderReward>, WalletApiError> {
+        let (resp_tx, rx) = oneshot::channel();
+        self.relay
+            .send(WalletMsg::SubscribeLeaderRewards { resp_tx })
+            .await?;
+        Ok(rx.await?)
     }
 
     #[must_use]
@@ -634,6 +648,41 @@ mod tests {
                 ZkPublicKey::new(Fr::from(1u64)),
                 ZkPublicKey::new(Fr::from(2u64)),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn subscribe_leader_rewards_returns_the_wallet_receiver() {
+        let (rewards, _) = broadcast::channel(1);
+        let wallet_rewards = rewards.clone();
+        let (msg_sender, mut msg_receiver) = mpsc::channel(1);
+        tokio::spawn(async move {
+            while let Some(msg) = msg_receiver.recv().await {
+                if let WalletMsg::SubscribeLeaderRewards { resp_tx } = msg {
+                    drop(resp_tx.send(wallet_rewards.subscribe()));
+                }
+            }
+        });
+        let api =
+            WalletApi::<DummyWallet, TestRuntimeServiceId>::new(OutboundRelay::new(msg_sender));
+
+        let mut receiver = api.subscribe_leader_rewards().await.unwrap();
+        let reward = LeaderReward {
+            block_id: HeaderId::from([1; 32]),
+            slot: 2u64.into(),
+            value: 3,
+            commitment: NoteCommitment(Fr::from(4u64)),
+        };
+        rewards.send(reward).unwrap();
+
+        assert_eq!(
+            receiver.recv().await.unwrap(),
+            LeaderReward {
+                block_id: HeaderId::from([1; 32]),
+                slot: 2u64.into(),
+                value: 3,
+                commitment: NoteCommitment(Fr::from(4u64)),
+            }
         );
     }
 
