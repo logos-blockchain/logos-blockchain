@@ -13,7 +13,7 @@ use tracing::info;
 use super::{Phase, PhaseTag, ProlongedBootstrapPeriod};
 use crate::{
     ConsensusMsg, LOG_TARGET,
-    service::{Service, reject_chain_sync_event},
+    service::{Service, ignore_last_round_done, reject_chain_sync_event},
 };
 
 /// `InitialBlockDownload` phase: Apply blocks until IBD completes.
@@ -89,6 +89,7 @@ where
                         info!(target: LOG_TARGET, "IBD completed: finishing {:?} phase", self.phase);
                         return;
                     }
+                    ConsensusMsg::LastRoundDone => ignore_last_round_done(),
                 },
                 Some(preparation) = OptionFuture::from(self.job_underway.as_mut()) => {
                     self.finish_job(preparation).await;

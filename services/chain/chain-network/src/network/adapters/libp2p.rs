@@ -219,6 +219,32 @@ impl<Tx, RuntimeServiceId> LibP2pAdapter<Tx, RuntimeServiceId> {
         Ok(connected_peers)
     }
 
+    /// The connected peers that serve chain sync: none, with an error for
+    /// `purpose`, if they cannot be read.
+    async fn connected_chainsync_peers(
+        relay: &Relay<Libp2p, RuntimeServiceId>,
+        purpose: &str,
+    ) -> HashSet<PeerId> {
+        let connected_peers = match Self::get_connected_peers(relay).await {
+            Ok(peers) => peers,
+            Err(e) => {
+                tracing::error!(target: LOG_TARGET, "{purpose}: failed to fetch connected peers: {e}");
+                return HashSet::new();
+            }
+        };
+        let chainsync_peers = match Self::get_chainsync_eligible_peers(relay).await {
+            Ok(peers) => peers,
+            Err(e) => {
+                tracing::error!(target: LOG_TARGET, "{purpose}: failed to fetch chainsync-eligible peers: {e}");
+                return HashSet::new();
+            }
+        };
+        connected_peers
+            .intersection(&chainsync_peers)
+            .copied()
+            .collect()
+    }
+
     async fn get_chainsync_eligible_peers(
         relay: &Relay<Libp2p, RuntimeServiceId>,
     ) -> Result<HashSet<PeerId>, DynError> {
@@ -433,26 +459,17 @@ where
         metrics::chainsync_observe_request_tip(started_at.elapsed(), response)
     }
 
+    async fn connected_peers(&self) -> Vec<Self::PeerId> {
+        Self::connected_chainsync_peers(&self.network_relay, "last round")
+            .await
+            .into_iter()
+            .collect()
+    }
+
     async fn sample_tips(&self, max_peers: usize) -> BoxedStream<TipResponse> {
         use futures::stream::StreamExt as FuturesStreamExt;
-        let connected_peers = match Self::get_connected_peers(&self.network_relay).await {
-            Ok(peers) => peers,
-            Err(e) => {
-                tracing::warn!(target: LOG_TARGET, "tip poll: failed to fetch connected peers: {e}");
-                return Box::new(stream::empty::<TipResponse>());
-            }
-        };
-        let chainsync_peers = match Self::get_chainsync_eligible_peers(&self.network_relay).await {
-            Ok(peers) => peers,
-            Err(e) => {
-                tracing::warn!(target: LOG_TARGET, "tip poll: failed to fetch chainsync-eligible peers: {e}");
-                return Box::new(stream::empty::<TipResponse>());
-            }
-        };
-        let connected_peers = connected_peers
-            .intersection(&chainsync_peers)
-            .copied()
-            .collect::<HashSet<_>>();
+        let connected_peers =
+            Self::connected_chainsync_peers(&self.network_relay, "tip poll").await;
 
         let sampled: Vec<PeerId> = connected_peers
             .into_iter()

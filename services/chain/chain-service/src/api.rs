@@ -23,8 +23,8 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::{
     AppliedBlock, BlendRewards, BlendStatus, BlockWithVerifiedHeader, ChainServiceInfo,
-    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LibUpdate, MissingUncle, MissingUncles,
-    ProcessedBlockEvent, Query, VerifiedBlockHeader,
+    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LastRound, LibUpdate, MissingUncle,
+    MissingUncles, ProcessedBlockEvent, Query, VerifiedBlockHeader,
 };
 
 pub trait CryptarchiaServiceData:
@@ -669,6 +669,48 @@ where
             })?;
 
         Ok(())
+    }
+
+    /// Notify chain-service that the last round before the switch to the
+    /// Online rule has ended.
+    pub async fn notify_last_round_done(&self) -> Result<(), ApiError> {
+        self.relay
+            .send(ConsensusMsg::LastRoundDone)
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending LastRoundDone")))
+    }
+
+    /// Subscribes to the last round before the switch to the Online rule.
+    /// For details, see [`Query::SubscribeLastRound`].
+    pub async fn subscribe_last_round(
+        &self,
+    ) -> Result<watch::Receiver<Option<LastRound>>, ApiError> {
+        let (sender, receiver) = oneshot::channel();
+        self.relay
+            .send(Query::SubscribeLastRound { sender }.into())
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending SubscribeLastRound"))
+            })?;
+        receiver.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving SubscribeLastRound"))
+        })
+    }
+
+    /// For details, see [`Query::LastRoundKnownBlocks`].
+    pub async fn last_round_known_blocks(&self) -> Result<Vec<HeaderId>, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(Query::LastRoundKnownBlocks { reply_channel }.into())
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending LastRoundKnownBlocks"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!(
+                "{relay_error} while receiving LastRoundKnownBlocks"
+            ))
+        })
     }
 
     /// Whether a block at `slot` can pass rule 7 of Block Header Validation.

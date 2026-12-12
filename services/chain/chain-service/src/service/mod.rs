@@ -46,16 +46,16 @@ use overwatch::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::{
     runtime::Handle,
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot, watch},
 };
 use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
     ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
-    Error, LOG_TARGET, LibUpdate, LotteryWin, MissingUncle, MissingUncles, ProcessedBlockEvent,
-    PrunedBlocksInfo, Query, TryApplyBlockOutcome,
-    bootstrap::state::{BootstrapEntry, last_online, offline_longer_than},
+    Error, LOG_TARGET, LastRound, LibUpdate, LotteryWin, MissingUncle, MissingUncles,
+    ProcessedBlockEvent, PrunedBlocksInfo, Query, TryApplyBlockOutcome,
+    bootstrap::state::{BootstrapEntry, last_online, last_round_known_blocks, offline_longer_than},
     metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
@@ -337,6 +337,8 @@ pub struct Service<Phase, Tx> {
     /// What the skip of the Prolonged Bootstrap Period reads.
     bootstrap_entry: BootstrapEntry,
     prolonged_bootstrap_period: Duration,
+    /// The last round that the switch to the Online rule waits for, if any.
+    last_round: watch::Sender<Option<LastRound>>,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
     genesis_block: Box<GenesisBlock>,
     /// The chain job underway, if any, which the service loop polls along with
@@ -389,6 +391,7 @@ where
             offline_limit: self.offline_limit,
             bootstrap_entry: self.bootstrap_entry,
             prolonged_bootstrap_period: self.prolonged_bootstrap_period,
+            last_round: self.last_round,
             epoch_state_query_sources: self.epoch_state_query_sources,
             genesis_block: self.genesis_block,
             job_underway: self.job_underway,
@@ -949,6 +952,24 @@ where
                     .send(self.chain_online_notifier.subscribe())
                     .unwrap_or_else(|_| {
                         error!(target: LOG_TARGET, "Could not subscribe to new block channel");
+                    });
+            }
+            Query::SubscribeLastRound { sender } => {
+                sender
+                    .send(self.last_round.subscribe())
+                    .unwrap_or_else(|_| {
+                        error!(target: LOG_TARGET, "Could not subscribe to the last round");
+                    });
+            }
+            Query::LastRoundKnownBlocks { reply_channel } => {
+                reply_channel
+                    .send(last_round_known_blocks(
+                        &self.cryptarchia.consensus,
+                        &self.timing,
+                        self.offline_limit,
+                    ))
+                    .unwrap_or_else(|_| {
+                        error!(target: LOG_TARGET, "Could not send the known blocks of the last round");
                     });
             }
             Query::AdmitsBlockAt {
@@ -2158,6 +2179,11 @@ pub fn persist_recovery_state(
     }
 }
 
+/// Ignores the end of a last round in a phase that requests none.
+fn ignore_last_round_done() {
+    debug!(target: LOG_TARGET, "ignoring LastRoundDone: no last round requested");
+}
+
 // TODO: use `send_chain_sync_rejection` for both, after checking callers
 async fn reject_chain_sync_event(event: ChainSyncEvent) {
     debug!(target: LOG_TARGET, "rejecting chainsync event");
@@ -2231,7 +2257,6 @@ mod tests {
     use time::OffsetDateTime;
     use tokio::{
         runtime::{Builder, Runtime},
-        sync::watch,
         task::JoinHandle,
         time::{sleep, timeout},
     };
@@ -2417,6 +2442,7 @@ mod tests {
             offline_limit: TEST_OFFLINE_LIMIT,
             bootstrap_entry: BootstrapEntry::at_start(None, false, current_slot, current_slot),
             prolonged_bootstrap_period,
+            last_round: watch::channel(None).0,
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
             genesis_block: Box::new(genesis_block_with(&[])),
             job_underway: None,
@@ -2639,6 +2665,7 @@ mod tests {
         let (_, note) = note();
         let (service, mut handle, mut online, records) =
             following(genesis_cryptarchia(note), 5, 10, 0);
+        let mut last_round = service.last_round.subscribe();
         tokio::spawn(async move {
             service
                 .process_following()
@@ -2658,6 +2685,11 @@ mod tests {
             .unwrap();
 
         handle.send(ConsensusMsg::IbdCompleted).await;
+        timeout(REPLY_TIMEOUT, last_round.wait_for(Option::is_some))
+            .await
+            .expect("the last round is requested")
+            .unwrap();
+        handle.send(ConsensusMsg::LastRoundDone).await;
         timeout(REPLY_TIMEOUT, online.wait_for(|online| *online))
             .await
             .expect("the chain switches back to online")
@@ -2676,12 +2708,21 @@ mod tests {
         );
     }
 
-    /// Whether a node is under the Online rule again soon after IBD, with a
-    /// Prolonged Bootstrap Period of an hour, after it switched to the
-    /// Bootstrap rule while running, with the tip `beyond_k` slots further
-    /// behind the clock than `K` of the era of the tip. `flagged_start` sets
-    /// the operator's flag at the start.
-    async fn online_soon_after_a_drop(beyond_k: u64, flagged_start: bool) -> bool {
+    /// A node with a Prolonged Bootstrap Period of an hour and a `T_offline`
+    /// of 10 slots, after it switched to the Bootstrap rule while running, with
+    /// the tip `beyond_k` slots further behind the clock than `K` of the era of
+    /// the tip, and then completed IBD. `flagged_start` sets the operator's
+    /// flag at the start. Returns its handle, whether it is under the Online
+    /// rule, the last round it requests and its LIB.
+    async fn bootstrapping_after_a_drop(
+        beyond_k: u64,
+        flagged_start: bool,
+    ) -> (
+        ServiceHandle,
+        watch::Receiver<bool>,
+        watch::Receiver<Option<LastRound>>,
+        HeaderId,
+    ) {
         let (_, note) = note();
         let chain =
             genesis_cryptarchia_on(note, single_era(ledger_config(100.try_into().unwrap())));
@@ -2695,9 +2736,11 @@ mod tests {
         // The tip is genesis. At the clock, the switch to the Online rule lies
         // 11 slots behind, more than `T_offline` of 10.
         let clock = k + beyond_k;
+        let lib = chain.consensus.lib();
         let (mut service, mut handle, mut online, _) = following(chain, clock - 11, 10, 0);
         service.prolonged_bootstrap_period = Duration::from_secs(3600);
         service.bootstrap_entry.force_bootstrap = flagged_start;
+        let last_round = service.last_round.subscribe();
         tokio::spawn(async move {
             service
                 .process_following()
@@ -2716,8 +2759,65 @@ mod tests {
             .expect("the chain switches to bootstrapping")
             .unwrap();
         handle.send(ConsensusMsg::IbdCompleted).await;
+        (handle, online, last_round, lib)
+    }
+
+    /// Whether a node is under the Online rule soon after IBD, as
+    /// [`bootstrapping_after_a_drop`] sets it up, if it ends at once the last
+    /// round it requests.
+    async fn online_soon_after_a_drop(beyond_k: u64, flagged_start: bool) -> bool {
+        let (handle, online, mut last_round, _) =
+            bootstrapping_after_a_drop(beyond_k, flagged_start).await;
+        if timeout(SETTLE_TIME, last_round.wait_for(Option::is_some))
+            .await
+            .is_ok_and(|requested| requested.is_ok())
+        {
+            handle.send(ConsensusMsg::LastRoundDone).await;
+        }
         sleep(SETTLE_TIME).await;
         *online.borrow()
+    }
+
+    #[tokio::test]
+    async fn the_switch_to_the_online_rule_waits_for_the_last_round() {
+        let (handle, mut online, mut last_round, lib) = bootstrapping_after_a_drop(0, false).await;
+        let requested = *timeout(REPLY_TIMEOUT, last_round.wait_for(Option::is_some))
+            .await
+            .expect("the skipped period requests the last round")
+            .unwrap();
+        assert_eq!(
+            requested,
+            Some(LastRound {
+                recorded: lib,
+                offline_limit: TEST_SLOT * 10,
+            }),
+            "no block lies K behind the tip, so the LIB is recorded"
+        );
+        sleep(SETTLE_TIME).await;
+        assert!(
+            !*online.borrow(),
+            "under the Bootstrap rule until the round ends"
+        );
+
+        handle.send(ConsensusMsg::LastRoundDone).await;
+        timeout(REPLY_TIMEOUT, online.wait_for(|online| *online))
+            .await
+            .expect("the end of the round switches to the Online rule")
+            .unwrap();
+        assert_eq!(
+            *last_round.borrow(),
+            None,
+            "the round is no longer requested"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_round_not_requested_is_ignored() {
+        let (handle, online, last_round, _) = bootstrapping_after_a_drop(1, false).await;
+        handle.send(ConsensusMsg::LastRoundDone).await;
+        sleep(SETTLE_TIME).await;
+        assert_eq!(*last_round.borrow(), None, "the period runs");
+        assert!(!*online.borrow());
     }
 
     #[tokio::test]
@@ -3319,6 +3419,8 @@ mod tests {
 
             let applied = handle.apply(block).await;
             sleep(bootstrap_period * 4).await;
+            handle.send(ConsensusMsg::LastRoundDone).await;
+            sleep(SETTLE_TIME).await;
             assert_eq!(handle.info().await.state, State::Bootstrapping);
 
             drop(release);

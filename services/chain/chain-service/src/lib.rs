@@ -210,6 +210,9 @@ pub enum ConsensusMsg<Tx> {
     /// Notification from chain-network that Initial Block Download has
     /// completed.
     IbdCompleted,
+    /// Notification from chain-network that the last round before the switch
+    /// to the Online rule has ended.
+    LastRoundDone,
     /// Records that `broadcast` holds for a block of the tree: the node
     /// received a proposal with its header on the broadcasting channel, or
     /// sent one there. Replies whether the block is in the tree.
@@ -357,6 +360,28 @@ pub enum Query {
     SubscribeChainOnline {
         sender: oneshot::Sender<watch::Receiver<bool>>,
     },
+    /// Subscribe to the last round before the switch to the Online rule:
+    /// `Some` while chain-service waits for it to end, `None` otherwise. Late
+    /// subscribers see the current value.
+    SubscribeLastRound {
+        sender: oneshot::Sender<watch::Receiver<Option<LastRound>>>,
+    },
+    /// Returns the latest blocks of the local chain whose slots lie at least
+    /// `T_offline`, `s_gen` and `K` behind the slot of its tip, where each
+    /// exists.
+    LastRoundKnownBlocks {
+        reply_channel: oneshot::Sender<Vec<HeaderId>>,
+    },
+}
+
+/// The last round before the switch to the Online rule, as chain-service
+/// requests it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastRound {
+    /// The block recorded when the Prolonged Bootstrap Period started.
+    pub recorded: HeaderId,
+    /// `T_offline`.
+    pub offline_limit: core::time::Duration,
 }
 
 /// The missing uncles to download, as Downloading Uncles defines.

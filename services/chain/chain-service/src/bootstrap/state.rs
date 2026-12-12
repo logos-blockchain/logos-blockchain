@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use lb_cryptarchia_engine::{EraSchedule, Slot, State, finality_parameters_at};
+use lb_core::header::HeaderId;
+use lb_cryptarchia_engine::{Cryptarchia, EraSchedule, Slot, State, finality_parameters_at};
 use lb_ledger::config::EraScheduledConfig;
 use lb_log_targets::chain;
 use lb_time::era::EraTimingSchedule;
@@ -153,6 +154,30 @@ pub fn offline_longer_than(
     too_long
 }
 
+/// The latest blocks of `chain` whose slots lie at least `T_offline`, `s_gen`
+/// and `K` behind the slot of its tip, where each exists. `T_offline` counts
+/// each slot with the slot duration of its era. `s_gen` and `K` are those of
+/// the era of the block.
+pub fn last_round_known_blocks(
+    chain: &Cryptarchia<HeaderId>,
+    timing: &EraTimingSchedule,
+    offline_limit: Duration,
+) -> Vec<HeaderId> {
+    let s_gen = |slot| finality_parameters_at(chain.era_schedule(), slot, |config| config).s_gen;
+    [
+        chain.latest_block_behind_tip(|slot, tip_slot| {
+            timing.time_of(tip_slot) - timing.time_of(slot) >= offline_limit
+        }),
+        chain.latest_block_behind_tip(|slot, tip_slot| {
+            tip_slot.into_inner() - slot.into_inner() >= s_gen(slot).get()
+        }),
+        chain.block_k_behind_tip(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZero;
@@ -174,11 +199,17 @@ mod tests {
 
     // An era of 100-slot epochs with `K` slots.
     fn era_with_k(k: u64) -> lb_ledger::Config {
+        era_with(NonZero::<u32>::MIN, k)
+    }
+
+    // An era of 100-slot epochs with security parameter `k`, `f` of 1/10, so
+    // `s_gen` of `⌊2.5 k⌋` slots, and `K` slots.
+    fn era_with(security_param: NonZero<u32>, finality_window: u64) -> lb_ledger::Config {
         let mut config = ledger_config(NonZero::<u32>::MIN);
         config.consensus_config = lb_cryptarchia_engine::Config::new(
-            NonZero::<u32>::MIN,
+            security_param,
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            NonZero::new(k).unwrap(),
+            NonZero::new(finality_window).unwrap(),
             0,
             1f64.try_into().expect("1 > 0"),
             NonZero::<u32>::MIN,
@@ -207,6 +238,59 @@ mod tests {
         )
         .unwrap();
         (eras, timing)
+    }
+
+    // The local chain on `eras` with a block at each slot up to `tip_slot`.
+    fn chain_up_to(eras: &EraScheduledConfig, tip_slot: u8) -> Cryptarchia<HeaderId> {
+        let id = |slot: u8| HeaderId::from([slot; 32]);
+        let mut chain = Cryptarchia::from_lib(
+            id(0),
+            id(0),
+            std::sync::Arc::new(eras.map(|era| era.parameters.consensus_config.clone())),
+            Bootstrapping,
+            Slot::genesis(),
+            0,
+            &[],
+        );
+        for slot in 1..=tip_slot {
+            chain
+                .receive_block(id(slot), id(slot - 1), Slot::new(slot.into()), &[])
+                .unwrap();
+        }
+        chain
+    }
+
+    #[test]
+    fn the_last_round_names_the_blocks_t_offline_s_gen_and_k_behind_the_tip() {
+        // Slots of 1 s until slot 100 and of 2 s after. `s_gen` is 2 and `K`
+        // 150 in the Genesis era, and 7 and 30 from slot 100. `T_offline` is
+        // 20 s.
+        let (_, timing) = eras();
+        let eras = schedule(
+            era_with(NonZero::<u32>::MIN, GENESIS_K),
+            [(1, era_with(NonZero::new(3).unwrap(), LATER_K))],
+        );
+        let s_gen = |slot: u64| {
+            finality_parameters_at(&eras, Slot::new(slot), |era| &era.consensus_config).s_gen
+        };
+        assert_eq!((s_gen(99).get(), s_gen(100).get()), (2, 7));
+        let known = |tip_slot| {
+            last_round_known_blocks(&chain_up_to(&eras, tip_slot), &timing, OFFLINE_LIMIT)
+        };
+        let id = |slot: u8| HeaderId::from([slot; 32]);
+
+        assert_eq!(
+            known(105),
+            [id(90), id(99)],
+            "slot 90 starts 20 s before slot 105; 105 - 99 >= s_gen of slot 99; \
+             no block lies its K behind"
+        );
+        assert_eq!(
+            known(140),
+            [id(130), id(133), id(110)],
+            "slot 130 starts 20 s before slot 140; 140 - 133 is s_gen and \
+             140 - 110 is K of their era"
+        );
     }
 
     fn record(state: State, switched_to_online_at: Option<u64>) -> LastEngineState {

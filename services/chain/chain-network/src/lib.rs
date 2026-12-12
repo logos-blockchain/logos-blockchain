@@ -17,7 +17,7 @@ use core::{
 use std::{collections::HashMap, fmt::Display, future::pending, hash::Hash};
 
 use bootstrap::ibd::ChainNetworkIbdBlockProcessor;
-use futures::{FutureExt as _, StreamExt as _};
+use futures::{FutureExt as _, StreamExt as _, future::OptionFuture};
 use lb_chain_service::{
     AppliedBlock, BlockWithVerifiedHeader, VerifiedBlockHeader,
     api::{ApiError, CryptarchiaServiceApi, CryptarchiaServiceData},
@@ -74,7 +74,7 @@ pub use crate::{
     sync::config::{OrphanConfig, SyncConfig, TipPollConfig},
 };
 use crate::{
-    bootstrap::ibd::InitialBlockDownload,
+    bootstrap::{ibd::InitialBlockDownload, last_round::ChainNetworkRoundChain},
     ingestion::{BlockIngestion, IngestionHandle, UncleSettings},
     mempool::{MempoolAdapter as MempoolAdapterTrait, adapter::MempoolAdapter},
     relays::ChainNetworkRelays,
@@ -96,6 +96,23 @@ async fn switch_to_bootstrap(online: &mut watch::Receiver<bool>) {
         }
         if !*online.borrow_and_update() {
             return;
+        }
+    }
+}
+
+/// Waits for chain-service to request the last round before the switch to the
+/// Online rule, which `requests` has not been seen at. Never ends once
+/// chain-service is gone. Cancel safe.
+async fn last_round_requested(
+    requests: &mut watch::Receiver<Option<lb_chain_service::LastRound>>,
+) -> lb_chain_service::LastRound {
+    loop {
+        if requests.changed().await.is_err() {
+            return pending().await;
+        }
+        let request = *requests.borrow_and_update();
+        if let Some(round) = request {
+            return round;
         }
     }
 }
@@ -407,6 +424,11 @@ where
         // Bootstrap rule runs the initial block download again.
         let mut online = relays.cryptarchia().subscribe_chain_online().await?;
         online.borrow_and_update();
+        // The last round before the switch to the Online rule, which runs
+        // along with the other inputs while chain-service waits for it.
+        let mut last_round_requests = relays.cryptarchia().subscribe_last_round().await?;
+        last_round_requests.borrow_and_update();
+        let mut last_round: Option<Pin<Box<dyn Future<Output = ()> + Send>>> = None;
         self.download_initial_blocks(
             &relays,
             bootstrap_config.ibd.clone(),
@@ -511,6 +533,30 @@ where
                     }
 
                     () = &mut chainsync_forwarding => {}
+
+                    round = last_round_requested(&mut last_round_requests), if last_round.is_none() => {
+                        let network = network_adapter.clone();
+                        let chain = ChainNetworkRoundChain {
+                            cryptarchia: relays.cryptarchia().clone(),
+                            mempool_adapter: relays.mempool_adapter().clone(),
+                            uncle_downloads: ingestion.uncle_download_start(),
+                        };
+                        let ibd_peers = bootstrap_config.ibd.peers.clone();
+                        let round_delay = bootstrap_config.ibd.round_delay;
+                        last_round = Some(Box::pin(async move {
+                            bootstrap::last_round::run::<_, _, RuntimeServiceId>(
+                                &network, &chain, &ibd_peers, round, round_delay,
+                            )
+                            .await;
+                        }));
+                    }
+
+                    Some(()) = OptionFuture::from(last_round.as_mut()) => {
+                        last_round = None;
+                        if let Err(error) = relays.cryptarchia().notify_last_round_done().await {
+                            error!(target: LOG_TARGET, %error, "Failed to tell chain-service that the last round ended");
+                        }
+                    }
 
                     () = switch_to_bootstrap(&mut online) => {
                         info!(target: LOG_TARGET, "The chain switched to bootstrapping: running the Initial Block Download again");
@@ -1566,6 +1612,10 @@ mod tests {
 
         async fn request_tip(&self, _peer: Self::PeerId) -> Result<TipResponse, DynError> {
             unimplemented!()
+        }
+
+        async fn connected_peers(&self) -> Vec<Self::PeerId> {
+            Vec::new()
         }
 
         async fn sample_tips(&self, _max_peers: usize) -> BoxedStream<TipResponse> {

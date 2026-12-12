@@ -15,7 +15,11 @@ use serde::{Serialize, de::DeserializeOwned};
 use tracing::{debug, error, info, trace};
 
 use super::{InitialBlockDownload, Phase, PhaseTag};
-use crate::{ConsensusMsg, LOG_TARGET, bootstrap::state::BootstrapEntry, service::Service};
+use crate::{
+    ConsensusMsg, LOG_TARGET,
+    bootstrap::state::BootstrapEntry,
+    service::{Service, ignore_last_round_done},
+};
 
 /// `Following` phase: Follow the chain in real time, until the node has been
 /// offline for longer than `T_offline`.
@@ -78,6 +82,7 @@ where
                     ConsensusMsg::IbdCompleted => {
                         debug!(target: LOG_TARGET, "ignoring IbdCompleted: already in {:?} phase", self.phase);
                     }
+                    ConsensusMsg::LastRoundDone => ignore_last_round_done(),
                 },
                 Some(outcome) = OptionFuture::from(self.job_underway.as_mut()) => {
                     self.commit_finished_job(outcome).await;

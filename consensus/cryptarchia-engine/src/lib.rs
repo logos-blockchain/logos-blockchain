@@ -1325,21 +1325,31 @@ where
 
     /// The latest block of the local chain in the tree whose slot lies at
     /// least `K` slots behind the slot of the tip, with `K` of the era of that
-    /// block, or the LIB if there is none.
+    /// block, if any.
     #[must_use]
-    pub fn block_k_behind_tip(&self) -> Id {
+    pub fn block_k_behind_tip(&self) -> Option<Id> {
+        self.latest_block_behind_tip(|slot, tip_slot| {
+            tip_slot.into_inner() - slot.into_inner()
+                >= finality_parameters_at(&self.era_schedule, slot, |config| config)
+                    .finality_window
+                    .get()
+        })
+    }
+
+    /// The latest block of the local chain in the tree for whose slot and the
+    /// slot of the tip `lies_behind` holds, if any. `lies_behind` holds for
+    /// every block before one it holds for.
+    #[must_use]
+    pub fn latest_block_behind_tip(&self, lies_behind: impl Fn(Slot, Slot) -> bool) -> Option<Id> {
         let tip = self.tip_branch();
         let mut current = Some(tip);
         while let Some(branch) = current {
-            let k = finality_parameters_at(&self.era_schedule, branch.slot, |config| config)
-                .finality_window
-                .get();
-            if tip.slot.into_inner() - branch.slot.into_inner() >= k {
-                return branch.id;
+            if lies_behind(branch.slot, tip.slot) {
+                return Some(branch.id);
             }
             current = self.branches.parent(branch);
         }
-        self.lib()
+        None
     }
 
     /// Switches to the Bootstrap rule. The LIB stays where it is.
@@ -2629,7 +2639,7 @@ pub mod tests {
     #[test]
     fn the_block_k_behind_the_tip_reads_k_of_its_own_era() {
         // K = 10 until slot 50, in era 0, then K = 20 in era 1. Block `i` is at
-        // slot `i`, and the LIB stays at genesis under the Bootstrap rule.
+        // slot `i`.
         let schedule = schedule(50, config_with(10), [(1, config_with(20))]);
         let k = |slot: u64| {
             finality_parameters_at(&schedule, slot.into(), |config| config)
@@ -2642,14 +2652,29 @@ pub mod tests {
         };
 
         assert_eq!((k(20), k(49), k(50)), (10, 10, 20));
-        assert_eq!(behind(30), hash(&20u64), "30 - 20 is K of slot 20");
+        assert_eq!(behind(30), Some(hash(&20u64)), "30 - 20 is K of slot 20");
         assert_eq!(
             behind(65),
-            hash(&49u64),
+            Some(hash(&49u64)),
             "no block of era 1 lies its K behind, and 65 - 49 > K of slot 49"
         );
-        assert_eq!(behind(75), hash(&55u64), "75 - 55 is K of slot 55");
-        assert_eq!(behind(5), hash(&0u64), "none: the LIB");
+        assert_eq!(behind(75), Some(hash(&55u64)), "75 - 55 is K of slot 55");
+        assert_eq!(behind(5), None, "5 - 0 < K of slot 0");
+    }
+
+    #[test]
+    fn the_latest_block_behind_the_tip_is_none_if_no_block_lies_behind() {
+        let chain = create_canonical_chain_over(
+            NonZero::new(11).unwrap(),
+            schedule(50, config_with(10), []),
+        );
+        let three_behind =
+            |slot: Slot, tip_slot: Slot| tip_slot.into_inner() - slot.into_inner() >= 3;
+        assert_eq!(
+            chain.latest_block_behind_tip(three_behind),
+            Some(hash(&7u64))
+        );
+        assert_eq!(chain.latest_block_behind_tip(|_, _| false), None);
     }
 
     #[test]

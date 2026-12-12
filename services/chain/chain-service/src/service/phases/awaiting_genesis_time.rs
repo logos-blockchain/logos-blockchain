@@ -36,7 +36,7 @@ use crate::{
     bootstrap::state::BootstrapEntry,
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
-    service::{Service, reject_chain_sync_event},
+    service::{Service, ignore_last_round_done, reject_chain_sync_event},
     sync::block_provider::BlockProvider,
 };
 
@@ -119,6 +119,7 @@ where
             offline_limit,
             bootstrap_entry,
             prolonged_bootstrap_period,
+            last_round: tokio::sync::watch::channel(None).0,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
             genesis_block,
             job_underway: None,
@@ -168,6 +169,7 @@ where
                         info!(target: LOG_TARGET, "Initial Block Download has been skipped during {:?} phase", self.phase);
                         ibd_skipped = true;
                     }
+                    ConsensusMsg::LastRoundDone => ignore_last_round_done(),
                 },
                 Some(()) = self.pending_queries.next() => {}
                 Some(tick) = self.slot_timer.next() => self.follow_clock(&tick),
