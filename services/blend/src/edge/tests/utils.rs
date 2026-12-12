@@ -33,7 +33,7 @@ use crate::{
     },
     epoch_info::PolInfoProvider,
     message::ServiceMessage,
-    settings::{EraTimingSettings, RuntimeComponents, max_data_message_delay_in_rounds},
+    settings::{EraTimingSettings, RuntimeComponents, delivery_deadline_in_rounds},
     test_utils::{
         PAYLOAD_BODY_SIZE,
         crypto::mock_blend_proof,
@@ -60,7 +60,7 @@ const TEST_MAX_BLEND_DELAY: NonZeroU64 = NonZeroU64::new(5).unwrap();
 /// the two settings above, so the tests wait exactly as long as the code they
 /// exercise and the two cannot drift apart. Pick a different deadline by
 /// changing one of those, never by restating this.
-pub const TEST_DELIVERY_DEADLINE: NonZeroU64 = max_data_message_delay_in_rounds(
+pub const TEST_DELIVERY_DEADLINE: NonZeroU64 = delivery_deadline_in_rounds(
     TEST_BLEND_LAYERS,
     TEST_MAX_BLEND_DELAY,
     NonZeroU64::new(2).unwrap(),

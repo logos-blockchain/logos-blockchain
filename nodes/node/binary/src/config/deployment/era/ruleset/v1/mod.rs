@@ -168,7 +168,7 @@ mod tests {
         })
         .unwrap();
         // 9,000 rounds shared by 2 nodes, 233 blending operations per message:
-        // 1,048,500 of the 1,048,575 a `Quota` holds. `T_M` is then 699 slots,
+        // 1,048,500 of the 1,048,575 a `Quota` holds. `T_M` is then 701 slots,
         // within the 3,600 that 120 blocks span.
         validate(|parameters| {
             parameters.blend.common.num_blend_layers = NonZero::new(233).unwrap();
@@ -260,17 +260,21 @@ mod tests {
 
     #[test]
     fn an_uncle_reference_window_within_the_message_traversal_time_is_refused() {
-        // `T_M = 1 · (2 + 1) + 2 = 5`, and one block spans 5 slots at f = 1/5.
-        let reason = rejection(|parameters| {
-            parameters.cryptarchia.slot_activation_coeff = coeff(1, 5);
-            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(1).unwrap();
-        });
+        // `T_M = 1 · (2 + 1) + 2 = 5`, and one block spans f⁻¹ slots.
+        let with_window_of = |slots| {
+            validate(|parameters| {
+                parameters.cryptarchia.slot_activation_coeff = coeff(1, slots);
+                parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(1).unwrap();
+            })
+        };
+        let reason = with_window_of(5).unwrap_err().to_string();
         assert!(
             reason.contains(
                 "window of 5 slots is not longer than the message traversal time T_M, 5 slots"
             ),
             "{reason}"
         );
+        with_window_of(6).unwrap();
     }
 
     /// `W` is at least 1 by its type, so a record with `W = 0` does not parse.
