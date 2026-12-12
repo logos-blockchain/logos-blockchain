@@ -7,7 +7,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Value,
-        notes::{InputNullifiers, NoteNullifier},
+        notes::{InputNullifiers, NoteCommitment, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::{
             MantleTxBuilder,
@@ -23,9 +23,12 @@ use lb_storage_service::api::StorageApi;
 use lb_wallet::{KnownNote, KnownNotes, NoteSetSpend, WalletBlock, WalletError, WalletState};
 use overwatch::services::state::StateUpdater;
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 use tracing::{debug, warn};
 
-use crate::{KeyId, WalletServiceError, WalletServiceSettings};
+use crate::{KeyId, LeaderReward, WalletServiceError, WalletServiceSettings};
+
+const LEADER_REWARDS_CAPACITY: usize = 16;
 
 pub type Wallet = lb_wallet::Wallet<KeyId>;
 
@@ -136,6 +139,7 @@ impl overwatch::services::state::ServiceState for RecoveryState {
 /// Tracks wallet state, pending spends and derived reward keys.
 pub struct ServiceState<'u> {
     next_reward_key_index: u64,
+    leader_rewards: broadcast::Sender<LeaderReward>,
     wallet: Wallet,
     lib: HeaderId,
     updater: &'u StateUpdater<Option<RecoveryState>>,
@@ -194,6 +198,7 @@ impl<'u> ServiceState<'u> {
     ) -> Self {
         Self {
             next_reward_key_index,
+            leader_rewards: broadcast::channel(LEADER_REWARDS_CAPACITY).0,
             wallet,
             lib,
             updater,
@@ -235,6 +240,20 @@ impl<'u> ServiceState<'u> {
 
     pub fn add_known_key(&mut self, pk: ZkPublicKey, key_id: KeyId) {
         self.wallet.add_known_key(pk, key_id);
+    }
+
+    pub fn is_known_note(&self, commitment: &NoteCommitment) -> bool {
+        self.wallet.known_notes().contains_key(commitment)
+    }
+
+    pub fn subscribe_to_leader_rewards(&self) -> broadcast::Receiver<LeaderReward> {
+        self.leader_rewards.subscribe()
+    }
+
+    pub fn publish_leader_reward_if_owned(&self, reward: LeaderReward) {
+        if self.is_known_note(&reward.commitment) {
+            drop(self.leader_rewards.send(reward));
+        }
     }
 
     /// Stores opening records before registering the notes in memory.
@@ -409,7 +428,6 @@ fn known_keys(settings: &WalletServiceSettings) -> impl Iterator<Item = (ZkPubli
 
 #[cfg(test)]
 mod tests {
-    use lb_core::mantle::notes::NoteCommitment;
     use lb_groth16::Field as _;
 
     use super::*;

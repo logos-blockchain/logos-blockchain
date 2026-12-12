@@ -1,5 +1,6 @@
 pub mod api;
 mod channel;
+mod leader_rewards;
 mod states;
 
 #[cfg(test)]
@@ -82,14 +83,17 @@ use rand::{Rng as _, rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Serialize, de::DeserializeOwned};
 use strum::AsRefStr;
 use tokio::{
-    sync::{Semaphore, SemaphorePermit, oneshot, oneshot::Sender},
+    sync::{Semaphore, SemaphorePermit, broadcast, oneshot, oneshot::Sender},
     task::JoinError,
 };
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
 use tracing::{debug, error, info, trace, warn};
 
-pub use crate::channel::{ChannelStep, ChannelStepRequest, ChannelWithdrawal};
 use crate::states::{RecoveryState, ServiceState, Wallet};
+pub use crate::{
+    channel::{ChannelStep, ChannelStepRequest, ChannelWithdrawal},
+    leader_rewards::LeaderReward,
+};
 
 type KmsBackend = PreloadKMSBackend;
 type KeyId = <KmsBackend as KMSBackend>::KeyId;
@@ -276,6 +280,10 @@ pub enum WalletMsg {
     GetKnownAddresses {
         resp_tx: Sender<Result<Vec<ZkPublicKey>, WalletServiceError>>,
     },
+    // A receiver of the leader rewards the wallet gets from now on.
+    SubscribeLeaderRewards {
+        resp_tx: Sender<broadcast::Receiver<LeaderReward>>,
+    },
     GetTxContext {
         block_id: Option<HeaderId>,
         resp_tx: Sender<Result<OpsContext, WalletServiceError>>,
@@ -447,6 +455,7 @@ impl WalletMsg {
             | Self::TrackLeaderReward { .. }
             | Self::ImportNote { .. }
             | Self::GetKnownAddresses { .. }
+            | Self::SubscribeLeaderRewards { .. }
             | Self::ReleasePendingNotes { .. } => None,
         }
     }
@@ -1172,6 +1181,11 @@ where
             }
             WalletMsg::GetKnownAddresses { resp_tx } => {
                 Self::get_known_addresses(state.wallet(), resp_tx);
+            }
+            WalletMsg::SubscribeLeaderRewards { resp_tx } => {
+                if resp_tx.send(state.subscribe_to_leader_rewards()).is_err() {
+                    debug!(target: LOG_TARGET, "Failed to respond to SubscribeLeaderRewards");
+                }
             }
             WalletMsg::GetTxContext { block_id, resp_tx } => {
                 Self::get_tx_context(block_id, resp_tx, cryptarchia, era_settings.gas_profile)
@@ -2117,6 +2131,7 @@ where
         match state.apply_block(&wallet_block) {
             Ok(()) => {
                 trace!(target: LOG_TARGET, block_id = ?wallet_block.id, "Applied block to wallet");
+                state.publish_leader_reward_if_owned(LeaderReward::from(block.header()));
             }
             Err(WalletError::UnknownBlock(block_id)) => {
                 debug!(
@@ -2289,6 +2304,7 @@ where
                 );
                 return Err(WalletServiceError::FailedToApplyBlock(header_id));
             }
+            state.publish_leader_reward_if_owned(LeaderReward::from(block.header()));
         }
 
         Ok(())
