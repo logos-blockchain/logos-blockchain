@@ -60,6 +60,7 @@ use lb_storage_service::{
     api::StorageApi,
     recovery::{StorageRecoveryBackend, StorageRecoverySettings},
 };
+use lb_time::era::EraTimingSchedule;
 use lb_time_service::TimeService;
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
@@ -79,7 +80,7 @@ pub use crate::{
     verified::{BlockWithVerifiedHeader, StatelessVerifiedBlockHeader, VerifiedBlockHeader},
 };
 use crate::{
-    bootstrap::state::choose_engine_state,
+    bootstrap::state::{Start, choose_engine_state},
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
     service::{
@@ -171,7 +172,16 @@ impl LibInfo {
 struct InitializedCryptarchia {
     cryptarchia: Cryptarchia,
     pruned_blocks: PrunedBlocks<HeaderId>,
-    fell_back_to_lib: bool,
+}
+
+/// Why a node stops when the stored data cannot recover its chain.
+const CHAIN_UNRECOVERABLE: &str =
+    "The chain can't be recovered from storage. Remove the chain data, and sync from genesis";
+
+/// The chain the service starts with: a chain the stored data cannot recover
+/// stops the node.
+fn recovered_or_stop(initialized: Result<InitializedCryptarchia, Error>) -> InitializedCryptarchia {
+    initialized.expect(CHAIN_UNRECOVERABLE)
 }
 
 struct RecoveryBlocks {
@@ -179,7 +189,6 @@ struct RecoveryBlocks {
     block_ids: Vec<HeaderId>,
     /// The blocks of `block_ids` on the chain of the recovered tip.
     tip_chain: HashSet<HeaderId>,
-    fell_back_to_lib: bool,
 }
 
 #[derive(Educe)]
@@ -520,6 +529,8 @@ pub struct Cryptarchia {
     pub ledger: lb_ledger::Ledger<HeaderId>,
     pub consensus: lb_cryptarchia_engine::Cryptarchia<HeaderId>,
     pub genesis_id: HeaderId,
+    /// The slot at which the node last switched to the Online rule.
+    pub switched_to_online_at: Option<Slot>,
 }
 
 pub(crate) struct TryApplyBlockOutcome {
@@ -594,6 +605,7 @@ impl Cryptarchia {
             ),
             ledger,
             genesis_id,
+            switched_to_online_at: None,
         }
     }
 
@@ -793,32 +805,7 @@ impl Cryptarchia {
     {
         let lib = self.lib_branch().clone();
         let state = *self.consensus.state();
-        let era_schedule = Arc::new(self.consensus.era_schedule().clone());
-        self.consensus = match base {
-            None => <lb_cryptarchia_engine::Cryptarchia<_>>::from_genesis(
-                self.genesis_id,
-                era_schedule,
-                State::Bootstrapping,
-            ),
-            Some(base) => {
-                let header = base.as_block().header();
-                let length = u64::try_from(blocks.len())
-                    .ok()
-                    .and_then(|count| lib.length().checked_sub(count))
-                    .ok_or_else(|| {
-                        Error::Storage("The base of the nullifier DB precedes genesis".into())
-                    })?;
-                <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
-                    header.id(),
-                    header.parent(),
-                    era_schedule,
-                    State::Bootstrapping,
-                    header.slot(),
-                    length,
-                    &base.as_block().uncles().entries(),
-                )
-            }
-        };
+        self.consensus = self.consensus_at_base(base, blocks.len(), State::Bootstrapping)?;
         for block in blocks {
             self.replay_immutable_block(block)?;
             let block = block.as_block();
@@ -838,6 +825,64 @@ impl Cryptarchia {
         let pruned_blocks = self.consensus.restore_lib(lib.id(), state);
         self.prune_ledger_states(&pruned_blocks);
         Ok(pruned_blocks)
+    }
+
+    /// Starts the consensus from `base`, the base of the nullifier DB, as a
+    /// checkpoint at a start without a stored record: the base is the only
+    /// block of the tree and the LIB, and the blocks above it are not
+    /// replayed. `base` is `None` at genesis, and `blocks_above` counts the
+    /// canonical blocks from it up to the LIB. Saves the LIB state of the base.
+    fn start_from_base<Tx>(
+        &mut self,
+        base: Option<&StoredBlock<Tx>>,
+        blocks_above: usize,
+    ) -> Result<(), Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        let state = *self.consensus.state();
+        self.consensus = self.consensus_at_base(base, blocks_above, state)?;
+        self.prune_ledger_states(&PrunedBlocks::new());
+        Ok(())
+    }
+
+    // The consensus with `base` as its only block, under `state`. `base` is
+    // `None` at genesis, and `blocks_above` counts the canonical blocks from
+    // it up to the current LIB.
+    fn consensus_at_base<Tx>(
+        &self,
+        base: Option<&StoredBlock<Tx>>,
+        blocks_above: usize,
+        state: State,
+    ) -> Result<lb_cryptarchia_engine::Cryptarchia<HeaderId>, Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        let era_schedule = Arc::new(self.consensus.era_schedule().clone());
+        let Some(base) = base else {
+            return Ok(<lb_cryptarchia_engine::Cryptarchia<_>>::from_genesis(
+                self.genesis_id,
+                era_schedule,
+                state,
+            ));
+        };
+        let block = base.as_block();
+        let header = block.header();
+        let length = u64::try_from(blocks_above)
+            .ok()
+            .and_then(|count| self.lib_branch().length().checked_sub(count))
+            .ok_or_else(|| {
+                Error::Storage("The base of the nullifier DB precedes genesis".into())
+            })?;
+        Ok(<lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
+            header.id(),
+            header.parent(),
+            era_schedule,
+            state,
+            header.slot(),
+            length,
+            &block.uncles().entries(),
+        ))
     }
 
     fn epoch_state_for_slot(&self, slot: Slot) -> Result<EpochState, Error> {
@@ -922,6 +967,7 @@ impl Cryptarchia {
                 ledger: self.ledger,
                 consensus,
                 genesis_id: self.genesis_id,
+                switched_to_online_at: self.switched_to_online_at,
             },
             pruned_blocks,
         )
@@ -955,6 +1001,7 @@ pub struct CryptarchiaSettings {
 
 impl StorageRecoverySettings for CryptarchiaSettings {
     const RECOVERY_KEY_SUFFIX: &'static [u8] = b"cryptarchia";
+    const UNDECODABLE_STATE_IS_ABSENT: bool = true;
 
     fn recovery_data(&self) -> &RecoveryData {
         &self.recovery_data
@@ -1081,25 +1128,26 @@ where
         )
         .await?;
 
-        let (current_slot, slot_timer) = Self::get_slot_timer(&relays).await?;
+        let (current_slot, timing, slot_timer) = Self::get_slot_timer(&relays).await?;
         let fork_digests = Arc::new(era_schedule.map(|era| era.parameters.1));
 
         let InitializedCryptarchia {
             cryptarchia,
             pruned_blocks,
-            fell_back_to_lib,
-        } = Self::initialize_cryptarchia(
-            &self.state,
-            &self.nullifier_store,
-            &starting_state,
-            &bootstrap_config,
-            Arc::new(era_schedule.map(|era| era.parameters.0.clone())),
-            &relays,
-            &self.new_block_subscription_sender,
-            &self.lib_subscription_sender,
-        )
-        .await
-        .expect("The chain can't be recovered from storage. Remove the chain data, and sync from genesis");
+        } = recovered_or_stop(
+            Self::initialize_cryptarchia(
+                &self.state,
+                &self.nullifier_store,
+                &starting_state,
+                &bootstrap_config,
+                (current_slot, &timing),
+                Arc::new(era_schedule.map(|era| era.parameters.0.clone())),
+                &relays,
+                &self.new_block_subscription_sender,
+                &self.lib_subscription_sender,
+            )
+            .await,
+        );
 
         // These are blocks that have been pruned by the cryptarchia engine but
         // have not yet been deleted from the storage layer.
@@ -1117,25 +1165,16 @@ where
         )
         .await;
 
-        if fell_back_to_lib {
-            persist_recovery_state(
-                &cryptarchia,
-                storage_blocks_to_remove.clone(),
-                immutable_blocks_to_index.clone(),
-                &fork_digests,
-                &self.service_resources_handle.state_updater,
-            );
-        }
+        persist_recovery_state(
+            &cryptarchia,
+            storage_blocks_to_remove.clone(),
+            immutable_blocks_to_index.clone(),
+            &fork_digests,
+            &self.service_resources_handle.state_updater,
+        );
 
         let sync_blocks_provider: BlockProvider<_> =
             BlockProvider::new(relays.storage().clone(), sync_config.block_provider);
-
-        // Start the timer for periodic state recording for offline grace period
-        let state_recording_timer = tokio::time::interval(
-            bootstrap_config
-                .offline_grace_period
-                .state_recording_interval,
-        );
 
         let chain_online_notifier = ChainOnlineNotifier::new(*cryptarchia.state());
 
@@ -1165,7 +1204,6 @@ where
             relays,
             sync_blocks_provider,
             slot_timer,
-            state_recording_timer,
             bootstrap_config.prolonged_bootstrap_period,
         );
 
@@ -1248,10 +1286,18 @@ where
         );
     }
 
-    /// Get current slot and slot timer from time service.
+    /// Get the current slot, the slot timing of each era and the slot timer
+    /// from the time service.
     async fn get_slot_timer(
         relays: &CryptarchiaConsensusRelays<Tx>,
-    ) -> Result<(Slot, lb_time_service::EpochSlotTickStream), DynError> {
+    ) -> Result<
+        (
+            Slot,
+            EraTimingSchedule,
+            lb_time_service::EpochSlotTickStream,
+        ),
+        DynError,
+    > {
         let slot_timer = {
             let (sender, receiver) = oneshot::channel();
             relays
@@ -1263,18 +1309,18 @@ where
         };
 
         // TODO: Improve Subscribe API to return current slot immediately,
-        // so we don't need to call CurrentSlot API separately.
-        let current_slot = {
+        // so we don't need to call Info API separately.
+        let info = {
             let (sender, receiver) = oneshot::channel();
             relays
                 .time_relay()
-                .send(lb_time_service::TimeServiceMessage::CurrentSlot { sender })
+                .send(lb_time_service::TimeServiceMessage::Info { sender })
                 .await
-                .expect("Request current slot from time service should succeed");
-            receiver.await?.slot
+                .expect("Request time info from time service should succeed");
+            receiver.await?
         };
 
-        Ok((current_slot, slot_timer))
+        Ok((info.current_slot, info.era_schedules, slot_timer))
     }
 
     async fn load_recovery_block_ids_from_storage(
@@ -1322,8 +1368,7 @@ where
     /// the next: only its ID, slot and parent are kept.
     ///
     /// The chain of a tip is skipped if a block of it is missing from storage
-    /// or lies at or before the root of the tree. `fell_back_to_lib` reports
-    /// whether this happened to the chain of `tip`.
+    /// or lies at or before the root of the tree.
     async fn load_tree_blocks(
         cryptarchia: &Cryptarchia,
         tip: HeaderId,
@@ -1332,7 +1377,6 @@ where
     ) -> RecoveryBlocks {
         let root_slot = cryptarchia.consensus.root_branch().slot();
         let mut found = HashMap::new();
-        let mut fell_back_to_lib = false;
         for &chain_tip in core::iter::once(&tip).chain(tips) {
             let mut chain = Vec::new();
             let mut current = chain_tip;
@@ -1357,7 +1401,6 @@ where
                     target: LOG_TARGET, tip = ?chain_tip,
                     "could not reconstruct a recovered chain from storage; skipping it",
                 );
-                fell_back_to_lib |= chain_tip == tip;
             }
         }
         let tip_chain =
@@ -1373,7 +1416,6 @@ where
         RecoveryBlocks {
             block_ids: blocks.into_iter().map(|(_, id)| id).collect(),
             tip_chain,
-            fell_back_to_lib,
         }
     }
 
@@ -1407,15 +1449,102 @@ where
         cryptarchia.restore_from_base(base_block.as_ref(), &blocks)
     }
 
+    /// The stored blocks of the tree to replay (see
+    /// [`Self::load_tree_blocks`]): none at a start without a stored
+    /// record.
+    async fn stored_tree_blocks(
+        cryptarchia: &Cryptarchia,
+        recovery_state: &CryptarchiaConsensusState,
+        storage: &StorageApi<Tx>,
+    ) -> RecoveryBlocks {
+        if recovery_state.last_engine_state.is_none() {
+            return RecoveryBlocks {
+                block_ids: Vec::new(),
+                tip_chain: HashSet::new(),
+            };
+        }
+        Self::load_tree_blocks(
+            cryptarchia,
+            recovery_state.tip,
+            &recovery_state.tips,
+            storage,
+        )
+        .await
+    }
+
+    /// Builds the tree from the base of the nullifier DB: the base alone at a
+    /// start without a stored record, and otherwise the canonical blocks up to
+    /// the LIB again. Returns the blocks this prunes.
+    async fn tree_from_base(
+        cryptarchia: &mut Cryptarchia,
+        recovery_state: &CryptarchiaConsensusState,
+        storage: &StorageApi<Tx>,
+    ) -> Result<PrunedBlocks<HeaderId>, Error> {
+        if recovery_state.last_engine_state.is_none() {
+            Self::start_from_base(cryptarchia, storage).await?;
+            return Ok(PrunedBlocks::new());
+        }
+        let lib = cryptarchia.lib();
+        if lib != recovery_state.lib {
+            info!(
+                target: LOG_TARGET, saved_lib = ?recovery_state.lib, ?lib,
+                "starting from the LIB of the nullifier store, newer than the saved one",
+            );
+        }
+        Self::restore_from_base(cryptarchia, storage).await
+    }
+
+    /// Starts the consensus from the base of the nullifier DB at a start
+    /// without a stored record (see [`Cryptarchia::start_from_base`]), after
+    /// removing the immutable index entries above the base: a restart that
+    /// stops in between starts without a record again.
+    async fn start_from_base(
+        cryptarchia: &mut Cryptarchia,
+        storage: &StorageApi<Tx>,
+    ) -> Result<(), Error> {
+        let (base, lib) = (cryptarchia.ledger.base(), cryptarchia.lib());
+        if base == lib {
+            return Ok(());
+        }
+        // From the LIB back to the base, both included.
+        let chain = load_block_ids_from_storage(lib, base, storage.clone())
+            .try_collect::<Vec<_>>()
+            .await?;
+        let base_block = if base == cryptarchia.genesis_id {
+            None
+        } else {
+            Some(Self::load_stored_block(base, storage).await?)
+        };
+        info!(
+            target: LOG_TARGET, ?base, ?lib,
+            "no stored record: starting from the base of the nullifier store",
+        );
+        let base_slot = base_block
+            .as_ref()
+            .map_or_else(Slot::genesis, |block| block.as_block().header().slot());
+        storage
+            .remove_immutable_block_ids_after(base_slot)
+            .await
+            .map_err(|error| {
+                Error::Storage(format!(
+                    "Failed to remove the immutable index above the base: {error}"
+                ))
+            })?;
+        cryptarchia.start_from_base(base_block.as_ref(), chain.len().saturating_sub(1))
+    }
+
     /// Initialize cryptarchia
     /// It rebuilds the block tree from the base of the nullifier DB (initially
     /// genesis): it replays the canonical blocks up to the LIB, then the other
-    /// stored blocks of the tree received before the service restarted.
+    /// stored blocks of the tree received before the service restarted. A
+    /// start without a stored record starts from the base instead, and
+    /// replays nothing above it.
     ///
     /// # Arguments
     ///
     /// * `bootstrap_config` - The bootstrap configuration.
     /// * `ledger_config` - The ledger configuration.
+    /// * `clock` - The slot of the clock, and the slot timing of each era.
     /// * `relays` - The relays object containing all the necessary relays for
     ///   the consensus.
     ///
@@ -1441,6 +1570,7 @@ where
         nullifier_store: &DynKvStore,
         starting_state: &StartingState,
         bootstrap_config: &BootstrapConfig,
+        clock: (Slot, &EraTimingSchedule),
         era_schedule: Arc<EraScheduledConfig>,
         relays: &CryptarchiaConsensusRelays<Tx>,
         new_block_subscription_sender: &broadcast::Sender<ProcessedBlockEvent>,
@@ -1457,16 +1587,11 @@ where
             starting_state,
             bootstrap_config,
             era_schedule,
+            clock,
         )?;
+        let mut pruned_blocks =
+            Self::tree_from_base(&mut cryptarchia, recovery_state, relays.storage()).await?;
         let lib_id = cryptarchia.lib();
-        if lib_id != recovery_state.lib {
-            info!(
-                target: LOG_TARGET, saved_lib = ?recovery_state.lib, lib = ?lib_id,
-                "starting from the LIB of the nullifier store, newer than the saved one",
-            );
-        }
-
-        let mut pruned_blocks = Self::restore_from_base(&mut cryptarchia, relays.storage()).await?;
 
         // Stream the already applied state.
         let init_tip = cryptarchia.tip_branch();
@@ -1493,14 +1618,7 @@ where
         let RecoveryBlocks {
             block_ids,
             tip_chain,
-            fell_back_to_lib,
-        } = Self::load_tree_blocks(
-            &cryptarchia,
-            recovery_state.tip,
-            &recovery_state.tips,
-            relays.storage(),
-        )
-        .await;
+        } = Self::stored_tree_blocks(&cryptarchia, recovery_state, relays.storage()).await;
         let n_blocks = block_ids.len();
         info!(
             target: LOG_TARGET,
@@ -1555,15 +1673,15 @@ where
         Ok(InitializedCryptarchia {
             cryptarchia,
             pruned_blocks,
-            fell_back_to_lib,
         })
     }
 
     /// Creates [`Cryptarchia`] from the LIB state saved in the nullifier DB,
     /// with that LIB as the only block of the consensus and the base of the DB
-    /// as the only state of the ledger. The LIB in `recovery_state` may be
-    /// older, since it is saved on a timer, and the DB may have deleted
-    /// its trees.
+    /// as the only state of the ledger, under the fork choice rule the start
+    /// sets (see [`choose_engine_state`]). The LIB in `recovery_state` may be
+    /// older, since it is saved after the LIB state of the DB, and the DB may
+    /// have deleted its trees.
     ///
     /// A DB without a LIB state never moved its base: the chain starts from
     /// genesis, after clearing what the DB holds.
@@ -1578,21 +1696,29 @@ where
         starting_state: &StartingState,
         bootstrap_config: &BootstrapConfig,
         era_schedule: Arc<EraScheduledConfig>,
+        (clock, timing): (Slot, &EraTimingSchedule),
     ) -> Result<Cryptarchia, Error> {
         let genesis_id = recovery_state.genesis_id;
-        let engine_state = |lib| {
-            choose_engine_state(
-                lib,
-                genesis_id,
-                bootstrap_config,
-                recovery_state.last_engine_state.as_ref(),
-            )
+        let engine_state = |from_checkpoint| {
+            choose_engine_state(&Start {
+                force_bootstrap: bootstrap_config.force_bootstrap,
+                record: recovery_state.last_engine_state.as_ref(),
+                from_checkpoint,
+                tip_slot: recovery_state.tip_era.slot,
+                clock,
+                offline_limit: bootstrap_config.offline_grace_period.grace_period,
+                eras: &era_schedule,
+                timing,
+            })
         };
         if let Some(restored) =
             lb_ledger::Ledger::restore(nullifier_store, Arc::clone(&era_schedule))?
         {
-            let state = engine_state(restored.lib);
-            return Ok(Cryptarchia::from_restored(restored, genesis_id, state));
+            let (state, switched_to_online_at) = engine_state(restored.ledger.base() != genesis_id);
+            return Ok(Cryptarchia {
+                switched_to_online_at,
+                ..Cryptarchia::from_restored(restored, genesis_id, state)
+            });
         }
         if recovery_state.lib != genesis_id {
             return Err(Error::NoLibState(recovery_state.lib));
@@ -1606,11 +1732,10 @@ where
         let genesis_state = genesis_state
             .with_nullifier_store(nullifier_store)
             .map_err(LedgerError::from)?;
-        Cryptarchia::from_genesis(
-            genesis_id,
-            genesis_state,
-            era_schedule,
-            engine_state(genesis_id),
-        )
+        let (state, switched_to_online_at) = engine_state(false);
+        Ok(Cryptarchia {
+            switched_to_online_at,
+            ..Cryptarchia::from_genesis(genesis_id, genesis_state, era_schedule, state)?
+        })
     }
 }

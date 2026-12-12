@@ -324,7 +324,6 @@ pub struct Service<Phase, Tx> {
     relays: CryptarchiaConsensusRelays<Tx>,
     sync_blocks_provider: BlockProvider<Tx>,
     slot_timer: lb_time_service::EpochSlotTickStream,
-    state_recording_timer: tokio::time::Interval,
     prolonged_bootstrap_period: Duration,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
     genesis_block: Box<GenesisBlock>,
@@ -373,7 +372,6 @@ where
             relays: self.relays,
             sync_blocks_provider: self.sync_blocks_provider,
             slot_timer: self.slot_timer,
-            state_recording_timer: self.state_recording_timer,
             prolonged_bootstrap_period: self.prolonged_bootstrap_period,
             epoch_state_query_sources: self.epoch_state_query_sources,
             genesis_block: self.genesis_block,
@@ -2034,13 +2032,15 @@ pub async fn store_immutable_blocks_index<Tx>(
     }
 }
 
-/// Switches `cryptarchia` to online and finalizes the blocks it prunes: their
-/// immutable index first, then the anchor of the new LIB. A restart replays the
+/// Switches `cryptarchia` to online at the slot `clock` and finalizes the
+/// blocks it prunes: their immutable index first, then the anchor of the new
+/// LIB. A restart replays the
 /// chain above the anchor, so a stop between the two writes switches again and
 /// indexes the blocks again. Returns the index entries to retry, as
 /// [`store_immutable_blocks_index`] does: the ledger is finalized either way.
 pub async fn go_online<Tx>(
     cryptarchia: Cryptarchia,
+    clock: Slot,
     failed_index: &BTreeMap<Slot, HeaderId>,
     storage: &StorageApi<Tx>,
 ) -> (
@@ -2048,7 +2048,8 @@ pub async fn go_online<Tx>(
     PrunedBlocks<HeaderId>,
     BTreeMap<Slot, HeaderId>,
 ) {
-    let (cryptarchia, pruned_blocks) = cryptarchia.online();
+    let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
+    cryptarchia.switched_to_online_at = Some(clock);
     let immutable_blocks = immutable_blocks_index(
         &pruned_blocks,
         None,
@@ -2186,7 +2187,7 @@ mod tests {
         runtime::{Builder, Runtime},
         sync::watch,
         task::JoinHandle,
-        time::{interval, sleep, timeout},
+        time::{sleep, timeout},
     };
 
     use super::{
@@ -2346,7 +2347,6 @@ mod tests {
                 },
             ),
             slot_timer: Box::pin(slot_timer),
-            state_recording_timer: interval(Duration::from_hours(1)),
             prolonged_bootstrap_period,
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
             genesis_block: Box::new(genesis_block_with(&[])),

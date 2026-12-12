@@ -92,7 +92,6 @@ cryptarchia:
       force_bootstrap: false
       offline_grace_period:
         grace_period: 5s
-        state_recording_interval: 1m
     sync:
       block_provider:
         batch_size: 1000

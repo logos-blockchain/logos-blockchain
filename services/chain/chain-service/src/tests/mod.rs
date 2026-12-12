@@ -55,7 +55,7 @@ use lb_imt::store::ImtError;
 use lb_key_management_system_keys::keys::{
     Ed25519Key, UnverifiedEd25519PublicKey, ZkKey, ZkPublicKey,
 };
-use lb_kv_store::MemKv;
+use lb_kv_store::{KvStore as _, MemKv};
 use lb_ledger::{
     LedgerError, LedgerState,
     config::{
@@ -72,7 +72,7 @@ use lb_storage_service::{
     backend::StorageBackend as _,
     rocksdb::{RocksBackend, RocksBackendSettings},
 };
-use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraTiming};
+use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraTiming, EraTimingSchedule};
 use lb_time_service::backends::SystemTimeBackend;
 use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
 use lb_wallet::{KnownNote, KnownNotes, WalletBlock, WalletState};
@@ -93,6 +93,7 @@ use crate::{
     service::{
         get_block_ids, go_online, process_block, restore_ledger_state, store_immutable_blocks_index,
     },
+    states::LastEngineState,
     verified::{StatelessVerifiedBlockHeader, StoredBlock},
 };
 
@@ -443,8 +444,14 @@ async fn going_online_stores_the_immutable_index_before_the_anchor() {
     let (cryptarchia, blocks) = bootstrapping_chain_of_three_blocks();
     let storage = IndexStorage::spawn(&cryptarchia, 0);
 
-    let (cryptarchia, _, failed) = go_online(cryptarchia, &BTreeMap::new(), &storage.api).await;
+    let (cryptarchia, _, failed) =
+        go_online(cryptarchia, Slot::new(40), &BTreeMap::new(), &storage.api).await;
 
+    assert_eq!(
+        cryptarchia.switched_to_online_at,
+        Some(Slot::new(40)),
+        "the switch to the Online rule records the slot of the clock"
+    );
     assert!(failed.is_empty());
     let writes = core::mem::take(&mut *storage.writes.lock().unwrap());
     let [write] = writes.as_slice() else {
@@ -464,7 +471,8 @@ async fn a_failed_immutable_index_write_is_retried_whole() {
     let (cryptarchia, blocks) = bootstrapping_chain_of_three_blocks();
     let storage = IndexStorage::spawn(&cryptarchia, 1);
 
-    let (cryptarchia, _, failed) = go_online(cryptarchia, &BTreeMap::new(), &storage.api).await;
+    let (cryptarchia, _, failed) =
+        go_online(cryptarchia, Slot::new(40), &BTreeMap::new(), &storage.api).await;
 
     let finalized = blocks[..3].iter().copied().collect::<BTreeMap<_, _>>();
     assert_eq!(failed, finalized);
@@ -648,7 +656,9 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
         )
         .await;
 
-    assert!(recovery_blocks.fell_back_to_lib);
+    // The chain of the missing tip is not restored: the node starts from the
+    // LIB.
+    assert!(recovery_blocks.tip_chain.is_empty());
     assert_eq!(recovery_blocks.block_ids, []);
 }
 
@@ -730,7 +740,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
-        last_engine_state: None,
+        last_engine_state: Some(bootstrapping_record()),
     };
     let bootstrap_config = BootstrapConfig {
         prolonged_bootstrap_period: std::time::Duration::ZERO,
@@ -747,6 +757,7 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
         stored.ledger.store(),
         &genesis_block_with(&[note]).into(),
         &bootstrap_config,
+        (Slot::genesis(), &slot_timing(stored.ledger.era_schedule())),
         Arc::clone(stored.ledger.era_schedule()),
         &relays,
         &new_block_tx,
@@ -755,7 +766,6 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     .await;
     assert_eq!(stored.tip(), b2_id);
     let initialized = initialized.expect("the chain should be recovered");
-    assert!(!initialized.fell_back_to_lib);
     assert_eq!(initialized.cryptarchia.lib(), b1_id);
     assert_eq!(initialized.cryptarchia.tip(), b2_id);
 }
@@ -838,6 +848,7 @@ async fn restart_restores_every_tip_parents_first() {
             force_bootstrap: false,
             offline_grace_period: OfflineGracePeriodConfig::default(),
         },
+        (Slot::genesis(), &slot_timing(stored.ledger.era_schedule())),
         Arc::clone(stored.ledger.era_schedule()),
         &relays,
         &new_block_tx,
@@ -916,7 +927,7 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
-        last_engine_state: None,
+        last_engine_state: Some(bootstrapping_record()),
     };
     let restored = CryptarchiaConsensus::<
         Tx,
@@ -932,6 +943,7 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
             force_bootstrap: false,
             offline_grace_period: OfflineGracePeriodConfig::default(),
         },
+        (Slot::genesis(), &slot_timing(&era_schedule)),
         era_schedule,
         &relays,
         &new_block_tx,
@@ -952,6 +964,224 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
             block.header().slot().into_inner()
         );
     }
+}
+
+/// A start whose stored record cannot be decoded is a start without a record.
+/// With the ledger record readable, it starts from the base of the nullifier
+/// store as a checkpoint, under the Bootstrap rule, and replays no stored block
+/// above the base.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a restart test builds its whole chain"
+)]
+async fn an_undecodable_record_starts_from_the_base_under_the_bootstrap_rule() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    #[derive(Clone, Debug)]
+    struct StorageId;
+    impl Display for StorageId {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "StorageId")
+        }
+    }
+    impl AsServiceId<StorageService<Self>> for StorageId {
+        const SERVICE_ID: Self = Self;
+    }
+
+    // Room for every block this test broadcasts: nothing reads them.
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(100);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    // `k = 1`, and `W = 3` at `f = 1/10`: a window of 30 slots.
+    let era_schedule = single_era(ledger_config_with_uncles(NonZero::<u32>::MIN, 3, 4));
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let (mut chain, _) = genesis_cryptarchia_on(note, Arc::clone(&era_schedule)).online();
+    let mut tip = HeaderId::from(GENESIS_ID);
+    let mut next_slot = Slot::new(1);
+    for _ in 0..12 {
+        let (block, _) =
+            try_build_block(&chain, tip, &note, secret_key, next_slot, Uncles::empty()).unwrap();
+        let slot = block.header().slot();
+        (tip, next_slot) = (block.header().id(), slot.strict_add(1.into()));
+        verify_and_process_block(&mut chain, block, slot, &relays, &new_block_tx, &lib_tx)
+            .await
+            .expect("the block should be valid");
+    }
+    let (lib, base) = (chain.lib(), chain.ledger.base());
+    assert_ne!(base, lib);
+    assert_ne!(base, HeaderId::from(GENESIS_ID));
+    let above_base = async || {
+        let base_slot = chain.ledger.state(&base).unwrap().slot().into_inner();
+        relays
+            .storage()
+            .scan_immutable_block_ids(
+                Slot::new(base_slot + 1)..=Slot::new(u64::MAX),
+                core::num::NonZeroUsize::MAX,
+                false,
+            )
+            .await
+            .unwrap()
+    };
+    assert!(
+        !above_base().await.is_empty(),
+        "the index holds the blocks up to the LIB"
+    );
+
+    let genesis_block = genesis_block_with(&[note]);
+    let settings = crate::CryptarchiaSettings {
+        era_schedule: Arc::new(
+            era_schedule.map(|era| (era.parameters.clone(), ForkDigest::from([0; 32]))),
+        ),
+        starting_state: genesis_block.clone().into(),
+        bootstrap: BootstrapConfig {
+            prolonged_bootstrap_period: std::time::Duration::ZERO,
+            force_bootstrap: false,
+            offline_grace_period: OfflineGracePeriodConfig::default(),
+        },
+        sync: crate::SyncConfig {
+            block_provider: crate::BlockProviderConfig {
+                batch_size: core::num::NonZeroUsize::MIN,
+            },
+        },
+        recovery_data: lb_services_utils::overwatch::RecoveryData::new(HashMap::from([(
+            lb_storage_service::recovery::recovery_key(
+                <crate::CryptarchiaSettings as lb_storage_service::recovery::StorageRecoverySettings>::RECOVERY_KEY_SUFFIX,
+            )
+            .to_vec(),
+            bytes::Bytes::from_static(b"not a record"),
+        )])),
+        nullifier_store: lb_kv_store::KvStoreSettings {
+            path: std::path::PathBuf::from("unused"),
+            sync_writes: false,
+        },
+    };
+    let loaded = <lb_storage_service::recovery::StorageRecoveryBackend<
+        CryptarchiaConsensusState,
+        crate::CryptarchiaSettings,
+        StorageId,
+    > as lb_services_utils::overwatch::recovery::RecoveryBackend<StorageId>>::load_state(
+        &settings
+    )
+    .expect("an undecodable record is read as no record");
+    assert!(loaded.is_none());
+    let recovery_state =
+        <CryptarchiaConsensusState as overwatch::services::state::ServiceState>::from_settings(
+            &settings,
+        )
+        .unwrap();
+
+    // At the Genesis slot, before `K`: only the checkpoint sets the Bootstrap
+    // rule.
+    let restored = CryptarchiaConsensus::<
+        Tx,
+        SystemTimeBackend,
+        MemKv,
+        TestRuntimeServiceId,
+    >::initialize_cryptarchia(
+        &recovery_state,
+        chain.ledger.store(),
+        &genesis_block.into(),
+        &settings.bootstrap,
+        (Slot::genesis(), &slot_timing(&era_schedule)),
+        Arc::clone(&era_schedule),
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the chain should start from the base")
+    .cryptarchia;
+
+    assert_eq!(
+        *restored.state(),
+        lb_cryptarchia_engine::State::Bootstrapping
+    );
+    assert_eq!((restored.lib(), restored.tip()), (base, base));
+    assert_eq!(
+        restored.consensus.branches().branches().count(),
+        1,
+        "no stored block above the base is replayed"
+    );
+    assert_eq!(restored.ledger.base(), base);
+    let saved =
+        lb_ledger::Ledger::<HeaderId>::restore::<LibInfo>(restored.ledger.store(), era_schedule)
+            .unwrap()
+            .expect("the store has a LIB state");
+    assert_eq!(
+        saved.lib, base,
+        "the LIB state of the store is that of the base"
+    );
+    assert_eq!(
+        above_base().await,
+        Vec::new(),
+        "no immutable index entry above the base"
+    );
+}
+
+/// A ledger record that cannot be decoded stops the node.
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(
+    expected = "The chain can't be recovered from storage. Remove the chain data, and sync from genesis"
+)]
+async fn an_undecodable_ledger_record_stops_the_node() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(1);
+    let (storage_tx, _storage_rx) = mpsc::channel(1);
+    let (time_tx, _time_rx) = mpsc::channel(1);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(1);
+    let (lib_tx, _lib_rx) = broadcast::channel(1);
+
+    let era_schedule = single_era(ledger_config(NonZero::<u32>::MIN));
+    let (_, note) = note();
+    let chain = genesis_cryptarchia_on(note, Arc::clone(&era_schedule));
+    let recovery_state = CryptarchiaConsensusState::from_cryptarchia_and_unpruned_blocks(
+        &chain,
+        HashSet::new(),
+        BTreeMap::new(),
+        &era_schedule.map(|_| ForkDigest::from([0; 32])),
+    )
+    .unwrap();
+    let mut batch = lb_kv_store::WriteBatch::new();
+    batch.put(
+        bytes::Bytes::from_static(lb_ledger::nullifier_storage::LIB_STATE_KEY),
+        bytes::Bytes::from_static(b"not a ledger record"),
+    );
+    chain.ledger.store().write_batch(batch).unwrap();
+
+    crate::recovered_or_stop(
+        CryptarchiaConsensus::<Tx, SystemTimeBackend, MemKv, TestRuntimeServiceId>::initialize_cryptarchia(
+            &recovery_state,
+            chain.ledger.store(),
+            &genesis_block_with(&[note]).into(),
+            &BootstrapConfig {
+                prolonged_bootstrap_period: std::time::Duration::ZERO,
+                force_bootstrap: false,
+                offline_grace_period: OfflineGracePeriodConfig::default(),
+            },
+            (Slot::genesis(), &slot_timing(&era_schedule)),
+            Arc::clone(&era_schedule),
+            &relays,
+            &new_block_tx,
+            &lib_tx,
+        )
+        .await,
+    );
 }
 
 /// Rule 7 refuses a block 120 slots (`W·f⁻¹`) or more before the LIB as
@@ -1154,6 +1384,7 @@ async fn restart_keeps_the_tree_within_the_window() {
             force_bootstrap: false,
             offline_grace_period: OfflineGracePeriodConfig::default(),
         },
+        (Slot::genesis(), &slot_timing(&era_schedule)),
         era_schedule,
         &relays,
         &new_block_tx,
@@ -1307,6 +1538,7 @@ async fn restart_into_bootstrapping_below_the_lib(
             force_bootstrap: true,
             offline_grace_period: OfflineGracePeriodConfig::default(),
         },
+        (Slot::genesis(), &slot_timing(&era_schedule)),
         era_schedule,
         relays,
         new_block_tx,
@@ -1476,7 +1708,8 @@ async fn going_online_after_a_long_bootstrap_finds_the_state_of_the_new_base() {
         slots.push(slot.into_inner());
     }
 
-    let (mut chain, _, _) = go_online(chain, &BTreeMap::new(), relays.storage()).await;
+    let clock = Slot::new(*slots.last().expect("the chain has blocks"));
+    let (mut chain, _, _) = go_online(chain, clock, &BTreeMap::new(), relays.storage()).await;
     assert!(!chain.is_bootstrapping());
     let base = chain.ledger.base();
     assert_ne!(base, genesis);
@@ -1783,7 +2016,7 @@ async fn get_block_ids_past_recovered_lib() {
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
-        last_engine_state: None,
+        last_engine_state: Some(bootstrapping_record()),
     };
     let bootstrap_config = BootstrapConfig {
         prolonged_bootstrap_period: std::time::Duration::ZERO,
@@ -1800,6 +2033,7 @@ async fn get_block_ids_past_recovered_lib() {
         stored.ledger.store(),
         &genesis_block_with(&[note]).into(),
         &bootstrap_config,
+        (Slot::genesis(), &slot_timing(stored.ledger.era_schedule())),
         Arc::clone(stored.ledger.era_schedule()),
         &relays,
         &new_block_tx,
@@ -2867,6 +3101,24 @@ pub fn single_era(config: lb_ledger::Config) -> Arc<EraScheduledConfig> {
     schedule(config, [])
 }
 
+/// The slot timing of `eras`, in 1-second slots as [`schedule`] has them.
+#[must_use]
+pub fn slot_timing(eras: &EraScheduledConfig) -> EraTimingSchedule {
+    eras.map(|era| EraTiming {
+        slot_duration: std::time::Duration::from_secs(1),
+        epoch_length: EpochLength::epoch_length(era.parameters),
+    })
+}
+
+/// A stored record of a node under the Bootstrap rule.
+#[must_use]
+pub const fn bootstrapping_record() -> LastEngineState {
+    LastEngineState {
+        state: lb_cryptarchia_engine::State::Bootstrapping,
+        switched_to_online_at: None,
+    }
+}
+
 /// `config` as the consensus config of the only era, from genesis.
 #[must_use]
 pub fn single_consensus_era(
@@ -3713,9 +3965,9 @@ async fn spends_across_a_restart(height: usize, online: bool) {
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
-        last_engine_state: online.then(|| crate::states::LastEngineState {
-            timestamp: std::time::SystemTime::now(),
+        last_engine_state: online.then_some(LastEngineState {
             state: lb_cryptarchia_engine::State::Online,
+            switched_to_online_at: None,
         }),
     };
     let bootstrap_config = BootstrapConfig {
@@ -3733,6 +3985,7 @@ async fn spends_across_a_restart(height: usize, online: bool) {
         stored.ledger.store(),
         &genesis_block_with(&notes).into(),
         &bootstrap_config,
+        (tip.header().slot(), &slot_timing(stored.ledger.era_schedule())),
         Arc::clone(stored.ledger.era_schedule()),
         &relays,
         &new_block_tx,
@@ -3741,6 +3994,14 @@ async fn spends_across_a_restart(height: usize, online: bool) {
     .await
     .expect("the chain should be recovered")
     .cryptarchia;
+    assert_eq!(
+        *recovered.state(),
+        if online {
+            lb_cryptarchia_engine::State::Online
+        } else {
+            lb_cryptarchia_engine::State::Bootstrapping
+        }
+    );
     eprintln!(
         "height {height}, online {online}: recovered {:?}, LIB height {}, tip height {}",
         recovered.state(),

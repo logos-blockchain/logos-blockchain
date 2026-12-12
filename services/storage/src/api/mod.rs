@@ -235,6 +235,13 @@ impl<Tx> StorageApi<Tx> {
             .map_err(Into::into)
     }
 
+    /// Removes the immutable block ids at the slots after `slot`.
+    pub async fn remove_immutable_block_ids_after(&self, slot: Slot) -> Result<(), DynError> {
+        self.request(|response_tx| StorageMsg::RemoveImmutableBlockIdsAfter { slot, response_tx })
+            .await?
+            .map_err(Into::into)
+    }
+
     pub async fn scan_immutable_block_ids(
         &self,
         slot_range: RangeInclusive<Slot>,

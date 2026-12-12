@@ -847,7 +847,6 @@ fn build_cryptarchia_user_config(
                 force_bootstrap: false,
                 offline_grace_period: service::OfflineGracePeriodConfig {
                     grace_period: Duration::from_mins(20),
-                    state_recording_interval: Duration::from_mins(1),
                 },
                 prolonged_bootstrap_period: consensus.prolonged_bootstrap_period,
             },

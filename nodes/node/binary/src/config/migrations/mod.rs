@@ -17,6 +17,7 @@
 //! shape; every other value passes through untouched.
 
 mod v0_3_2;
+mod v0_4_0;
 
 use core::{fmt, str::FromStr};
 use std::sync::LazyLock;
@@ -109,10 +110,19 @@ pub struct Migration {
 }
 
 /// Every migration, oldest first. Only the last may be unreleased.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    to: ConfigVersion::Master,
-    migrate: v0_3_2::migrate,
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        to: ConfigVersion::Release(0, 4, 0),
+        migrate: v0_3_2::migrate,
+    },
+    Migration {
+        to: ConfigVersion::Master,
+        migrate: |config, _| {
+            v0_4_0::migrate(config);
+            Ok(())
+        },
+    },
+];
 
 /// Upgrades `config` to the format of this build and takes its `version` out.
 /// Returns the version it was in if a migration changed it.
@@ -207,6 +217,37 @@ mod tests {
         UserConfig::load(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_0_4_2_config_loses_the_state_recording_interval() {
+        let standalone = include_str!("../../../../standalone-node-config.yaml");
+        let grace_period = "        grace_period: 5s\n";
+        assert!(standalone.contains(grace_period));
+        let config = format!(
+            "{VERSION_KEY}: 0.4.2\n{}",
+            standalone.replace(
+                grace_period,
+                &format!("{grace_period}        state_recording_interval: 1m\n")
+            )
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("user_config.yaml");
+        std::fs::write(&path, config).unwrap();
+
+        let loaded = UserConfig::load(&path).unwrap();
+
+        assert_eq!(
+            loaded
+                .cryptarchia
+                .service
+                .bootstrap
+                .offline_grace_period
+                .grace_period,
+            Duration::from_secs(5)
+        );
+        let upgraded = std::fs::read_to_string(&path).unwrap();
+        assert!(!upgraded.contains("state_recording_interval"), "{upgraded}");
     }
 
     #[test]

@@ -89,7 +89,6 @@ where
         relays: CryptarchiaConsensusRelays<Tx>,
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
-        state_recording_timer: tokio::time::Interval,
         prolonged_bootstrap_period: Duration,
     ) -> Self {
         let StartingState::Genesis { genesis_block } = &starting_state;
@@ -111,7 +110,6 @@ where
             relays,
             sync_blocks_provider,
             slot_timer,
-            state_recording_timer,
             prolonged_bootstrap_period,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
             genesis_block,
@@ -165,7 +163,6 @@ where
                 },
                 Some(()) = self.pending_queries.next() => {}
                 Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
-                _ = self.state_recording_timer.tick() => self.record_recovery_state(),
             }
         }
     }

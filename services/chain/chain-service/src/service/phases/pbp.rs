@@ -97,7 +97,6 @@ where
                 }
                 Some(()) = self.pending_queries.next() => {}
                 Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
-                _ = self.state_recording_timer.tick() => self.record_recovery_state(),
             }
         }
     }
@@ -107,6 +106,7 @@ where
     async fn switch_to_online(mut self) -> Self {
         let (cryptarchia, pruned_blocks, immutable_blocks_to_index) = go_online(
             self.cryptarchia,
+            self.current_slot,
             &self.immutable_blocks_to_index,
             self.relays.storage(),
         )
