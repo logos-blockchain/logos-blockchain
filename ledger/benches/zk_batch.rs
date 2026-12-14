@@ -209,7 +209,11 @@ static TX_POOL: LazyLock<TxPool> = LazyLock::new(|| {
     let root = mmr.frontier_root();
 
     let genesis = LedgerState::from_notes(notes.iter().copied(), &config, &genesis_parameters());
-    assert_eq!(genesis.latest_note_sets().ledger().commitment_root(), root);
+    assert_eq!(
+        genesis.latest_note_sets().ledger().commitment_root(),
+        root,
+        "the genesis ledger holds the commitments of the notes"
+    );
 
     let txs = notes
         .iter()

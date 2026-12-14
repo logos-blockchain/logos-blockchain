@@ -543,7 +543,11 @@ pub mod test_utils {
             .end_block(1, 1024)
             .expect("a new tree is hashed without reading the store");
         let set = sets.ledger();
-        assert_eq!(set.commitment_root(), mmr.frontier_root());
+        assert_eq!(
+            set.commitment_root(),
+            mmr.frontier_root(),
+            "the note set and the MMR hold the same commitments"
+        );
 
         let nullifier = derive_note_nullifier(&commitment, &nullifier_key);
 

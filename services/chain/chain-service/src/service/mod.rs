@@ -2074,7 +2074,7 @@ async fn broadcast_finalized_block(
     broadcast_relay
         .send(BlockBroadcastMsg::BroadcastFinalizedBlock(block_info))
         .await
-        .map_err(|error| Box::new(error) as DynError)
+        .map_err(DynError::from)
 }
 
 /// Update and persist `CryptarchiaConsensusState`.
