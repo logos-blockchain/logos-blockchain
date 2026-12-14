@@ -13,8 +13,8 @@ version     = { workspace = true }
 workspace = true
 
 [dependencies]
-async-ctrlc    = { workspace = true }
 async-trait    = { workspace = true }
 lb-log-targets = { workspace = true }
 overwatch      = { workspace = true }
+tokio          = { features = ["signal"], workspace = true }
 tracing        = { workspace = true }

@@ -80,7 +80,7 @@ use overwatch::{
 };
 use rand::{Rng as _, rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Serialize, de::DeserializeOwned};
-use strum_macros::AsRefStr;
+use strum::AsRefStr;
 use tokio::{
     sync::{Semaphore, SemaphorePermit, oneshot, oneshot::Sender},
     task::JoinError,

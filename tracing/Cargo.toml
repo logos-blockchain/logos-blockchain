@@ -43,7 +43,7 @@ tonic = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-gelf = { workspace = true }
-tracing-loki = { features = ["compat-0-2-1"], workspace = true }
+tracing-loki = { features = ["compat-0-2-1", "rustls"], workspace = true }
 tracing-opentelemetry = { features = ["metrics"], workspace = true }
 tracing-subscriber = { features = ["env-filter", "json", "std"], workspace = true }
 url = { features = ["serde"], workspace = true }

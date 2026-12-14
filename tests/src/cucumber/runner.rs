@@ -33,6 +33,7 @@ use crate::cucumber::{
     },
     deployment::LocalImplementation,
     error::StepResult,
+    k8s,
     world::{CucumberWorld, DeployerKind},
 };
 
@@ -254,9 +255,8 @@ fn selected_deployer() -> DeployerKind {
 }
 
 fn get_feature_path_for_deployer(deployer: DeployerKind) -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let feature_path = match deployer {
-        DeployerKind::K8s => manifest_dir.join("cucumber_tests/features_k8s"),
+        DeployerKind::K8s => k8s::feature_path(),
         DeployerKind::Local | DeployerKind::Compose => get_feature_path(),
     };
     println!("Feature path:      {}", feature_path.display());

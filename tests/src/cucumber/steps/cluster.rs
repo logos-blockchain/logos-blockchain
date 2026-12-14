@@ -457,7 +457,7 @@ pub fn build_user_wallets(
     Ok(wallet_info)
 }
 
-pub async fn insert_started_node_info<S: BuildHasher>(
+pub fn insert_started_node_info<S: BuildHasher>(
     world: &mut CucumberWorld,
     logical_node_name: &str,
     started_node: StartedNode<LbcEnv>,

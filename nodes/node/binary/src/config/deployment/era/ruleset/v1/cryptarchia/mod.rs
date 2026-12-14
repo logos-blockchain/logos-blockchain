@@ -24,7 +24,6 @@ use lb_utils::{
 };
 use lb_wallet_service::SPEND_ROOT_DEPTH;
 use serde::{Deserialize, Serialize};
-use strum::{EnumCount as _, IntoEnumIterator as _};
 
 use crate::{
     ValidatedTx,
@@ -376,8 +375,8 @@ pub struct EpochConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
 pub struct SdpConfig {
     /// The parameters of each service type, at the position of the byte the
-    /// type encodes as, which is the order [`ServiceType`] declares them in.
-    pub service_params: [ServiceParameters; ServiceType::COUNT],
+    /// type encodes as, which is the order of [`ServiceType::VARIANTS`].
+    pub service_params: [ServiceParameters; ServiceType::VARIANTS.len()],
     pub min_stake: MinStake,
 }
 
@@ -386,7 +385,7 @@ impl SdpConfig {
     pub fn service_params_by_type(
         &self,
     ) -> impl Iterator<Item = (ServiceType, &ServiceParameters)> {
-        ServiceType::iter().zip(&self.service_params)
+        ServiceType::VARIANTS.into_iter().zip(&self.service_params)
     }
 }
 
