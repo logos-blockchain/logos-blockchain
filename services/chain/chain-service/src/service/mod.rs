@@ -56,7 +56,7 @@ use crate::{
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
-    verified::{BlockToApply, StoredBlock, VerifiedBlockHeader},
+    verified::{BlockToApply, StatelessVerifiedBlockHeader, StoredBlock, VerifiedBlockHeader},
 };
 
 pub struct ProcessBlockOutcome<Tx> {
@@ -450,7 +450,15 @@ where
                         &storage,
                         &Handle::current(),
                     )
-                    .and_then(|()| candidate.verify_header(*header, *uncle_headers, current_slot));
+                    .and_then(|()| {
+                        StatelessVerifiedBlockHeader::new(
+                            *header,
+                            *uncle_headers,
+                            &candidate,
+                            current_slot,
+                        )?
+                        .verify(&candidate)
+                    });
                     (candidate, result)
                 })
                 .await
@@ -859,7 +867,15 @@ where
                 self.pending_queries.push(Box::pin(async move {
                     let result = spawn_blocking(
                         "logos/chain/header-verification-blocking",
-                        move || cryptarchia.verify_header(*header, *uncle_headers, current_slot),
+                        move || {
+                            StatelessVerifiedBlockHeader::new(
+                                *header,
+                                *uncle_headers,
+                                &cryptarchia,
+                                current_slot,
+                            )?
+                            .verify(&cryptarchia)
+                        },
                     )
                     .await
                     .expect("Header verification should not fail");

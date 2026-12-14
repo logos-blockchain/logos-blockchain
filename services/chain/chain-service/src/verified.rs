@@ -2,7 +2,7 @@
 
 use lb_binary_codec::canonical::BinaryDecode;
 use lb_core::{
-    block::{Block, BlockTransactions, UncleHeaders, verify_header_alone},
+    block::{Block, BlockTransactions, UncleHeaders, verify_header_statelessly},
     header::{Header, HeaderId},
     mantle::{
         TxHash,
@@ -15,43 +15,67 @@ use lb_ledger::{LedgerError, PreparedUpdate, VerifiedUpdate};
 use lb_storage_service::api::StorageApi;
 use overwatch::DynError;
 
-use crate::{Cryptarchia, Error};
+use crate::{
+    Cryptarchia, Error,
+    uncle::{StatelessVerifiedUncleHeaders, VerifiedUncleHeaders},
+};
 
 /// A header that passed Block Header Verification, with the uncles it was
 /// verified with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedBlockHeader {
     header: Header,
-    uncle_headers: UncleHeaders,
+    uncle_headers: VerifiedUncleHeaders,
 }
 
 impl VerifiedBlockHeader {
-    /// Verifies `header` with `uncle_headers` against the block tree and the
-    /// ledger of `cryptarchia` at `current_slot`.
+    #[must_use]
+    pub const fn header(&self) -> &Header {
+        &self.header
+    }
+
+    #[must_use]
+    pub const fn uncle_headers(&self) -> &UncleHeaders {
+        self.uncle_headers.as_uncle_headers()
+    }
+}
+
+/// A header that passed the checks of Block Header Verification that need no
+/// ledger state.
+///
+/// [`Self::new`] and [`Self::verify`] together check the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
+/// as well as the rules that need the header alone.
+/// Rule 8 (Block is a descendant of LIB) is implied by Rule 7, since all
+/// forks deeper than LIB are pruned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatelessVerifiedBlockHeader {
+    header: Header,
+    uncle_headers: StatelessVerifiedUncleHeaders,
+}
+
+impl StatelessVerifiedBlockHeader {
+    /// Checks `header` and `uncle_headers` against the block tree of
+    /// `cryptarchia` at `current_slot`.
     ///
-    /// This checks the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
-    /// as well as the rules that need the header alone.
-    /// Rule 8 (Block is a descendant of LIB) is implied by Rule 7, since all
-    /// forks deeper than LIB are pruned.
+    /// Returns [`Error::AlreadyApplied`] without checking it, if the block is
+    /// already applied.
     pub(crate) fn new(
         header: Header,
         uncle_headers: UncleHeaders,
         cryptarchia: &Cryptarchia,
         current_slot: Slot,
     ) -> Result<Self, Error> {
-        verify_header_alone(&header).map_err(Error::InvalidHeader)?;
+        let id = header.id();
+        if cryptarchia.has_block(&id) {
+            return Err(Error::AlreadyApplied(id));
+        }
 
-        if cryptarchia
-            .consensus
-            .branches()
-            .get(&header.parent())
-            .is_none()
-        {
+        let Some(parent) = cryptarchia.consensus.branches().get(&header.parent()) else {
             return Err(Error::ParentMissing {
                 parent: header.parent(),
                 info: Box::new(cryptarchia.info()),
             });
-        }
+        };
 
         if header.slot() > current_slot {
             return Err(Error::FutureBlock {
@@ -59,6 +83,25 @@ impl VerifiedBlockHeader {
                 current_slot,
             });
         }
+
+        verify_header_statelessly(&header, parent.slot()).map_err(Error::InvalidHeader)?;
+
+        let uncle_headers =
+            StatelessVerifiedUncleHeaders::new(&header, uncle_headers, cryptarchia)?;
+
+        Ok(Self {
+            header,
+            uncle_headers,
+        })
+    }
+
+    /// Verifies the proofs of leadership of the block and of its uncles
+    /// against the ledger of `cryptarchia`.
+    pub(crate) fn verify(self, cryptarchia: &Cryptarchia) -> Result<VerifiedBlockHeader, Error> {
+        let Self {
+            header,
+            uncle_headers,
+        } = self;
 
         let public_inputs = cryptarchia
             .ledger
@@ -76,22 +119,12 @@ impl VerifiedBlockHeader {
             return Err(Error::InvalidLeaderProof);
         }
 
-        cryptarchia.verify_uncles(&header, &uncle_headers)?;
+        let uncle_headers = uncle_headers.verify(cryptarchia)?;
 
-        Ok(Self {
+        Ok(VerifiedBlockHeader {
             header,
             uncle_headers,
         })
-    }
-
-    #[must_use]
-    pub const fn header(&self) -> &Header {
-        &self.header
-    }
-
-    #[must_use]
-    pub const fn uncle_headers(&self) -> &UncleHeaders {
-        &self.uncle_headers
     }
 }
 
@@ -117,10 +150,14 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
     where
         Tx: Hashable<Hash = TxHash> + StorageSize,
     {
-        Block::validate_body_root(&header.header, &header.uncle_headers, &transactions)?;
+        Block::validate_body_root(
+            &header.header,
+            header.uncle_headers.as_uncle_headers(),
+            &transactions,
+        )?;
         Ok(Self(Block::reconstruct(
             header.header,
-            header.uncle_headers,
+            header.uncle_headers.into_uncle_headers(),
             transactions,
         )))
     }
