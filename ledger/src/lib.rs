@@ -14,7 +14,7 @@ mod update;
 #[cfg(test)]
 mod test_utils;
 
-use std::{hash::Hash, mem::replace, sync::Arc};
+use std::{collections::HashSet, hash::Hash, mem::replace, sync::Arc};
 
 pub use config::Config;
 pub use cryptarchia::EpochState;
@@ -487,8 +487,7 @@ where
     where
         Id: Into<BlockHash>,
     {
-        let kept: std::collections::HashSet<BlockId> =
-            self.states.keys().map(|id| block_id(*id)).collect();
+        let kept: HashSet<BlockId> = self.states.keys().map(|id| block_id(*id)).collect();
         Ok(self.storage.discard_lost(|block| kept.contains(&block))?)
     }
 
@@ -555,6 +554,26 @@ where
 
     pub fn state(&self, id: &Id) -> Option<&LedgerState> {
         self.states.get(id)
+    }
+
+    /// Removes the state of `block` from memory. The nullifier trees it wrote
+    /// stay in the store.
+    pub fn remove_state(&mut self, block: &Id) -> bool {
+        self.states.remove_mut(block)
+    }
+
+    /// Removes from memory the state of every block that is not in `blocks`.
+    /// The nullifier trees they wrote stay in the store.
+    pub fn retain_states(&mut self, blocks: &HashSet<Id>) {
+        let removed: Vec<Id> = self
+            .states
+            .keys()
+            .filter(|block| !blocks.contains(block))
+            .copied()
+            .collect();
+        for block in removed {
+            self.states.remove_mut(&block);
+        }
     }
 
     /// The store the nullifier trees of the states are kept in.

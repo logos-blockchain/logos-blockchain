@@ -587,6 +587,9 @@ impl Cryptarchia {
         let block = self.verify_block(block, current_slot)?;
         let outcome = self.try_apply_block_with_state_retention(&block)?;
         self.prune_ledger_states(&outcome.pruned_blocks);
+        if self.is_bootstrapping() {
+            self.keep_recent_ledger_states();
+        }
         Ok((
             outcome.pruned_blocks,
             outcome.reorged_blocks,
@@ -739,6 +742,18 @@ impl Cryptarchia {
                 pruned_blocks.len()
             ),
         }
+    }
+
+    /// Keeps in memory only the ledger states of the LIB, and of the blocks
+    /// from every tip down to its LIB candidate.
+    ///
+    /// It is for the Bootstrapping mode, in which the LIB does not move.
+    pub(crate) fn keep_recent_ledger_states(&mut self) {
+        debug_assert!(self.is_bootstrapping());
+
+        let mut blocks = self.consensus.blocks_down_to_lib_candidates();
+        blocks.insert(self.lib());
+        self.ledger.retain_states(&blocks);
     }
 
     /// Switches the engine to online, which prunes the blocks the switch

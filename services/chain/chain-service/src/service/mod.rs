@@ -21,7 +21,7 @@ use lb_chain_broadcast_service::{BlockBroadcastMsg, BlockInfo};
 use lb_core::{
     block::{Block, TxInBlock, UncleHeaders, genesis::GenesisBlock},
     era::ForkDigest,
-    header::HeaderId,
+    header::{Header, HeaderId},
     mantle::{
         OpRef, TxHash,
         ledger::verification_mode::StandardMode,
@@ -42,7 +42,10 @@ use overwatch::{
     services::{relay::InboundRelay, state::StateUpdater},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::{
+    runtime::Handle,
+    sync::{broadcast, mpsc, oneshot},
+};
 use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
@@ -53,7 +56,7 @@ use crate::{
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
-    verified::BlockToApply,
+    verified::{BlockToApply, StoredBlock, VerifiedBlockHeader},
 };
 
 pub struct ProcessBlockOutcome<Tx> {
@@ -65,6 +68,36 @@ pub struct ProcessBlockOutcome<Tx> {
 
 /// Where the outcome of applying a block goes.
 type ApplyBlockReply<Tx> = oneshot::Sender<Result<AppliedBlock<Tx>, Error>>;
+
+/// Where the outcome of verifying a header goes.
+type VerifyHeaderReply = oneshot::Sender<Result<VerifiedBlockHeader, Error>>;
+
+/// A change to the chain. It is worked out on a copy of the chain, which
+/// replaces the chain when the change is done, so changes go one at a time.
+enum ChainJob<Tx> {
+    ApplyBlock {
+        block: Box<BlockWithVerifiedHeader<Tx>>,
+        reply_channel: ApplyBlockReply<Tx>,
+    },
+    /// Verifies a header after rebuilding the ledger states it needs, which
+    /// are kept only if the header is valid.
+    VerifyHeader {
+        header: Box<Header>,
+        uncle_headers: Box<UncleHeaders>,
+        reply_channel: VerifyHeaderReply,
+    },
+}
+
+/// What became of a chain job off the service loop, for the loop to finish.
+enum ChainJobOutcome<Tx> {
+    ApplyBlock(BlockPreparation<Tx>),
+    VerifyHeader {
+        /// The chain with the rebuilt ledger states.
+        candidate: Cryptarchia,
+        result: Result<VerifiedBlockHeader, Error>,
+        reply_channel: VerifyHeaderReply,
+    },
+}
 
 /// What became of a block off the service loop, for the loop to finish.
 struct BlockPreparation<Tx> {
@@ -105,10 +138,10 @@ struct PreparedBlock<Tx> {
 const MAX_QUERY_SOURCES_PER_TIP: usize = 8;
 const MAX_QUERY_SOURCE_TIPS: usize = 64;
 
-/// How many blocks wait for the one being prepared, and how many queries are
+/// How many chain jobs wait for the one underway, and how many queries are
 /// served off the loop at once, before the service stops taking messages. Its
 /// senders then wait on the relay, as when it served each message in full.
-const MAX_QUEUED_BLOCKS: usize = 16;
+const MAX_QUEUED_JOBS: usize = 16;
 const MAX_PENDING_QUERIES: usize = 64;
 
 /// Shared implementation for the live-tip and finalized-LIB declaration
@@ -291,11 +324,11 @@ where
     prolonged_bootstrap_period: Duration,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
     genesis_block: Box<GenesisBlock>,
-    /// The block being prepared, if any, which the service loop polls along
-    /// with its other inputs.
-    block_underway: Option<Pin<Box<dyn Future<Output = BlockPreparation<Tx>> + Send>>>,
-    /// The blocks waiting for it.
-    queued_blocks: VecDeque<(BlockWithVerifiedHeader<Tx>, ApplyBlockReply<Tx>)>,
+    /// The chain job underway, if any, which the service loop polls along with
+    /// its other inputs.
+    job_underway: Option<Pin<Box<dyn Future<Output = ChainJobOutcome<Tx>> + Send>>>,
+    /// The chain jobs waiting for it.
+    queued_jobs: VecDeque<ChainJob<Tx>>,
     /// The queries waiting on storage, which the service loop polls along with
     /// its other inputs.
     pending_queries: FuturesUnordered<Pin<Box<dyn Future<Output = ()> + Send>>>,
@@ -340,8 +373,8 @@ where
             prolonged_bootstrap_period: self.prolonged_bootstrap_period,
             epoch_state_query_sources: self.epoch_state_query_sources,
             genesis_block: self.genesis_block,
-            block_underway: self.block_underway,
-            queued_blocks: self.queued_blocks,
+            job_underway: self.job_underway,
+            queued_jobs: self.queued_jobs,
             pending_queries: self.pending_queries,
         }
     }
@@ -349,8 +382,7 @@ where
     /// Whether the service takes messages, or leaves them on the relay until
     /// its queues have room.
     fn takes_messages(&self) -> bool {
-        self.queued_blocks.len() < MAX_QUEUED_BLOCKS
-            && self.pending_queries.len() < MAX_PENDING_QUERIES
+        self.queued_jobs.len() < MAX_QUEUED_JOBS && self.pending_queries.len() < MAX_PENDING_QUERIES
     }
 
     /// Apply a block whose header is verified to the chain, once the blocks
@@ -368,22 +400,79 @@ where
         block: BlockWithVerifiedHeader<Tx>,
         reply_channel: ApplyBlockReply<Tx>,
     ) {
-        self.queued_blocks.push_back((block, reply_channel));
-        self.prepare_next_block();
+        self.queued_jobs.push_back(ChainJob::ApplyBlock {
+            block: Box::new(block),
+            reply_channel,
+        });
+        self.prepare_next_job();
     }
 
-    fn prepare_next_block(&mut self) {
-        if self.block_underway.is_some() {
+    fn prepare_next_job(&mut self) {
+        if self.job_underway.is_some() {
             return;
         }
-        let Some((block, reply_channel)) = self.queued_blocks.pop_front() else {
+        let Some(job) = self.queued_jobs.pop_front() else {
             return;
         };
         let candidate = self.cryptarchia.clone();
         let storage = self.relays.storage().clone();
+        self.job_underway = Some(match job {
+            ChainJob::ApplyBlock {
+                block,
+                reply_channel,
+            } => self.prepare_block_job(candidate, *block, storage, reply_channel),
+            ChainJob::VerifyHeader {
+                header,
+                uncle_headers,
+                reply_channel,
+            } => self.prepare_header_job(candidate, header, uncle_headers, storage, reply_channel),
+        });
+    }
+
+    /// Verifies `header` on `candidate`, after rebuilding the ledger states it
+    /// needs.
+    fn prepare_header_job(
+        &self,
+        mut candidate: Cryptarchia,
+        header: Box<Header>,
+        uncle_headers: Box<UncleHeaders>,
+        storage: StorageApi<Tx>,
+        reply_channel: VerifyHeaderReply,
+    ) -> Pin<Box<dyn Future<Output = ChainJobOutcome<Tx>> + Send>> {
+        let current_slot = self.current_slot;
+        Box::pin(async move {
+            let (candidate, result) =
+                spawn_blocking("logos/chain/header-verification-blocking", move || {
+                    let result = restore_ledger_states_for_header(
+                        &mut candidate,
+                        &header,
+                        &uncle_headers,
+                        &storage,
+                        &Handle::current(),
+                    )
+                    .and_then(|()| candidate.verify_header(*header, *uncle_headers, current_slot));
+                    (candidate, result)
+                })
+                .await
+                .expect("Header verification should not fail");
+            ChainJobOutcome::VerifyHeader {
+                candidate,
+                result,
+                reply_channel,
+            }
+        })
+    }
+
+    fn prepare_block_job(
+        &self,
+        candidate: Cryptarchia,
+        block: BlockWithVerifiedHeader<Tx>,
+        storage: StorageApi<Tx>,
+        reply_channel: ApplyBlockReply<Tx>,
+    ) -> Pin<Box<dyn Future<Output = ChainJobOutcome<Tx>> + Send>> {
         let blocks_to_remove = self.storage_blocks_to_remove.clone();
         let index_to_retry = self.immutable_blocks_to_index.clone();
-        self.block_underway = Some(Box::pin(async move {
+        Box::pin(async move {
             let prepared = prepare_block(candidate, block, &storage).await;
             // The commits that left these blocks stale are behind: nothing
             // served holds them anymore.
@@ -393,18 +482,38 @@ where
             // The block stored its own immutable index with its data.
             let immutable_blocks_to_index =
                 store_immutable_blocks_index(BTreeMap::new(), &index_to_retry, &storage).await;
-            BlockPreparation {
+            ChainJobOutcome::ApplyBlock(BlockPreparation {
                 prepared,
                 storage_blocks_to_remove,
                 immutable_blocks_to_index,
                 reply_channel,
-            }
-        }));
+            })
+        })
     }
 
-    /// Commit the block that has been prepared, and move on to the next.
+    /// Finish the chain job underway, and move on to the next.
+    async fn finish_job(&mut self, outcome: ChainJobOutcome<Tx>) {
+        self.job_underway = None;
+        match outcome {
+            ChainJobOutcome::ApplyBlock(preparation) => self.finish_block(preparation).await,
+            ChainJobOutcome::VerifyHeader {
+                candidate,
+                result,
+                reply_channel,
+            } => {
+                if result.is_ok() {
+                    self.cryptarchia = candidate;
+                }
+                reply_channel.send(result).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send header verification result through channel");
+                });
+            }
+        }
+        self.prepare_next_job();
+    }
+
+    /// Commit the block that has been prepared.
     async fn finish_block(&mut self, preparation: BlockPreparation<Tx>) {
-        self.block_underway = None;
         let BlockPreparation {
             prepared,
             storage_blocks_to_remove,
@@ -414,7 +523,6 @@ where
         self.storage_blocks_to_remove = storage_blocks_to_remove;
         self.immutable_blocks_to_index = immutable_blocks_to_index;
         self.commit_block_and_reply(prepared, reply_channel).await;
-        self.prepare_next_block();
     }
 
     /// Commit a prepared block to the chain and reply with the result.
@@ -439,6 +547,10 @@ where
             }
             Err(e) => {
                 log_process_block_error(&e);
+                // Drop ledger states that the preceding VerifyHeader rebuilt.
+                if self.cryptarchia.is_bootstrapping() {
+                    self.cryptarchia.keep_recent_ledger_states();
+                }
                 reply_channel.send(Err(e)).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send process block error through channel");
                 });
@@ -720,6 +832,21 @@ where
                 uncle_headers,
                 reply_channel,
             } => {
+                let needs_rebuild = header_parents(&header, &uncle_headers).any(|parent| {
+                    self.cryptarchia.has_block(&parent)
+                        && self.cryptarchia.ledger.state(&parent).is_none()
+                });
+                if needs_rebuild {
+                    // Rebuilding ledger states changes the chain, so it is
+                    // done as a chain job.
+                    self.queued_jobs.push_back(ChainJob::VerifyHeader {
+                        header,
+                        uncle_headers,
+                        reply_channel,
+                    });
+                    self.prepare_next_job();
+                    return;
+                }
                 // The header's leader proof and its uncles' take a while to
                 // check, so they're checked on the blocking pool, against the
                 // chain as it is now.
@@ -1219,6 +1346,7 @@ where
     Block: BlockToApply<Tx> + Send + 'static,
 {
     let prev_lib = candidate.lib();
+    let replay_storage = storage.clone();
     let VerifiedBlock {
         block,
         candidate,
@@ -1233,6 +1361,13 @@ where
         encoded_events,
         tx_hashes,
     } = spawn_blocking("logos/chain/block-verification-blocking", move || {
+        let mut candidate = candidate;
+        restore_ledger_state(
+            &mut candidate,
+            block.as_block().header().parent(),
+            &replay_storage,
+            &Handle::current(),
+        )?;
         verify_block(candidate, block)
     })
     .await
@@ -1410,6 +1545,104 @@ async fn load_uncles<Tx>(
     .collect();
     UncleHeaders::try_new(uncles, max_uncles)
         .expect("at most as many uncles as the era allows are selected")
+}
+
+/// The parent of `header` and the parents of its uncles.
+fn header_parents<'a>(
+    header: &'a Header,
+    uncle_headers: &'a UncleHeaders,
+) -> impl Iterator<Item = HeaderId> + 'a {
+    uncle_headers
+        .iter()
+        .map(Header::parent)
+        .chain([header.parent()])
+}
+
+/// Rebuilds the ledger states that verifying `header` needs, if they are not
+/// in memory: the states of its parent and of the parents of its uncles.
+///
+/// It blocks on storage, so it must run on a blocking thread of `runtime`.
+fn restore_ledger_states_for_header<Tx>(
+    cryptarchia: &mut Cryptarchia,
+    header: &Header,
+    uncle_headers: &UncleHeaders,
+    storage: &StorageApi<Tx>,
+    runtime: &Handle,
+) -> Result<(), Error>
+where
+    Tx: PreverifiedMantleTransaction
+        + StorageSize
+        + Clone
+        + BinaryDecode<Context = u32>
+        + Hashable<Hash = TxHash>,
+{
+    for parent in header_parents(header, uncle_headers) {
+        restore_ledger_state(cryptarchia, parent, storage, runtime)?;
+    }
+    Ok(())
+}
+
+/// Rebuilds the ledger state of `block` if it is not in memory.
+///
+/// It replays stored blocks on top of the closest ancestor whose ledger state
+/// is in memory. It blocks on storage, and the replay writes the nullifier
+/// trees of the blocks to the store, so it must run on a blocking thread of
+/// `runtime`.
+pub fn restore_ledger_state<Tx>(
+    cryptarchia: &mut Cryptarchia,
+    block: HeaderId,
+    storage: &StorageApi<Tx>,
+    runtime: &Handle,
+) -> Result<(), Error>
+where
+    Tx: PreverifiedMantleTransaction
+        + StorageSize
+        + Clone
+        + BinaryDecode<Context = u32>
+        + Hashable<Hash = TxHash>,
+{
+    if cryptarchia.ledger.state(&block).is_some() {
+        return Ok(());
+    }
+    let Some(branch) = cryptarchia.consensus.branches().get(&block) else {
+        return Ok(());
+    };
+    let window_len = cryptarchia
+        .consensus
+        .blocks_down_to_lib_candidate(branch)
+        .count();
+
+    let mut blocks_to_replay = Vec::new();
+    let mut ancestor = block;
+    while cryptarchia.ledger.state(&ancestor).is_none() {
+        blocks_to_replay.push(ancestor);
+        ancestor = runtime
+            .block_on(storage.get_block_parent(&ancestor))
+            .ok_or(Error::ParentIdNotFound(ancestor))?;
+    }
+    debug!(
+        target: LOG_TARGET, ?block, from = ?ancestor,
+        "Rebuilding a ledger state by replaying {} stored blocks", blocks_to_replay.len()
+    );
+
+    let mut previous = None;
+    for (depth, id) in blocks_to_replay.into_iter().enumerate().rev() {
+        let stored_block = runtime
+            .block_on(StoredBlock::load(storage, &id))
+            .map_err(|error| Error::Storage(format!("Failed to load block {id}: {error}")))?
+            .ok_or(Error::HeaderIdNotFound(id))?;
+        let update = stored_block.prepare_verified_update(cryptarchia)?;
+        cryptarchia.ledger.commit_update(update)?;
+
+        // `previous` is one block deeper than `id`.
+        if let Some(previous) = previous.replace(id)
+            && depth.saturating_add(1) >= window_len
+        {
+            cryptarchia.ledger.remove_state(&previous);
+        }
+    }
+
+    Ok(())
 }
 
 /// Blocks of `block_ids`, loaded from storage.
@@ -1811,6 +2044,9 @@ async fn prune_ledger_states(
 ) -> (Cryptarchia, PrunedBlocks<HeaderId>) {
     spawn_blocking("logos/chain/ledger-pruning-blocking", move || {
         cryptarchia.prune_ledger_states(&pruned_blocks);
+        if cryptarchia.is_bootstrapping() {
+            cryptarchia.keep_recent_ledger_states();
+        }
         (cryptarchia, pruned_blocks)
     })
     .await
@@ -1936,8 +2172,8 @@ mod tests {
         CryptarchiaInfo,
         sync::config::BlockProviderConfig,
         tests::{
-            genesis_block_with, genesis_cryptarchia, note, signed_header, spawn_storage_service,
-            try_build_block,
+            genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on, ledger_config, note,
+            signed_header, single_era, spawn_storage_service, try_build_block,
         },
     };
 
@@ -1986,6 +2222,19 @@ mod tests {
                     .is_ok()
             );
             replied(reply).await.cryptarchia_info
+        }
+
+        async fn ledger_state(&self, block_id: HeaderId) -> Option<lb_ledger::LedgerState> {
+            let (reply_channel, reply) = oneshot::channel();
+            self.send(
+                Query::GetLedgerState {
+                    block_id,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await;
+            replied(reply).await
         }
 
         fn tick(&mut self, slot: Slot) {
@@ -2082,8 +2331,8 @@ mod tests {
             prolonged_bootstrap_period,
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
             genesis_block: Box::new(genesis_block_with(&[])),
-            block_underway: None,
-            queued_blocks: VecDeque::new(),
+            job_underway: None,
+            queued_jobs: VecDeque::new(),
             pending_queries: FuturesUnordered::new(),
             cryptarchia,
         };
@@ -2188,6 +2437,75 @@ mod tests {
             ));
             assert_eq!(replied(applied).await.unwrap().tip, first_id);
         });
+    }
+
+    /// While bootstrapping, a header on a block whose ledger state was removed
+    /// is verified after the state is rebuilt, and the rebuilt state is kept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_header_is_verified_after_rebuilding_the_state_of_its_parent() {
+        // k=1
+        // G - b1 - b2 - b3 - b4
+        //           \
+        //            f3
+        let (secret_key, note) = note();
+        let chain = genesis_cryptarchia_on(note, single_era(ledger_config(1.try_into().unwrap())));
+        let mut local = chain.clone();
+        let mut blocks = Vec::new();
+        let mut at_b2 = None;
+        for _ in 0..4 {
+            let tip = local.tip_branch();
+            let (block, _) = try_build_block(
+                &local,
+                tip.id(),
+                &note,
+                secret_key,
+                tip.slot().strict_add(1.into()),
+                UncleHeaders::empty(),
+            )
+            .unwrap();
+            local
+                .try_apply_block(block.clone(), block.header().slot())
+                .unwrap();
+            if blocks.len() == 1 {
+                at_b2 = Some(local.clone());
+            }
+            blocks.push(block);
+        }
+        let at_b2 = at_b2.unwrap();
+        let (b2, b4) = (blocks[1].header().id(), blocks[3].header().id());
+        let (f3, _) = try_build_block(
+            &at_b2,
+            b2,
+            &note,
+            secret_key,
+            blocks[3].header().slot().strict_add(1.into()),
+            UncleHeaders::empty(),
+        )
+        .unwrap();
+
+        let (service, handle) = service_in(Following, chain, f3.header().slot(), Duration::ZERO);
+        tokio::spawn(service.process_following());
+        for block in blocks {
+            let applied = handle.apply(block).await;
+            assert!(replied(applied).await.is_ok());
+        }
+        assert!(handle.ledger_state(b2).await.is_none());
+
+        let (reply_channel, verified) = oneshot::channel();
+        handle
+            .send(
+                Query::VerifyHeader {
+                    header: Box::new(f3.header().clone()),
+                    uncle_headers: Box::new(UncleHeaders::empty()),
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await;
+        assert!(replied(verified).await.is_ok());
+
+        assert!(handle.ledger_state(b2).await.is_some());
+        assert_eq!(handle.info().await.tip, b4);
     }
 
     #[tokio::test]
