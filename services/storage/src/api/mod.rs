@@ -33,7 +33,7 @@ use overwatch::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::oneshot;
 
-use crate::{LOG_TARGET, StorageMsg, StorageService};
+use crate::{LOG_TARGET, StorageMsg, StorageService, health::StorageHealth};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageApiError {
@@ -124,6 +124,14 @@ impl<Tx> StorageApi<Tx> {
         })
         .await?
         .map_err(Into::into)
+    }
+
+    /// Read outstanding write failures recorded by the storage service.
+    /// This query does not access the database.
+    pub async fn write_health(&self) -> Result<StorageHealth, DynError> {
+        self.request(|reply_channel| StorageMsg::GetWriteHealth { reply_channel })
+            .await
+            .map_err(Into::into)
     }
 
     pub async fn load<Value: DeserializeOwned>(

@@ -15,6 +15,8 @@ pub enum ApiError {
     Forbidden(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("Service unavailable")]
+    ServiceUnavailable,
     #[error(transparent)]
     Internal(#[from] DynError),
 }
@@ -62,6 +64,9 @@ impl IntoResponse for ApiError {
             Self::BadRequest(message) => error_response(StatusCode::BAD_REQUEST, message),
             Self::Forbidden(message) => error_response(StatusCode::FORBIDDEN, message),
             Self::NotFound(message) => error_response(StatusCode::NOT_FOUND, message),
+            error @ Self::ServiceUnavailable => {
+                error_response(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+            }
             Self::Internal(error) => {
                 error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
             }
