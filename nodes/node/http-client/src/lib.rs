@@ -7,24 +7,29 @@ use lb_api_common::{
     bodies::{
         blend::JoinBlendRequestBody,
         chain::{ChainForkResponseBody, ChainIdResponseBody},
+        channel::{
+            ChannelDepositRequestBody, ChannelPrepareDepositResponseBody, ChannelStepRequestBody,
+            ChannelStepResponseBody, ChannelWithdrawRequestBody, ChannelWithdrawResponseBody,
+        },
         mantle::{GasPricesResponseBody, LimitsResponseBody},
         wallet::{
             aged_notes::LeaderAgedNotesResponseBody,
             balance::WalletBalanceResponseBody,
-            claimable_vouchers::WalletClaimableVouchersResponseBody,
             fund::{WalletFundRequestBody, WalletFundResponseBody},
-            transfer_funds::{WalletTransferFundsRequestBody, WalletTransferFundsResponseBody},
+            import::WalletImportNoteRequestBody,
+            transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
         },
+        zk_channel::{ZkChannelDepositRequestBody, ZkChannelPrepareDepositResponseBody},
     },
     default_max_body_size,
     paths::{
         BLEND_DISPERSE_TRANSACTION, BLEND_JOIN_NETWORK, BLEND_PENDING_TRANSACTIONS, BLOCK_EVENTS,
         BLOCKS, BLOCKS_DETAIL, BLOCKS_RANGE_STREAM, BLOCKS_STREAM, CHAIN_FORK, CHAIN_ID, CHANNEL,
-        CRYPTARCHIA_INFO, CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES, LEADER_CLAIM_VOUCHERS,
-        MANTLE_GAS_PRICES, MANTLE_LIMITS, MANTLE_SDP_FINALIZED_DECLARATION,
-        MANTLE_SDP_FINALIZED_DECLARATIONS, MEMPOOL_ADD_TX, NODE_VERSION, SDP_POST_DECLARATION,
-        TIME_INFO,
-        wallet::{BALANCE, FUND, TRANSACTIONS_TRANSFER_FUNDS},
+        CHANNEL_PREPARE_DEPOSIT, CHANNEL_STEP, CHANNEL_WITHDRAW, CRYPTARCHIA_INFO,
+        CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES, MANTLE_GAS_PRICES, MANTLE_LIMITS,
+        MANTLE_SDP_FINALIZED_DECLARATION, MANTLE_SDP_FINALIZED_DECLARATIONS, MEMPOOL_ADD_TX,
+        NODE_VERSION, SDP_POST_DECLARATION, TIME_INFO, ZK_CHANNEL_PREPARE_DEPOSIT,
+        wallet::{BALANCE, FUND, IMPORT_NOTE, TRANSACTIONS_PREPARE_TRANSFER_FUNDS},
     },
     queries::BlocksStreamQuery,
 };
@@ -38,15 +43,16 @@ use lb_core::{
         ops::channel::ChannelId, transactions::states::Unverified,
     },
     proofs::leader_proof::Groth16LeaderProof,
-    sdp::{Declaration, DeclarationId, DeclarationMessage, ServiceType},
+    sdp::{Declaration, DeclarationId, ServiceType},
 };
 pub use lb_core::{
     events::{Event, Events, TxEventPayload},
     mantle::transactions::genesis_tx::ChainId,
 };
 use lb_groth16::fr_to_bytes;
-use lb_key_management_system_keys::keys::{Ed25519Signature, ZkPublicKey};
+use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_log_targets::http_client;
+use lb_sdp_service::DeclarationRequest;
 pub use lb_sdp_service::SdpSubmission;
 use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
 use lb_version::BuildVersionInfo;
@@ -76,16 +82,8 @@ pub struct ApiHeader {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ApiBlock {
     pub header: ApiHeader,
-    pub uncle_headers: Vec<ApiSignedHeader>,
+    pub uncle_headers: Vec<ApiHeader>,
     pub transactions: Vec<SignedOps<Unverified, StandardMode>>,
-}
-
-/// Client-side signed header representation matching the server's
-/// `ApiSignedHeader`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct ApiSignedHeader {
-    pub header: ApiHeader,
-    pub signature: Ed25519Signature,
 }
 
 /// Processed block event from the block stream.
@@ -103,6 +101,10 @@ pub struct ProcessedBlockEvent {
 pub enum Error {
     #[error("Internal server error: {0}")]
     Server(String),
+    /// A status other than success or an internal server error, or a success
+    /// whose body could not be read.
+    #[error("Unexpected response: {0}")]
+    UnexpectedResponse(String),
     #[error("Failed to execute request: {0}")]
     Client(String),
     #[error(transparent)]
@@ -204,11 +206,9 @@ impl CommonHttpClient {
 
         match status {
             StatusCode::OK | StatusCode::CREATED => serde_json::from_str(&body)
-                .map_err(|e| Error::Server(format!("Failed to parse response: {e}"))),
+                .map_err(|e| Error::UnexpectedResponse(format!("failed to parse it: {e}"))),
             StatusCode::INTERNAL_SERVER_ERROR => Err(Error::Server(body)),
-            _ => Err(Error::Server(format!(
-                "Unexpected response [{status}]: {body}",
-            ))),
+            _ => Err(Error::UnexpectedResponse(format!("[{status}]: {body}"))),
         }
     }
 
@@ -428,7 +428,7 @@ impl CommonHttpClient {
     pub async fn post_declaration(
         &self,
         base_url: Url,
-        declaration: &DeclarationMessage,
+        declaration: &DeclarationRequest,
     ) -> Result<SdpSubmission, Error> {
         let request_url = base_url
             .join(SDP_POST_DECLARATION.trim_start_matches('/'))
@@ -518,6 +518,40 @@ impl CommonHttpClient {
             .join(TIME_INFO.trim_start_matches('/'))
             .map_err(Error::Url)?;
         self.get::<(), TimeInfo>(request_url, None).await
+    }
+
+    /// Prepare a signed deposit without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_channel_deposit(
+        &self,
+        base_url: Url,
+        body: ChannelDepositRequestBody,
+    ) -> Result<ChannelPrepareDepositResponseBody, Error> {
+        let request_url = base_url
+            .join(CHANNEL_PREPARE_DEPOSIT.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Prepare a signed ZK channel deposit without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_zk_channel_deposit(
+        &self,
+        base_url: Url,
+        body: ZkChannelDepositRequestBody,
+    ) -> Result<ZkChannelPrepareDepositResponseBody, Error> {
+        let request_url = base_url
+            .join(ZK_CHANNEL_PREPARE_DEPOSIT.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
     }
 
     /// Get channel state for a specific channel id.
@@ -754,26 +788,6 @@ impl CommonHttpClient {
             .await
     }
 
-    /// Get claimable reward vouchers tracked by the wallet.
-    pub async fn get_claimable_vouchers(
-        &self,
-        base_url: Url,
-        tip: Option<HeaderId>,
-    ) -> Result<WalletClaimableVouchersResponseBody, Error> {
-        let mut request_url = base_url
-            .join(LEADER_CLAIM_VOUCHERS.trim_start_matches('/'))
-            .map_err(Error::Url)?;
-
-        if let Some(t) = tip {
-            request_url
-                .query_pairs_mut()
-                .append_pair("tip", &t.to_string());
-        }
-
-        self.get::<(), WalletClaimableVouchersResponseBody>(request_url, None)
-            .await
-    }
-
     /// Get the wallet notes that are aged enough to take part in the
     /// leadership lottery at `tip`, or at the current tip when `tip` is
     /// `None`. An empty `notes` means the node cannot win a slot.
@@ -796,14 +810,18 @@ impl CommonHttpClient {
             .await
     }
 
-    /// Post a request to transfer funds.
-    pub async fn transfer_funds(
+    /// Prepare a signed transfer without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_transfer_funds(
         &self,
         base_url: Url,
         body: WalletTransferFundsRequestBody,
-    ) -> Result<WalletTransferFundsResponseBody, Error> {
+    ) -> Result<WalletPrepareTransferResponseBody, Error> {
         let request_url = base_url
-            .join(TRANSACTIONS_TRANSFER_FUNDS.trim_start_matches('/'))
+            .join(TRANSACTIONS_PREPARE_TRANSFER_FUNDS.trim_start_matches('/'))
             .map_err(Error::Url)?;
 
         self.post(request_url, &body).await
@@ -822,6 +840,46 @@ impl CommonHttpClient {
     ) -> Result<WalletFundResponseBody, Error> {
         let request_url = base_url
             .join(FUND.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Withdraw channel notes the node's wallet holds to the ledger.
+    pub async fn channel_withdraw(
+        &self,
+        base_url: Url,
+        body: ChannelWithdrawRequestBody,
+    ) -> Result<ChannelWithdrawResponseBody, Error> {
+        let request_url = base_url
+            .join(CHANNEL_WITHDRAW.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Request a step built and proven from the notes the node's wallet holds
+    /// in a channel.
+    pub async fn channel_step(
+        &self,
+        base_url: Url,
+        body: ChannelStepRequestBody,
+    ) -> Result<ChannelStepResponseBody, Error> {
+        let request_url = base_url
+            .join(CHANNEL_STEP.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Post a note paid to the node's wallet, so that the wallet can spend it.
+    pub async fn import_note(
+        &self,
+        base_url: Url,
+        body: WalletImportNoteRequestBody,
+    ) -> Result<(), Error> {
+        let request_url = base_url
+            .join(IMPORT_NOTE.trim_start_matches('/'))
             .map_err(Error::Url)?;
 
         self.post(request_url, &body).await

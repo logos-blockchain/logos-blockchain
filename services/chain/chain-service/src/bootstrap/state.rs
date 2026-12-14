@@ -18,13 +18,18 @@ pub fn choose_engine_state(
         return lb_cryptarchia_engine::State::Bootstrapping;
     }
 
-    if let Some(last_state) = last_engine_state {
-        return check_offline_grace_period(last_state, &config.offline_grace_period);
-    }
-
     // TODO: Implement other criteria for bootstrapping
     //       - Checkpoint: https://github.com/logos-blockchain/logos-blockchain/issues/1454
-    lb_cryptarchia_engine::State::Online
+    last_engine_state.map_or_else(
+        || {
+            warn!(
+                target: LOG_TARGET,
+                "No recorded engine state to measure the offline duration, so bootstrapping",
+            );
+            lb_cryptarchia_engine::State::Bootstrapping
+        },
+        |last_state| check_offline_grace_period(last_state, &config.offline_grace_period),
+    )
 }
 
 fn check_offline_grace_period(
@@ -67,9 +72,9 @@ mod tests {
     }
 
     #[test]
-    fn with_non_genesis_lib() {
+    fn without_last_state() {
         let state = choose_engine_state([3u8; 32].into(), [0u8; 32].into(), &config(false), None);
-        assert_eq!(state, lb_cryptarchia_engine::State::Online);
+        assert_eq!(state, lb_cryptarchia_engine::State::Bootstrapping);
     }
 
     #[test]

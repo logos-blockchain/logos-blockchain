@@ -8,8 +8,8 @@ mod fixtures;
 pub type DynError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
-use strum::FromRepr;
 use thiserror::Error;
+use zerocopy::{TryFromBytes, try_transmute};
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BlocksUnavailableReason {
@@ -22,7 +22,7 @@ pub enum BlocksUnavailableReason {
 }
 
 /// The tag of each [`BlocksUnavailableReason`] variant on the wire.
-#[derive(Clone, Copy, FromRepr)]
+#[derive(Clone, Copy, TryFromBytes)]
 #[repr(u8)]
 enum BlocksUnavailableReasonKind {
     BlockNotFound = 0,
@@ -66,8 +66,8 @@ impl BinaryDecode for BlocksUnavailableReason {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        let kind = BlocksUnavailableReasonKind::from_repr(tag)
-            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        let kind: BlocksUnavailableReasonKind = try_transmute!(tag)
+            .map_err(|_| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
         match kind {
             BlocksUnavailableReasonKind::BlockNotFound => {
                 let (input, block) = HeaderId::decode(input, &())?;

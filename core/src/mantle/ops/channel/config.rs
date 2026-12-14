@@ -6,18 +6,20 @@ use lb_cryptarchia_engine::Slot;
 use lb_key_management_system_keys::keys::Ed25519Key;
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelId, MsgId};
+use super::{ChannelId, GENESIS_CHANNEL_ID, MsgId};
 use crate::{
-    crypto::{Digest as _, Hasher},
     events::TxEvent,
     mantle::{
-        channel::{ChannelState, Channels, Error, SlotTimeframe, SlotTimeout},
+        Value,
+        channel::{ChannelKind, ChannelState, Channels, Error, SlotTimeframe, SlotTimeout},
+        gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
             verification_mode::{StandardMode, VerificationMode},
         },
+        note_set::NoteSets,
         ops::{
-            SignedOperation,
+            OpId, SignedOperation,
             channel::{UnverifiedChannelKeys, VerifiedChannelKeys},
         },
         transactions::{
@@ -30,10 +32,10 @@ use crate::{
 
 /// A channel configuration.
 ///
-/// Only a well-formed configuration can be built: both thresholds are non-zero
-/// and the configuration threshold does not exceed the number of accredited
-/// keys, which also keeps the key set non-empty. [`Self::new`] checks this, and
-/// so do the canonical decoding and the serde deserialization.
+/// Only a well-formed configuration can be built: the threshold is non-zero and
+/// does not exceed the number of accredited keys, which also keeps the key set
+/// non-empty. [`Self::new`] checks this, and so do the canonical decoding and
+/// the serde deserialization.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode, BinaryDecode)]
 #[serde(try_from = "ChannelConfigFields")]
 #[decode(try_from = "ChannelConfigFields")]
@@ -46,7 +48,6 @@ pub struct ChannelConfigOp {
     posting_timeframe: SlotTimeframe,
     posting_timeout: SlotTimeout,
     configuration_threshold: NonZero<u16>,
-    transfer_threshold: NonZero<u16>,
 }
 
 impl ChannelConfigOp {
@@ -61,7 +62,6 @@ impl ChannelConfigOp {
         posting_timeframe: SlotTimeframe,
         posting_timeout: SlotTimeout,
         configuration_threshold: NonZero<u16>,
-        transfer_threshold: NonZero<u16>,
     ) -> Result<Self, Error> {
         // The configuration threshold must be reachable with the accredited
         // keys, otherwise the channel would be locked out of any future
@@ -76,7 +76,6 @@ impl ChannelConfigOp {
             posting_timeframe,
             posting_timeout,
             configuration_threshold,
-            transfer_threshold,
         })
     }
 
@@ -110,19 +109,12 @@ impl ChannelConfigOp {
         self.configuration_threshold
     }
 
-    #[must_use]
-    pub const fn transfer_threshold(&self) -> NonZero<u16> {
-        self.transfer_threshold
-    }
-
-    /// `blake2b256(b"CHANNEL_CONFIG_ID_V1" || operation)`, over the canonical
-    /// encoding of the operation.
+    /// The `op_id` of the operation: the configuration tip it leaves its
+    /// channel at, which the next configuration of the channel names as its
+    /// parent.
     #[must_use]
     pub fn id(&self) -> MsgId {
-        let mut hasher = Hasher::new();
-        hasher.update(b"CHANNEL_CONFIG_ID_V1");
-        hasher.update(self.encode());
-        MsgId(hasher.finalize().into())
+        MsgId(self.op_id())
     }
 
     #[cfg(any(test, feature = "test-utils"))]
@@ -139,7 +131,6 @@ impl ChannelConfigOp {
             posting_timeframe: SlotTimeframe::from(10u32),
             posting_timeout: SlotTimeout::from(11u32),
             configuration_threshold: NonZero::new(2).unwrap(),
-            transfer_threshold: NonZero::new(13).unwrap(),
         }
     }
 }
@@ -159,7 +150,6 @@ pub struct ChannelConfigFields {
     pub(crate) posting_timeframe: SlotTimeframe,
     pub(crate) posting_timeout: SlotTimeout,
     pub(crate) configuration_threshold: NonZero<u16>,
-    pub(crate) transfer_threshold: NonZero<u16>,
 }
 
 impl TryFrom<ChannelConfigFields> for ChannelConfigOp {
@@ -173,7 +163,6 @@ impl TryFrom<ChannelConfigFields> for ChannelConfigOp {
             posting_timeframe,
             posting_timeout,
             configuration_threshold,
-            transfer_threshold,
         }: ChannelConfigFields,
     ) -> Result<Self, Self::Error> {
         Self::new(
@@ -183,7 +172,6 @@ impl TryFrom<ChannelConfigFields> for ChannelConfigOp {
             posting_timeframe,
             posting_timeout,
             configuration_threshold,
-            transfer_threshold,
         )
     }
 }
@@ -195,12 +183,36 @@ pub struct ChannelConfigValidationContext<'a> {
 
 pub struct ChannelConfigExecutionContext {
     pub channels: Channels,
+    pub note_sets: NoteSets,
     pub block_slot: Slot,
+}
+
+impl OpId for ChannelConfigOp {
+    fn op_bytes(&self) -> Vec<u8> {
+        self.encode_to_vec()
+    }
 }
 
 impl ProvableOperation for ChannelConfigOp {
     type Proof = ChannelMultiSigProof;
     const CODE: u8 = 0x10;
+}
+
+impl OpGasCalculator for ChannelConfigOp {
+    // The Operation, plus one signature check per key the threshold in force
+    // requires.
+    fn execution_gas(
+        &self,
+        profile: &GasProfile,
+        thresholds: &impl OpGasContext,
+    ) -> Result<Gas, GasOverflow> {
+        profile
+            .signature
+            .checked_mul(Value::from(
+                thresholds.configuration_threshold(&self.channel),
+            ))?
+            .checked_add(profile.channel_config)
+    }
 }
 
 impl PreverifiableOperation<StandardMode>
@@ -231,7 +243,21 @@ impl VerifiableOperation<StandardMode>
         // proof and index. This is enforced by the proof structure that
         // enforces it.
 
-        if let Some(channel) = context.channels.channels.get(&operation.channel).cloned() {
+        // The genesis channel only takes the genesis inscriptions
+        if operation.channel == GENESIS_CHANNEL_ID {
+            return Err(Error::GenesisChannel);
+        }
+
+        if let Some(state) = context.channels.channel_state(&operation.channel) {
+            // A configuration configures a channel, never a ZK channel
+            let ChannelState::Channel(channel) = state else {
+                return Err(Error::WrongKind {
+                    channel_id: operation.channel,
+                    expected: ChannelKind::Channel,
+                    actual: state.kind(),
+                });
+            };
+
             // Check the configuration extends the last configuration of the
             // channel
             if operation.parent != channel.config_tip_hash {
@@ -311,33 +337,25 @@ impl<Mode: VerificationMode> ExecutableOperation
         let keys = UnverifiedChannelKeys::new_unchecked(
             operation.keys.iter().map(|k| k.into_unverified()).collect(),
         );
-        if let Some(channel) = context.channels.channels.get_mut(&operation.channel) {
-            channel.accredited_keys = Arc::new(keys);
-            channel.configuration_threshold = operation.configuration_threshold.get();
-            channel.tip_sequencer = 0;
-            channel.tip_sequencer_starting_slot = context.block_slot;
-            channel.posting_timeframe = operation.posting_timeframe.clone();
-            channel.posting_timeout = operation.posting_timeout.clone();
-            channel.transfer_threshold = operation.transfer_threshold.get();
-            channel.tip_slot = context.block_slot;
-            channel.config_tip_hash = operation.id();
-        } else {
-            context.channels.channels = context.channels.channels.insert(
-                operation.channel,
-                ChannelState {
-                    accredited_keys: Arc::new(keys),
-                    configuration_threshold: operation.configuration_threshold.get(),
-                    tip_message: MsgId::root(),
-                    config_tip_hash: operation.id(),
-                    tip_slot: context.block_slot,
-                    tip_sequencer: 0,
-                    tip_sequencer_starting_slot: context.block_slot,
-                    posting_timeframe: operation.posting_timeframe.clone(),
-                    transfer_threshold: operation.transfer_threshold.get(),
-                    posting_timeout: operation.posting_timeout.clone(),
-                },
-            );
-        }
+        (context.channels, context.note_sets) = context.channels.create_if_not_exists(
+            operation.channel,
+            context.block_slot,
+            keys.clone(),
+            context.note_sets,
+        );
+        let Some(ChannelState::Channel(channel)) =
+            context.channels.channels.get_mut(&operation.channel)
+        else {
+            unreachable!("the channel exists once created, and verification rejects a ZK channel");
+        };
+        channel.accredited_keys = Arc::new(keys);
+        channel.configuration_threshold = operation.configuration_threshold.get();
+        channel.tip_sequencer = 0;
+        channel.tip_sequencer_starting_slot = context.block_slot;
+        channel.posting_timeframe = operation.posting_timeframe.clone();
+        channel.posting_timeout = operation.posting_timeout.clone();
+        channel.tip_slot = context.block_slot;
+        channel.config_tip_hash = operation.id();
         Ok((context, Vec::new()))
     }
 }
@@ -352,13 +370,14 @@ mod tests {
     use super::*;
     use crate::mantle::{
         TxHash,
+        channel::ChannelData,
         fixtures::ops::op_values::CHANNEL_CONFIG_PAYLOAD_HEX,
-        gas::{
-            Gas,
-            test_utils::{FixedThresholds, GAS_PROFILE},
-        },
+        gas::test_utils::{FixedThresholds, GAS_PROFILE},
+        note_set::{NoteSet, TypedNoteSet},
         ops::channel::verification::test_utils::create_channel_multi_sig_proof,
-        transactions::tx_list::signed_ops::test_utils::make_channel_state,
+        transactions::tx_list::signed_ops::test_utils::{
+            make_channel_state, make_zk_channel_state,
+        },
     };
 
     fn channels(
@@ -369,10 +388,10 @@ mod tests {
         let mut channels = Channels::new();
         channels.channels.insert_mut(
             channel_id,
-            ChannelState {
+            ChannelState::Channel(ChannelData {
                 configuration_threshold,
-                ..make_channel_state(1, Some(keys))
-            },
+                ..make_channel_state(Some(keys))
+            }),
         );
         channels
     }
@@ -394,7 +413,6 @@ mod tests {
             posting_timeframe: 0.into(),
             posting_timeout: 0.into(),
             configuration_threshold: NonZero::<u16>::MIN,
-            transfer_threshold: NonZero::<u16>::MIN,
         }
     }
 
@@ -402,7 +420,7 @@ mod tests {
     // carry two bodies priced differently.
     #[test]
     fn genesis_config_rejects_a_non_empty_proof() {
-        let op = genesis_config_op(ChannelId::from([0u8; 32]));
+        let op = genesis_config_op(ChannelId::from([1u8; 32]));
         let tx_hash = TxHash::from([7u8; 32]);
         let tx_hash_view = TxHashView::new(tx_hash);
         let context = ChannelConfigValidationContext {
@@ -427,7 +445,7 @@ mod tests {
 
     #[test]
     fn genesis_config_accepts_an_empty_proof() {
-        let op = genesis_config_op(ChannelId::from([0u8; 32]));
+        let op = genesis_config_op(ChannelId::from([1u8; 32]));
         let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
         let context = ChannelConfigValidationContext {
             channels: &Channels::new(),
@@ -439,6 +457,54 @@ mod tests {
             .unwrap();
 
         assert!(signed_operation.verify(&context).is_ok());
+    }
+
+    #[test]
+    fn verify_rejects_the_genesis_channel() {
+        let op = genesis_config_op(GENESIS_CHANNEL_ID);
+        let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
+        let context = ChannelConfigValidationContext {
+            channels: &Channels::new(),
+            tx_hash_view: &tx_hash_view,
+        };
+        let signed_operation =
+            SignedOperation::<_, Unverified, StandardMode>::new(op, ChannelMultiSigProof::empty())
+                .into_preverified(&())
+                .unwrap();
+
+        assert_eq!(
+            signed_operation.verify(&context),
+            Err(Error::GenesisChannel)
+        );
+    }
+
+    #[test]
+    fn verify_rejects_a_zk_channel() {
+        let op = genesis_config_op(ChannelId::from([1u8; 32]));
+        let mut channels = Channels::new();
+        channels.channels.insert_mut(
+            op.channel,
+            ChannelState::ZkChannel(make_zk_channel_state(make_channel_state(None))),
+        );
+        let tx_hash_view = TxHashView::new(TxHash::from([7u8; 32]));
+        let context = ChannelConfigValidationContext {
+            channels: &channels,
+            tx_hash_view: &tx_hash_view,
+        };
+        let channel_id = op.channel;
+        let signed_operation =
+            SignedOperation::<_, Unverified, StandardMode>::new(op, ChannelMultiSigProof::empty())
+                .into_preverified(&())
+                .unwrap();
+
+        assert_eq!(
+            signed_operation.verify(&context),
+            Err(Error::WrongKind {
+                channel_id,
+                expected: ChannelKind::Channel,
+                actual: ChannelKind::ZkChannel,
+            })
+        );
     }
 
     fn with_keys_and_configuration_threshold(
@@ -453,7 +519,6 @@ mod tests {
             sample.posting_timeframe,
             sample.posting_timeout,
             NonZero::new(configuration_threshold).unwrap(),
-            sample.transfer_threshold,
         )
     }
 
@@ -493,13 +558,12 @@ mod tests {
         }
     }
 
-    /// The sample encoding with its two trailing thresholds replaced.
-    fn encoding_with_thresholds(configuration_threshold: u16, transfer_threshold: u16) -> Vec<u8> {
+    /// The fixture encoding with its trailing threshold replaced.
+    fn encoding_with_threshold(configuration_threshold: u16) -> Vec<u8> {
         let mut encoded = decode_fixture_hex(CHANNEL_CONFIG_PAYLOAD_HEX);
-        let thresholds = encoded.len() - 4;
-        encoded.truncate(thresholds);
+        let threshold = encoded.len() - 2;
+        encoded.truncate(threshold);
         encoded.extend_from_slice(&configuration_threshold.to_le_bytes());
-        encoded.extend_from_slice(&transfer_threshold.to_le_bytes());
         encoded
     }
 
@@ -529,21 +593,16 @@ mod tests {
 
     #[test]
     fn decode_rejects_a_zero_threshold() {
-        for encoded in [
-            encoding_with_thresholds(0, 22),
-            encoding_with_thresholds(2, 0),
-        ] {
-            assert!(matches!(
-                ChannelConfigOp::decode_all(&encoded, &()),
-                Err(DecodeError::InvalidValue { .. })
-            ));
-        }
+        assert!(matches!(
+            ChannelConfigOp::decode_all(&encoding_with_threshold(0), &()),
+            Err(DecodeError::InvalidValue { .. })
+        ));
     }
 
     #[test]
     fn decode_rejects_a_configuration_threshold_above_the_key_count() {
         assert!(matches!(
-            ChannelConfigOp::decode_all(&encoding_with_thresholds(3, 22), &()),
+            ChannelConfigOp::decode_all(&encoding_with_threshold(3), &()),
             Err(DecodeError::InvalidValue { .. })
         ));
     }
@@ -556,13 +615,9 @@ mod tests {
             ChannelConfigOp::sample()
         );
 
-        for (field, value) in [
-            ("configuration_threshold", 0),
-            ("transfer_threshold", 0),
-            ("configuration_threshold", 3),
-        ] {
+        for value in [0, 3] {
             let mut invalid = json.clone();
-            invalid[field] = value.into();
+            invalid["configuration_threshold"] = value.into();
             assert!(serde_json::from_value::<ChannelConfigOp>(invalid).is_err());
         }
     }
@@ -733,7 +788,7 @@ mod tests {
     }
 
     fn configured_state(operation: &ChannelConfigOp, block_slot: Slot) -> ChannelState {
-        ChannelState {
+        ChannelState::Channel(ChannelData {
             accredited_keys: Arc::new(UnverifiedChannelKeys::new_unchecked(
                 operation.keys.iter().map(|k| k.into_unverified()).collect(),
             )),
@@ -745,8 +800,7 @@ mod tests {
             tip_sequencer_starting_slot: block_slot,
             posting_timeframe: operation.posting_timeframe.clone(),
             posting_timeout: operation.posting_timeout.clone(),
-            transfer_threshold: operation.transfer_threshold.get(),
-        }
+        })
     }
 
     #[test]
@@ -763,11 +817,20 @@ mod tests {
         let (context, events) = signed_operation
             .execute(ChannelConfigExecutionContext {
                 channels: Channels::new(),
+                note_sets: NoteSets::new(),
                 block_slot,
             })
             .expect("configuring a channel never fails");
 
         assert_eq!(context.channels.channel_state(&channel_id), Some(&expected));
+        assert_eq!(
+            context
+                .note_sets
+                .channel(&channel_id)
+                .cloned()
+                .map(TypedNoteSet::into_inner),
+            Some(NoteSet::empty())
+        );
         assert_eq!(events, []);
     }
 
@@ -781,20 +844,17 @@ mod tests {
         let mut channels = Channels::new();
         channels.channels.insert_mut(
             channel_id,
-            ChannelState {
+            ChannelState::Channel(ChannelData {
                 tip_sequencer: 5,
                 tip_sequencer_starting_slot: Slot::from(1u64),
                 tip_slot: Slot::from(2u64),
                 configuration_threshold: 99,
-                ..make_channel_state(
-                    98,
-                    Some(UnverifiedChannelKeys::new_unchecked(vec![
-                        Ed25519Key::from_bytes(&[42; 32])
-                            .public_key()
-                            .into_unverified(),
-                    ])),
-                )
-            },
+                ..make_channel_state(Some(UnverifiedChannelKeys::new_unchecked(vec![
+                    Ed25519Key::from_bytes(&[42; 32])
+                        .public_key()
+                        .into_unverified(),
+                ])))
+            }),
         );
 
         let signed_operation: SignedOperation<_, _, StandardMode> =
@@ -804,6 +864,7 @@ mod tests {
         let (context, events) = signed_operation
             .execute(ChannelConfigExecutionContext {
                 channels,
+                note_sets: NoteSets::new(),
                 block_slot,
             })
             .expect("configuring a channel never fails");
@@ -814,7 +875,8 @@ mod tests {
 
     #[test]
     fn channel_config_op_execution_gas_scales_with_the_threshold() {
-        for (threshold, expected) in [(1, 56), (2, 112), (3, 168)] {
+        // 24 + 557 * threshold
+        for (threshold, expected) in [(1, 581), (2, 1_138), (3, 1_695)] {
             assert_eq!(
                 crate::mantle::OpRef::from(&ChannelConfigOp::sample())
                     .execution_gas(&GAS_PROFILE, &FixedThresholds(threshold)),
@@ -824,11 +886,10 @@ mod tests {
     }
 
     #[test]
-    fn channel_config_op_execution_gas_is_zero_against_an_unknown_channel() {
+    fn channel_config_op_execution_gas_is_its_base_cost_against_an_unknown_channel() {
         assert_eq!(
-            crate::mantle::OpRef::from(&ChannelConfigOp::sample())
-                .execution_gas(&GAS_PROFILE, &FixedThresholds(0)),
-            Ok(Gas::new(0))
+            ChannelConfigOp::sample().execution_gas(&GAS_PROFILE, &FixedThresholds(0)),
+            Ok(Gas::new(24))
         );
     }
 }

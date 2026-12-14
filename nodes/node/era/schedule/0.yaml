@@ -28,12 +28,14 @@ cryptarchia:
   security_param: 30
   slot_activation_coeff:
     numerator: 1
-    denominator: 20
+    denominator: 30
   learning_rate: 0.5
   uncle_reference_window_in_block: 12
   max_uncles: 4
   max_transactions: 1024
   max_transactions_size: 2097152
+  root_window: 1024
+  channel_withdraw_delay: 86400
   pow_config:
     blend:
       base_difficulty: 19
@@ -57,7 +59,7 @@ cryptarchia:
     min_stake:
       threshold: 1000000000
   execution_market:
-    max_gas_per_block: 3193460
+    max_gas_per_block: 3137798
     fee_adjustment_rate:
       numerator: 1
       denominator: 8
@@ -72,27 +74,47 @@ cryptarchia:
       numerator: 1
       denominator: 2
   block_rewards:
-    stake_target: 3000000000
-    emission_factor_scale: 120000000
-    fee_average_numerator: 10512
-    max_emission_per_block:
-      numerator: 62500
-      denominator: 657
+    max_emission_rate:
+      numerator: 1
+      denominator: 100
+    min_emission_rate:
+      numerator: 0
+      denominator: 1
+    stake_target:
+      numerator: 3
+      denominator: 10
+    pooled_fees_target:
+      numerator: 1
+      denominator: 1
+    stake_deviation_weight:
+      numerator: 1
+      denominator: 4
+    pooled_fees_weight:
+      numerator: 1
+      denominator: 1
+    pooled_fees_window: 120
     blend_share:
       numerator: 6
       denominator: 10
   gas_profile:
-    transfer: 590
-    channel_config: 56
-    channel_inscribe: 56
-    channel_deposit: 590
-    channel_withdraw: 56
-    channel_transfer: 56
-    sdp_declare: 646
-    sdp_withdraw: 590
-    sdp_active: 590
-    leader_claim: 580
-    claim_pow_reward: 1
+    transfer: 10
+    channel_config: 24
+    channel_inscribe: 26
+    channel_deposit: 26
+    channel_withdraw: 33
+    sdp_declare: 1693
+    sdp_withdraw: 0
+    sdp_active: 15117
+    claim_pow_reward: 1506
+    kilobyte: 30
+    note_set: 8961
+    proof: 4177
+    root: 2332
+    buffered: 60
+    nullifier: 1758
+    commitment: 58
+    signature: 557
+    user_step: 28
 time:
   slot_duration_in_seconds: 1
 mempool:

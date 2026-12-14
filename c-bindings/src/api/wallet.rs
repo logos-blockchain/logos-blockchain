@@ -1,39 +1,33 @@
 use core::ptr;
 use std::ffi::{CStr, CString, c_char};
 
-use lb_api_common::bodies::{
-    channel::ChannelDepositRequestBody,
-    wallet::{
-        aged_notes::LeaderAgedNotesResponseBody,
-        balance::WalletBalanceResponseBody,
-        claimable_vouchers::WalletClaimableVouchersResponseBody,
-        fund::{WalletFundRequestBody, WalletFundResponseBody},
-        transfer_funds::WalletTransferFundsRequestBody,
-    },
+use lb_api_common::bodies::wallet::{
+    aged_notes::LeaderAgedNotesResponseBody,
+    balance::WalletBalanceResponseBody,
+    fund::{WalletFundRequestBody, WalletFundResponseBody},
+    transfer_funds::WalletTransferFundsRequestBody,
 };
 use lb_c_macros::panic_to_error;
 use lb_core::{
     header::HeaderId as CoreHeaderId,
     mantle::{
-        NoteId as CoreNoteId, TxHash,
-        gas::GasCost,
-        ledger::Inputs,
-        ops::channel::{
-            ChannelId,
-            deposit::{DepositOp, Metadata},
-        },
+        Note, TxHash,
+        ops::channel::{ChannelId, deposit::Metadata, inscribe::Inscription},
         traits::Hashable as _,
     },
 };
-use lb_groth16::{fr_from_bytes, fr_to_bytes};
+use lb_groth16::{Fr, fr_from_bytes, fr_to_bytes};
 use lb_key_management_system_keys::keys::ZkPublicKey;
-use lb_node::api::calls::{channel, mempool, wallet};
+use lb_node::api::calls::{
+    channel::{self, Deposit, DepositFunding},
+    mempool, wallet,
+    zk_channel::{self, ZkChannelDeposit as ZkChannelDepositRequest},
+};
 
 use crate::{
     LogosBlockchainNode,
     api::types::{
-        claimable_vouchers::{ClaimableVoucher, ClaimableVouchers},
-        hash::{Hash, HeaderId, NoteId},
+        hash::{Hash, HeaderId},
         known_addresses::KnownAddresses,
         leader_aged_notes::{LeaderAgedNote, LeaderAgedNotes},
         value::Value,
@@ -44,21 +38,6 @@ use crate::{
     return_error_if_null_pointer, unwrap_or_return_error,
 };
 
-pub type FfiClaimableVouchersResult = FfiStatusResult<ClaimableVouchers>;
-
-/// Resolved tip plus the `(note ID, value)` pairs for a wallet address.
-/// Gets the known wallet addresses from the wallet service.
-///
-/// This is a synchronous wrapper around [`WalletApi::get_known_addresses`].
-///
-/// # Arguments
-///
-/// - `node`: A [`LogosBlockchainNode`] instance.
-///
-/// # Returns
-///
-/// A [`Result`] containing a vector of [`ZkPublicKey`] on success, or an
-/// [`OperationStatus`] error on failure.
 pub(crate) fn get_known_addresses_sync(
     node: &LogosBlockchainNode,
 ) -> StatusResult<Vec<ZkPublicKey>> {
@@ -240,111 +219,6 @@ pub unsafe extern "C" fn free_known_addresses(addresses: KnownAddresses) -> Oper
     OperationStatus::OK
 }
 
-/// Gets the claimable vouchers tracked by the wallet.
-///
-/// This is a synchronous wrapper around [`WalletApi::get_claimable_vouchers`].
-///
-/// # Arguments
-///
-/// - `node`: A [`LogosBlockchainNode`] instance.
-/// - `tip`: The header ID to query claimable vouchers at.
-///
-/// # Returns
-///
-/// A [`Result`] containing the tip-scoped claimable vouchers on success, or an
-/// [`OperationStatus`] error on failure.
-pub(crate) fn get_claimable_vouchers_sync(
-    node: &LogosBlockchainNode,
-    tip: Option<CoreHeaderId>,
-) -> StatusResult<WalletClaimableVouchersResponseBody> {
-    node.call(
-        "Failed to get claimable vouchers",
-        wallet::claimable_vouchers(node.get_overwatch_handle(), tip),
-    )
-}
-
-/// Gets the claimable vouchers tracked by the wallet.
-///
-/// # Arguments
-///
-/// - `node`: A non-null pointer to a [`LogosBlockchainNode`] instance.
-/// - `optional_tip`: An optional pointer to the header ID to query at. If null,
-///   the current tip will be used.
-///
-/// # Returns
-///
-/// A [`FfiClaimableVouchersResult`] containing the tip and claimable vouchers
-/// on success, or an [`OperationStatus`] error on failure.
-///
-/// # Safety
-///
-/// This function is unsafe because it dereferences raw pointers. The caller
-/// must ensure that all pointers are valid.
-#[panic_to_error]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn get_claimable_vouchers(
-    node: *const LogosBlockchainNode,
-    optional_tip: *const HeaderId,
-) -> FfiClaimableVouchersResult {
-    return_error_if_null_pointer!(node);
-    let node = unsafe { &*node };
-    let tip = (!optional_tip.is_null()).then(|| CoreHeaderId::from(unsafe { *optional_tip }));
-
-    let info = unwrap_or_return_error!(get_claimable_vouchers_sync(node, tip));
-    let vouchers: Vec<ClaimableVoucher> = info
-        .vouchers
-        .into_iter()
-        .map(|voucher| {
-            let nullifier = voucher.nullifier.into();
-            ClaimableVoucher {
-                commitment: voucher.commitment.to_bytes(),
-                nullifier: fr_to_bytes(&nullifier),
-            }
-        })
-        .collect();
-
-    let len = vouchers.len();
-    let vouchers_ptr = Box::leak(vouchers.into_boxed_slice()).as_mut_ptr();
-
-    FfiClaimableVouchersResult::ok(ClaimableVouchers {
-        tip: info.tip.into(),
-        vouchers: vouchers_ptr,
-        len,
-        reward_amount: info.reward_amount,
-        total_claimable: info.total_claimable,
-    })
-}
-
-/// Frees the memory allocated for a [`ClaimableVouchers`] structure.
-///
-/// # Arguments
-///
-/// - `vouchers`: A [`ClaimableVouchers`] structure previously returned by
-///   [`get_claimable_vouchers`].
-///
-/// # Safety
-///
-/// This function is unsafe because it reconstructs a boxed slice from a raw
-/// pointer. The caller must only pass values returned by
-/// [`get_claimable_vouchers`] and must call this exactly once per result.
-///
-/// The value must be passed back exactly as it was returned: its pointer and
-/// length decide what is freed.
-#[panic_to_error]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn free_claimable_vouchers(vouchers: ClaimableVouchers) -> OperationStatus {
-    return_error_if_null_pointer!(vouchers.vouchers);
-    let vouchers = unsafe {
-        Box::from_raw(ptr::slice_from_raw_parts_mut(
-            vouchers.vouchers,
-            vouchers.len,
-        ))
-    };
-
-    drop(vouchers);
-    OperationStatus::OK
-}
-
 /// Get the balance of a wallet address
 ///
 /// This is a synchronous wrapper around [`WalletApi::get_balance`].
@@ -433,7 +307,7 @@ pub type FfiWalletNotesResult = FfiStatusResult<WalletNotes>;
 /// # Returns
 ///
 /// A [`FfiWalletNotesResult`] containing the tip and the array of notes on
-/// success, or an [`OperationStatus`] error on failure. Note IDs are in
+/// success, or an [`OperationStatus`] error on failure. Note commitments are in
 /// little-endian format.
 ///
 /// # Safety
@@ -468,8 +342,8 @@ pub unsafe extern "C" fn get_wallet_notes(
     let notes: Vec<WalletNote> = balance
         .notes
         .into_iter()
-        .map(|(id, value)| WalletNote {
-            id: fr_to_bytes(id.as_fr()),
+        .map(|(commitment, value)| WalletNote {
+            commitment: fr_to_bytes(&commitment.0),
             value,
         })
         .collect();
@@ -522,8 +396,8 @@ pub type FfiLeaderAgedNotesResult = FfiStatusResult<LeaderAgedNotes>;
 ///
 /// A [`FfiLeaderAgedNotesResult`] containing the tip and the eligible notes on
 /// success, or an [`OperationStatus`] error on failure. A successful result
-/// with `len == 0` means the node has no eligible notes at that tip. Note IDs
-/// and public keys are in little-endian format.
+/// with `len == 0` means the node has no eligible notes at that tip. Note
+/// commitments and public keys are in little-endian format.
 ///
 /// # Safety
 ///
@@ -546,7 +420,8 @@ pub unsafe extern "C" fn get_leader_aged_notes(
         .notes
         .into_iter()
         .map(|note| LeaderAgedNote {
-            id: fr_to_bytes(note.note_id.as_fr()),
+            commitment: fr_to_bytes(&note.commitment.0),
+            note_set: note.note_set.into(),
             value: note.value,
             public_key: fr_to_bytes(&note.public_key.into()),
         })
@@ -677,20 +552,33 @@ impl TransferFundsArguments {
 ///
 /// # Returns
 ///
-/// A `Result` containing a [`SignedOps`] on success, or an
-/// [`OperationStatus`] error on failure.
+/// A `Result` containing a [`SignedOps`] and the recipient [`Note`] it creates
+/// on success, or an [`OperationStatus`] error on failure.
 pub(crate) fn transfer_funds_sync(
     node: &LogosBlockchainNode,
     request: WalletTransferFundsRequestBody,
-) -> StatusResult<TxHash> {
-    node.call(
+) -> StatusResult<(TxHash, Note)> {
+    let prepared = node.call(
         "Failed to transfer funds",
-        wallet::transfer_funds(node.get_overwatch_handle(), request),
-    )
-    .map(|response| response.hash)
+        wallet::prepare_transfer(node.get_overwatch_handle(), request),
+    )?;
+    node.call(
+        "Failed to add transaction to mempool",
+        mempool::add_tx(node.get_overwatch_handle(), prepared.transaction),
+    )?;
+    Ok((prepared.hash, prepared.recipient_note))
 }
 
-pub type FfiTransferFundsResult = FfiStatusResult<Hash>;
+#[repr(C)]
+#[derive(Default)]
+pub struct TransferFunds {
+    /// The transaction hash, in little-endian format.
+    pub hash: Hash,
+    /// The recipient note's nonce, a little-endian field element.
+    pub recipient_note_nonce: Hash,
+}
+
+pub type FfiTransferFundsResult = FfiStatusResult<TransferFunds>;
 
 /// Transfer funds from some addresses to another.
 ///
@@ -702,9 +590,8 @@ pub type FfiTransferFundsResult = FfiStatusResult<Hash>;
 ///
 /// # Returns
 ///
-/// A [`FfiTransferFundsResult`] containing the transaction [`Hash`] on success,
-/// or an [`OperationStatus`] error on failure. The hash is in little-endian
-/// format.
+/// A [`FfiTransferFundsResult`] containing a [`TransferFunds`] on success, or
+/// an [`OperationStatus`] error on failure.
 ///
 /// # Safety
 ///
@@ -721,9 +608,6 @@ pub unsafe extern "C" fn transfer_funds(
     let arguments = unsafe { &*arguments };
     unwrap_or_return_error!(unsafe { arguments.validate() });
 
-    let node = unsafe { &*node };
-    let tip = (!arguments.optional_tip.is_null())
-        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
     let change_public_key =
         unwrap_or_return_error!(unsafe { parse_public_key(arguments.change_public_key) });
     let funding_public_keys = {
@@ -746,7 +630,11 @@ pub unsafe extern "C" fn transfer_funds(
         unwrap_or_return_error!(unsafe { parse_public_key(arguments.recipient_public_key) });
     let amount = Value::from(arguments.amount);
 
-    let hash = unwrap_or_return_error!(transfer_funds_sync(
+    let node = unsafe { &*node };
+    let tip = (!arguments.optional_tip.is_null())
+        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
+
+    let (hash, recipient_note) = unwrap_or_return_error!(transfer_funds_sync(
         node,
         WalletTransferFundsRequestBody {
             tip,
@@ -756,7 +644,10 @@ pub unsafe extern "C" fn transfer_funds(
             amount,
         },
     ));
-    FfiTransferFundsResult::ok(hash.0)
+    FfiTransferFundsResult::ok(TransferFunds {
+        hash: hash.0,
+        recipient_note_nonce: fr_to_bytes(&recipient_note.nonce),
+    })
 }
 
 /// Parses a 32-byte little-endian buffer into a [`ZkPublicKey`].
@@ -780,254 +671,12 @@ pub(crate) unsafe fn parse_public_key(pointer: *const u8) -> StatusResult<ZkPubl
 
 pub type FfiChannelDepositResult = FfiStatusResult<Hash>;
 
-/// Arguments for [`channel_deposit_with_notes`].
-///
-/// Mirrors the node's `POST /channel/deposit` request body: the caller supplies
-/// the exact notes to deposit (their whole value enters the channel), so
-/// callers must select notes themselves (see [`get_wallet_notes`]).
-#[repr(C)]
-pub struct ChannelDepositWithNotesArguments {
-    /// Optional pointer to the header ID to build against. If null, the current
-    /// tip is used.
-    pub optional_tip: *const HeaderId,
-    /// The 32-byte channel ID to deposit into.
-    pub channel_id: *const u8,
-    /// Array of note IDs to deposit. Their combined value is the deposited
-    /// amount.
-    pub input_note_ids: *const NoteId,
-    pub input_note_ids_len: usize,
-    /// Optional metadata bytes attached to the deposit. May be null iff
-    /// `metadata_len` is 0.
-    pub metadata: *const u8,
-    pub metadata_len: usize,
-    /// The 32-byte public key to receive any change from funding the gas fee.
-    pub change_public_key: *const u8,
-    /// Array of pointers to 32-byte public keys used to fund the gas fee.
-    pub funding_public_keys: *const *const u8,
-    pub funding_public_keys_len: usize,
-    /// The maximum gas fee the caller is willing to pay. The deposit is
-    /// rejected if the computed fee exceeds this.
-    pub max_tx_fee: u64,
-}
-
-impl ChannelDepositWithNotesArguments {
-    /// Validates that all required pointers are non-null.
-    ///
-    /// # Safety
-    ///
-    /// This function dereferences raw pointers. The caller must ensure the
-    /// pointer-array lengths are accurate.
-    pub unsafe fn validate(&self) -> Result<(), OperationStatus> {
-        if self.channel_id.is_null() {
-            return Err(OperationStatus::error(
-                OperationStatusCode::NullPointer,
-                "ChannelDeposit contains a null `channel_id` pointer.",
-            ));
-        }
-        if self.input_note_ids.is_null() {
-            return Err(OperationStatus::error(
-                OperationStatusCode::NullPointer,
-                "ChannelDeposit contains a null `input_note_ids` pointer.",
-            ));
-        }
-        if self.input_note_ids_len == 0 {
-            return Err(OperationStatus::error(
-                OperationStatusCode::RuntimeError,
-                "ChannelDeposit requires at least one input note.",
-            ));
-        }
-        if self.metadata.is_null() && self.metadata_len != 0 {
-            return Err(OperationStatus::error(
-                OperationStatusCode::NullPointer,
-                "ChannelDeposit contains a null `metadata` pointer with non-zero length.",
-            ));
-        }
-        if self.change_public_key.is_null() {
-            return Err(OperationStatus::error(
-                OperationStatusCode::NullPointer,
-                "ChannelDeposit contains a null `change_public_key` pointer.",
-            ));
-        }
-        if self.funding_public_keys.is_null() {
-            return Err(OperationStatus::error(
-                OperationStatusCode::NullPointer,
-                "ChannelDeposit contains a null `funding_public_keys` pointer.",
-            ));
-        }
-        for i in 0..self.funding_public_keys_len {
-            let element_pointer = unsafe { self.funding_public_keys.add(i) };
-            let funding_public_key_pointer = unsafe { *element_pointer };
-            if funding_public_key_pointer.is_null() {
-                return Err(OperationStatus::error(
-                    OperationStatusCode::NullPointer,
-                    format!(
-                        "ChannelDeposit contains a null pointer at `funding_public_keys[{i}]`."
-                    ),
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Builds, funds, signs and submits a channel deposit consuming the given
-/// notes.
-///
-/// This is a synchronous wrapper that mirrors the node's `channel_deposit` HTTP
-/// handler: it builds a [`DepositOp`], funds the gas fee from
-/// `funding_public_keys` (change to `change_public_key`), rejects the deposit
-/// if the fee exceeds `max_tx_fee`, signs the transaction and adds it to the
-/// mempool.
-///
-/// # Arguments
-///
-/// - `node`: A [`LogosBlockchainNode`] instance.
-/// - `tip`: Optional header ID to build against (`None` uses the current tip).
-/// - `deposit`: The fully-formed [`DepositOp`].
-/// - `change_public_key`: Receives any change from funding the fee.
-/// - `funding_public_keys`: Fund the gas fee.
-/// - `max_tx_fee`: Maximum acceptable gas fee.
-///
-/// # Returns
-///
-/// A [`Result`] containing the submitted [`SignedOps`] on success, or
-/// an [`OperationStatus`] error on failure.
-pub(crate) fn channel_deposit_with_notes_sync(
-    node: &LogosBlockchainNode,
-    request: ChannelDepositRequestBody,
-) -> StatusResult<TxHash> {
-    node.call(
-        "Failed to deposit to channel",
-        channel::deposit(node.get_overwatch_handle(), request),
-    )
-    .map(|response| response.hash)
-}
-
-/// Submits a channel deposit consuming caller-specified notes.
-///
-/// The whole value of each supplied note enters the channel, so the deposited
-/// amount equals the sum of the notes' values. Callers that want to deposit an
-/// arbitrary amount should use the amount-based variant instead.
-///
-/// # Arguments
-///
-/// - `node`: A non-null pointer to a [`LogosBlockchainNode`] instance.
-/// - `arguments`: A non-null pointer to a [`ChannelDepositWithNotesArguments`].
-///
-/// # Returns
-///
-/// A [`FfiChannelDepositResult`] containing the submitted transaction [`Hash`]
-/// (little-endian) on success, or an [`OperationStatus`] error on failure.
-///
-/// # Safety
-///
-/// This function is unsafe because it dereferences raw pointers. The caller
-/// must ensure that all pointers are valid and that the array lengths are
-/// accurate.
-#[panic_to_error]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn channel_deposit_with_notes(
-    node: *const LogosBlockchainNode,
-    arguments: *const ChannelDepositWithNotesArguments,
-) -> FfiChannelDepositResult {
-    return_error_if_null_pointer!(node);
-    return_error_if_null_pointer!(arguments);
-    let arguments = unsafe { &*arguments };
-    unwrap_or_return_error!(unsafe { arguments.validate() });
-
-    let node = unsafe { &*node };
-    let tip = (!arguments.optional_tip.is_null())
-        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
-
-    let channel_id = {
-        let bytes = unsafe { std::slice::from_raw_parts(arguments.channel_id, 32) };
-        let Ok(array): Result<[u8; 32], _> = bytes.try_into() else {
-            return FfiChannelDepositResult::err(OperationStatus::error(
-                OperationStatusCode::RuntimeError,
-                "Invalid channel_id length.",
-            ));
-        };
-        ChannelId::from(array)
-    };
-
-    let input_note_ids = unsafe {
-        std::slice::from_raw_parts(arguments.input_note_ids, arguments.input_note_ids_len)
-    };
-    let mut note_ids = Vec::with_capacity(arguments.input_note_ids_len);
-    for note_id_bytes in input_note_ids {
-        let note_id =
-            unwrap_or_return_error!(fr_from_bytes(note_id_bytes).map(CoreNoteId).map_err(
-                |error| {
-                    OperationStatus::error(
-                        OperationStatusCode::DynError,
-                        format!("Invalid note ID: {error:?}"),
-                    )
-                }
-            ));
-        note_ids.push(note_id);
-    }
-    let inputs = unwrap_or_return_error!(Inputs::try_new(note_ids).map_err(|error| {
-        OperationStatus::error(
-            OperationStatusCode::DynError,
-            format!("Invalid deposit inputs: {error:?}"),
-        )
-    }));
-
-    let metadata_bytes = if arguments.metadata_len == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(arguments.metadata, arguments.metadata_len) }.to_vec()
-    };
-    let metadata = unwrap_or_return_error!(Metadata::try_new(metadata_bytes, u32::MAX).map_err(
-        |error| {
-            OperationStatus::error(
-                OperationStatusCode::DynError,
-                format!("Invalid metadata: {error:?}"),
-            )
-        }
-    ));
-
-    let deposit = DepositOp {
-        channel_id,
-        inputs,
-        metadata,
-    };
-
-    let change_public_key =
-        unwrap_or_return_error!(unsafe { parse_public_key(arguments.change_public_key) });
-    let funding_public_key_pointers = unsafe {
-        std::slice::from_raw_parts(
-            arguments.funding_public_keys,
-            arguments.funding_public_keys_len,
-        )
-    };
-    let funding_public_keys = unwrap_or_return_error!(
-        funding_public_key_pointers
-            .iter()
-            .map(|pointer| unsafe { parse_public_key(*pointer) })
-            .collect::<StatusResult<Vec<_>>>()
-    );
-    let max_tx_fee = GasCost::new(arguments.max_tx_fee);
-
-    let hash = unwrap_or_return_error!(channel_deposit_with_notes_sync(
-        node,
-        ChannelDepositRequestBody {
-            tip,
-            deposit,
-            change_public_key,
-            funding_public_keys,
-            max_tx_fee,
-        },
-    ));
-    FfiChannelDepositResult::ok(hash.0)
-}
-
 /// Arguments for [`channel_deposit`].
 ///
-/// The binding selects funding notes itself and, when no exact-value note
-/// exists, splits one via a transfer so the channel receives exactly `amount`.
-/// The `funding_public_key` owns the funding notes, the deposit note and any
-/// change.
+/// The node's wallet splits a note of exactly `amount` from the notes of
+/// `funding_public_key` (which owns them and any change), the deposit moves it
+/// into the channel as a note of `holder_public_key`, and the wallet pays the
+/// fees of the transaction from other notes of `funding_public_key`.
 #[repr(C)]
 pub struct ChannelDepositArguments {
     /// Optional pointer to the header ID to build against. If null, the current
@@ -1035,9 +684,11 @@ pub struct ChannelDepositArguments {
     pub optional_tip: *const HeaderId,
     /// The 32-byte channel ID to deposit into.
     pub channel_id: *const u8,
-    /// The 32-byte public key funding the deposit (owns the funding notes, the
-    /// deposit note and any change).
+    /// The 32-byte public key funding the deposit and its fees (owns the
+    /// funding notes and any change).
     pub funding_public_key: *const u8,
+    /// The 32-byte public key holding the deposited note in the channel.
+    pub holder_public_key: *const u8,
     /// The exact amount to deposit into the channel.
     pub amount: u64,
     /// Optional metadata bytes attached to the deposit. May be null iff
@@ -1065,6 +716,12 @@ impl ChannelDepositArguments {
                 "ChannelDeposit contains a null `funding_public_key` pointer.",
             ));
         }
+        if self.holder_public_key.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ChannelDeposit contains a null `holder_public_key` pointer.",
+            ));
+        }
         if self.metadata.is_null() && self.metadata_len != 0 {
             return Err(OperationStatus::error(
                 OperationStatusCode::NullPointer,
@@ -1081,21 +738,24 @@ impl ChannelDepositArguments {
     }
 }
 
-/// Builds, signs and submits an amount-based channel deposit, splitting a note
-/// via a transfer when no exact-value note is available.
+/// Builds, signs and submits a channel deposit of exactly `amount`.
 ///
-/// This mirrors the atomic deposit path used in the e2e tests: a [`TransferOp`]
-/// produces the exact deposit note (plus change), the [`DepositOp`] consumes
-/// that freshly-created note, and both ops are signed with a single ZK
-/// signature over the transaction by `funding_public_key` (which owns every
-/// input). Gas is not funded because the platform gas price is currently 0.
+/// This mirrors the node's `channel_deposit` HTTP handler: the wallet splits a
+/// note of exactly `amount` from the notes of `funding_public_key` (change to
+/// the same key), the [`DepositOp`] spends it to a note of `holder_public_key`,
+/// and the wallet funds the fees of the transaction from other notes of
+/// `funding_public_key`, with the priority reserve of its configuration. The
+/// split and the deposit carry no excess, so the fees come from this funding
+/// alone.
 ///
 /// # Arguments
 ///
 /// - `node`: A [`LogosBlockchainNode`] instance.
-/// - `tip`: The header ID to query notes and sign against.
+/// - `tip`: The header ID to split the note and sign against.
 /// - `channel_id`: The channel to deposit into.
-/// - `funding_public_key`: Owns the funding notes, deposit note and change.
+/// - `funding_public_key`: Owns the funding notes and the change, and pays the
+///   fees.
+/// - `holder_public_key`: Holds the deposited note.
 /// - `amount`: The exact amount to deposit.
 /// - `metadata`: Metadata attached to the deposit.
 ///
@@ -1108,27 +768,42 @@ pub(crate) fn channel_deposit_sync(
     tip: Option<CoreHeaderId>,
     channel_id: ChannelId,
     funding_public_key: ZkPublicKey,
+    holder_public_key: ZkPublicKey,
     amount: Value,
     metadata: Metadata,
 ) -> StatusResult<TxHash> {
-    node.call(
+    let prepared = node.call(
         "Failed to deposit to channel",
-        channel::deposit_amount(
+        channel::prepare_deposit(
             node.get_overwatch_handle(),
-            tip,
-            channel_id,
-            funding_public_key,
-            amount,
-            metadata,
+            Deposit {
+                channel_id,
+                amount,
+                holder_public_key,
+                metadata,
+                funding: DepositFunding {
+                    tip,
+                    change_public_key: funding_public_key,
+                    funding_public_keys: vec![funding_public_key],
+                    max_tx_fee: None,
+                },
+            },
         ),
-    )
-    .map(|response| response.hash)
+    )?;
+    node.call(
+        "Failed to add transaction to mempool",
+        mempool::add_tx(node.get_overwatch_handle(), prepared.transaction),
+    )?;
+    Ok(prepared.hash)
 }
 
 /// Submits an amount-based channel deposit.
 ///
-/// The binding selects the funding notes itself and splits one via a transfer
-/// when no exact-value note exists, so the channel receives exactly `amount`.
+/// The node's wallet splits a note of exactly `amount` from the funding notes,
+/// so the channel receives exactly `amount`, held by `holder_public_key`, and
+/// pays the fees of the transaction from other funding notes. A deposit the
+/// funding notes cannot also pay the fees of fails, and releases the notes it
+/// reserved.
 ///
 /// # Arguments
 ///
@@ -1155,10 +830,6 @@ pub unsafe extern "C" fn channel_deposit(
     let arguments = unsafe { &*arguments };
     unwrap_or_return_error!(unsafe { arguments.validate() });
 
-    let node = unsafe { &*node };
-    let tip = (!arguments.optional_tip.is_null())
-        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
-
     let channel_id = {
         let bytes = unsafe { std::slice::from_raw_parts(arguments.channel_id, 32) };
         let Ok(array): Result<[u8; 32], _> = bytes.try_into() else {
@@ -1171,6 +842,8 @@ pub unsafe extern "C" fn channel_deposit(
     };
     let funding_public_key =
         unwrap_or_return_error!(unsafe { parse_public_key(arguments.funding_public_key) });
+    let holder_public_key =
+        unwrap_or_return_error!(unsafe { parse_public_key(arguments.holder_public_key) });
     let amount = Value::from(arguments.amount);
 
     let metadata_bytes = if arguments.metadata_len == 0 {
@@ -1187,24 +860,247 @@ pub unsafe extern "C" fn channel_deposit(
         }
     ));
 
+    let node = unsafe { &*node };
+    let tip = (!arguments.optional_tip.is_null())
+        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
+
     let hash = unwrap_or_return_error!(channel_deposit_sync(
         node,
         tip,
         channel_id,
         funding_public_key,
+        holder_public_key,
         amount,
         metadata,
     ));
     FfiChannelDepositResult::ok(hash.0)
 }
 
+/// A ZK channel deposit submitted by [`zk_channel_deposit`].
+#[repr(C)]
+#[derive(Default)]
+pub struct ZkChannelDeposit {
+    /// The hash of the submitted transaction.
+    pub transaction_hash: Hash,
+    /// The `op_id` of the deposit, which a step of the ZK channel lists to mint
+    /// it.
+    pub deposit_id: Hash,
+}
+
+pub type FfiZkChannelDepositResult = FfiStatusResult<ZkChannelDeposit>;
+
+/// Arguments for [`zk_channel_deposit`].
+///
+/// The node's wallet splits a note of exactly `amount` from the notes of
+/// `funding_public_key` (which owns them and any change), the deposit spends it
+/// into the ZK channel, where it waits until a step of the ZK channel mints it,
+/// and the wallet pays the fees of the transaction from other notes of
+/// `funding_public_key`.
+#[repr(C)]
+pub struct ZkChannelDepositArguments {
+    /// Optional pointer to the header ID to build against. If null, the current
+    /// tip is used.
+    pub optional_tip: *const HeaderId,
+    /// The 32-byte ZK channel ID to deposit into.
+    pub zk_channel_id: *const u8,
+    /// The 32-byte public key funding the deposit and its fees (owns the
+    /// funding notes and any change).
+    pub funding_public_key: *const u8,
+    /// The exact amount to deposit into the ZK channel.
+    pub amount: u64,
+    /// The 32-byte little-endian field element the depositor expects from the
+    /// ZK channel, `intent`.
+    pub intent: *const u8,
+    /// The ZK channel message of the deposit, which `intent` can commit to. May
+    /// be null iff `inscription_len` is 0.
+    pub inscription: *const u8,
+    pub inscription_len: usize,
+}
+
+impl ZkChannelDepositArguments {
+    /// Validates that all required pointers are non-null.
+    ///
+    /// # Safety
+    ///
+    /// This function dereferences raw pointers.
+    pub unsafe fn validate(&self) -> Result<(), OperationStatus> {
+        if self.zk_channel_id.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `zk_channel_id` pointer.",
+            ));
+        }
+        if self.funding_public_key.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `funding_public_key` pointer.",
+            ));
+        }
+        if self.intent.is_null() {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `intent` pointer.",
+            ));
+        }
+        if self.inscription.is_null() && self.inscription_len != 0 {
+            return Err(OperationStatus::error(
+                OperationStatusCode::NullPointer,
+                "ZkChannelDeposit contains a null `inscription` pointer with non-zero length.",
+            ));
+        }
+        if self.amount == 0 {
+            return Err(OperationStatus::error(
+                OperationStatusCode::RuntimeError,
+                "ZkChannelDeposit `amount` must be greater than zero.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Builds, signs and submits a deposit of `amount` into a ZK channel, funded
+/// by `funding_public_key`, which also receives the change.
+///
+/// This is a synchronous wrapper around
+/// [`zk_channel::prepare_deposit`] that then submits the transaction.
+///
+/// # Returns
+///
+/// A [`Result`] containing the hash of the submitted transaction and the
+/// deposit id on success, or an [`OperationStatus`] error on failure.
+pub(crate) fn zk_channel_deposit_sync(
+    node: &LogosBlockchainNode,
+    tip: Option<CoreHeaderId>,
+    zk_channel_id: ChannelId,
+    funding_public_key: ZkPublicKey,
+    amount: Value,
+    intent: Fr,
+    inscription: Inscription,
+) -> StatusResult<(TxHash, Hash)> {
+    let prepared = node.call(
+        "Failed to deposit to ZK channel",
+        zk_channel::prepare_deposit(
+            node.get_overwatch_handle(),
+            ZkChannelDepositRequest {
+                zk_channel_id,
+                amount,
+                intent,
+                inscription,
+                funding: DepositFunding {
+                    tip,
+                    change_public_key: funding_public_key,
+                    funding_public_keys: vec![funding_public_key],
+                    max_tx_fee: None,
+                },
+            },
+        ),
+    )?;
+    node.call(
+        "Failed to add transaction to mempool",
+        mempool::add_tx(node.get_overwatch_handle(), prepared.transaction),
+    )?;
+    Ok((prepared.hash, prepared.deposit_id))
+}
+
+/// Submits an amount-based ZK channel deposit.
+///
+/// The node's wallet splits a note of exactly `amount` from the funding notes,
+/// so the ZK channel receives exactly `amount` once a step mints the deposit,
+/// and pays the fees of the transaction from other funding notes. A deposit the
+/// funding notes cannot also pay the fees of fails, and releases the notes it
+/// reserved.
+///
+/// # Arguments
+///
+/// - `node`: A non-null pointer to a [`LogosBlockchainNode`] instance.
+/// - `arguments`: A non-null pointer to a [`ZkChannelDepositArguments`].
+///
+/// # Returns
+///
+/// A [`FfiZkChannelDepositResult`] containing the submitted transaction
+/// [`Hash`] (little-endian) and the `op_id` of the deposit on success, or an
+/// [`OperationStatus`] error on failure.
+///
+/// # Safety
+///
+/// This function is unsafe because it dereferences raw pointers. The caller
+/// must ensure that all pointers are valid.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zk_channel_deposit(
+    node: *const LogosBlockchainNode,
+    arguments: *const ZkChannelDepositArguments,
+) -> FfiZkChannelDepositResult {
+    return_error_if_null_pointer!(node);
+    return_error_if_null_pointer!(arguments);
+    let arguments = unsafe { &*arguments };
+    unwrap_or_return_error!(unsafe { arguments.validate() });
+
+    let zk_channel_id = {
+        let bytes = unsafe { std::slice::from_raw_parts(arguments.zk_channel_id, 32) };
+        let Ok(array): Result<[u8; 32], _> = bytes.try_into() else {
+            return FfiZkChannelDepositResult::err(OperationStatus::error(
+                OperationStatusCode::RuntimeError,
+                "Invalid zk_channel_id length.",
+            ));
+        };
+        ChannelId::from(array)
+    };
+    let funding_public_key =
+        unwrap_or_return_error!(unsafe { parse_public_key(arguments.funding_public_key) });
+    let intent = {
+        let bytes = unsafe { std::slice::from_raw_parts(arguments.intent, 32) };
+        unwrap_or_return_error!(fr_from_bytes(bytes).map_err(|error| {
+            OperationStatus::error(
+                OperationStatusCode::DynError,
+                format!("Invalid intent: {error:?}"),
+            )
+        }))
+    };
+    let amount = Value::from(arguments.amount);
+
+    let inscription_bytes = if arguments.inscription_len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(arguments.inscription, arguments.inscription_len) }
+            .to_vec()
+    };
+    let inscription = unwrap_or_return_error!(
+        Inscription::try_new(inscription_bytes, u32::MAX).map_err(|error| {
+            OperationStatus::error(
+                OperationStatusCode::DynError,
+                format!("Invalid inscription: {error:?}"),
+            )
+        })
+    );
+
+    let node = unsafe { &*node };
+    let tip = (!arguments.optional_tip.is_null())
+        .then(|| CoreHeaderId::from(unsafe { *arguments.optional_tip }));
+
+    let (hash, deposit_id) = unwrap_or_return_error!(zk_channel_deposit_sync(
+        node,
+        tip,
+        zk_channel_id,
+        funding_public_key,
+        amount,
+        intent,
+        inscription,
+    ));
+    FfiZkChannelDepositResult::ok(ZkChannelDeposit {
+        transaction_hash: hash.0,
+        deposit_id,
+    })
+}
+
 /// Funds a transaction from the node's wallet.
 ///
 /// This is a synchronous wrapper that mirrors the node's `POST /wallet/fund`
 /// HTTP handler: it funds the request's transaction builder from
-/// `funding_public_keys` (change to `change_public_key`), rejects it if the
-/// fee exceeds `max_tx_fee`, and signs only the appended fee transfer. All
-/// other ops are left unsigned for the caller to prove.
+/// `funding_public_keys` (change to `change_public_key`) with its priority
+/// reserve cut down to `max_tx_fee`, rejects it if the mandatory fee alone
+/// exceeds `max_tx_fee`, and signs only the appended fee transfer. All other
+/// ops are left unsigned for the caller to prove.
 pub(crate) fn wallet_fund_tx_sync(
     node: &LogosBlockchainNode,
     request: WalletFundRequestBody,

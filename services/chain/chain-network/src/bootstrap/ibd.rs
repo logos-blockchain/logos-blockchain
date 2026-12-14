@@ -61,13 +61,9 @@ where
     }
 
     async fn process_block(&mut self, block: Block<Cryptarchia::Tx>) -> Result<(), Error> {
-        crate::apply_block_and_reconcile_mempool::<_, Mempool>(
-            block,
-            &self.cryptarchia,
-            &self.mempool_adapter,
-        )
-        .await
-        .map_err(Error::from)
+        crate::apply_block_and_reconcile_mempool(block, &self.cryptarchia, &self.mempool_adapter)
+            .await
+            .map_err(Error::from)
     }
 
     async fn has_processed_block(&self, block_id: HeaderId) -> Result<bool, Error> {
@@ -367,12 +363,17 @@ mod tests {
     use lb_core::{
         block::Proposal,
         era::{AcceptedForkDigests, ForkDigest},
+        mantle::{
+            GenesisParameters, GenesisTime,
+            gas::{Gas, GasProfile},
+        },
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::{EpochConfig, Era, Slot, UncleSlots};
     use lb_cryptarchia_sync::AdditionalBlocks;
+    use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_ledger::{
-        ConsensusExcludedKeys, LedgerState,
+        LedgerState,
         config::{BlendPoWConfig, EraScheduledConfig, ModulusShift, PoWConfig, RewardPoWConfig},
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
@@ -383,7 +384,7 @@ mod tests {
     use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
     use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
     use overwatch::{overwatch::OverwatchHandle, services::relay::OutboundRelay};
-    use tokio_stream::wrappers::BroadcastStream;
+    use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
     use super::*;
     use crate::network::BoxedStream;
@@ -941,11 +942,14 @@ mod tests {
             unimplemented!()
         }
 
-        async fn subscribe_to_pubsub(&mut self) -> BroadcastStream<Self::PubSubEvent> {
+        async fn subscribe_to_pubsub(
+            &mut self,
+            _topics: HashSet<String>,
+        ) -> BroadcastStream<Self::PubSubEvent> {
             unimplemented!()
         }
 
-        async fn subscribe_to_chainsync(&mut self) -> BroadcastStream<Self::ChainSyncEvent> {
+        async fn subscribe_to_chainsync(&mut self) -> ReceiverStream<Self::ChainSyncEvent> {
             unimplemented!()
         }
     }
@@ -954,10 +958,11 @@ mod tests {
         let ledger_config = ledger_config();
         lb_chain_service::Cryptarchia::from_genesis(
             [GENESIS_ID; 32].into(),
-            LedgerState::from_utxos(empty(), &ledger_config, 0, &ConsensusExcludedKeys::empty()),
+            LedgerState::from_notes(empty(), &ledger_config, &genesis_parameters()),
             single_era(ledger_config),
             lb_cryptarchia_engine::State::Bootstrapping,
         )
+        .unwrap()
     }
 
     /// `config` as the only era, from genesis.
@@ -992,7 +997,64 @@ mod tests {
         }
     }
 
+    /// The costs of the deployments' current gas profile.
+    const GAS_PROFILE: GasProfile = GasProfile {
+        transfer: Gas::new(10),
+        channel_config: Gas::new(24),
+        channel_inscribe: Gas::new(26),
+        channel_deposit: Gas::new(26),
+        channel_withdraw: Gas::new(33),
+        sdp_declare: Gas::new(1693),
+        sdp_withdraw: Gas::new(0),
+        sdp_active: Gas::new(15117),
+        claim_pow_reward: Gas::new(1506),
+        kilobyte: Gas::new(30),
+        note_set: Gas::new(8961),
+        proof: Gas::new(4177),
+        root: Gas::new(2332),
+        buffered: Gas::new(60),
+        nullifier: Gas::new(1758),
+        commitment: Gas::new(58),
+        signature: Gas::new(557),
+        user_step: Gas::new(28),
+    };
+
     #[must_use]
+    /// The genesis parameters of a test chain: the supply cap and the genesis
+    /// gas prices of the deployments.
+    fn genesis_parameters() -> GenesisParameters {
+        GenesisParameters {
+            chain_id: "test".to_owned().try_into().unwrap(),
+            start_time: GenesisTime::new(0),
+            epoch_nonce: Fr::ZERO,
+            max_supply: 10_000_000_000_000_000_000,
+            pow_reward_pool: 0,
+            rewards_reserve: 1_000_000_000_000_000_000,
+            storage_gas_price: 1_000_000_000.try_into().unwrap(),
+            execution_gas_price: 1_000_000_000.try_into().unwrap(),
+        }
+    }
+
+    /// The block rewards of the specification, on the supply cap of the
+    /// deployments and a block every 30 seconds.
+    const BLOCK_REWARDS: lb_ledger::config::BlockRewardsConfig =
+        lb_ledger::config::BlockRewardsConfig::new(
+            lb_ledger::config::BlockRewardsParameters {
+                max_emission_rate: ProperFraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+                min_emission_rate: NonNegativeRatio::new(0, NonZero::new(1).unwrap()),
+                stake_target: ProperFraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                stake_deviation_weight: NonNegativeRatio::new(1, NonZero::new(4).unwrap()),
+                pooled_fees_weight: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                pooled_fees_window: NonZero::new(120).unwrap(),
+                blend_share: ProperFraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+            },
+            10_000_000_000_000_000_000,
+            NonZero::new(1).unwrap(),
+            ProperFraction::new(1, NonZero::new(30).unwrap()).unwrap(),
+        )
+        .unwrap();
+
     fn ledger_config() -> lb_ledger::Config {
         let epoch_config = EpochConfig {
             epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
@@ -1038,8 +1100,10 @@ mod tests {
             max_transactions: 1024,
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
             execution_market: lb_ledger::config::ExecutionMarketConfig {
-                max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_193_460).unwrap(),
+                max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
                 fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                 ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
@@ -1047,27 +1111,8 @@ mod tests {
                 max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                 ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
-            block_rewards: lb_ledger::config::BlockRewardsConfig::new(
-                3_000_000_000,
-                120_000_000.try_into().unwrap(),
-                10_512,
-                NonNegativeRatio::new(62_500, 657.try_into().unwrap()),
-                ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
-            )
-            .unwrap(),
-            gas_profile: lb_core::mantle::gas::GasProfile {
-                transfer: 590.into(),
-                channel_config: 56.into(),
-                channel_inscribe: 56.into(),
-                channel_deposit: 590.into(),
-                channel_withdraw: 56.into(),
-                channel_transfer: 56.into(),
-                sdp_declare: 646.into(),
-                sdp_withdraw: 590.into(),
-                sdp_active: 590.into(),
-                leader_claim: 580.into(),
-                claim_pow_reward: 1.into(),
-            },
+            block_rewards: BLOCK_REWARDS,
+            gas_profile: GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),

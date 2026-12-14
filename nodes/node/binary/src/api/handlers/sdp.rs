@@ -5,6 +5,7 @@ use axum::{
 };
 use lb_api_common::paths;
 use lb_core::sdp::{DeclarationId, ServiceType};
+use lb_sdp_service::DeclarationRequest;
 
 use crate::api::{
     calls::{Handle, sdp},
@@ -21,7 +22,7 @@ use crate::api::{
 )]
 pub async fn post_declaration(
     State(handle): State<Handle>,
-    Json(declaration): Json<lb_core::sdp::DeclarationMessage>,
+    Json(declaration): Json<DeclarationRequest>,
 ) -> Response {
     make_request_and_return_response!(sdp::submit_declaration(&handle, declaration))
 }

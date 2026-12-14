@@ -42,7 +42,10 @@ macro_rules! api_routes {
             post lb_api_common::paths::BLEND_DISPERSE_TRANSACTION => crate::api::handlers::blend::blend_tx;
             get lb_api_common::paths::MEMPOOL_VIEW => crate::api::handlers::mempool::mempool_view;
             get lb_api_common::paths::CHANNEL => crate::api::handlers::channel::channel;
-            post lb_api_common::paths::CHANNEL_DEPOSIT => crate::api::handlers::channel::channel_deposit;
+            post lb_api_common::paths::CHANNEL_STEP => crate::api::handlers::channel::channel_step;
+            post lb_api_common::paths::CHANNEL_WITHDRAW => crate::api::handlers::channel::channel_withdraw;
+            post lb_api_common::paths::CHANNEL_PREPARE_DEPOSIT => crate::api::handlers::channel::prepare_channel_deposit;
+            post lb_api_common::paths::ZK_CHANNEL_PREPARE_DEPOSIT => crate::api::handlers::zk_channel::prepare_zk_channel_deposit;
             post lb_api_common::paths::SDP_POST_DECLARATION => crate::api::handlers::sdp::post_declaration;
             post lb_api_common::paths::SDP_POST_ACTIVITY => crate::api::handlers::sdp::post_activity;
             post lb_api_common::paths::SDP_POST_WITHDRAWAL => crate::api::handlers::sdp::post_withdrawal;
@@ -50,7 +53,6 @@ macro_rules! api_routes {
             get lb_api_common::paths::MANTLE_SDP_SNAPSHOT => crate::api::handlers::sdp::get_sdp_snapshot;
             get lb_api_common::paths::MANTLE_SDP_FINALIZED_DECLARATION => crate::api::handlers::sdp::get_finalized_sdp_declaration;
             get lb_api_common::paths::MANTLE_SDP_FINALIZED_DECLARATIONS => crate::api::handlers::sdp::get_finalized_sdp_declarations;
-            post lb_api_common::paths::LEADER_CLAIM => crate::api::handlers::leader::leader_claim;
             put lb_api_common::paths::POW_START_MINING => crate::api::handlers::pow::pow_start_mining;
             put lb_api_common::paths::POW_STOP_MINING => crate::api::handlers::pow::pow_stop_mining;
             put lb_api_common::paths::POW_START_AUTO_CLAIM => crate::api::handlers::pow::pow_start_auto_claim;
@@ -58,15 +60,14 @@ macro_rules! api_routes {
             post lb_api_common::paths::POW_CLAIM => crate::api::handlers::pow::pow_claim;
             get lb_api_common::paths::POW_CLAIMABLE_REWARDS => crate::api::handlers::pow::pow_claimable_rewards;
             get lb_api_common::paths::POW_STATUS => crate::api::handlers::pow::pow_status;
-            get lb_api_common::paths::LEADER_CLAIM_VOUCHERS => crate::api::handlers::wallet::get_claimable_vouchers;
             get lb_api_common::paths::LEADER_AGED_NOTES => crate::api::handlers::wallet::get_leader_aged_notes;
             get lb_api_common::paths::wallet::BALANCE => crate::api::handlers::wallet::get_balance;
             get lb_api_common::paths::MANTLE_GAS_PRICES => crate::api::handlers::cryptarchia::get_gas_prices;
             get lb_api_common::paths::MANTLE_LIMITS => crate::api::handlers::cryptarchia::get_limits;
-            post lb_api_common::paths::wallet::TRANSACTIONS_TRANSFER_FUNDS => crate::api::handlers::wallet::post_transactions_transfer_funds;
+            post lb_api_common::paths::wallet::TRANSACTIONS_PREPARE_TRANSFER_FUNDS => crate::api::handlers::wallet::prepare_transfer_funds;
             post lb_api_common::paths::wallet::SIGN_TX_ED25519 => crate::api::handlers::wallet::sign_tx_ed25519;
-            post lb_api_common::paths::wallet::SIGN_TX_ZK => crate::api::handlers::wallet::sign_tx_zk;
             post lb_api_common::paths::wallet::FUND => crate::api::handlers::wallet::fund;
+            post lb_api_common::paths::wallet::IMPORT_NOTE => crate::api::handlers::wallet::import_note;
             put lb_api_common::paths::admin::TRACING_FILTER => crate::api::handlers::node::reload_tracing_filter;
             get lb_api_common::paths::BLOCKS_STREAM => crate::api::handlers::blocks::blocks_stream;
             get lb_api_common::paths::BLOCKS_RANGE_STREAM => crate::api::handlers::blocks::blocks_range_stream;
