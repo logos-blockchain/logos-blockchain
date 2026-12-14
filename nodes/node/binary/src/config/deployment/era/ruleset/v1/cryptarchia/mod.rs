@@ -65,22 +65,23 @@ pub fn slots_until_a_win(f: ProperFraction, limit: u64) -> Option<u64> {
     Some(n)
 }
 
-/// Whether the chance that fewer than `n` blocks fit in `finality_window`
-/// slots is at most `ε`, as Finality Floor computes it.
+/// Whether the chance that the chain holds fewer than `n` occupied slots in
+/// `finality_window` slots is at most `ε`, as `slots_short` of Finality Floor
+/// computes it.
 ///
-/// Each slot is won with chance `f`, and each block is delivered
-/// `message_traversal` slots late. `n` blocks fit only if the slots left after
-/// `n` delays hold at least `n` wins. `ln C(slots, i)` is built term by term,
-/// in place of `lgamma`. The sum stops once it exceeds `ε`.
+/// Each slot is won with chance `f`, and every slot won counts. The last
+/// `message_traversal` slots do not count. `n` slots cannot be held when fewer
+/// than `n` slots count. `ln C(slots, i)` is built term by term, in place of
+/// `lgamma`. The sum stops once it exceeds `ε`.
 #[expect(
     clippy::suboptimal_flops,
     reason = "The specification's arithmetic, in its order."
 )]
-fn blocks_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> bool {
-    let Some(slots) = n
-        .checked_mul(message_traversal)
-        .and_then(|delays| finality_window.checked_sub(delays))
-    else {
+fn slots_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> bool {
+    if n == 0 {
+        return true;
+    }
+    let Some(slots) = finality_window.checked_sub(message_traversal) else {
         return false;
     };
     if slots < n {
@@ -100,17 +101,17 @@ fn blocks_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> b
 }
 
 /// `finality_floor()` of Finality Floor: the largest `n` for which
-/// [`blocks_fit`] holds.
+/// [`slots_fit`] holds.
 ///
-/// [`blocks_fit`] holds at 0 and fails once `n` blocks no longer fit, above
-/// `⌊K/(T_M + 1)⌋`. It fails for every `n` above one where it fails, so a
-/// binary search finds the `n` the specification's linear search finds.
+/// [`slots_fit`] holds at 0 and fails above `K − T_M`, the slots that count.
+/// It fails for every `n` above one where it fails, so a binary search finds
+/// the `n` the specification's linear search finds.
 #[must_use]
 pub fn finality_floor(finality_window: u64, f: f64, message_traversal: u64) -> u64 {
-    let (mut holds, mut fails) = (0, finality_window / message_traversal.saturating_add(1) + 1);
+    let (mut holds, mut fails) = (0, finality_window.saturating_sub(message_traversal) + 1);
     while fails - holds > 1 {
         let n = holds + (fails - holds) / 2;
-        if blocks_fit(finality_window, f, message_traversal, n) {
+        if slots_fit(finality_window, f, message_traversal, n) {
             holds = n;
         } else {
             fails = n;
@@ -128,10 +129,10 @@ pub fn is_finality_floor(
     message_traversal: u64,
     finality_floor: u64,
 ) -> bool {
-    blocks_fit(finality_window, f, message_traversal, finality_floor)
+    slots_fit(finality_window, f, message_traversal, finality_floor)
         && finality_floor
             .checked_add(1)
-            .is_none_or(|above| !blocks_fit(finality_window, f, message_traversal, above))
+            .is_none_or(|above| !slots_fit(finality_window, f, message_traversal, above))
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
@@ -335,7 +336,7 @@ impl Settings {
     }
 
     /// `φ` as Finality Floor derives it from the era's `K` and `f`, with
-    /// each block delivered `message_traversal` slots late.
+    /// the last `message_traversal` slots not counted.
     #[must_use]
     pub fn derived_finality_floor(&self, message_traversal: u64) -> u64 {
         finality_floor(
@@ -346,7 +347,7 @@ impl Settings {
     }
 
     /// Whether the era's `φ` is the value Finality Floor derives from its `K`
-    /// and `f`, with each block delivered `message_traversal` slots late.
+    /// and `f`, with the last `message_traversal` slots not counted.
     #[must_use]
     pub fn finality_floor_is_derived(&self, message_traversal: u64) -> bool {
         is_finality_floor(

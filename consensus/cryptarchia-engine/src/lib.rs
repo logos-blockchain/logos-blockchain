@@ -3169,6 +3169,85 @@ mod uncle_tests {
     }
 
     #[test]
+    fn the_floor_counts_from_the_slot_after_the_child_to_the_slot_of_the_tip() {
+        // K = 36,000 slots and φ = 1,001, the values of Finality Floor. The
+        // LIB moves from genesis to C = b1 only if `sl_C + K ≤ sl_tip` and
+        // the slots 2 to `sl_tip` hold φ occupied slots. Each block's id is
+        // its slot.
+        const K: u64 = 36_000;
+        const PHI: u64 = 1_001;
+        let config = || single_era(config_with_finality(10, TEST_MAX_UNCLES, K, PHI));
+        let chain = |slots: &[u64]| {
+            build_tree_over(
+                config(),
+                0,
+                core::iter::once(&1).chain(slots).scan(0, |parent, &slot| {
+                    let block = (slot, *parent, slot.into());
+                    *parent = slot;
+                    Some(block)
+                }),
+            )
+        };
+        let between = |last: u64| (2..=last).collect::<Vec<_>>();
+
+        // The first slot counted, 2, and the last, the tip's 1 + K, with
+        // φ − 2 slots between them: Commit reaches C.
+        let engine = chain(&[between(1_001), vec![1 + K]].concat());
+        assert_eq!(commit_point_from(&engine, 1 + K), 1);
+
+        // The tip one slot earlier: C lies less than K slots below it.
+        let engine = chain(&[between(1_001), vec![K]].concat());
+        assert_eq!(commit_point_from(&engine, K), 0);
+
+        // An occupied slot past the tip, on a block after it, is not counted
+        // from that tip: φ − 1 slots. From the later block it is.
+        let engine = chain(&[between(1_000), vec![1 + K, 2 + K]].concat());
+        assert_eq!(commit_point_from(&engine, 1 + K), 0);
+        assert_eq!(commit_point_from(&engine, 2 + K), 1);
+
+        // Slot 2 left empty, and a valid uncle entry of b3 occupies a slot in
+        // its place. At slot 2, after C, it is counted and Commit reaches C.
+        // At C's own slot 1 it is not: φ − 1 slots.
+        for (uncle_slot, uncle_parent, lib) in [(2, 1, 1), (1, 0, 0)] {
+            let uncle = 100_000 + uncle_slot;
+            let entry = UncleEntry {
+                id: uncle,
+                slot: uncle_slot.into(),
+            };
+            let blocks = [
+                (1, 0, 1.into(), vec![]),
+                (uncle, uncle_parent, uncle_slot.into(), vec![]),
+            ]
+            .into_iter()
+            .chain(
+                (3..=1_001u64)
+                    .chain(core::iter::once(1 + K))
+                    .scan(1, |parent, slot| {
+                        let entries = if slot == 3 { vec![entry] } else { vec![] };
+                        let block = (slot, *parent, slot.into(), entries);
+                        *parent = slot;
+                        Some(block)
+                    }),
+            );
+            let engine = build_tree_with_uncle_slots_over(config(), 0, blocks);
+            assert_eq!(
+                engine
+                    .branches
+                    .get(&3)
+                    .unwrap()
+                    .uncles()
+                    .collect::<Vec<_>>(),
+                [(entry, UncleStatus::Valid)]
+            );
+            assert_eq!(
+                commit_point_from(&engine, 1 + K),
+                lib,
+                "uncle at {uncle_slot}"
+            );
+        }
+    }
+
+    #[test]
     fn the_online_rule_adopts_a_longer_chain_at_any_depth_above_the_lib() {
         // k = 10, K = 20 slots and φ = 1.
         // b0 - ... - b20(LIB) - ... - b25 - ... - b40

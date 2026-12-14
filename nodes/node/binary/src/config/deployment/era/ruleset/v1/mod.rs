@@ -499,8 +499,8 @@ mod tests {
     }
 
     const REFERENCE_FINALITY: ReferenceFinality = ReferenceFinality {
-        finality_window: 75_600,
-        finality_floor: 1_457,
+        finality_window: 36_000,
+        finality_floor: 1_001,
         f_inverse: 30,
         message_traversal: 17,
     };

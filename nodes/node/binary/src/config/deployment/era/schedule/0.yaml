@@ -33,7 +33,7 @@ cryptarchia:
   # K: the least whole number of hours meeting the Finality Window's displacement condition.
   finality_window_in_slots: 36000
   # φ: Finality Floor, derived from K, f and T_M.
-  finality_floor_in_slots: 869
+  finality_floor_in_slots: 1001
   learning_rate: 0.5
   uncle_reference_window_in_block: 12
   max_uncles: 4
