@@ -3680,6 +3680,40 @@ mod uncle_tests {
         assert_eq!(select(&engine, b2, 8), [u2, u1, u3]);
     }
 
+    #[test]
+    fn select_uncles_orders_by_fork_point_first_and_skips_a_taken_slot_uncounted() {
+        // |----------------------- window -----------------------|
+        // |                                                      |
+        // g(0) -- b1(2) -- b2(4)                                  <- adding
+        // b3(12)  |       |        |-- u5(5), u6(6), u7(7)
+        //  |       |-- u3(9), u4(9)
+        //  |-- u1(10), u2(10)
+        //
+        // `select_uncles` sorts by fork point slot, then slot, then ID. u2 and
+        // u4 share the slot of a candidate before them and are skipped, and a
+        // skipped candidate does not count toward the 4 the era allows. So
+        // [u1, u3, u5, u6] are selected, although u5, u6 and u7 have the
+        // earliest slots.
+        let [g, b1, b2, u1, u2, u3, u4, u5, u6, u7] = [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let engine = build_tree(
+            15,
+            g,
+            [
+                (b1, g, 2.into()),
+                (b2, b1, 4.into()),
+                (u1, g, 10.into()),
+                (u2, g, 10.into()),
+                (u3, b1, 9.into()),
+                (u4, b1, 9.into()),
+                (u5, b2, 5.into()),
+                (u6, b2, 6.into()),
+                (u7, b2, 7.into()),
+            ],
+        );
+
+        assert_eq!(select(&engine, b2, 12), [u1, u3, u5, u6]);
+    }
+
     /// Back-calculates `uncle_reference_window_in_block` from
     /// `uncle_reference_window_in_slot`, which is handier to specify in tests.
     #[must_use]
