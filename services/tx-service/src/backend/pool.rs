@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, hash_map::Entry},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::Entry},
     fmt::Debug,
     hash::Hash,
     pin::Pin,
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::Status;
 use crate::{
     backend::{
-        AdmissionTime, MemPool, MempoolError, RecoverableMempool,
+        AdmissionTime, MemPool, MempoolError, QueuedWrite, RecoverableMempool, WriteReply,
         evictor::Evictor,
         policy::{BlockSlots, EvictableTx as _, PowClaimEvictionSettings, TtlSettings},
     },
@@ -187,6 +187,14 @@ where
     /// They keep their prefix index entry and body until the block becomes
     /// immutable, since until then a competing block can carry them too.
     included_in_canonical: HashMap<ItemKey<Item>, IncludedItem>,
+    /// Writes storage has queued whose results the service has not collected
+    /// yet.
+    queued_writes: Vec<(QueuedWrite<ItemKey<Item>>, WriteReply)>,
+    /// Released items whose bodies storage failed to delete. They are deleted
+    /// again when they are no longer held.
+    failed_deletes: HashSet<ItemKey<Item>>,
+    /// Entries whose bodies could not be checked during recovery.
+    unverified_recovered_items: HashSet<ItemKey<Item>>,
     settings: MempoolSettings,
     last_item_timestamp: u64,
     evictor: Evictor<Item, BlockId>,
@@ -241,7 +249,7 @@ where
         + Send
         + Sync
         + 'static,
-    Storage::Error: Debug,
+    Storage::Error: Debug + 'static,
     RuntimeServiceId: Send + Sync,
 {
     type Settings = MempoolSettings;
@@ -256,6 +264,9 @@ where
             by_prefix: HashMap::new(),
             removed_items: BTreeMap::new(),
             included_in_canonical: HashMap::new(),
+            queued_writes: Vec::new(),
+            failed_deletes: HashSet::new(),
+            unverified_recovered_items: HashSet::new(),
             last_item_timestamp: 0,
             evictor: Evictor::new(&settings),
             era_in_force: current_era,
@@ -282,12 +293,24 @@ where
         item: I,
     ) -> Result<(), MempoolError> {
         let admission = self.check_admission(key, item.into()).await?;
-        self.storage_adapter
-            .store_items([(key, admission.item.clone())])
-            .await
-            .map_err(|e| MempoolError::StorageError(format!("{e:?}")))?;
+        self.store_body(key, &admission.item).await?;
         self.admit(admission);
         Ok(())
+    }
+
+    fn take_queued_writes(&mut self) -> Vec<(QueuedWrite<Self::Key>, WriteReply)> {
+        std::mem::take(&mut self.queued_writes)
+    }
+
+    fn on_write_failed(&mut self, write: &QueuedWrite<Self::Key>) {
+        match write {
+            QueuedWrite::Store(keys) => {
+                for key in keys {
+                    self.forget_item(key);
+                }
+            }
+            QueuedWrite::Delete(keys) => self.failed_deletes.extend(keys.iter().copied()),
+        }
     }
 
     async fn view(
@@ -381,9 +404,13 @@ where
         metrics::mempool_transactions_pending(self.pending_items.len());
 
         let now = current_timestamp_millis();
-        let mut admitted = Vec::with_capacity(reorged.len());
+        let mut admitted = IndexMap::with_capacity(reorged.len());
         for TxInBlock { tx: item, slot } in reorged {
             let key = item.hash();
+            if admitted.contains_key(&key) {
+                continue;
+            }
+
             // A tx whose age reached the TTL is not admitted again.
             let admitted_at = self
                 .removed_items
@@ -395,7 +422,9 @@ where
                 continue;
             }
             match self.check_admission(key, item).await {
-                Ok(admission) => admitted.push(admission),
+                Ok(admission) => {
+                    admitted.insert(key, admission);
+                }
                 // Already pending: the pool didn't hold it when its block
                 // entered the canonical chain, and received it afterwards.
                 Err(MempoolError::ExistingItem) => {}
@@ -410,26 +439,31 @@ where
             return Vec::new();
         }
 
+        // A transaction can have a different proof under the same key.
+        // Store the bodies from the reorg together, including retained items.
         let items = admitted
             .iter()
-            .map(|admission| (admission.key, admission.item.clone()));
-        if let Err(error) = self.storage_adapter.store_items(items).await {
-            tracing::debug!(
-                target: LOG_TARGET,
-                "Could not store the reorged items admitted again: {error:?}"
-            );
-            return Vec::new();
+            .map(|(&key, admission)| (key, admission.item.clone()));
+        match self.storage_adapter.store_items(items).await {
+            Ok(reply) => {
+                let keys = admitted.keys().copied().collect();
+                self.queue_write(QueuedWrite::Store(keys), reply);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    "Could not store the reorged items admitted again: {error:?}"
+                );
+                return Vec::new();
+            }
         }
+
         admitted
-            .into_iter()
-            .filter_map(|admission| {
-                // A transaction carried by two reorged blocks is admitted once.
-                if self.pending_items.contains_key(&admission.key) {
-                    return None;
-                }
+            .into_values()
+            .map(|admission| {
                 let item = admission.item.clone();
                 self.admit(admission);
-                Some(item)
+                item
             })
             .collect()
     }
@@ -504,7 +538,7 @@ where
         + Send
         + Sync
         + 'static,
-    Storage::Error: Debug,
+    Storage::Error: Debug + 'static,
     RuntimeServiceId: Send + Sync,
 {
     type RecoveryState = PoolRecoveryState<ItemKey<Item>>;
@@ -548,6 +582,9 @@ where
             by_prefix,
             removed_items: state.removed_items,
             included_in_canonical: state.included_in_canonical,
+            queued_writes: Vec::new(),
+            failed_deletes: HashSet::new(),
+            unverified_recovered_items: HashSet::new(),
             last_item_timestamp: state.last_item_timestamp,
             evictor: Evictor::new(&settings),
             era_in_force: current_era,
@@ -556,7 +593,7 @@ where
             _phantom: std::marker::PhantomData,
         };
 
-        pool.add_recovered_items_to_evictor().await;
+        pool.restore_recovered_items().await;
         pool
     }
 }
@@ -586,12 +623,12 @@ where
         + Send
         + Sync
         + 'static,
-    Storage::Error: Debug,
+    Storage::Error: Debug + 'static,
     RuntimeServiceId: Send + Sync,
 {
     /// The checks an item goes through before it's admitted.
     async fn check_admission(
-        &self,
+        &mut self,
         key: ItemKey<Item>,
         item: Item,
     ) -> Result<Admitted<Item, BlockId>, MempoolError> {
@@ -603,6 +640,10 @@ where
             .expect("The pool is only ever in a scheduled era.")
             .parameters
             .admit(&item)?;
+
+        if self.unverified_recovered_items.contains(&key) {
+            self.check_recovered_body(&key).await?;
+        }
 
         if self.pending_items.contains_key(&key) || self.included_in_canonical.contains_key(&key) {
             return Err(MempoolError::ExistingItem);
@@ -638,7 +679,36 @@ where
         })
     }
 
-    /// Make a stored item pending.
+    /// Confirm a recovered body before accepting a duplicate submission.
+    async fn check_recovered_body(&mut self, key: &ItemKey<Item>) -> Result<(), MempoolError> {
+        let present = self
+            .storage_adapter
+            .contains_item(key)
+            .await
+            .map_err(|error| MempoolError::StorageError(format!("{error:?}")))?;
+        if !present {
+            self.forget_item(key);
+            return Ok(());
+        }
+
+        // Readmission will replace the body. Leave it unverified until the
+        // replacement has been queued in case admission fails in the meantime.
+        if self.removed_items.contains_key(key) {
+            return Ok(());
+        }
+
+        let mut items = self.get_items_by_keys([*key]).await?;
+        if items.next().await.is_none_or(|item| item.hash() != *key) {
+            return Err(MempoolError::StorageError(
+                "Could not read the recovered transaction body".into(),
+            ));
+        }
+
+        self.unverified_recovered_items.remove(key);
+        Ok(())
+    }
+
+    /// Make a stored or queued item pending.
     fn admit(
         &mut self,
         Admitted {
@@ -652,6 +722,7 @@ where
         // `removed_items` and use the original admission time stored there.
         let removed_item = self.removed_items.remove(&key);
         let admitted_at = removed_item.unwrap_or(timestamp);
+        self.unverified_recovered_items.remove(&key);
         self.index_by_prefix(&key);
         self.evictor
             .on_add(&key, &item, timestamp, self.era_in_force, &block_slots);
@@ -729,8 +800,20 @@ where
         metrics::mempool_transactions_removed(count);
     }
 
-    /// Add every recovered item to the evictor, which is not saved.
-    async fn add_recovered_items_to_evictor(&mut self) {
+    fn forget_item(&mut self, key: &ItemKey<Item>) {
+        if self.pending_items.shift_remove(key).is_some() {
+            metrics::mempool_transactions_removed(1);
+            metrics::mempool_transactions_pending(self.pending_items.len());
+        }
+        self.removed_items.remove(key);
+        self.included_in_canonical.remove(key);
+        self.unverified_recovered_items.remove(key);
+        self.unindex_by_prefix(key);
+        self.evictor.on_release(key);
+    }
+
+    /// Rebuild eviction tracking and remove snapshot entries without a body.
+    async fn restore_recovered_items(&mut self) {
         let keys = self
             .pending_items
             .keys()
@@ -738,18 +821,52 @@ where
             .chain(self.included_in_canonical.keys())
             .copied()
             .collect::<Vec<_>>();
-        let items = match self.get_items_by_keys(keys).await {
+        let items = match self.storage_adapter.get_items(&keys).await {
             Ok(items) => items.collect::<Vec<_>>().await,
             Err(e) => {
                 tracing::warn!(target: LOG_TARGET, "Failed to load recovered items: {e:?}");
+                self.unverified_recovered_items.extend(keys);
                 return;
             }
         };
         let now = current_timestamp_millis();
+        let mut loaded = HashSet::with_capacity(items.len());
         for item in items {
+            let key = item.hash();
             let block_slots = self.resolve_claim_anchors(&item).await;
             self.evictor
-                .on_add(&item.hash(), &item, now, self.era_in_force, &block_slots);
+                .on_add(&key, &item, now, self.era_in_force, &block_slots);
+            loaded.insert(key);
+        }
+
+        // A snapshot can include a failed write. The bulk load also omits
+        // unreadable bodies, so confirm absence before dropping any entry.
+        let mut missing = HashSet::new();
+        for key in keys.into_iter().filter(|key| !loaded.contains(key)) {
+            match self.storage_adapter.contains_item(&key).await {
+                Ok(false) => {
+                    missing.insert(key);
+                }
+                Ok(true) | Err(_) => {
+                    self.unverified_recovered_items.insert(key);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        tracing::warn!(
+            target: LOG_TARGET,
+            "Dropping {} recovered items whose bodies are missing",
+            missing.len()
+        );
+        self.pending_items.retain(|key, _| !missing.contains(key));
+        self.removed_items.retain(|key, _| !missing.contains(key));
+        self.included_in_canonical
+            .retain(|key, _| !missing.contains(key));
+        for key in &missing {
+            self.unindex_by_prefix(key);
         }
     }
 
@@ -784,7 +901,7 @@ where
     /// [`Self::removed_items`] or [`Self::included_in_canonical`]. Returns
     /// whether any was released.
     async fn release_retained_internal(&mut self) -> bool {
-        let releases = self.evictor.select_releases(
+        let mut releases = self.evictor.select_releases(
             current_timestamp_millis(),
             self.era_in_force,
             &self.removed_items,
@@ -797,6 +914,13 @@ where
                     || self.included_in_canonical.contains_key(key)),
             "the evictor must only select retired items for release"
         );
+        releases.extend(
+            self.failed_deletes
+                .iter()
+                .filter(|key| !self.holds(key))
+                .copied(),
+        );
+
         if !self.delete_retained(&releases).await {
             return false;
         }
@@ -807,22 +931,64 @@ where
         !releases.is_empty()
     }
 
-    /// Delete the bodies of retired `keys`, drop them from the prefix index
-    /// and stop tracking them for eviction. Returns `false`, leaving
-    /// everything in place, if storage fails.
+    /// Queue the delete of the bodies of retired `keys`, drop them from the
+    /// prefix index and stop tracking them for eviction. Returns `false`,
+    /// leaving everything in place, if storage does not take the delete.
     async fn delete_retained(&mut self, keys: &[ItemKey<Item>]) -> bool {
         if keys.is_empty() {
             return true;
         }
-        if let Err(e) = self.storage_adapter.remove_items(keys).await {
-            tracing::warn!(target: LOG_TARGET, "Failed to delete retired items from storage: {e:?}");
-            return false;
-        }
+        let reply = match self.storage_adapter.remove_items(keys).await {
+            Ok(reply) => reply,
+            Err(e) => {
+                tracing::warn!(target: LOG_TARGET, "Failed to delete retired items from storage: {e:?}");
+                return false;
+            }
+        };
+        self.queue_write(QueuedWrite::Delete(keys.to_vec()), reply);
         for key in keys {
+            self.failed_deletes.remove(key);
+            self.unverified_recovered_items.remove(key);
             self.unindex_by_prefix(key);
             self.evictor.on_release(key);
         }
         true
+    }
+
+    /// Queue a body's write before admitting it, including retained
+    /// readmissions.
+    async fn store_body(&mut self, key: ItemKey<Item>, item: &Item) -> Result<(), MempoolError> {
+        let reply = self
+            .storage_adapter
+            .store_items([(key, item.clone())])
+            .await
+            .map_err(|e| MempoolError::StorageError(format!("{e:?}")))?;
+        self.queue_write(QueuedWrite::Store(vec![key]), reply);
+        Ok(())
+    }
+
+    /// Keep the result of a write storage has queued for the service to
+    /// collect.
+    fn queue_write(
+        &mut self,
+        write: QueuedWrite<ItemKey<Item>>,
+        reply: crate::storage::WriteReply<Storage::Error>,
+    ) {
+        self.queued_writes.push((
+            write,
+            Box::pin(async move {
+                reply
+                    .await
+                    .map_err(|e| MempoolError::StorageError(format!("{e:?}")))
+            }),
+        ));
+    }
+
+    /// Whether the pool holds `key`, pending or retired.
+    fn holds(&self, key: &ItemKey<Item>) -> bool {
+        self.pending_items.contains_key(key)
+            || self.removed_items.contains_key(key)
+            || self.included_in_canonical.contains_key(key)
     }
 
     /// When `slot` starts, in milliseconds since the Unix epoch, if the slot

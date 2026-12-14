@@ -30,13 +30,7 @@ pub enum StorageMsg {
     Store {
         key: Bytes,
         value: Bytes,
-    },
-    /// A [`Self::Store`] answered once the value is written, with the result of
-    /// the write.
-    StoreConfirmed {
-        key: Bytes,
-        value: Bytes,
-        reply_channel: Sender<Result<(), String>>,
+        response_tx: Sender<Result<(), String>>,
     },
     /// One atomic batch, answered once all entries have been written.
     BulkStoreConfirmed {
@@ -96,6 +90,7 @@ pub enum StorageMsg {
     },
     StoreTransactions {
         transactions: HashMap<TxHash, Bytes>,
+        response_tx: Sender<Result<(), String>>,
     },
     GetTransactions {
         tx_hashes: Vec<TxHash>,
@@ -103,6 +98,7 @@ pub enum StorageMsg {
     },
     RemoveTransactions {
         tx_hashes: Vec<TxHash>,
+        response_tx: Sender<Result<(), String>>,
     },
 }
 
@@ -120,7 +116,6 @@ impl StorageMsg {
             | Self::ScanImmutableBlockIdsReverse { .. }
             | Self::GetTransactions { .. } => true,
             Self::Store { .. }
-            | Self::StoreConfirmed { .. }
             | Self::BulkStoreConfirmed { .. }
             | Self::Remove { .. }
             | Self::Execute { .. }
@@ -151,11 +146,8 @@ impl Debug for StorageMsg {
                     "LoadPrefix {{ {prefix:?} {start_key:?}, {end_key:?}, limit: {limit:?} }}"
                 )
             }
-            Self::Store { key, value } => {
+            Self::Store { key, value, .. } => {
                 write!(f, "Store {{ {key:?}, {value:?}}}")
-            }
-            Self::StoreConfirmed { key, value, .. } => {
-                write!(f, "StoreConfirmed {{ {key:?}, {value:?}}}")
             }
             Self::BulkStoreConfirmed { items, .. } => f
                 .debug_struct("BulkStoreConfirmed")

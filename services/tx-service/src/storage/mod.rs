@@ -7,6 +7,9 @@ use lb_time::Era;
 
 pub mod adapters;
 
+/// The result of a write that storage has queued and not yet run.
+pub type WriteReply<Error> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + Sync>>;
+
 #[async_trait]
 pub trait MempoolStorageAdapter<RuntimeServiceId>: Send + Sync {
     type Item: Send;
@@ -27,8 +30,11 @@ pub trait MempoolStorageAdapter<RuntimeServiceId>: Send + Sync {
     async fn rotate_era(&mut self, era: Era);
     async fn complete_era_transition(&mut self, ended_era: Era);
 
-    /// Stores `items` in one write.
-    async fn store_items<Items>(&mut self, items: Items) -> Result<(), Self::Error>
+    /// Enqueues the items as one write and returns a future for its result.
+    async fn store_items<Items>(
+        &mut self,
+        items: Items,
+    ) -> Result<WriteReply<Self::Error>, Self::Error>
     where
         Items: IntoIterator<Item = (Self::Key, Self::Item)> + Send,
         Items::IntoIter: Send;
@@ -38,7 +44,15 @@ pub trait MempoolStorageAdapter<RuntimeServiceId>: Send + Sync {
         keys: &[Self::Key],
     ) -> Result<Pin<Box<dyn Stream<Item = Self::Item> + Send>>, Self::Error>;
 
-    async fn remove_items(&mut self, keys: &[Self::Key]) -> Result<(), Self::Error>;
+    /// Check whether a body exists. A failed read returns an error.
+    async fn contains_item(&self, key: &Self::Key) -> Result<bool, Self::Error>;
+
+    /// Queue the delete of `keys`. Returns once storage has taken the
+    /// request, with the future of the delete's result.
+    async fn remove_items(
+        &mut self,
+        keys: &[Self::Key],
+    ) -> Result<WriteReply<Self::Error>, Self::Error>;
 
     /// Slots of the stored blocks among `block_ids`. Every block is looked
     /// up on its own, so one failed lookup does not lose the others.

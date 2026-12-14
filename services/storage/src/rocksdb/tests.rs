@@ -495,10 +495,10 @@ async fn a_confirmed_store_replies_once_written() {
     let backend = RocksBackend::new(settings.clone()).unwrap();
     let (reply_channel, reply) = oneshot::channel();
     handle_request(
-        StorageMsg::StoreConfirmed {
+        StorageMsg::Store {
             key: Bytes::from_static(b"key"),
             value: Bytes::from_static(b"value"),
-            reply_channel,
+            response_tx: reply_channel,
         },
         &backend,
     )
@@ -518,10 +518,10 @@ async fn a_confirmed_store_replies_once_written() {
     .unwrap();
     let (reply_channel, reply) = oneshot::channel();
     let handled = handle_request(
-        StorageMsg::StoreConfirmed {
+        StorageMsg::Store {
             key: Bytes::from_static(b"key"),
             value: Bytes::from_static(b"other"),
-            reply_channel,
+            response_tx: reply_channel,
         },
         &read_only,
     );
