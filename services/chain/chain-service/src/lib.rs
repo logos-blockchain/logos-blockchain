@@ -231,9 +231,15 @@ pub enum Query {
         #[educe(Debug(ignore))]
         reply_channel: oneshot::Sender<HeaderIdStream>,
     },
+    /// Returns the ledger state of a block, if it is in memory.
     GetLedgerState {
         block_id: HeaderId,
         reply_channel: oneshot::Sender<Option<LedgerState>>,
+    },
+    /// Returns whether a block is in the block tree.
+    HasBlock {
+        block_id: HeaderId,
+        reply_channel: oneshot::Sender<bool>,
     },
     /// Returns the ledger config of the era of `slot`.
     GetLedgerConfigAtSlot {
@@ -599,7 +605,7 @@ impl Cryptarchia {
         current_slot: Slot,
     ) -> Result<VerifiedBlockHeader, Error> {
         let id = header.id();
-        if self.ledger.state(&id).is_some() {
+        if self.has_block(&id) {
             return Err(Error::AlreadyApplied(id));
         }
 
@@ -644,7 +650,7 @@ impl Cryptarchia {
         let parent = header.parent();
         let slot = header.slot();
 
-        if self.ledger.state(&id).is_some() {
+        if self.has_block(&id) {
             return Err(Error::AlreadyApplied(id));
         }
 

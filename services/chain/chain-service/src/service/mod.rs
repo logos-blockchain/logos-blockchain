@@ -601,6 +601,15 @@ where
                     error!(target: LOG_TARGET, "Could not send ledger state through channel");
                 });
             }
+            Query::HasBlock {
+                block_id,
+                reply_channel,
+            } => {
+                let has_block = self.cryptarchia.has_block(&block_id);
+                reply_channel.send(has_block).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send block presence through channel");
+                });
+            }
             Query::GetLedgerConfigAtSlot {
                 slot,
                 reply_channel,
