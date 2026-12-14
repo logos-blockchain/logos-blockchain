@@ -83,8 +83,8 @@ fn config(mut config: RunConfig) -> RunConfig {
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 3.try_into().unwrap();
-            // The test publishes no proposals: the shorter Blend timing only
-            // keeps `T_M` below the 6-slot window.
+            // No proposal leaves its node: the shorter Blend timing only keeps
+            // `T_M` below the 6-slot window.
             parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
             parameters
                 .blend
