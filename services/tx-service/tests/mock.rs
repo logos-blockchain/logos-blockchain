@@ -298,6 +298,7 @@ struct InMemoryStorageAdapter {
     /// How many writes went to storage.
     writes: Arc<AtomicUsize>,
     unreadable_items: Arc<Mutex<HashSet<TxHash>>>,
+    undecodable_items: Arc<Mutex<HashSet<TxHash>>>,
     fail_next_remove: Arc<AtomicBool>,
     fail_next_store: Arc<AtomicBool>,
     /// Slots of the blocks "stored" alongside the transactions.
@@ -360,10 +361,18 @@ impl MempoolStorageAdapter<RuntimeServiceId> for InMemoryStorageAdapter {
             )))));
         }
 
-        self.items
+        let mut storage = self
+            .items
             .lock()
-            .expect("in-memory storage adapter lock should not be poisoned")
-            .extend(items);
+            .expect("in-memory storage adapter lock should not be poisoned");
+        let mut undecodable = self.undecodable_items.lock().unwrap();
+        for (key, item) in items {
+            storage.insert(key, item);
+            undecodable.remove(&key);
+        }
+        drop(undecodable);
+        drop(storage);
+
         Ok(Box::pin(future::ready(Ok(()))))
     }
 
@@ -381,8 +390,9 @@ impl MempoolStorageAdapter<RuntimeServiceId> for InMemoryStorageAdapter {
                 .lock()
                 .expect("in-memory storage adapter lock should not be poisoned");
 
+            let undecodable = self.undecodable_items.lock().unwrap();
             keys.iter()
-                .filter(|key| !unreadable.contains(*key))
+                .filter(|key| !unreadable.contains(*key) && !undecodable.contains(*key))
                 .filter_map(|key| storage.get(key).cloned())
                 .collect::<Vec<_>>()
         };
@@ -1335,7 +1345,7 @@ async fn failed_delete_is_retried_when_readmission_also_fails() {
 }
 
 #[tokio::test]
-async fn failed_reorg_batch_drops_only_transactions_it_needed_to_store() {
+async fn failed_reorg_batch_rolls_back_each_readmission() {
     let storage = InMemoryStorageAdapter::default();
     let slot = Slot::from(10u64);
     let retained = tx("reorged with its body already stored");
@@ -1363,21 +1373,25 @@ async fn failed_reorg_batch_drops_only_transactions_it_needed_to_store() {
     let mut writes = pool.take_queued_writes();
     assert_eq!(writes.len(), 1, "the reorg should queue one batch");
     let (write, result) = writes.pop().unwrap();
-    assert_eq!(write, QueuedWrite::Store(vec![first_id, second_id]));
+    assert_eq!(
+        write,
+        QueuedWrite::Store(vec![retained_id, first_id, second_id])
+    );
     assert!(result.await.is_err());
     pool.on_write_failed(&write);
 
     assert_eq!(
         pool.status(&[retained_id, first_id, second_id]),
-        [Status::Pending, Status::Unknown, Status::Unknown]
+        [Status::Unknown, Status::Unknown, Status::Unknown]
     );
     assert_eq!(stored_items(&pool, retained_id).await, [retained]);
-    assert!(keys_with_prefix(&pool, first_id).is_empty());
-    assert!(keys_with_prefix(&pool, second_id).is_empty());
+    for key in [retained_id, first_id, second_id] {
+        assert_eq!(keys_with_prefix(&pool, key), Vec::<TxHash>::new());
+    }
 }
 
 #[tokio::test]
-async fn admitting_a_retained_transaction_again_queues_no_store() {
+async fn readmitting_a_retained_transaction_rewrites_the_body() {
     let storage = InMemoryStorageAdapter::default();
     let tx = tx("retained, then admitted again");
     let tx_id = tx.hash();
@@ -1394,15 +1408,28 @@ async fn admitting_a_retained_transaction_again_queues_no_store() {
         )
         .await;
     assert_eq!(readmitted, vec![tx.clone()]);
-    assert!(pool.take_queued_writes().is_empty());
-    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
+    assert_eq!(storage.writes.load(Ordering::SeqCst), 2);
+    settle_queued_writes(&mut pool).await;
+    assert_eq!(pool.status(&[tx_id]), [Status::Pending]);
 
     pool.remove(&[tx_id]).await;
-    assert_eq!(pool.status(&[tx_id]), vec![Status::Retained]);
-    pool.add_item(tx_id, tx.clone()).await.unwrap();
-    assert!(pool.take_queued_writes().is_empty());
-    assert_eq!(pool.status(&[tx_id]), vec![Status::Pending]);
-    assert_eq!(stored_items(&pool, tx_id).await, vec![tx]);
+    assert_eq!(pool.status(&[tx_id]), [Status::Retained]);
+    storage.undecodable_items.lock().unwrap().insert(tx_id);
+
+    let mut recovered = InMemoryPool::recover(
+        default_settings(),
+        Era::genesis(),
+        pool.save(),
+        storage.clone(),
+    )
+    .await;
+    assert_eq!(recovered.status(&[tx_id]), [Status::Retained]);
+
+    recovered.add_item(tx_id, tx.clone()).await.unwrap();
+    assert_eq!(storage.writes.load(Ordering::SeqCst), 3);
+    settle_queued_writes(&mut recovered).await;
+    assert_eq!(recovered.status(&[tx_id]), [Status::Pending]);
+    assert_eq!(stored_items(&recovered, tx_id).await, [tx]);
 }
 
 #[tokio::test]
@@ -1493,6 +1520,44 @@ async fn recovery_drops_a_confirmed_missing_body_and_preserves_unreadable_items(
     );
     assert_eq!(stored_items(&recovered, missing_id).await, [missing]);
     assert_eq!(stored_items(&recovered, unverified_id).await, [unverified]);
+}
+
+#[tokio::test]
+async fn an_undecodable_recovered_body_is_not_acknowledged_as_a_duplicate() {
+    for (included, status) in [(false, Status::Pending), (true, Status::Retained)] {
+        let storage = InMemoryStorageAdapter::default();
+        let mut pool = InMemoryPool::new(default_settings(), Era::genesis(), storage.clone());
+        let tx = tx("present but undecodable");
+        let key = tx.hash();
+
+        pool.add_item(key, tx.clone()).await.unwrap();
+        if included {
+            pool.on_canonical_chain_updated(HashMap::from([(key, Slot::from(10u64))]), vec![])
+                .await;
+        }
+        settle_queued_writes(&mut pool).await;
+        storage.undecodable_items.lock().unwrap().insert(key);
+
+        let mut recovered = InMemoryPool::recover(
+            default_settings(),
+            Era::genesis(),
+            pool.save(),
+            storage.clone(),
+        )
+        .await;
+        assert!(matches!(
+            recovered.add_item(key, tx.clone()).await,
+            Err(MempoolError::StorageError(_))
+        ));
+        assert_eq!(recovered.status(&[key]), [status]);
+        assert!(recovered.take_queued_writes().is_empty());
+
+        storage.undecodable_items.lock().unwrap().remove(&key);
+        assert!(matches!(
+            recovered.add_item(key, tx).await,
+            Err(MempoolError::ExistingItem)
+        ));
+    }
 }
 
 /// A tx whose block left the canonical chain is admitted again.

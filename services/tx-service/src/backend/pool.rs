@@ -190,9 +190,8 @@ where
     /// Writes storage has queued whose results the service has not collected
     /// yet.
     queued_writes: Vec<(QueuedWrite<ItemKey<Item>>, WriteReply)>,
-    /// Released items whose bodies storage failed to delete, and items
-    /// dropped after a failed store, which may have left an earlier body. They
-    /// are deleted again with the next release.
+    /// Released items whose bodies storage failed to delete. They are deleted
+    /// again when they are no longer held.
     failed_deletes: HashSet<ItemKey<Item>>,
     /// Entries whose bodies could not be checked during recovery.
     unverified_recovered_items: HashSet<ItemKey<Item>>,
@@ -436,23 +435,26 @@ where
             }
         }
 
-        // Retained bodies can be reused. Store the remaining items together.
-        let items: Vec<_> = admitted
+        if admitted.is_empty() {
+            return Vec::new();
+        }
+
+        // A transaction can have a different proof under the same key.
+        // Store the bodies from the reorg together, including retained items.
+        let items = admitted
             .iter()
-            .filter(|(key, _)| !self.removed_items.contains_key(*key))
-            .map(|(&key, admission)| (key, admission.item.clone()))
-            .collect();
-        if !items.is_empty() {
-            let keys = items.iter().map(|(key, _)| *key).collect();
-            match self.storage_adapter.store_items(items).await {
-                Ok(reply) => self.queue_write(QueuedWrite::Store(keys), reply),
-                Err(error) => {
-                    tracing::debug!(
-                        target: LOG_TARGET,
-                        "Could not store the reorged items admitted again: {error:?}"
-                    );
-                    admitted.retain(|key, _| self.removed_items.contains_key(key));
-                }
+            .map(|(&key, admission)| (key, admission.item.clone()));
+        match self.storage_adapter.store_items(items).await {
+            Ok(reply) => {
+                let keys = admitted.keys().copied().collect();
+                self.queue_write(QueuedWrite::Store(keys), reply);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    "Could not store the reorged items admitted again: {error:?}"
+                );
+                return Vec::new();
             }
         }
 
@@ -640,13 +642,7 @@ where
             .admit(&item)?;
 
         if self.unverified_recovered_items.contains(&key) {
-            match self.storage_adapter.contains_item(&key).await {
-                Ok(true) => {
-                    self.unverified_recovered_items.remove(&key);
-                }
-                Ok(false) => self.forget_item(&key),
-                Err(error) => return Err(MempoolError::StorageError(format!("{error:?}"))),
-            }
+            self.check_recovered_body(&key).await?;
         }
 
         if self.pending_items.contains_key(&key) || self.included_in_canonical.contains_key(&key) {
@@ -683,6 +679,35 @@ where
         })
     }
 
+    /// Confirm a recovered body before accepting a duplicate submission.
+    async fn check_recovered_body(&mut self, key: &ItemKey<Item>) -> Result<(), MempoolError> {
+        let present = self
+            .storage_adapter
+            .contains_item(key)
+            .await
+            .map_err(|error| MempoolError::StorageError(format!("{error:?}")))?;
+        if !present {
+            self.forget_item(key);
+            return Ok(());
+        }
+
+        // Readmission will replace the body. Leave it unverified until the
+        // replacement has been queued in case admission fails in the meantime.
+        if self.removed_items.contains_key(key) {
+            return Ok(());
+        }
+
+        let mut items = self.get_items_by_keys([*key]).await?;
+        if items.next().await.is_none_or(|item| item.hash() != *key) {
+            return Err(MempoolError::StorageError(
+                "Could not read the recovered transaction body".into(),
+            ));
+        }
+
+        self.unverified_recovered_items.remove(key);
+        Ok(())
+    }
+
     /// Make a stored or queued item pending.
     fn admit(
         &mut self,
@@ -697,6 +722,7 @@ where
         // `removed_items` and use the original admission time stored there.
         let removed_item = self.removed_items.remove(&key);
         let admitted_at = removed_item.unwrap_or(timestamp);
+        self.unverified_recovered_items.remove(&key);
         self.index_by_prefix(&key);
         self.evictor
             .on_add(&key, &item, timestamp, self.era_in_force, &block_slots);
@@ -818,11 +844,10 @@ where
         let mut missing = HashSet::new();
         for key in keys.into_iter().filter(|key| !loaded.contains(key)) {
             match self.storage_adapter.contains_item(&key).await {
-                Ok(true) => {}
                 Ok(false) => {
                     missing.insert(key);
                 }
-                Err(_) => {
+                Ok(true) | Err(_) => {
                     self.unverified_recovered_items.insert(key);
                 }
             }
@@ -930,15 +955,9 @@ where
         true
     }
 
-    /// Queue the store of the body of `item`, which is about to be admitted.
-    ///
-    /// A retired item is not stored again: it keeps its body until it is
-    /// released, and a failed second store would drop an item whose body is
-    /// there.
+    /// Queue a body's write before admitting it, including retained
+    /// readmissions.
     async fn store_body(&mut self, key: ItemKey<Item>, item: &Item) -> Result<(), MempoolError> {
-        if self.removed_items.contains_key(&key) {
-            return Ok(());
-        }
         let reply = self
             .storage_adapter
             .store_items([(key, item.clone())])
