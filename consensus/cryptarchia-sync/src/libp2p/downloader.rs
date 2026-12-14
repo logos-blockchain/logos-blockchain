@@ -1,15 +1,21 @@
-use futures::stream;
+use core::pin::pin;
+
+use futures::{
+    future::{Either, select},
+    stream,
+};
 use lb_log_targets::cryptarchia;
 use lb_utils::tokio::stream::ReadAhead;
 use libp2p::{PeerId, StreamProtocol};
 use libp2p_stream::Control;
-use tokio::{sync::oneshot, time, time::Duration};
+use tokio::{time, time::Duration};
 use tracing::{debug, warn};
 
 use crate::{
     BlocksRequest, TipResponse,
     libp2p::{
         behaviour::{BlocksResponseReader, BoxedStream, TipResponseReader},
+        era_end::Reply,
         errors::{ChainSyncError, ChainSyncErrorKind},
         messages::{BlocksResponse, RequestMessage},
         packing::unpack_from_reader,
@@ -38,7 +44,7 @@ impl Downloader {
         peer_id: PeerId,
         control: &mut Control,
         protocol_name: StreamProtocol,
-        reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
+        reply_sender: Reply<Result<TipResponse, ChainSyncError>>,
     ) -> Result<TipResponseReader, ChainSyncError> {
         let mut stream = open_stream(peer_id, control, protocol_name).await?;
 
@@ -59,7 +65,7 @@ impl Downloader {
         mut control: Control,
         request: BlocksRequest,
         protocol_name: StreamProtocol,
-        reply_sender: oneshot::Sender<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
+        reply_sender: Reply<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
     ) -> Result<BlocksResponseReader, ChainSyncError> {
         let mut stream = open_stream(peer_id, &mut control, protocol_name).await?;
 
@@ -126,39 +132,57 @@ impl Downloader {
         let libp2p_stream = blocks_response_reader.stream;
         let peer_id = blocks_response_reader.peer_id;
         let reply_channel = blocks_response_reader.reply_channel;
+        let era_end = reply_channel.era_end();
 
         #[expect(
             closure_returning_async_block,
             reason = "Signature expected by `try_unfold`"
         )]
-        let stream = stream::try_unfold(libp2p_stream, move |mut stream| async move {
-            let response =
-                time::timeout(timeout, unpack_from_reader(&mut stream, max_response_size)).await;
+        let stream = stream::try_unfold(
+            (libp2p_stream, era_end),
+            move |(mut stream, mut era_end)| async move {
+                // A response still being read at the end of the transition
+                // period of the era it was requested in ends there.
+                let response = {
+                    let ended = pin!(era_end.wait());
+                    let read = pin!(time::timeout(
+                        timeout,
+                        unpack_from_reader(&mut stream, max_response_size)
+                    ));
+                    match select(ended, read).await {
+                        Either::Left(((), _)) => None,
+                        Either::Right((response, _)) => Some(response),
+                    }
+                };
+                let Some(response) = response else {
+                    return Err(ChainSyncError::new(peer_id, ChainSyncErrorKind::EraEnded));
+                };
 
-            match response {
-                Ok(Ok(BlocksResponse::Block(block))) => Ok(Some((block, stream))),
-                Ok(Ok(BlocksResponse::NoMoreBlocks)) => {
-                    utils::close_stream(peer_id, stream).await?;
-                    Ok(None)
-                }
-                Ok(Ok(BlocksResponse::Failure(reason))) => {
-                    utils::close_stream(peer_id, stream).await?;
+                match response {
+                    Ok(Ok(BlocksResponse::Block(block))) => Ok(Some((block, (stream, era_end)))),
+                    Ok(Ok(BlocksResponse::NoMoreBlocks)) => {
+                        utils::close_stream(peer_id, stream).await?;
+                        Ok(None)
+                    }
+                    Ok(Ok(BlocksResponse::Failure(reason))) => {
+                        utils::close_stream(peer_id, stream).await?;
 
-                    Err(ChainSyncError {
-                        peer: peer_id,
-                        kind: ChainSyncErrorKind::BlockProviderUnavailable(reason),
-                    })
+                        Err(ChainSyncError {
+                            peer: peer_id,
+                            kind: ChainSyncErrorKind::BlockProviderUnavailable(reason),
+                        })
+                    }
+                    Ok(Err(e)) => {
+                        drop(utils::close_stream(peer_id, stream).await);
+                        Err(ChainSyncError::from((peer_id, e)))
+                    }
+                    Err(e) => {
+                        drop(utils::close_stream(peer_id, stream).await);
+                        Err(ChainSyncError::from((peer_id, e)))
+                    }
                 }
-                Ok(Err(e)) => {
-                    drop(utils::close_stream(peer_id, stream).await);
-                    Err(ChainSyncError::from((peer_id, e)))
-                }
-                Err(e) => {
-                    drop(utils::close_stream(peer_id, stream).await);
-                    Err(ChainSyncError::from((peer_id, e)))
-                }
-            }
-        });
+            },
+        );
 
         let boxed_stream: BoxedStream<_> =
             Box::new(
