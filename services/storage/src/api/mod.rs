@@ -10,7 +10,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::{StreamExt as _, stream::BoxStream};
+use futures::{StreamExt as _, TryStreamExt as _, stream::BoxStream};
 use lb_binary_codec::{
     bincode::{DeserializeOp as _, SerializeOp as _},
     canonical::{BinaryDecode, DecodeError},
@@ -33,7 +33,19 @@ use overwatch::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::oneshot;
 
-use crate::{StorageMsg, StorageService};
+use crate::{LOG_TARGET, StorageMsg, StorageService};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StorageApiError {
+    #[error("Storage service is unavailable: {0}")]
+    Unavailable(#[source] DynError),
+    #[error(transparent)]
+    ReplyDropped(#[from] oneshot::error::RecvError),
+    #[error("{0}")]
+    Backend(String),
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+}
 
 /// Typed API for the storage service.
 pub struct StorageApi<Tx = ()> {
@@ -119,8 +131,9 @@ impl<Tx> StorageApi<Tx> {
         key: Bytes,
     ) -> Result<Option<Value>, DynError> {
         let bytes = self
-            .request(|reply_channel| StorageMsg::Load { key, reply_channel })
+            .read(|reply_channel| StorageMsg::Load { key, reply_channel })
             .await?;
+
         bytes
             .map(|bytes| Value::from_bytes(&bytes))
             .transpose()
@@ -133,7 +146,7 @@ impl<Tx> StorageApi<Tx> {
         prefix: Bytes,
     ) -> Result<Vec<Value>, DynError> {
         let values = self
-            .request(|reply_channel| StorageMsg::LoadPrefix {
+            .read(|reply_channel| StorageMsg::LoadPrefix {
                 prefix,
                 start_key: None,
                 end_key: None,
@@ -152,7 +165,7 @@ impl<Tx> StorageApi<Tx> {
     /// Returns an error when storage cannot complete the read.
     pub async fn contains_transaction(&self, hash: TxHash) -> Result<bool, DynError> {
         let bytes = self
-            .request(|reply_channel| StorageMsg::Load {
+            .read(|reply_channel| StorageMsg::Load {
                 key: hash.into(),
                 reply_channel,
             })
@@ -163,22 +176,35 @@ impl<Tx> StorageApi<Tx> {
     async fn request<Reply>(
         &self,
         message: impl FnOnce(oneshot::Sender<Reply>) -> StorageMsg,
-    ) -> Result<Reply, DynError> {
+    ) -> Result<Reply, StorageApiError> {
         Ok(self.enqueue_request(message).await?.await?)
     }
 
     async fn enqueue_request<Reply>(
         &self,
         message: impl FnOnce(oneshot::Sender<Reply>) -> StorageMsg,
-    ) -> Result<oneshot::Receiver<Reply>, DynError> {
+    ) -> Result<oneshot::Receiver<Reply>, StorageApiError> {
         let (sender, receiver) = oneshot::channel();
-        self.relay.send(message(sender)).await?;
+        self.relay
+            .send(message(sender))
+            .await
+            .map_err(|error| StorageApiError::Unavailable(error.into()))?;
+
         Ok(receiver)
     }
 
+    async fn read<Reply>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<Result<Reply, String>>) -> StorageMsg,
+    ) -> Result<Reply, StorageApiError> {
+        self.request(message)
+            .await?
+            .map_err(StorageApiError::Backend)
+    }
+
     /// Return the stored block bytes.
-    pub async fn get_block_bytes(&self, id: &HeaderId) -> Result<Option<Bytes>, DynError> {
-        self.request(|response_tx| StorageMsg::GetBlock {
+    pub async fn get_block_bytes(&self, id: &HeaderId) -> Result<Option<Bytes>, StorageApiError> {
+        self.read(|response_tx| StorageMsg::GetBlock {
             header_id: *id,
             response_tx,
         })
@@ -195,43 +221,32 @@ impl<Tx> StorageApi<Tx> {
             .map_err(Into::into)
     }
 
-    pub async fn get_block_parent(&self, id: &HeaderId) -> Option<HeaderId> {
-        self.optional_request(|response_tx| StorageMsg::GetBlockParent {
+    pub async fn get_block_parent(
+        &self,
+        id: &HeaderId,
+    ) -> Result<Option<HeaderId>, StorageApiError> {
+        self.read(|response_tx| StorageMsg::GetBlockParent {
             header_id: *id,
             response_tx,
         })
         .await
     }
 
-    pub async fn get_block_events(&self, id: &HeaderId) -> Option<Events> {
+    pub async fn get_block_events(&self, id: &HeaderId) -> Result<Option<Events>, DynError> {
         let bytes = self
-            .optional_request(|response_tx| StorageMsg::GetBlockEvents {
+            .read(|response_tx| StorageMsg::GetBlockEvents {
                 header_id: *id,
                 response_tx,
             })
             .await?;
-        Events::try_from(bytes)
-            .inspect_err(|error| {
-                tracing::error!(%error, "Failed to convert block events loaded from storage");
-            })
-            .ok()
-    }
 
-    async fn optional_request<Reply>(
-        &self,
-        message: impl FnOnce(oneshot::Sender<Option<Reply>>) -> StorageMsg,
-    ) -> Option<Reply> {
-        let (sender, receiver) = oneshot::channel();
-        self.relay.send(message(sender)).await.unwrap();
-        receiver.await.unwrap_or_else(|error| {
-            tracing::error!(%error, "Failed to receive response from storage relay");
-            None
-        })
+        bytes.map(Events::try_from).transpose().map_err(Into::into)
     }
 
     pub async fn get_immutable_block_id(&self, slot: Slot) -> Result<Option<HeaderId>, DynError> {
-        self.request(|response_tx| StorageMsg::GetImmutableBlockId { slot, response_tx })
+        self.read(|response_tx| StorageMsg::GetImmutableBlockId { slot, response_tx })
             .await
+            .map_err(Into::into)
     }
 
     pub async fn store_immutable_block_ids(
@@ -249,7 +264,7 @@ impl<Tx> StorageApi<Tx> {
         limit: NonZeroUsize,
         descending: bool,
     ) -> Result<Vec<HeaderId>, DynError> {
-        self.request(|response_tx| {
+        self.read(|response_tx| {
             if descending {
                 StorageMsg::ScanImmutableBlockIdsReverse {
                     slot_range,
@@ -265,6 +280,7 @@ impl<Tx> StorageApi<Tx> {
             }
         })
         .await
+        .map_err(Into::into)
     }
 
     pub async fn remove_transactions(&self, hashes: &[TxHash]) -> Result<(), DynError>
@@ -357,18 +373,30 @@ impl<Tx> StorageApi<Tx>
 where
     Tx: BinaryDecode<Context = u32> + Hashable<Hash = TxHash> + StorageSize,
 {
+    /// Read and decode a stored block.
+    ///
+    /// Returns `None` if the block is missing. Read and decode failures are
+    /// logged and also return `None`. Use [`Self::try_get_block`] to receive
+    /// these failures as errors.
     pub async fn get_block(&self, id: &HeaderId) -> Option<Block<Tx>> {
-        let bytes = self
-            .optional_request(|response_tx| StorageMsg::GetBlock {
-                header_id: *id,
-                response_tx,
-            })
-            .await?;
-        decode_stored_block(&bytes).ok()
+        match self.try_get_block(id).await {
+            Ok(block) => block,
+            Err(error) => {
+                tracing::warn!(block_id = %id, %error, "Failed to read stored block");
+                None
+            }
+        }
     }
 
-    /// Read and verify a block, returning storage and decoding errors.
-    pub async fn try_get_block(&self, id: &HeaderId) -> Result<Option<Block<Tx>>, DynError> {
+    /// Read and decode a stored block.
+    ///
+    /// Returns `Ok(None)` if the block is missing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if storage is unavailable, the read fails, or the
+    /// stored block cannot be decoded.
+    pub async fn try_get_block(&self, id: &HeaderId) -> Result<Option<Block<Tx>>, StorageApiError> {
         self.get_block_bytes(id)
             .await?
             .map(|bytes| decode_stored_block(&bytes))
@@ -398,6 +426,8 @@ impl<Tx: Serialize + Hashable<Hash = TxHash>> StorageApi<Tx> {
 }
 
 impl<Tx: DeserializeOwned + Hashable<Hash: Into<TxHash>> + Send + 'static> StorageApi<Tx> {
+    /// Stream readable transactions, skipping failures reported by
+    /// [`Self::try_get_transactions`].
     pub async fn get_transactions(
         &self,
         hashes: Vec<TxHash>,
@@ -409,8 +439,8 @@ impl<Tx: DeserializeOwned + Hashable<Hash: Into<TxHash>> + Send + 'static> Stora
             .boxed())
     }
 
-    /// Like [`Self::get_transactions`], but yields decode errors instead of
-    /// skipping them.
+    /// Stream transactions in request order, omitting missing keys and
+    /// yielding read and decode failures as errors.
     pub async fn try_get_transactions(
         &self,
         hashes: Vec<TxHash>,
@@ -422,7 +452,13 @@ impl<Tx: DeserializeOwned + Hashable<Hash: Into<TxHash>> + Send + 'static> Stora
             })
             .await?;
         Ok(stream
-            .map(|bytes| Tx::from_bytes(&bytes).map_err(Into::into))
+            .map(|result| {
+                let bytes = result?;
+                Ok::<_, DynError>(Tx::from_bytes(&bytes)?)
+            })
+            .inspect_err(|error| {
+                tracing::warn!(target: LOG_TARGET, %error, "Failed to read stored transaction");
+            })
             .boxed())
     }
 }

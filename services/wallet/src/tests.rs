@@ -102,7 +102,7 @@ async fn unavailable_events_leave_a_notified_block_for_backfill() {
         nullifiers: vec![],
         commitments: vec![commitment],
     })));
-    let storage = storage_for_backfill([block, child], events, None);
+    let storage = storage_for_backfill([block, child], events, Ok(None));
     let cryptarchia = chain_for_backfill(genesis, block_id, child_id);
     let (kms_sender, _) = mpsc::channel(1);
     let kms = KmsServiceApi::new(OutboundRelay::new(kms_sender));
@@ -138,6 +138,16 @@ async fn unavailable_events_leave_a_notified_block_for_backfill() {
 
 #[tokio::test]
 async fn undecodable_events_stop_backfill_until_they_can_be_loaded() {
+    assert_backfill_retries_event_read_errors(Ok(Bytes::from_static(b"invalid events"))).await;
+}
+
+#[tokio::test]
+async fn storage_errors_stop_backfill_until_events_can_be_loaded() {
+    assert_backfill_retries_event_read_errors(Err("test backend event read error".to_owned()))
+        .await;
+}
+
+async fn assert_backfill_retries_event_read_errors(first_event_response: Result<Bytes, String>) {
     let known_note = KnownNote {
         note: Note::new(25, Fr::from(1u64), ZkPublicKey::new(Fr::from(2u64))),
         note_set: NoteSetIndex::Ledger,
@@ -159,11 +169,8 @@ async fn undecodable_events_stop_backfill_until_they_can_be_loaded() {
         nullifiers: vec![],
         commitments: vec![commitment],
     })));
-    let storage = storage_for_backfill(
-        [block, child],
-        events,
-        Some(Bytes::from_static(b"invalid events")),
-    );
+    let expected_source = first_event_response.as_ref().err().cloned();
+    let storage = storage_for_backfill([block, child], events, first_event_response.map(Some));
     let cryptarchia = chain_for_backfill(genesis, block_id, child_id);
     let (kms_sender, _) = mpsc::channel(1);
     let kms = KmsServiceApi::new(OutboundRelay::new(kms_sender));
@@ -177,10 +184,19 @@ async fn undecodable_events_stop_backfill_until_they_can_be_loaded() {
         &settings.era_schedule,
     )
     .await;
-    assert!(matches!(
-        result,
-        Err(WalletServiceError::BlockEventsUnavailable(id)) if id == block_id
-    ));
+    let error = result.expect_err("unreadable block events should stop backfill");
+    let WalletServiceError::BlockEventsReadFailed {
+        block_id: failed_block,
+        source,
+    } = error
+    else {
+        panic!("expected the block event read error, got {error:?}");
+    };
+    assert_eq!(failed_block, block_id);
+    if let Some(expected_source) = expected_source {
+        assert!(source.to_string().contains(&expected_source));
+    }
+    assert_eq!(state.lib(), genesis);
     assert!(!state.wallet().has_processed_block(block_id));
     assert!(!state.wallet().has_processed_block(child_id));
 
@@ -698,7 +714,7 @@ pub fn storage_with_records(records: HashMap<Bytes, Bytes>) -> StorageApi<TestTx
         while let Some(request) = requests.recv().await {
             match request {
                 StorageMsg::Load { key, reply_channel } => {
-                    drop(reply_channel.send(records.get(&key).cloned()));
+                    drop(reply_channel.send(Ok(records.get(&key).cloned())));
                 }
                 StorageMsg::LoadPrefix {
                     prefix,
@@ -710,7 +726,7 @@ pub fn storage_with_records(records: HashMap<Bytes, Bytes>) -> StorageApi<TestTx
                         .filter(|(key, _)| key.starts_with(&prefix))
                         .map(|(_, value)| value.clone())
                         .collect();
-                    drop(reply_channel.send(values));
+                    drop(reply_channel.send(Ok(values)));
                 }
                 _ => panic!("unexpected storage request"),
             }
@@ -927,7 +943,7 @@ fn create_block(parent: HeaderId, slot: u64) -> Block<TestTx> {
 fn storage_for_backfill(
     blocks: [Block<TestTx>; 2],
     block_events: Events,
-    first_event_response: Option<Bytes>,
+    first_event_response: Result<Option<Bytes>, String>,
 ) -> StorageApi<TestTx> {
     let [block, child] = blocks;
     let block_id = block.header().id();
@@ -948,7 +964,9 @@ fn storage_for_backfill(
                 StorageMsg::GetBlock {
                     header_id,
                     response_tx,
-                } => response_tx.send(blocks.get(&header_id).cloned()).unwrap(),
+                } => response_tx
+                    .send(Ok(blocks.get(&header_id).cloned()))
+                    .unwrap(),
                 StorageMsg::GetBlockEvents {
                     header_id,
                     response_tx,
@@ -957,7 +975,7 @@ fn storage_for_backfill(
                         fail_first_event_read = false;
                         first_event_response.clone()
                     } else {
-                        events.get(&header_id).cloned()
+                        Ok(events.get(&header_id).cloned())
                     };
                     response_tx.send(response).unwrap();
                 }

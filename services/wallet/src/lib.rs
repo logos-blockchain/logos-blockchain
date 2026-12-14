@@ -114,8 +114,22 @@ pub enum WalletServiceError {
     #[error("Block {0} not found in storage")]
     BlockNotFoundInStorage(HeaderId),
 
-    #[error("Events for block {0} are unavailable in storage")]
-    BlockEventsUnavailable(HeaderId),
+    #[error("Failed to read block {block_id} from storage: {source}")]
+    BlockReadFailed {
+        block_id: HeaderId,
+        #[source]
+        source: DynError,
+    },
+
+    #[error("Events for block {0} not found in storage")]
+    BlockEventsNotFoundInStorage(HeaderId),
+
+    #[error("Failed to read events for block {block_id} from storage: {source}")]
+    BlockEventsReadFailed {
+        block_id: HeaderId,
+        #[source]
+        source: DynError,
+    },
 
     #[error(transparent)]
     WalletError(#[from] WalletError),
@@ -2157,8 +2171,12 @@ where
         storage: &StorageApi<Tx>,
     ) -> Result<Block<Tx>, WalletServiceError> {
         storage
-            .get_block(&header_id)
+            .try_get_block(&header_id)
             .await
+            .map_err(|source| WalletServiceError::BlockReadFailed {
+                block_id: header_id,
+                source: source.into(),
+            })?
             .ok_or(WalletServiceError::BlockNotFoundInStorage(header_id))
     }
 
@@ -2169,7 +2187,11 @@ where
         storage
             .get_block_events(&header_id)
             .await
-            .ok_or(WalletServiceError::BlockEventsUnavailable(header_id))
+            .map_err(|source| WalletServiceError::BlockEventsReadFailed {
+                block_id: header_id,
+                source,
+            })?
+            .ok_or(WalletServiceError::BlockEventsNotFoundInStorage(header_id))
     }
 
     async fn handle_lib_update(
