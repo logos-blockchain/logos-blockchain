@@ -31,8 +31,10 @@ use overwatch::DynError;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::{
-    Error as ChainError, IbdConfig, OrphanConfig, mempool::adapter::MempoolAdapter,
-    network::NetworkAdapter, sync::orphan_handler::OrphanBlocksDownloader,
+    Error as ChainError, IbdConfig, OrphanConfig,
+    mempool::adapter::MempoolAdapter,
+    network::{NetworkAdapter, ended_with_its_era},
+    sync::orphan_handler::OrphanBlocksDownloader,
 };
 
 const LOG_TARGET: &str = chain::network::bootstrap::IBD;
@@ -314,10 +316,15 @@ where
     I: IntoIterator<Item = NetAdapter::PeerId>,
 {
     let tips: HashSet<HeaderId> = join_all(peers.into_iter().map(async |peer| {
-        let result: Result<HeaderId, DynError> = match network.request_tip(peer).await {
-            Ok(TipResponse::Tip { tip, .. }) => Ok(tip),
-            Ok(TipResponse::Failure(reason)) => Err(DynError::from(reason)),
-            Err(e) => Err(e),
+        let result: Result<HeaderId, DynError> = loop {
+            match network.request_tip(peer).await {
+                Ok(TipResponse::Tip { tip, .. }) => break Ok(tip),
+                Ok(TipResponse::Failure(reason)) => break Err(DynError::from(reason)),
+                Err(e) if ended_with_its_era(&e) => {
+                    debug!(target: LOG_TARGET, "the tip request to {peer:?} ended with its era; sending it again");
+                }
+                Err(e) => break Err(e),
+            }
         };
         result
             .inspect_err(|e| warn!(target: LOG_TARGET, "failed to fetch tip from {peer:?}: {e}"))
@@ -405,7 +412,7 @@ mod tests {
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::{EpochConfig, Era, Slot, UncleSlots};
-    use lb_cryptarchia_sync::AdditionalBlocks;
+    use lb_cryptarchia_sync::{AdditionalBlocks, ChainSyncError, ChainSyncErrorKind};
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_ledger::{
         LedgerState,
@@ -413,7 +420,7 @@ mod tests {
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
     use lb_network_service::{
-        backends::NetworkBackend,
+        backends::{NetworkBackend, libp2p::PeerId},
         message::{BackendNetworkMsg, ChainSyncEvent},
     };
     use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
@@ -508,6 +515,27 @@ mod tests {
         .await;
 
         assert!(matches!(result, Err(Error::AllPeersFailed(_))));
+    }
+
+    /// A tip request dropped at the end of its era is sent again at once, and
+    /// spends no attempt.
+    #[tokio::test]
+    async fn a_tip_request_that_ends_with_its_era_is_sent_again() {
+        let tip = Block::new(1, GENESIS_ID, 1, 1);
+        let peer = BlockProvider::new(vec![Block::genesis(), tip.clone()], Ok(tip.clone()));
+        peer.era_ended_tips.store(1, Ordering::SeqCst);
+        let network = MockNetworkAdapter::<()>::new(vec![(NodeId(0), peer.clone())]);
+        let config = IbdConfig {
+            tips_fetch_max_attempts: 0,
+            ..config([NodeId(0)].into())
+        };
+
+        let tips = fetch_tips_with_retry(&network, &config)
+            .await
+            .expect("the tip comes on the request sent again");
+
+        assert_eq!(tips, HashSet::from([tip.id]));
+        assert_eq!(peer.era_ended_tips.load(Ordering::SeqCst), 0);
     }
 
     /// If only some peers return a tip, IBD proceeds with the ones that did.
@@ -836,6 +864,8 @@ mod tests {
         chain: Vec<Block>,
         tips: Vec<Result<Block, ()>>,
         tip_call_count: Arc<AtomicUsize>,
+        /// How many tip requests, first, end with their era.
+        era_ended_tips: Arc<AtomicUsize>,
     }
 
     impl BlockProvider {
@@ -849,6 +879,7 @@ mod tests {
                 chain,
                 tips,
                 tip_call_count: Arc::new(AtomicUsize::new(0)),
+                era_ended_tips: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -922,11 +953,22 @@ mod tests {
         }
 
         async fn request_tip(&self, peer: Self::PeerId) -> Result<TipResponse, DynError> {
-            let tip = self
+            let provider = self
                 .providers
                 .iter()
-                .find_map(|(id, p)| (*id == peer).then(|| p.next_tip()))
+                .find_map(|(id, p)| (*id == peer).then_some(p))
                 .expect("test setup: peer must exist in providers");
+            if provider
+                .era_ended_tips
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(Box::new(ChainSyncError::new(
+                    PeerId::random(),
+                    ChainSyncErrorKind::EraEnded,
+                )));
+            }
+            let tip = provider.next_tip();
             match tip {
                 Ok(tip) => Ok(TipResponse::Tip {
                     tip: tip.id,
