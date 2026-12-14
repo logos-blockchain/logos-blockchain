@@ -33,8 +33,10 @@ use tokio::{
 use tracing::{debug, info};
 
 use crate::{
-    Error as ChainError, ingestion::UncleDownloadStart, mempool::adapter::MempoolAdapter,
-    network::NetworkAdapter,
+    Error as ChainError,
+    ingestion::UncleDownloadStart,
+    mempool::adapter::MempoolAdapter,
+    network::{NetworkAdapter, ended_with_its_era},
 };
 
 const LOG_TARGET: &str = chain::network::bootstrap::IBD;
@@ -216,15 +218,22 @@ where
     }
 
     async fn tip_of(&self, peer: Net::PeerId) -> Option<HeaderId> {
-        match self.network.request_tip(peer).await {
-            Ok(TipResponse::Tip { tip, .. }) => Some(tip),
-            Ok(TipResponse::Failure(reason)) => {
-                debug!(target: LOG_TARGET, ?peer, ?reason, "no tip from the peer");
-                None
-            }
-            Err(error) => {
-                debug!(target: LOG_TARGET, ?peer, %error, "no tip from the peer");
-                None
+        loop {
+            match self.network.request_tip(peer).await {
+                Ok(TipResponse::Tip { tip, .. }) => return Some(tip),
+                Ok(TipResponse::Failure(reason)) => {
+                    debug!(target: LOG_TARGET, ?peer, ?reason, "no tip from the peer");
+                    return None;
+                }
+                // Not a failed request: it is sent again at once, over the
+                // era in force.
+                Err(error) if ended_with_its_era(&error) => {
+                    debug!(target: LOG_TARGET, ?peer, "the tip request ended with its era; sending it again");
+                }
+                Err(error) => {
+                    debug!(target: LOG_TARGET, ?peer, %error, "no tip from the peer");
+                    return None;
+                }
             }
         }
     }
@@ -262,19 +271,31 @@ where
                 return last_valid;
             };
             let additional = additional_blocks(self.recorded, &named, latest_downloaded);
-            let Ok(mut blocks) = self
+            let mut blocks = match self
                 .network
                 .request_blocks_from_peer(peer, tip, state.best_tip, state.lib, additional)
                 .await
-            else {
-                return last_valid;
+            {
+                Ok(blocks) => blocks,
+                // Not a failed request: it is sent again at once, over the era
+                // in force.
+                Err(error) if ended_with_its_era(&error) => continue,
+                Err(_) => return last_valid,
             };
             let mut received = false;
+            let mut era_ended = false;
             while let Some(item) = blocks.next().await {
-                // Only "NoMoreBlocks" ends a response cleanly. A response that
-                // stops before it is a failed request.
-                let Ok((block_id, block)) = item else {
-                    return last_valid;
+                let (block_id, block) = match item {
+                    Ok(item) => item,
+                    // Not a failed request: the download goes on at once from
+                    // the latest downloaded block, over the era in force.
+                    Err(error) if ended_with_its_era(&error) => {
+                        era_ended = true;
+                        break;
+                    }
+                    // Only "NoMoreBlocks" ends a response cleanly. A response
+                    // that stops before it is a failed request.
+                    Err(_) => return last_valid,
                 };
                 received = true;
                 latest_downloaded = Some(block_id);
@@ -289,7 +310,7 @@ where
                     return last_valid;
                 }
             }
-            if !received {
+            if !received && !era_ended {
                 return last_valid;
             }
         }
@@ -324,7 +345,11 @@ mod tests {
     use futures::{FutureExt as _, stream};
     use lb_core::block::Proposal;
     use lb_cryptarchia_engine::Era;
-    use lb_network_service::message::{BackendNetworkMsg, ChainSyncEvent};
+    use lb_cryptarchia_sync::{ChainSyncError, ChainSyncErrorKind};
+    use lb_network_service::{
+        backends::libp2p::PeerId,
+        message::{BackendNetworkMsg, ChainSyncEvent},
+    };
     use overwatch::{DynError, services::relay::OutboundRelay};
 
     use super::*;
@@ -350,6 +375,13 @@ mod tests {
         delay: Duration,
         /// Whether each response stops with an error after its blocks.
         stops: bool,
+        /// How many tip requests, first, end with their era.
+        era_ended_tips: usize,
+        /// How many requests for blocks, first, end with their era before a
+        /// response.
+        era_ended_requests: usize,
+        /// How many responses, first, end with their era after their blocks.
+        era_ended_responses: usize,
     }
 
     #[derive(Default)]
@@ -377,6 +409,18 @@ mod tests {
         fn state(&self) -> std::sync::MutexGuard<'_, MockNetworkState> {
             self.0.lock().unwrap()
         }
+    }
+
+    fn era_ended() -> DynError {
+        Box::new(ChainSyncError::new(
+            PeerId::random(),
+            ChainSyncErrorKind::EraEnded,
+        ))
+    }
+
+    /// Takes one from `count`, if it is not 0.
+    fn take_one(count: &mut usize) -> bool {
+        count.checked_sub(1).map(|left| *count = left).is_some()
     }
 
     fn next<T: Clone>(queue: &mut VecDeque<T>) -> Option<T> {
@@ -416,15 +460,16 @@ mod tests {
         }
 
         async fn request_tip(&self, peer: Self::PeerId) -> Result<TipResponse, DynError> {
-            let tip = {
-                let mut state = self.state();
-                state.tip_requests.insert(peer);
-                state
-                    .peers
-                    .get_mut(&peer)
-                    .and_then(|peer| next(&mut peer.tips))
-            }
-            .ok_or("no tip")?;
+            let mut state = self.state();
+            state.tip_requests.insert(peer);
+            let peer = state.peers.get_mut(&peer).ok_or("unknown peer")?;
+            let reply = if take_one(&mut peer.era_ended_tips) {
+                Err(era_ended())
+            } else {
+                next(&mut peer.tips).ok_or_else(|| DynError::from("no tip"))
+            };
+            drop(state);
+            let tip = reply?;
             Ok(TipResponse::Tip {
                 tip,
                 slot: 0.into(),
@@ -453,15 +498,21 @@ mod tests {
             state.known.push((local_tip, latest_immutable_block));
             state.request_times.push(Instant::now());
             let peer = state.peers.get_mut(&peer).ok_or("unknown peer")?;
+            if take_one(&mut peer.era_ended_requests) {
+                return Err(era_ended());
+            }
             let blocks = peer
                 .responses
                 .get_mut(&target_block)
                 .and_then(next)
                 .unwrap_or_default();
             let delay = peer.delay;
-            let stop = peer
-                .stops
-                .then(|| Err(DynError::from("the response stopped")));
+            let stop = if take_one(&mut peer.era_ended_responses) {
+                Some(Err(era_ended()))
+            } else {
+                peer.stops
+                    .then(|| Err(DynError::from("the response stopped")))
+            };
             drop(state);
             let items = blocks.into_iter().map(Ok).chain(stop);
             Ok(Box::new(Box::pin(stream::iter(items).then(
@@ -575,7 +626,7 @@ mod tests {
             tips: VecDeque::from([tip]),
             responses: HashMap::from([(tip, VecDeque::from([blocks]))]),
             delay,
-            stops: false,
+            ..MockPeer::default()
         }
     }
 
@@ -684,6 +735,90 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_tip_request_that_ends_with_its_era_is_sent_again_at_once() {
+        // The tip is in the tree, so the handling ends once it arrives.
+        let network = MockNetwork::default().with_peer(
+            1,
+            MockPeer {
+                era_ended_tips: 1,
+                ..delivering(id(0), Vec::new(), Duration::ZERO)
+            },
+        );
+        let took = run_round(&network, &MockChain::holding([id(0)]), &[1], id(0)).await;
+        assert_eq!(
+            took,
+            Duration::ZERO,
+            "the tip is not requested again after T_round"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_blocks_request_that_ends_with_its_era_is_sent_again_at_once() {
+        // The request ends with its era before its response, or its response
+        // ends with it before a block. The next response delivers the blocks.
+        let before_the_response = MockPeer {
+            era_ended_requests: 1,
+            ..delivering(id(2), vec![id(1), id(2)], Duration::ZERO)
+        };
+        let before_a_block = MockPeer {
+            responses: HashMap::from([(id(2), VecDeque::from([Vec::new(), vec![id(1), id(2)]]))]),
+            era_ended_responses: 1,
+            ..delivering(id(2), Vec::new(), Duration::ZERO)
+        };
+        for peer in [before_the_response, before_a_block] {
+            let network = MockNetwork::default().with_peer(1, peer);
+            let chain = MockChain::holding([id(0)]);
+            let took = run_round(&network, &chain, &[1], id(0)).await;
+            assert_eq!(chain.applied(), [id(1), id(2)]);
+            let times = network.state().request_times.clone();
+            assert_eq!(times.len(), 2);
+            assert_eq!(
+                times[1], times[0],
+                "the request is sent again at once, not after T_round"
+            );
+            assert_eq!(
+                took, ROUND_DELAY,
+                "the tip is requested again after T_round"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_response_that_ends_with_its_era_goes_on_from_its_latest_block() {
+        // The peer delivers block 1 at 1 s, and its response ends with its
+        // era at 2 s. Its next responses are empty, and it never delivers its
+        // tip.
+        let network = MockNetwork::default().with_peer(
+            1,
+            MockPeer {
+                tips: VecDeque::from([id(9)]),
+                responses: HashMap::from([(id(9), VecDeque::from([vec![id(1)], Vec::new()]))]),
+                delay: Duration::from_secs(1),
+                era_ended_responses: 1,
+                ..MockPeer::default()
+            },
+        );
+        let chain = MockChain::holding([id(0)]);
+        let took = run_round(&network, &chain, &[1], id(0)).await;
+        assert_eq!(chain.applied(), [id(1)]);
+        let state = network.state();
+        assert!(
+            state.requests[1].contains(&id(1)),
+            "the next request names the latest downloaded block"
+        );
+        assert_eq!(
+            state.request_times[1] - state.request_times[0],
+            Duration::from_secs(2),
+            "the next request comes as the response ends, not after T_round"
+        );
+        assert_eq!(
+            took,
+            Duration::from_secs(1) + OFFLINE_LIMIT,
+            "only block 1 counts, at 1 s: the end of the era at 2 s does not"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_handling_of_a_peer_waits_for_the_missing_uncles() {
         let network =
             MockNetwork::default().with_peer(1, delivering(id(0), Vec::new(), Duration::ZERO));
@@ -713,7 +848,7 @@ mod tests {
                     (id(4), VecDeque::from([vec![id(3), id(4)]])),
                 ]),
                 delay: Duration::ZERO,
-                stops: false,
+                ..MockPeer::default()
             },
         );
         let recorded = id(100);
