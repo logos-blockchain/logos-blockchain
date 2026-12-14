@@ -1,6 +1,7 @@
 use std::num::NonZero;
 
 use lb_binary_codec::canonical::codec_fixtures;
+use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
 use lb_key_management_system_keys::keys::{
     Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey,
 };
@@ -9,17 +10,16 @@ use crate::{
     mantle::{
         channel::{SlotTimeframe, SlotTimeout},
         fixtures::ops::op_values::{
-            CHANNEL_CONFIG, CHANNEL_CONFIG_PAYLOAD_HEX, CHANNEL_TRANSFER,
-            CHANNEL_TRANSFER_PAYLOAD_HEX, CHANNEL_WITHDRAW, CHANNEL_WITHDRAW_PAYLOAD_HEX, DEPOSIT,
-            DEPOSIT_PAYLOAD_HEX, INSCRIPTION, INSCRIPTION_PAYLOAD_HEX,
+            CHANNEL_CONFIG, CHANNEL_CONFIG_PAYLOAD_HEX, CHANNEL_WITHDRAW,
+            CHANNEL_WITHDRAW_PAYLOAD_HEX, DEPOSIT, DEPOSIT_PAYLOAD_HEX, INSCRIPTION,
+            INSCRIPTION_PAYLOAD_HEX,
         },
-        ledger::{Inputs, Outputs},
+        notes::{InputNullifiers, NoteNullifier, OutputCommitments},
         ops::channel::{
             ChannelId, MsgId,
-            channel_transfer::ChannelTransferOp,
             config::{ChannelConfigFields, ChannelConfigOp},
             deposit::{DepositOp, Metadata},
-            inscribe::{Inscription, InscriptionOp},
+            inscribe::{Inscription, InscriptionOp, MiniBlocks, Step},
             withdraw::ChannelWithdrawOp,
         },
     },
@@ -28,7 +28,7 @@ use crate::{
 
 codec_fixtures!(ChannelId, Self::from([0u8; 32]) => "0000000000000000000000000000000000000000000000000000000000000000");
 codec_fixtures!(MsgId, Self::from([0u8; 32]) => "0000000000000000000000000000000000000000000000000000000000000000");
-const MINIMAL_CHANNEL_CONFIG_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000101010101010101010101010101010101010101010101010101010101010101000000000000000001000100";
+const MINIMAL_CHANNEL_CONFIG_HEX: &str = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100010101010101010101010101010101010101010101010101010101010101010100000000000000000100";
 
 codec_fixtures!(
     ChannelConfigOp,
@@ -38,7 +38,6 @@ codec_fixtures!(
         [Ed25519PublicKey::from_bytes(&[1u8; _]).unwrap()].into(),
         SlotTimeframe::from(0u32),
         SlotTimeout::from(0u32),
-        NonZero::<u16>::MIN,
         NonZero::<u16>::MIN,
     )
     .unwrap() => MINIMAL_CHANNEL_CONFIG_HEX,
@@ -54,7 +53,6 @@ codec_fixtures!(
         posting_timeframe: SlotTimeframe::from(0u32),
         posting_timeout: SlotTimeout::from(0u32),
         configuration_threshold: NonZero::<u16>::MIN,
-        transfer_threshold: NonZero::<u16>::MIN,
     } => MINIMAL_CHANNEL_CONFIG_HEX
 );
 codec_fixtures!(
@@ -62,9 +60,12 @@ codec_fixtures!(
     context = u32::MAX,
     Self {
         channel_id: ChannelId::from([0u8; 32]),
-        inputs: Inputs::empty(),
+        inputs: InputNullifiers::default(),
+        commitment_merkle_root: Fr::ZERO,
+        outputs: OutputCommitments::default(),
+        excess_value: 0,
         metadata: Metadata::empty(),
-    } => "00000000000000000000000000000000000000000000000000000000000000000000000000",
+    } => "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     DEPOSIT.clone() => DEPOSIT_PAYLOAD_HEX,
 );
 codec_fixtures!(
@@ -75,25 +76,25 @@ codec_fixtures!(
         inscription: Inscription::new_unchecked(b"genesis".to_vec()),
         parent: MsgId::from([0u8; 32]),
         signer: UnverifiedEd25519PublicKey::from_bytes(&[0u8; _]).unwrap(),
-    } => "00000000000000000000000000000000000000000000000000000000000000000700000067656e6573697300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        mini_blocks: MiniBlocks::default(),
+    } => "00000000000000000000000000000000000000000000000000000000000000000700000067656e65736973000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     INSCRIPTION.clone() => INSCRIPTION_PAYLOAD_HEX,
+);
+codec_fixtures!(
+    Step,
+    context = (u32::MAX, ()),
+    Self { inputs: [NoteNullifier(Fr::ONE)].into(), outputs: OutputCommitments::default(), commitment_merkle_root: Fr::ZERO, inscription: Inscription::default() }
+        => "01010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
 );
 codec_fixtures!(
     ChannelWithdrawOp,
     Self {
         channel_id: ChannelId::from([0u8; 32]),
-        inputs: Inputs::empty(),
-    } => "000000000000000000000000000000000000000000000000000000000000000000",
+        inputs: InputNullifiers::default(),
+        commitment_merkle_root: Fr::ZERO,
+        outputs: OutputCommitments::default(),
+    } => "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
     CHANNEL_WITHDRAW.clone() => CHANNEL_WITHDRAW_PAYLOAD_HEX,
-);
-codec_fixtures!(
-    ChannelTransferOp,
-    Self {
-        channel_id: ChannelId::from([0u8; 32]),
-        inputs: Inputs::empty(),
-        outputs: Outputs::empty(),
-    } => "00000000000000000000000000000000000000000000000000000000000000000000",
-    CHANNEL_TRANSFER.clone() => CHANNEL_TRANSFER_PAYLOAD_HEX,
 );
 
 codec_fixtures!(ChannelMultiSigProof,

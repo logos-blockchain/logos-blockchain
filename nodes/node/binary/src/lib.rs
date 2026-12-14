@@ -5,7 +5,7 @@ pub mod generic_services;
 pub mod global_allocators;
 pub mod panic;
 
-use color_eyre::eyre::{Result, eyre};
+use anyhow::{Result, anyhow};
 use lb_core::mantle::{
     ledger::verification_mode::StandardMode,
     transactions::states::{Preverified, Unverified},
@@ -171,6 +171,7 @@ pub fn run_node_from_config(
             eras,
             config.deployment.genesis_block(),
             &recovery_data,
+            &config.user.state,
         );
 
     let mempool_service_config = MempoolConfig {
@@ -241,7 +242,7 @@ pub fn run_node_from_config(
         },
         handle,
     )
-    .map_err(|e| eyre!("Error encountered: {}", e))?;
+    .map_err(|e| anyhow!("Error encountered: {e}"))?;
     Ok(app)
 }
 

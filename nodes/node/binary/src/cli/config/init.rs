@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use color_eyre::eyre::{Result, WrapErr as _};
+use anyhow::{Context as _, Result};
 use lb_utils::yaml::{OnUnknownKeys, deserialize_from_value};
 use libp2p::PeerId;
 use serde_yaml::{Mapping, Value};
@@ -10,8 +10,9 @@ use crate::{
     UserConfig,
     cli::InitArgs,
     config::{
-        changed_values, keystore::Keystore, update_api, update_blend, update_cryptarchia,
-        update_network, update_sdp, update_state, update_tracing, with_version,
+        changed_values, check_leader_funding_key, check_pow_claim_targets, keystore::Keystore,
+        update_api, update_blend, update_cryptarchia, update_network, update_sdp, update_state,
+        update_tracing, with_version,
     },
 };
 
@@ -45,6 +46,8 @@ pub fn run(mut args: InitArgs) -> Result<()> {
     let mut config = defaults.clone();
     let output = args.output.clone();
     apply(&mut config, args)?;
+    check_leader_funding_key(&config)?;
+    check_pow_claim_targets(&config)?;
 
     let overrides = with_version(
         changed_values(
@@ -58,7 +61,7 @@ pub fn run(mut args: InitArgs) -> Result<()> {
         create_parent_dirs(&keystore_path, "keystore")?;
         keystore
             .save(&keystore_path)
-            .wrap_err_with(|| format!("writing keystore to {}", keystore_path.display()))?;
+            .with_context(|| format!("writing keystore to {}", keystore_path.display()))?;
     }
     write_creating_parent_dirs(&output, &serde_yaml::to_string(&overrides)?, "user config")?;
 
@@ -70,7 +73,7 @@ pub fn run(mut args: InitArgs) -> Result<()> {
 fn write_creating_parent_dirs(path: &Path, contents: &str, description: &str) -> Result<()> {
     create_parent_dirs(path, description)?;
     std::fs::write(path, contents)
-        .wrap_err_with(|| format!("writing {description} to {}", path.display()))
+        .with_context(|| format!("writing {description} to {}", path.display()))
 }
 
 /// Creates any missing parent directories of `path`, and names the offending
@@ -78,7 +81,7 @@ fn write_creating_parent_dirs(path: &Path, contents: &str, description: &str) ->
 fn create_parent_dirs(path: &Path, description: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
-            .wrap_err_with(|| format!("creating {description} directory {}", parent.display()))?;
+            .with_context(|| format!("creating {description} directory {}", parent.display()))?;
     }
     Ok(())
 }

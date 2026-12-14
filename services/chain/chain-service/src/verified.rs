@@ -2,7 +2,7 @@
 
 use lb_binary_codec::canonical::BinaryDecode;
 use lb_core::{
-    block::{Block, BlockTransactions, UncleHeaders, verify_header_alone, verify_header_signature},
+    block::{Block, BlockTransactions, UncleHeaders, verify_header_alone},
     header::{Header, HeaderId},
     mantle::{
         TxHash,
@@ -11,33 +11,30 @@ use lb_core::{
     proofs::leader_proof::LeaderProof as _,
 };
 use lb_cryptarchia_engine::Slot;
-use lb_key_management_system_keys::keys::Ed25519Signature;
 use lb_ledger::LedgerError;
 use lb_storage_service::api::StorageApi;
 
 use crate::{Cryptarchia, Error};
 
-/// A header that passed Block Header Verification, with the uncles and the
-/// signature it was verified with.
+/// A header that passed Block Header Verification, with the uncles it was
+/// verified with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedBlockHeader {
     header: Header,
-    signature: Ed25519Signature,
     uncle_headers: UncleHeaders,
 }
 
 impl VerifiedBlockHeader {
-    /// Verifies `header` with `uncle_headers` and `signature` against the
-    /// block tree and the ledger of `cryptarchia` at `current_slot`.
+    /// Verifies `header` with `uncle_headers` against the block tree and the
+    /// ledger of `cryptarchia` at `current_slot`.
     ///
     /// This checks the rules 5~10 of [Block Header Validation](https://lip.logos.co/blockchain/raw/cryptarchia-v1-protocol.html#block-header-validation),
-    /// as well as the rules that need the header alone, and the signature.
+    /// as well as the rules that need the header alone.
     /// Rule 8 (Block is a descendant of LIB) is implied by Rule 7, since all
     /// forks deeper than LIB are pruned.
     pub(crate) fn new(
         header: Header,
         uncle_headers: UncleHeaders,
-        signature: Ed25519Signature,
         cryptarchia: &Cryptarchia,
         current_slot: Slot,
     ) -> Result<Self, Error> {
@@ -62,8 +59,6 @@ impl VerifiedBlockHeader {
             });
         }
 
-        verify_header_signature(&header, &signature).map_err(|_| Error::InvalidSignature)?;
-
         let public_inputs = cryptarchia
             .ledger
             .leader_public(header.parent(), header.slot())
@@ -75,7 +70,8 @@ impl VerifiedBlockHeader {
                 LedgerError::InvalidSlot { parent, block } => Error::InvalidSlot { parent, block },
                 err => Error::Ledger(err),
             })?;
-        if !header.leader_proof().verify(&public_inputs) {
+        // The proof is bound to the block ID of `header`.
+        if !header.verify(&public_inputs) {
             return Err(Error::InvalidLeaderProof);
         }
 
@@ -83,7 +79,6 @@ impl VerifiedBlockHeader {
 
         Ok(Self {
             header,
-            signature,
             uncle_headers,
         })
     }
@@ -96,11 +91,6 @@ impl VerifiedBlockHeader {
     #[must_use]
     pub const fn uncle_headers(&self) -> &UncleHeaders {
         &self.uncle_headers
-    }
-
-    #[must_use]
-    pub const fn signature(&self) -> &Ed25519Signature {
-        &self.signature
     }
 }
 
@@ -131,7 +121,6 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
             header.header,
             header.uncle_headers,
             transactions,
-            header.signature,
         )))
     }
 

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fs::File, io::Write as _, path::Path};
 
-use color_eyre::eyre::{Result, bail, eyre};
+use anyhow::{Result, anyhow, bail};
 use lb_groth16::fr_to_bytes;
 use lb_key_management_system_service::{
     backend::preload::KeyId,
@@ -78,7 +78,7 @@ impl Keystore {
     /// access it.
     pub fn load(path: &Path) -> Result<Self> {
         let read_error =
-            |error: std::io::Error| eyre!("Failed to read keystore {}: {error}", path.display());
+            |error: std::io::Error| anyhow!("Failed to read keystore {}: {error}", path.display());
 
         let file = File::open(path).map_err(read_error)?;
         let stat = rustix::fs::fstat(&file).map_err(|errno| read_error(errno.into()))?;
@@ -189,6 +189,10 @@ impl Keystore {
     fn get_required(&self, title: &str) -> Result<(KeyId, &Key), KeystoreError> {
         self.get(title)
             .ok_or_else(|| KeystoreError::NotFound(title.into()))
+    }
+
+    pub fn secret_keys(&self) -> impl Iterator<Item = &Key> {
+        self.secret_keys.values()
     }
 
     pub fn get_all(&self) -> impl Iterator<Item = (KeyId, &Key)> {

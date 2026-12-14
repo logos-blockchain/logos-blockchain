@@ -163,9 +163,11 @@ mod test {
         let initial_leader = LeaderInputs {
             message_quota: Quota::ONE,
             pol_epoch_nonce: ZkHash::ZERO,
-            pol_ledger_aged: ZkHash::ZERO,
+            pol_eligible_aged: ZkHash::ZERO,
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
+            pol_window_first_slot: 0,
+            pol_window_last_slot: 0,
         };
         let mut processor = EpochCryptographicProcessor::<
             _,
@@ -199,12 +201,16 @@ mod test {
         assert!(processor.proofs_generator().0.is_none());
 
         let private_inputs = ProofOfLeadershipQuotaInputs {
-            aged_path_and_selectors: [(ZkHash::ONE, true); _],
+            commitment_aged_path_and_selectors: [(ZkHash::ONE, true); _],
             note_value: 42,
-            output_number: 1,
+            note_nonce: ZkHash::ONE,
             slot: 1,
-            secret_key: ZkHash::ONE,
-            transaction_hash: ZkHash::ONE,
+            nullifier_key: ZkHash::ONE,
+            staking_secret_key: ZkHash::ONE,
+            low_leaf_aged_nullifier: ZkHash::ONE,
+            low_leaf_aged_next_nullifier: ZkHash::ONE,
+            low_leaf_aged_path_and_selectors: [(ZkHash::ONE, true); _],
+            set_aged_path_and_selectors: [(ZkHash::ONE, true); _],
         };
 
         processor.set_epoch_private(Box::pin(repeat(private_inputs.clone())), Epoch::new(1));

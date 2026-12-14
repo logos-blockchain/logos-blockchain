@@ -3,14 +3,11 @@ use std::num::NonZero;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use utoipa::{IntoParams, ToSchema};
-use validator::Validate;
 
-use crate::{MAX_BLOCKS_STREAM_BLOCKS, MAX_BLOCKS_STREAM_CHUNK_SIZE};
-
-/// Query parameters for the blocks stream endpoint, with validation and
-/// `OpenAPI` schema generation. Note: Literals in `param` are duplicated due to
-/// utoipa attribute limitations.
-#[derive(Debug, Copy, Clone, PartialEq, Eq, IntoParams, Deserialize, Serialize, Validate)]
+/// Query parameters for the blocks stream endpoint, with `OpenAPI` schema
+/// generation. Note: Literals in `param` are duplicated due to utoipa attribute
+/// limitations.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, IntoParams, Deserialize, Serialize)]
 #[into_params(parameter_in = Query)]
 pub struct BlocksStreamQuery {
     /// If omitted, the server chooses a default lower bound.
@@ -35,13 +32,11 @@ pub struct BlocksStreamQuery {
     ///   the server maximum (`630_720_000`);
     /// - otherwise defaults to `100`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[validate(custom(function = "validate_blocks_limit"))]
     #[param(value_type = usize, minimum = 1, maximum = 630_720_000, default = 100, example = 100)]
     pub blocks_limit: Option<NonZero<usize>>,
     /// Server chunk size hint for streamed delivery. Defaults to `100` ,
     /// maximum `1000`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[validate(custom(function = "validate_server_batch_size"))]
     #[param(value_type = usize, minimum = 1, maximum = 1_000, default = 100, example = 100)]
     pub server_batch_size: Option<NonZero<usize>>,
     /// When true, include only immutable blocks.
@@ -49,43 +44,6 @@ pub struct BlocksStreamQuery {
     /// Defaults to `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_filter: Option<BlockFilter>,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "validator derive calls custom validators by reference"
-)]
-fn validate_blocks_limit(v: &NonZero<usize>) -> Result<(), validator::ValidationError> {
-    if v.get() > MAX_BLOCKS_STREAM_BLOCKS {
-        let mut err = validator::ValidationError::new("out_of_range");
-        err.message =
-            Some(format!("'blocks_limit' must be in [1, {MAX_BLOCKS_STREAM_BLOCKS}]").into());
-        err.add_param("field".into(), &"blocks_limit");
-        err.add_param("min".into(), &1);
-        err.add_param("max".into(), &MAX_BLOCKS_STREAM_BLOCKS);
-        err.add_param("value".into(), &v.get());
-        return Err(err);
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "validator derive calls custom validators by reference"
-)]
-fn validate_server_batch_size(v: &NonZero<usize>) -> Result<(), validator::ValidationError> {
-    if v.get() > MAX_BLOCKS_STREAM_CHUNK_SIZE {
-        let mut err = validator::ValidationError::new("out_of_range");
-        err.message = Some(
-            format!("'server_batch_size' must be in [1, {MAX_BLOCKS_STREAM_CHUNK_SIZE}]").into(),
-        );
-        err.add_param("field".into(), &"server_batch_size");
-        err.add_param("min".into(), &1);
-        err.add_param("max".into(), &MAX_BLOCKS_STREAM_CHUNK_SIZE);
-        err.add_param("value".into(), &v.get());
-        return Err(err);
-    }
-    Ok(())
 }
 
 impl BlocksStreamQuery {

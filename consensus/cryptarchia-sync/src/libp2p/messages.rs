@@ -2,7 +2,7 @@ use bytes::Bytes;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError, length_prefix_len};
 use lb_core::header::HeaderId;
 use lb_utils::bounded::UpperBoundedBTreeSet;
-use strum::FromRepr;
+use zerocopy::{TryFromBytes, try_transmute};
 
 use crate::{
     BlocksUnavailableReason, SerialisedBlock, TipResponse, libp2p::provider::MAX_ADDITIONAL_BLOCKS,
@@ -24,7 +24,7 @@ pub enum RequestMessage {
 }
 
 /// The tag of each [`RequestMessage`] variant on the wire.
-#[derive(Clone, Copy, FromRepr)]
+#[derive(Clone, Copy, TryFromBytes)]
 #[repr(u8)]
 enum RequestMessageKind {
     Blocks = 0,
@@ -57,8 +57,8 @@ impl BinaryDecode for RequestMessage {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        let kind = RequestMessageKind::from_repr(tag)
-            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        let kind: RequestMessageKind = try_transmute!(tag)
+            .map_err(|_| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
         match kind {
             RequestMessageKind::Blocks => {
                 let (input, request) = BlocksRequest::decode(input, &())?;
@@ -152,7 +152,7 @@ pub enum BlocksResponse {
 }
 
 /// The tag of each [`BlocksResponse`] variant on the wire.
-#[derive(Clone, Copy, FromRepr)]
+#[derive(Clone, Copy, TryFromBytes)]
 #[repr(u8)]
 enum BlocksResponseKind {
     Block = 0,
@@ -198,8 +198,8 @@ impl BinaryDecode for BlocksResponse {
         (): &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (input, tag) = u8::decode(input, &())?;
-        let kind = BlocksResponseKind::from_repr(tag)
-            .ok_or_else(|| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
+        let kind: BlocksResponseKind = try_transmute!(tag)
+            .map_err(|_| DecodeError::unknown_discriminant::<Self>(u64::from(tag)))?;
         match kind {
             BlocksResponseKind::Block => {
                 let (block, rest) = input.split_at(input.len());

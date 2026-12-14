@@ -43,11 +43,13 @@ impl Default for PoQVerificationInputsMinusSigningKey {
                 quota: Quota::ONE,
             },
             leader: LeaderInputs {
-                pol_ledger_aged: ZkHash::default(),
+                pol_eligible_aged: ZkHash::default(),
                 pol_epoch_nonce: ZkHash::default(),
                 message_quota: Quota::ONE,
                 lottery_0: Fr::ZERO,
                 lottery_1: Fr::ZERO,
+                pol_window_first_slot: 0,
+                pol_window_last_slot: 0,
             },
             pow: PowInputs::disabled(),
         }

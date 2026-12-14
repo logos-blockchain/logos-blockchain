@@ -19,14 +19,14 @@ serde        = { features = ["derive"], workspace = true }
 thiserror    = { workspace = true }
 
 [dev-dependencies]
-bincode        = { workspace = true }
-proptest       = { features = ["std"], workspace = true }
-proptest-macro = { workspace = true }
-serde_json     = { workspace = true }
+bincode           = { workspace = true }
+quickcheck        = { workspace = true }
+quickcheck_macros = { workspace = true }
+serde_json        = { workspace = true }
 
 [lints]
 workspace = true
 
 [package.metadata.cargo-machete]
 # False positives.
-ignored = ["proptest"]
+ignored = ["quickcheck"]

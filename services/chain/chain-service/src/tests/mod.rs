@@ -1,66 +1,74 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::{self, Display},
-    num::{NonZero, NonZeroU32, NonZeroUsize},
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, SystemTime},
+    io,
+    num::{NonZero, NonZeroU32},
+    sync::{Arc, Mutex},
 };
 
 use futures::StreamExt as _;
-use lb_binary_codec::{
-    bincode::{DeserializeOp as _, SerializeOp as _},
-    canonical::BinaryEncode as _,
-};
+use lb_binary_codec::canonical::BinaryEncode as _;
 use lb_core::{
     block::{
-        Block, BlockTransactions, SignedHeader, TxInBlock, UncleHeaders,
-        genesis::GenesisBlockBuilder,
+        Block, BlockTransactions, TxInBlock, UncleHeaders, body_root,
+        genesis::{GenesisBlock, GenesisBlockBuilder},
     },
+    crypto::ZkHasher,
     era::{AcceptedForkDigests, ForkDigest},
+    header::{ContentId, Header, block_id, pol_msg},
     mantle::{
-        GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Utxo,
+        GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Value,
         channel::Channels,
-        gas::TxGasCalculator as _,
-        ledger::{BoundedInputs, Outputs, verification_mode::StandardMode},
+        gas::{Gas, GasProfile, TxGasCalculator as _},
+        ledger::verification_mode::StandardMode,
+        note_set::{CommitmentMmr, NoteSetError, NoteSetIndex},
+        notes::{OutputCommitments, derive_note_nullifier},
         ops::{
+            ZkTransferProof,
             channel::{
-                ChannelId, MsgId,
-                inscribe::{Inscription, InscriptionOp},
+                ChannelId, GENESIS_CHANNEL_ID, MsgId,
+                config::ChannelConfigOp,
+                inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
-            leader_claim::{VoucherCm, VoucherSecret},
-            transfer::TransferOp,
+            transfer::{TransferOp, test_utils::prove_transfer},
         },
         traits::Hashable as _,
         transactions::{
-            GasPrices, OpProofs, Ops,
+            GasPrices, GenesisAllocation, OpProofs, Ops,
             states::{Preverified, Unverified},
             tx_list::ops::OpsGasContext,
         },
     },
-    proofs::leader_proof::{Groth16LeaderProof, LeaderPrivate, LeaderPublic, check_winning},
+    proofs::{
+        channel_multi_sig_proof::{ChannelMultiSigProof, IndexedSignatures},
+        leader_proof::{
+            Groth16LeaderProof, LeaderPrivate, LeaderPublic, check_winning, pol_wallet_inputs,
+        },
+    },
     sdp::ServiceParameters,
 };
 use lb_cryptarchia_engine::{EpochConfig, EraSchedule, Slot, UncleSlots};
 use lb_cryptarchia_sync::HeaderId;
-use lb_groth16::{AdditiveGroup as _, Fr};
+use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Fr};
+use lb_imt::store::ImtError;
 use lb_key_management_system_keys::keys::{
-    Ed25519Key, Ed25519Signature, UnverifiedEd25519PublicKey, ZkKey,
+    Ed25519Key, UnverifiedEd25519PublicKey, ZkKey, ZkPublicKey,
 };
+use lb_kv_store::MemKv;
 use lb_ledger::{
-    ConsensusExcludedKeys, LedgerState,
+    LedgerError, LedgerState,
     config::{
         BlendPoWConfig, EraScheduledConfig, ModulusShift, PoWConfig, RewardPoWConfig,
         config_for_slot,
     },
+    genesis_stake_supply,
     mantle::sdp::{ServiceRewardsParameters, rewards},
 };
-use lb_services_utils::overwatch::RecoveryData;
+use lb_mmr::MerklePath;
 use lb_storage_service::{
-    KeyValuePair, StorageMsg, StorageService,
+    StorageMsg, StorageService,
     api::StorageApi,
     backend::StorageBackend as _,
-    recovery::{load_recovery_data, recovery_key},
     rocksdb::{RocksBackend, RocksBackendSettings},
 };
 use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraTiming};
@@ -75,41 +83,40 @@ use tokio::{
 };
 
 use crate::{
-    BlockProviderConfig, BlockWithVerifiedHeader, BootstrapConfig, Cryptarchia,
-    CryptarchiaConsensus, CryptarchiaSettings, DEFAULT_CHECKPOINT_INTERVAL_BLOCKS, Error,
-    LibCheckpoint, OfflineGracePeriodConfig, StartingState, SyncConfig, TipEra,
-    api::ApiError,
+    BlockWithVerifiedHeader, BootstrapConfig, Cryptarchia, CryptarchiaConsensus,
+    CryptarchiaConsensusState, Error, LibInfo, OfflineGracePeriodConfig, TipEra,
+    api::{ApiError, apply_block_api_error},
     relays::CryptarchiaConsensusRelays,
-    saved_tip_era,
-    service::{get_block_ids, process_block},
-    states::{RECOVERY_PROGRESS_KEY_SUFFIX, RecoveryProgress, RecoveryRecorder},
+    service::{get_block_ids, go_online, process_block, store_immutable_blocks_index},
 };
 
-#[test]
-fn cryptarchia_switch_to_online() {
+/// A bootstrapping chain `G -- B1 -- B2 -- B3` with `k = 1`, and the slots and
+/// IDs of its blocks: going online finalizes `B2` and prunes `G` and `B1` as
+/// immutable.
+fn bootstrapping_chain_of_three_blocks() -> (Cryptarchia, Vec<(Slot, HeaderId)>) {
     let k = NonZero::<u32>::new(1).unwrap();
     let config = ledger_config(k);
 
-    let (zk_key, utxo) = utxo();
+    let (secret_key, note) = note();
     let genesis_id: HeaderId = [0; 32].into();
     let mut cryptarchia = Cryptarchia::from_genesis(
         genesis_id,
-        LedgerState::from_utxos([utxo], &config, 0, &ConsensusExcludedKeys::empty()),
+        LedgerState::from_notes([note], &config, &genesis_parameters()),
         single_era(config),
         lb_cryptarchia_engine::State::Bootstrapping,
-    );
+    )
+    .unwrap();
 
-    // Add 3 new blocks to the chain
-    let mut block_ids = vec![genesis_id];
+    let mut blocks = vec![(Slot::genesis(), genesis_id)];
     let mut slot = Slot::new(1);
-    while block_ids.len() < 4 {
+    while blocks.len() < 4 {
         // TODO: Use a mock proof system instead of expensive real proof
         // generation, by refactoring `Cryptarchia`.
         let (block, _) = try_build_block(
             &cryptarchia,
-            *block_ids.last().unwrap(),
-            utxo,
-            &zk_key,
+            blocks.last().unwrap().1,
+            &note,
+            secret_key,
             slot,
             UncleHeaders::empty(),
         )
@@ -125,13 +132,21 @@ fn cryptarchia_switch_to_online() {
         assert!(pruned_blocks.is_empty());
         assert!(reorged_blocks.is_empty());
 
-        block_ids.push(block_header_id);
+        blocks.push((block_header_slot, block_header_id));
         slot = block_header_slot.strict_add(1.into());
     }
+    (cryptarchia, blocks)
+}
+
+#[test]
+fn cryptarchia_switch_to_online() {
+    let (cryptarchia, blocks) = bootstrapping_chain_of_three_blocks();
+    let block_ids = blocks.iter().map(|(_, id)| *id).collect::<Vec<_>>();
 
     // Now, the chain is [G, B1, B2, B3].
     // We now switch to Online and check that LIB advances to B2.
-    let (cryptarchia, pruned_blocks) = cryptarchia.online();
+    let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
+    cryptarchia.prune_ledger_states(&pruned_blocks);
     assert_eq!(cryptarchia.lib(), block_ids[2]);
     // All immutable blocks (G, B1, excluding LIB) should have been pruned
     assert_eq!(
@@ -145,6 +160,117 @@ fn cryptarchia_switch_to_online() {
     // Check the ledger states of immutable blocks have been pruned
     assert!(cryptarchia.ledger.state(&block_ids[0]).is_none());
     assert!(cryptarchia.ledger.state(&block_ids[1]).is_none());
+}
+
+/// An immutable index write as the storage received it.
+struct IndexWrite {
+    ids: BTreeMap<Slot, HeaderId>,
+    // The LIB of the anchor of the nullifier store when the write arrived.
+    anchor: Option<HeaderId>,
+}
+
+/// A storage that only takes immutable index writes, failing the first
+/// `failures` of them.
+struct IndexStorage {
+    api: StorageApi<SignedOps<Preverified, StandardMode>>,
+    writes: Arc<Mutex<Vec<IndexWrite>>>,
+    stored: Arc<Mutex<BTreeMap<Slot, HeaderId>>>,
+}
+
+impl IndexStorage {
+    fn spawn(cryptarchia: &Cryptarchia, mut failures: usize) -> Self {
+        let store = Arc::clone(cryptarchia.ledger.store());
+        let era_schedule = Arc::clone(cryptarchia.ledger.era_schedule());
+        let (storage_tx, mut storage_rx) = mpsc::channel(10);
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let stored = Arc::new(Mutex::new(BTreeMap::new()));
+        let (task_writes, task_stored) = (Arc::clone(&writes), Arc::clone(&stored));
+        tokio::spawn(async move {
+            while let Some(msg) = storage_rx.recv().await {
+                let StorageMsg::StoreImmutableBlockIds { ids, response_tx } = msg else {
+                    panic!("only immutable index writes are expected, got {msg:?}");
+                };
+                let anchor = lb_ledger::Ledger::<HeaderId>::restore::<LibInfo>(
+                    &store,
+                    Arc::clone(&era_schedule),
+                )
+                .unwrap()
+                .map(|restored| restored.lib);
+                let result = if failures > 0 {
+                    failures -= 1;
+                    Err("the index write failed".to_owned())
+                } else {
+                    task_stored.lock().unwrap().extend(ids.clone());
+                    Ok(())
+                };
+                task_writes.lock().unwrap().push(IndexWrite { ids, anchor });
+                drop(response_tx.send(result));
+            }
+        });
+        Self {
+            api: StorageApi::new(OutboundRelay::new(storage_tx)),
+            writes,
+            stored,
+        }
+    }
+
+    fn stored(&self) -> BTreeMap<Slot, HeaderId> {
+        self.stored.lock().unwrap().clone()
+    }
+}
+
+fn anchored_lib(cryptarchia: &Cryptarchia) -> Option<HeaderId> {
+    lb_ledger::Ledger::<HeaderId>::restore::<LibInfo>(
+        cryptarchia.ledger.store(),
+        Arc::clone(cryptarchia.ledger.era_schedule()),
+    )
+    .unwrap()
+    .map(|restored| restored.lib)
+}
+
+// A restart replays the chain above the anchor, so a stop between the two
+// writes switches to online again, and indexes the blocks again.
+#[tokio::test]
+async fn going_online_stores_the_immutable_index_before_the_anchor() {
+    let (cryptarchia, blocks) = bootstrapping_chain_of_three_blocks();
+    let storage = IndexStorage::spawn(&cryptarchia, 0);
+
+    let (cryptarchia, _, failed) = go_online(cryptarchia, &BTreeMap::new(), &storage.api).await;
+
+    assert!(failed.is_empty());
+    let writes = core::mem::take(&mut *storage.writes.lock().unwrap());
+    let [write] = writes.as_slice() else {
+        panic!("one index write is expected, got {}", writes.len());
+    };
+    // `G`, `B1` and the new LIB, `B2`.
+    let finalized = blocks[..3].iter().copied().collect::<BTreeMap<_, _>>();
+    assert_eq!(write.ids, finalized);
+    // Still the old LIB: the new one is anchored once the index is stored.
+    assert_eq!(write.anchor, Some(blocks[0].1));
+    assert_eq!(anchored_lib(&cryptarchia), Some(blocks[2].1));
+    assert_eq!(storage.stored(), finalized);
+}
+
+#[tokio::test]
+async fn a_failed_immutable_index_write_is_retried_whole() {
+    let (cryptarchia, blocks) = bootstrapping_chain_of_three_blocks();
+    let storage = IndexStorage::spawn(&cryptarchia, 1);
+
+    let (cryptarchia, _, failed) = go_online(cryptarchia, &BTreeMap::new(), &storage.api).await;
+
+    let finalized = blocks[..3].iter().copied().collect::<BTreeMap<_, _>>();
+    assert_eq!(failed, finalized);
+    // The ledger is finalized all the same.
+    assert_eq!(anchored_lib(&cryptarchia), Some(blocks[2].1));
+    assert!(storage.stored().is_empty());
+
+    // The next index write carries the failed entries with its own.
+    let later = (Slot::new(1000), HeaderId::from([9; 32]));
+    let failed = store_immutable_blocks_index(BTreeMap::from([later]), &failed, &storage.api).await;
+    assert!(failed.is_empty());
+    let mut expected = finalized;
+    expected.insert(later.0, later.1);
+    assert_eq!(storage.stored(), expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -170,13 +296,14 @@ async fn get_block_ids_from_memory_and_storage() {
     let k = 3.try_into().unwrap();
     let config = ledger_config(k);
     let genesis_id = [0; 32].into();
-    let (zk_key, utxo) = utxo();
+    let (secret_key, note) = note();
     let mut cryptarchia = Cryptarchia::from_genesis(
         genesis_id,
-        LedgerState::from_utxos([utxo], &config, 0, &ConsensusExcludedKeys::empty()),
+        LedgerState::from_notes([note], &config, &genesis_parameters()),
         single_era(config),
         lb_cryptarchia_engine::State::Online,
-    );
+    )
+    .unwrap();
 
     // Add 2 blocks (not finalized yet since k=3)
     let mut slot = Slot::genesis().strict_add(1.into());
@@ -185,8 +312,8 @@ async fn get_block_ids_from_memory_and_storage() {
         let (block, _) = try_build_block(
             &cryptarchia,
             cryptarchia.tip(),
-            utxo,
-            &zk_key,
+            &note,
+            secret_key,
             slot,
             UncleHeaders::empty(),
         )
@@ -238,8 +365,8 @@ async fn get_block_ids_from_memory_and_storage() {
         let (block, _) = try_build_block(
             &cryptarchia,
             cryptarchia.tip(),
-            utxo,
-            &zk_key,
+            &note,
+            secret_key,
             slot,
             UncleHeaders::empty(),
         )
@@ -303,252 +430,13 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     let lib = [0; 32].into();
     let missing_tip = [1; 32].into();
 
-    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, TestRuntimeServiceId>::load_recovery_blocks_or_fall_back_to_lib(
+    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, MemKv, TestRuntimeServiceId>::load_recovery_blocks_or_fall_back_to_lib(
         missing_tip, lib, relays.storage().clone()
     )
     .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
     assert_eq!(recovery_blocks.blocks, []);
-}
-
-/// An old checkpoint sets where replay begins. The compact progress still sets
-/// the finalized floor, even after the offline grace period has elapsed.
-#[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "exercise restart and both kinds of missing blocks"
-)]
-async fn recover_latest_lib_and_tip_from_an_older_checkpoint() {
-    type Tx = SignedOps<Preverified, StandardMode>;
-
-    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
-    let (time_tx, _time_rx) = mpsc::channel(10);
-    let (storage_tx, storage_rx) = mpsc::channel(10);
-    let (storage_task, db_dir) = spawn_storage_service(storage_rx);
-
-    let make_relays = |storage_tx| {
-        CryptarchiaConsensusRelays::<Tx>::new(
-            OutboundRelay::new(broadcast_tx.clone()),
-            StorageApi::new(OutboundRelay::new(storage_tx)),
-            OutboundRelay::new(time_tx.clone()),
-        )
-    };
-    let relays = make_relays(storage_tx);
-
-    let (new_block_tx, _new_block_rx) = broadcast::channel(16);
-    let (lib_tx, _lib_rx) = broadcast::channel(16);
-
-    let config = ledger_config(NonZeroU32::MIN);
-    let next_fork_digest = ForkDigest::new([0x22; 32]);
-    let mut next_config = config.clone();
-    next_config.accepted_fork_digests =
-        AcceptedForkDigests::new(vec![FORK_DIGEST, next_fork_digest]);
-
-    let era_schedule = schedule(config.clone(), [(4, next_config)]);
-    let fork_digests = Arc::new(era_schedule.map(|era| {
-        if era.era.into_inner() == 0 {
-            FORK_DIGEST
-        } else {
-            next_fork_digest
-        }
-    }));
-    let era_boundary = era_schedule.at_epoch(4.into()).first_slot;
-
-    let (leader_key, leader_utxo) = utxo();
-    let (_, spent_utxo) = utxo();
-    let mut live = Cryptarchia::from_genesis(
-        GENESIS_ID.into(),
-        LedgerState::from_utxos(
-            [leader_utxo, spent_utxo],
-            &config,
-            0,
-            &ConsensusExcludedKeys::empty(),
-        ),
-        Arc::clone(&era_schedule),
-        lb_cryptarchia_engine::State::Online,
-    );
-
-    let no_stale_blocks = HashSet::new();
-    let checkpoint_key = recovery_key(b"cryptarchia");
-    let mut checkpoint_bytes = None;
-    let mut recorder = None;
-    let mut next_slot = Slot::new(1);
-    let mut blocks = Vec::new();
-
-    for height in 1..=4 {
-        let transactions = if height == 3 {
-            next_slot = next_slot.max(era_boundary);
-            BlockTransactions::try_new(vec![burn_tx(spent_utxo, &leader_key)], u16::MAX).unwrap()
-        } else {
-            BlockTransactions::empty()
-        };
-
-        let (block, _) = try_build_block_with_transactions(
-            &live,
-            live.tip(),
-            leader_utxo,
-            &leader_key,
-            next_slot,
-            UncleHeaders::empty(),
-            transactions,
-        )
-        .unwrap();
-        let slot = block.header().slot();
-        blocks.push(block.header().id());
-
-        let block = live.verify_block(block, slot).unwrap();
-        process_block(
-            &mut live,
-            block,
-            &relays,
-            &new_block_tx,
-            &lib_tx,
-            recorder
-                .as_mut()
-                .map(|recorder| (recorder, &no_stale_blocks)),
-        )
-        .await
-        .unwrap();
-
-        next_slot = slot.strict_add(1.into());
-
-        if height == 2 {
-            let checkpoint = LibCheckpoint::from_cryptarchia_and_unpruned_blocks(
-                &live,
-                no_stale_blocks.clone(),
-                &fork_digests,
-            )
-            .unwrap();
-            assert_eq!(checkpoint.lib, blocks[0]);
-            assert_eq!(checkpoint.tip_era.fork_digest, FORK_DIGEST);
-
-            let bytes = checkpoint.to_bytes().unwrap();
-            relays
-                .storage()
-                .store_immutable_block_ids_and_recovery(
-                    BTreeMap::new(),
-                    vec![KeyValuePair {
-                        key: checkpoint_key.clone(),
-                        value: bytes.clone(),
-                    }],
-                )
-                .await
-                .unwrap();
-
-            checkpoint_bytes = Some(bytes);
-            recorder = Some(RecoveryRecorder::new(
-                &checkpoint,
-                Arc::clone(&fork_digests),
-                DEFAULT_CHECKPOINT_INTERVAL_BLOCKS,
-            ));
-        }
-    }
-
-    let lib_id = blocks[2];
-    let tip_id = blocks[3];
-    assert_eq!(live.lib(), lib_id);
-    assert_eq!(live.tip(), tip_id);
-
-    drop(relays);
-    storage_task.await.unwrap();
-
-    let db_path = db_dir.path().join("db");
-    let recovery_data = load_recovery_data(RocksBackendSettings {
-        db_path: db_path.clone(),
-        read_only: false,
-        column_family: None,
-    })
-    .unwrap();
-
-    assert_eq!(
-        saved_tip_era(&recovery_data).unwrap(),
-        Some(TipEra {
-            slot: live.tip_branch().slot(),
-            fork_digest: next_fork_digest,
-        }),
-    );
-
-    let saved_checkpoint_bytes = recovery_data.take(&checkpoint_key).unwrap().unwrap();
-    assert_eq!(saved_checkpoint_bytes, checkpoint_bytes.unwrap());
-
-    let saved_checkpoint = LibCheckpoint::from_bytes(&saved_checkpoint_bytes).unwrap();
-    let mut progress = RecoveryProgress::load(&saved_checkpoint, &recovery_data).unwrap();
-    assert_eq!(progress.lib, lib_id);
-    assert_eq!(progress.tip, tip_id);
-
-    let (storage_tx, storage_rx) = mpsc::channel(10);
-    let _storage_task = spawn_storage_service_at(storage_rx, db_path);
-    let relays = make_relays(storage_tx);
-    let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
-        force_bootstrap: false,
-        offline_grace_period: OfflineGracePeriodConfig::default(),
-    };
-
-    let recover = async |progress: &RecoveryProgress| {
-        CryptarchiaConsensus::<Tx, SystemTimeBackend, TestRuntimeServiceId>::initialize_cryptarchia(
-            &saved_checkpoint,
-            progress,
-            &bootstrap_config,
-            Arc::clone(&era_schedule),
-            &relays,
-            &new_block_tx,
-            &lib_tx,
-        )
-        .await
-    };
-
-    let recovered = recover(&progress).await.unwrap();
-    assert!(!recovered.fell_back_to_lib);
-    assert_eq!(recovered.cryptarchia.info(), live.info());
-
-    for id in [lib_id, tip_id] {
-        assert_eq!(
-            recovered.cryptarchia.ledger.state(&id),
-            live.ledger.state(&id)
-        );
-    }
-
-    progress.last_engine_state.as_mut().unwrap().timestamp = SystemTime::UNIX_EPOCH;
-    let recovered = recover(&progress).await.unwrap();
-    assert!(!recovered.fell_back_to_lib);
-    assert!(recovered.cryptarchia.is_bootstrapping());
-    assert_eq!(recovered.cryptarchia.lib(), lib_id);
-    assert_eq!(recovered.cryptarchia.tip(), tip_id);
-    assert_eq!(
-        recovered.cryptarchia.ledger.state(&lib_id),
-        live.ledger.state(&lib_id)
-    );
-
-    relays
-        .storage()
-        .remove_block(tip_id)
-        .await
-        .unwrap()
-        .unwrap();
-
-    let recovered = recover(&progress).await.unwrap();
-    assert!(recovered.fell_back_to_lib);
-    assert_eq!(recovered.cryptarchia.tip(), lib_id);
-    assert_eq!(
-        recovered.cryptarchia.ledger.state(&lib_id),
-        live.ledger.state(&lib_id)
-    );
-
-    let finalized_block = blocks[1];
-    relays
-        .storage()
-        .remove_block(finalized_block)
-        .await
-        .unwrap()
-        .unwrap();
-
-    let failed = recover(&progress).await;
-    assert!(matches!(
-        failed,
-        Err(Error::ParentIdNotFound(_) | Error::HeaderIdNotFound(_))
-    ));
 }
 
 /// The chain must be recovered successfully from storage by skipping the uncle
@@ -576,12 +464,12 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     let (new_block_tx, _new_block_rx) = broadcast::channel(10);
     let (lib_tx, _lib_rx) = broadcast::channel(10);
 
-    let (cryptarchia, b1, u1, _, zk_key, utxo) = chain_with_fork();
+    let (cryptarchia, b1, u1, _, secret_key, note) = chain_with_fork();
     let (b2, _) = try_build_block(
         &cryptarchia,
         cryptarchia.tip(),
-        utxo,
-        &zk_key,
+        &note,
+        secret_key,
         u1.header().slot().strict_add(1.into()),
         UncleHeaders::try_new(vec![signed_header(&u1)], 4).unwrap(),
     )
@@ -589,40 +477,44 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
     let (b1_id, b2_id, b2_slot) = (b1.header().id(), b2.header().id(), b2.header().slot());
 
     // Before the restart: `B1` and `B2` are verified and stored.
-    let mut stored = genesis_cryptarchia(utxo);
+    let mut stored = genesis_cryptarchia(note);
     for block in [b1.clone(), b2] {
         verify_and_process_block(&mut stored, block, b2_slot, &relays, &new_block_tx, &lib_tx)
             .await
             .expect("the block should be valid before the restart");
     }
 
-    let recovery_state = LibCheckpoint {
+    // The store was finalized at `B1` before the restart.
+    write_lib_state_at(&stored, &b1);
+    let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
         tip_era: TipEra {
             slot: b2_slot,
             fork_digest: ForkDigest::from([0; 32]),
         },
         lib: b1_id,
-        lib_ledger_state: stored.ledger.state(&b1_id).unwrap().clone(),
         lib_block_length: 1,
         lib_block_slot: b1.header().slot(),
         lib_block_uncle_slots: UncleSlots::default(),
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
+        immutable_blocks_to_index: BTreeMap::new(),
         last_engine_state: None,
     };
     let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
+        prolonged_bootstrap_period: std::time::Duration::ZERO,
         force_bootstrap: true,
         offline_grace_period: OfflineGracePeriodConfig::default(),
     };
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
+        MemKv,
         TestRuntimeServiceId,
     >::initialize_cryptarchia(
         &recovery_state,
-        &RecoveryProgress::from_checkpoint(&recovery_state),
+        stored.ledger.store(),
+        &genesis_block_with(&[note]).into(),
         &bootstrap_config,
         Arc::clone(stored.ledger.era_schedule()),
         &relays,
@@ -660,39 +552,22 @@ fn future_block_is_rejected_only_from_network() {
     assert_eq!(cryptarchia.tip(), block.header().id());
 }
 
-/// A copy of a block whose signature does not verify over its header is
-/// rejected, as is the block ID it carries, which commits to no signature.
-#[test]
-fn tampered_signature_is_rejected() {
-    let (cryptarchia, block) = test_chain_with_next_block();
-    let mut signature = block.signature().to_bytes();
-    signature[0] ^= 1;
-
-    let result = cryptarchia.verify_header(
-        block.header().clone(),
-        block.uncle_headers().clone(),
-        Ed25519Signature::from_bytes(&signature),
-        block.header().slot(),
-    );
-    assert!(matches!(result, Err(Error::InvalidSignature)));
-}
-
 /// A block whose parent this node does not have is reported as missing its
 /// parent, so that it can be handled as an orphan.
 #[test]
 fn unknown_parent_is_reported_missing() {
-    let (fork_chain, b1, _, _, zk_key, utxo) = chain_with_fork();
+    let (fork_chain, b1, _, _, secret_key, note) = chain_with_fork();
     let (b2, _) = try_build_block(
         &fork_chain,
         b1.header().id(),
-        utxo,
-        &zk_key,
+        &note,
+        secret_key,
         b1.header().slot().strict_add(1.into()),
         UncleHeaders::empty(),
     )
     .unwrap();
 
-    let result = genesis_cryptarchia(utxo).verify_block(b2.clone(), b2.header().slot());
+    let result = genesis_cryptarchia(note).verify_block(b2.clone(), b2.header().slot());
     assert!(matches!(
         result,
         Err(Error::ParentMissing { parent, .. }) if parent == b1.header().id()
@@ -709,12 +584,8 @@ fn header_of_applied_block_is_reported_already_applied() {
         .try_apply_block(block.clone(), slot)
         .expect("the block should be applied");
 
-    let result = cryptarchia.verify_header(
-        block.header().clone(),
-        block.uncle_headers().clone(),
-        *block.signature(),
-        slot,
-    );
+    let result =
+        cryptarchia.verify_header(block.header().clone(), block.uncle_headers().clone(), slot);
     assert!(matches!(
         result,
         Err(Error::AlreadyApplied(id)) if id == block.header().id()
@@ -726,12 +597,12 @@ fn header_of_applied_block_is_reported_already_applied() {
 #[test]
 fn transactions_not_committed_to_are_rejected() {
     let (cryptarchia, block) = test_chain_with_next_block();
-    let (zk_key, utxo) = utxo();
+    let (secret_key, note) = note();
+    let paths = commitment_paths(&[note]);
     let header = cryptarchia
         .verify_header(
             block.header().clone(),
             block.uncle_headers().clone(),
-            *block.signature(),
             block.header().slot(),
         )
         .expect("the header is valid");
@@ -739,7 +610,7 @@ fn transactions_not_committed_to_are_rejected() {
     let result = BlockWithVerifiedHeader::new(
         header,
         BlockTransactions::<SignedOps<Preverified, StandardMode>>::try_new(
-            vec![burn_tx(utxo, &zk_key)],
+            vec![burn_tx(&note, secret_key, &paths[0])],
             u16::MAX,
         )
         .unwrap(),
@@ -772,16 +643,16 @@ async fn get_block_ids_past_recovered_lib() {
     let (lib_tx, _lib_rx) = broadcast::channel(10);
 
     // Before the restart: `B1` and `B2` are verified and stored.
-    let (zk_key, utxo) = utxo();
-    let mut stored = genesis_cryptarchia(utxo);
+    let (secret_key, note) = note();
+    let mut stored = genesis_cryptarchia(note);
     let mut blocks = Vec::new();
     let mut slot = Slot::genesis().strict_add(1.into());
     for _ in 0..2 {
         let (block, _) = try_build_block(
             &stored,
             stored.tip(),
-            utxo,
-            &zk_key,
+            &note,
+            secret_key,
             slot,
             UncleHeaders::empty(),
         )
@@ -802,33 +673,37 @@ async fn get_block_ids_past_recovered_lib() {
     let (b1, b2) = (&blocks[0], &blocks[1]);
     let (b1_id, b2_id) = (b1.header().id(), b2.header().id());
 
-    let recovery_state = LibCheckpoint {
+    // The store was finalized at `B1` before the restart.
+    write_lib_state_at(&stored, b1);
+    let recovery_state = CryptarchiaConsensusState {
         tip: b2_id,
         tip_era: TipEra {
             slot: b2.header().slot(),
             fork_digest: ForkDigest::from([0; 32]),
         },
         lib: b1_id,
-        lib_ledger_state: stored.ledger.state(&b1_id).unwrap().clone(),
         lib_block_length: 1,
         lib_block_slot: b1.header().slot(),
         lib_block_uncle_slots: UncleSlots::default(),
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
+        immutable_blocks_to_index: BTreeMap::new(),
         last_engine_state: None,
     };
     let bootstrap_config = BootstrapConfig {
-        prolonged_bootstrap_period: Duration::ZERO,
+        prolonged_bootstrap_period: std::time::Duration::ZERO,
         force_bootstrap: true,
         offline_grace_period: OfflineGracePeriodConfig::default(),
     };
     let initialized = CryptarchiaConsensus::<
         Tx,
         SystemTimeBackend,
+        MemKv,
         TestRuntimeServiceId,
     >::initialize_cryptarchia(
         &recovery_state,
-        &RecoveryProgress::from_checkpoint(&recovery_state),
+        stored.ledger.store(),
+        &genesis_block_with(&[note]).into(),
         &bootstrap_config,
         Arc::clone(stored.ledger.era_schedule()),
         &relays,
@@ -895,54 +770,42 @@ async fn process_block_does_not_mutate_state_when_storage_send_fails() {
     assert!(lib_rx.try_recv().is_err());
 }
 
+/// A storage failure is no verdict on the block: it reaches the network as
+/// [`ApiError::Storage`], and the same block is applied once the storage
+/// recovers.
 #[tokio::test(flavor = "multi_thread")]
-async fn failed_block_write_can_be_retried() {
-    let db_dir = TempDir::new().unwrap();
-    let settings = RocksBackendSettings {
-        db_path: db_dir.path().join("db"),
-        read_only: false,
-        column_family: None,
-    };
-    drop(RocksBackend::new(settings.clone()).unwrap());
-    let read_only = RocksBackend::new(RocksBackendSettings {
-        read_only: true,
-        ..settings.clone()
-    })
-    .unwrap();
-
+async fn a_block_failing_to_be_stored_is_applied_once_the_storage_recovers() {
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
     let (storage_tx, mut storage_rx) = mpsc::channel(10);
-    let storage_svc = tokio::spawn(async move {
-        let first = storage_rx.recv().await.unwrap();
-        assert!(matches!(
-            first,
-            StorageMsg::StoreBlockDataAndRecovery { .. }
-        ));
-        StorageService::<TestRuntimeServiceId>::handle_storage_message(first, &read_only);
-        drop(read_only);
-
-        let writable = RocksBackend::new(settings).unwrap();
+    let (backend_tx, backend_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(backend_rx);
+    // Fails the first block write, and forwards every other request.
+    tokio::spawn(async move {
+        let mut failed = false;
         while let Some(msg) = storage_rx.recv().await {
-            StorageService::<TestRuntimeServiceId>::handle_storage_message(msg, &writable);
+            match msg {
+                StorageMsg::StoreBlockData { response_tx, .. } if !failed => {
+                    failed = true;
+                    drop(response_tx.send(Err("the disk is full".to_owned())));
+                }
+                msg => backend_tx.send(msg).await.unwrap(),
+            }
         }
     });
-
-    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
     let (time_tx, _time_rx) = mpsc::channel(10);
-    let relays = CryptarchiaConsensusRelays::new(
+    let relays = CryptarchiaConsensusRelays::<SignedOps<Preverified, StandardMode>>::new(
         OutboundRelay::new(broadcast_tx),
         StorageApi::new(OutboundRelay::new(storage_tx)),
         OutboundRelay::new(time_tx),
     );
-    let (new_block_tx, mut new_block_rx) = broadcast::channel(10);
-    let (lib_tx, mut lib_rx) = broadcast::channel(10);
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
 
     let (mut cryptarchia, block) = test_chain_with_next_block();
     let initial_info = cryptarchia.info();
-    let block_id = block.header().id();
-    let slot = block.header().slot();
-    let storage = relays.storage();
+    let (id, slot) = (block.header().id(), block.header().slot());
 
-    let failure = verify_and_process_block(
+    let err = verify_and_process_block(
         &mut cryptarchia,
         block.clone(),
         slot,
@@ -952,15 +815,12 @@ async fn failed_block_write_can_be_retried() {
     )
     .await
     .err()
-    .expect("the write to read-only storage must fail");
-
-    assert!(
-        matches!(ApiError::from(failure), ApiError::Storage(reason) if reason.contains("RocksDB error"))
-    );
+    .expect("the block write fails");
+    assert!(matches!(
+        apply_block_api_error(err, id),
+        ApiError::Storage { id: failed, .. } if failed == id
+    ));
     assert_eq!(cryptarchia.info(), initial_info);
-    assert!(new_block_rx.try_recv().is_err());
-    assert!(lib_rx.try_recv().is_err());
-    assert!(storage.get_block_bytes(&block_id).await.unwrap().is_none());
 
     verify_and_process_block(
         &mut cryptarchia,
@@ -971,14 +831,70 @@ async fn failed_block_write_can_be_retried() {
         &lib_tx,
     )
     .await
-    .expect("the same block applies once storage accepts writes");
+    .expect("the storage recovered");
+    assert_eq!(cryptarchia.tip(), id);
+}
 
-    assert_eq!(cryptarchia.tip(), block_id);
-    assert_eq!(new_block_rx.try_recv().unwrap().block_id, block_id);
-    assert!(storage.get_block_bytes(&block_id).await.unwrap().is_some());
+/// The nullifier tree reads its store while a block is applied: a failure there
+/// is a storage failure, while a nullifier the tree refuses is the block's.
+#[test]
+fn a_nullifier_store_failure_is_a_storage_error() {
+    let id = HeaderId::from([1; 32]);
+    let imt_error = |error| Error::Ledger(LedgerError::NoteSet(NoteSetError::Imt(error)));
 
-    drop(relays);
-    storage_svc.await.unwrap();
+    let failure = ImtError::Storage(Arc::new(io::Error::other("the disk is gone")));
+    assert!(matches!(
+        apply_block_api_error(imt_error(failure), id),
+        ApiError::Storage { id: failed, .. } if failed == id
+    ));
+    assert!(matches!(
+        apply_block_api_error(imt_error(ImtError::Full), id),
+        ApiError::Unexpected(_)
+    ));
+}
+
+/// An Operation wraps a nullifier store failure in its own error: it is still a
+/// storage failure, whichever Operation hit it.
+#[test]
+fn a_nullifier_store_failure_in_an_operation_is_a_storage_error() {
+    use lb_core::mantle::{
+        channel::Error as ChannelError,
+        notes::NoteNullifier,
+        ops::{pow::ClaimPowRewardError, sdp::SdpError, transfer::TransferError},
+        transactions::errors::VerificationError,
+    };
+    use lb_ledger::mantle::{Error as MantleError, sdp::Error as SdpLedgerError};
+
+    let id = HeaderId::from([1; 32]);
+    let failure = || {
+        NoteSetError::Imt(ImtError::Storage(Arc::new(io::Error::other(
+            "the disk is gone",
+        ))))
+    };
+    let nested: [LedgerError<HeaderId>; 6] = [
+        MantleError::Transfer(TransferError::NoteSet(failure())).into(),
+        MantleError::Sdp(SdpLedgerError::SdpOp(SdpError::NoteSet(failure()))).into(),
+        MantleError::ClaimPow(ClaimPowRewardError::NoteSet(failure())).into(),
+        MantleError::Channel(ChannelError::NoteSet(failure())).into(),
+        VerificationError::TransferVerificationError(TransferError::NoteSet(failure())).into(),
+        VerificationError::SDPVerificationError(SdpError::NoteSet(failure())).into(),
+    ];
+    for err in nested {
+        assert!(matches!(
+            apply_block_api_error(Error::Ledger(err), id),
+            ApiError::Storage { id: failed, .. } if failed == id
+        ));
+    }
+
+    // A spent input is the block's fault, wrapped or not.
+    let spent = NoteSetError::AlreadySpent(NoteNullifier(Fr::from(1u64)));
+    assert!(matches!(
+        apply_block_api_error(
+            Error::Ledger(MantleError::Transfer(TransferError::NoteSet(spent)).into()),
+            id
+        ),
+        ApiError::Unexpected(_)
+    ));
 }
 
 /// `tx`, carried by a block at `slot`.
@@ -1008,24 +924,22 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
 
     let config = ledger_config(3.try_into().unwrap());
     let genesis_id: HeaderId = [0; 32].into();
-    let (zk_key, leader_utxo) = utxo();
-    let (_, funding_utxo_a) = utxo();
-    let (_, funding_utxo_b) = utxo();
-    let (_, funding_utxo_c) = utxo();
+    let (secret_key, leader_note) = note();
+    let (funding_key_a, funding_note_a) = note();
+    let (funding_key_b, funding_note_b) = note();
+    let (funding_key_c, funding_note_c) = note();
+    let genesis_notes = [leader_note, funding_note_a, funding_note_b, funding_note_c];
+    let paths = commitment_paths(&genesis_notes);
     let genesis = Cryptarchia::from_genesis(
         genesis_id,
-        LedgerState::from_utxos(
-            [leader_utxo, funding_utxo_a, funding_utxo_b, funding_utxo_c],
-            &config,
-            0,
-            &ConsensusExcludedKeys::empty(),
-        ),
+        LedgerState::from_notes(genesis_notes, &config, &genesis_parameters()),
         single_era(config),
         lb_cryptarchia_engine::State::Online,
-    );
-    let tx1 = burn_tx(funding_utxo_a, &zk_key);
-    let tx2 = burn_tx(funding_utxo_b, &zk_key);
-    let tx3 = burn_tx(funding_utxo_c, &zk_key);
+    )
+    .unwrap();
+    let tx1 = burn_tx(&funding_note_a, funding_key_a, &paths[1]);
+    let tx2 = burn_tx(&funding_note_b, funding_key_b, &paths[2]);
+    let tx3 = burn_tx(&funding_note_c, funding_key_c, &paths[3]);
 
     // Build the fork on its own view, where each fork block is the tip when
     // its child is built.
@@ -1033,8 +947,9 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
     let (f1, _) = try_build_block_with_transactions(
         &fork_view,
         genesis_id,
-        leader_utxo,
-        &zk_key,
+        &leader_note,
+        secret_key,
+        &paths[0],
         Slot::new(1),
         UncleHeaders::empty(),
         BlockTransactions::try_new(vec![tx1.clone()], u16::MAX).unwrap(),
@@ -1046,8 +961,9 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
     let (f2, _) = try_build_block_with_transactions(
         &fork_view,
         f1.header().id(),
-        leader_utxo,
-        &zk_key,
+        &leader_note,
+        secret_key,
+        &paths[0],
         f1.header().slot().strict_add(1.into()),
         UncleHeaders::empty(),
         BlockTransactions::try_new(vec![tx2.clone()], u16::MAX).unwrap(),
@@ -1058,8 +974,9 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
     let (b1, _) = try_build_block_with_transactions(
         &cryptarchia,
         genesis_id,
-        leader_utxo,
-        &zk_key,
+        &leader_note,
+        secret_key,
+        &paths[0],
         Slot::new(1),
         UncleHeaders::empty(),
         BlockTransactions::try_new(vec![tx1.clone(), tx3.clone()], u16::MAX).unwrap(),
@@ -1104,329 +1021,30 @@ async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
     assert_eq!(cryptarchia.tip(), f2.header().id());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn fork_switch_persists_tip_lib_and_pruning_progress() {
-    let (storage_tx, storage_rx) = mpsc::channel(10);
-    let _storage = spawn_storage_service(storage_rx);
-    let relays = recovery_test_relays(storage_tx);
-    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
-    let (lib_tx, _lib_rx) = broadcast::channel(10);
-
-    let era_schedule = single_era(ledger_config(NonZeroU32::MIN));
-    let (_, local, fork, _, key, utxo) = chain_with_fork_on(Arc::clone(&era_schedule));
-    let genesis = genesis_cryptarchia_on(utxo, era_schedule);
-    let mut fork_view = genesis.clone();
-    fork_view
-        .try_apply_block(fork.clone(), fork.header().slot())
-        .unwrap();
-
-    let fork_id = fork.header().id();
-    let (fork_tip, _) = try_build_block(
-        &fork_view,
-        fork_id,
-        utxo,
-        &key,
-        fork.header().slot().strict_add(1.into()),
-        UncleHeaders::empty(),
-    )
-    .unwrap();
-
-    let (mut chain, _) = genesis.online();
-    let fork_digests = Arc::new(chain.ledger.era_schedule().map(|_| FORK_DIGEST));
-    let mut checkpoint =
-        LibCheckpoint::from_cryptarchia_and_unpruned_blocks(&chain, HashSet::new(), &fork_digests)
-            .unwrap();
-    checkpoint.last_engine_state = None;
-
-    let mut recorder = RecoveryRecorder::new(
-        &checkpoint,
-        fork_digests,
-        DEFAULT_CHECKPOINT_INTERVAL_BLOCKS,
-    );
-    let mut apply = async |block: Block<RecoveryTestTx>, pending: &HashSet<HeaderId>| {
-        let slot = block.header().slot();
-        let block = chain.verify_block(block, slot).unwrap();
-
-        process_block(
-            &mut chain,
-            block,
-            &relays,
-            &new_block_tx,
-            &lib_tx,
-            Some((&mut recorder, pending)),
-        )
-        .await
-        .unwrap();
-    };
-
-    let local_id = local.header().id();
-    let no_pending = HashSet::new();
-    apply(local, &no_pending).await;
-    apply(fork, &no_pending).await;
-
-    let progress_key = recovery_key(RECOVERY_PROGRESS_KEY_SUFFIX);
-    let tied = relays
-        .storage()
-        .load::<RecoveryProgress>(progress_key.clone())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(tied.tip, local_id);
-    assert_eq!(tied.lib, GENESIS_ID.into());
-    assert!(tied.storage_blocks_to_remove.is_empty());
-
-    let fork_tip_id = fork_tip.header().id();
-    let pending_removal = HeaderId::from([0xff; 32]);
-    apply(fork_tip, &HashSet::from([pending_removal])).await;
-
-    let progress = relays
-        .storage()
-        .load::<RecoveryProgress>(progress_key)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(progress.tip, fork_tip_id);
-    assert_eq!(progress.lib, fork_id);
-    assert_eq!(
-        progress.storage_blocks_to_remove,
-        HashSet::from([local_id, pending_removal])
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "shares one chain across checkpoint rollover and restart"
-)]
-async fn block_import_rolls_over_checkpoint_and_recovers_the_next_lib() {
-    const ROLLOVER_HEIGHT: u64 = DEFAULT_CHECKPOINT_INTERVAL_BLOCKS.get();
-
-    let era_schedule = single_era(ledger_config(NonZeroU32::MIN));
-    let leader_key = ZkKey::from(Fr::ZERO);
-    let mut settings =
-        recovery_test_settings(&era_schedule, Note::new(10_000, leader_key.to_public_key()));
-    let StartingState::Genesis { genesis_block } = &settings.starting_state;
-    let leader_utxo = genesis_block
-        .genesis_tx()
-        .transfer()
-        .operation()
-        .utxos()
-        .next()
-        .unwrap();
-
-    let initial = LibCheckpoint::load(&settings).unwrap();
-    let mut recorder = RecoveryRecorder::new(
-        &initial,
-        Arc::new(settings.era_schedule.map(|era| era.parameters.1)),
-        settings.checkpoint_interval_blocks,
-    );
-    let mut chain = Cryptarchia::from_genesis(
-        initial.genesis_id,
-        initial.lib_ledger_state,
-        Arc::clone(&era_schedule),
-        lb_cryptarchia_engine::State::Online,
-    );
-
-    let (storage_tx, storage_rx) = mpsc::channel(10);
-    let (storage_task, db_dir) = spawn_storage_service(storage_rx);
-    let relays = recovery_test_relays(storage_tx);
-    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
-    let (lib_tx, _lib_rx) = broadcast::channel(10);
-    let pending = HashSet::new();
-
-    let mut append = async |chain: &mut Cryptarchia| {
-        let (block, _) = try_build_block(
-            chain,
-            chain.tip(),
-            leader_utxo,
-            &leader_key,
-            chain.tip_branch().slot().strict_add(1.into()),
-            UncleHeaders::empty(),
-        )
-        .unwrap();
-        let slot = block.header().slot();
-        let block = chain.verify_block(block, slot).unwrap();
-
-        process_block(
-            chain,
-            block,
-            &relays,
-            &new_block_tx,
-            &lib_tx,
-            Some((&mut recorder, &pending)),
-        )
-        .await
-        .unwrap();
-    };
-
-    for _ in 0..ROLLOVER_HEIGHT {
-        append(&mut chain).await;
-    }
-    assert_eq!(chain.lib_branch().length(), ROLLOVER_HEIGHT - 1);
-
-    let checkpoint_key = recovery_key(b"cryptarchia");
-    let before_rollover = relays
-        .storage()
-        .load::<LibCheckpoint>(checkpoint_key.clone())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(before_rollover.lib, initial.genesis_id);
-    assert_eq!(before_rollover.lib_block_length, 0);
-
-    append(&mut chain).await;
-
-    let db_path = db_dir.path().join("db");
-    let refreshed_bytes = load_recovery_data(RocksBackendSettings {
-        db_path: db_path.clone(),
-        read_only: true,
-        column_family: None,
-    })
-    .unwrap()
-    .get(&checkpoint_key)
-    .unwrap()
-    .unwrap();
-    let rolled_over = LibCheckpoint::from_bytes(&refreshed_bytes).unwrap();
-    assert_eq!(rolled_over.lib, chain.lib());
-    assert_eq!(rolled_over.lib_block_length, ROLLOVER_HEIGHT);
-    assert_eq!(
-        &rolled_over.lib_ledger_state,
-        chain.ledger.state(&chain.lib()).unwrap()
-    );
-
-    append(&mut chain).await;
-    assert_eq!(chain.lib_branch().length(), ROLLOVER_HEIGHT + 1);
-    assert_ne!(chain.lib(), rolled_over.lib);
-
-    drop(relays);
-    storage_task.await.unwrap();
-
-    settings.recovery_data = load_recovery_data(RocksBackendSettings {
-        db_path: db_path.clone(),
-        read_only: false,
-        column_family: None,
-    })
-    .unwrap();
-    let saved_bytes = settings
-        .recovery_data
-        .get(&checkpoint_key)
-        .unwrap()
-        .unwrap();
-    assert!(
-        saved_bytes == refreshed_bytes,
-        "the next block rewrote the checkpoint"
-    );
-
-    let checkpoint = LibCheckpoint::load(&settings).unwrap();
-    assert_eq!(checkpoint.lib, rolled_over.lib);
-    assert_eq!(checkpoint.lib_block_length, ROLLOVER_HEIGHT);
-
-    let progress = RecoveryProgress::load(&checkpoint, &settings.recovery_data).unwrap();
-    assert_eq!(progress.lib, chain.lib());
-    assert_eq!(progress.lib_height, ROLLOVER_HEIGHT + 1);
-    assert_eq!(progress.tip, chain.tip());
-
-    let (storage_tx, storage_rx) = mpsc::channel(10);
-    let _storage_task = spawn_storage_service_at(storage_rx, db_path);
-    let relays = recovery_test_relays(storage_tx);
-    let restored = CryptarchiaConsensus::<RecoveryTestTx, SystemTimeBackend, TestRuntimeServiceId>::initialize_cryptarchia(
-        &checkpoint,
-        &progress,
-        &settings.bootstrap,
-        era_schedule,
-        &relays,
-        &new_block_tx,
-        &lib_tx,
-    )
-    .await
-    .unwrap();
-
-    assert!(!restored.fell_back_to_lib);
-    assert_eq!(restored.cryptarchia.info(), chain.info());
-    assert_eq!(
-        restored.cryptarchia.ledger.state(&chain.tip()),
-        chain.ledger.state(&chain.tip())
-    );
-}
-
-type RecoveryTestTx = SignedOps<Preverified, StandardMode>;
-
-fn recovery_test_relays(
-    storage_tx: mpsc::Sender<StorageMsg>,
-) -> CryptarchiaConsensusRelays<RecoveryTestTx> {
-    let (broadcast_tx, mut broadcast_rx) = mpsc::channel(10);
-    let _broadcast_task = tokio::spawn(async move { while broadcast_rx.recv().await.is_some() {} });
-
-    let (time_tx, _time_rx) = mpsc::channel(10);
-    CryptarchiaConsensusRelays::new(
-        OutboundRelay::new(broadcast_tx),
-        StorageApi::new(OutboundRelay::new(storage_tx)),
-        OutboundRelay::new(time_tx),
-    )
-}
-
-fn recovery_test_settings(
-    era_schedule: &EraScheduledConfig,
-    leader_note: Note,
-) -> CryptarchiaSettings {
-    let genesis_parameters = GenesisParameters {
-        chain_id: "recovery-test".to_owned().try_into().unwrap(),
-        start_time: GenesisTime::new(0),
-        epoch_nonce: Fr::ZERO,
-        pow_reward_pool: 0,
-        consensus_excluded_keys: ConsensusExcludedKeys::empty(),
-    };
-    let genesis_block = GenesisBlockBuilder::new()
-        .add_note(leader_note)
-        .set_inscription(InscriptionOp {
-            channel_id: ChannelId::from([0; 32]),
-            inscription: Inscription::new_unchecked(genesis_parameters.encode_to_vec()),
-            parent: MsgId::root(),
-            signer: UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
-        })
-        .build()
-        .unwrap();
-
-    CryptarchiaSettings {
-        era_schedule: Arc::new(era_schedule.map(|era| (era.parameters.clone(), FORK_DIGEST))),
-        starting_state: genesis_block.into(),
-        bootstrap: BootstrapConfig {
-            prolonged_bootstrap_period: Duration::ZERO,
-            force_bootstrap: false,
-            offline_grace_period: OfflineGracePeriodConfig::default(),
-        },
-        sync: SyncConfig {
-            block_provider: BlockProviderConfig {
-                batch_size: NonZeroUsize::MIN,
-            },
-        },
-        checkpoint_interval_blocks: DEFAULT_CHECKPOINT_INTERVAL_BLOCKS,
-        recovery_data: RecoveryData::default(),
-    }
-}
-
 #[test]
 fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
     let config = ledger_config(NonZero::<u32>::new(1).unwrap());
-    let (zk_key, utxo) = utxo();
+    let (secret_key, note) = note();
     let genesis_id: HeaderId = [0; 32].into();
     let mut cryptarchia = Cryptarchia::from_genesis(
         genesis_id,
-        LedgerState::from_utxos([utxo], &config, 0, &ConsensusExcludedKeys::empty()),
+        LedgerState::from_notes([note], &config, &genesis_parameters()),
         single_era(config),
         lb_cryptarchia_engine::State::Bootstrapping,
-    );
+    )
+    .unwrap();
 
     let fake_key = ZkKey::from(Fr::from(42u64));
-    assert_ne!(fake_key.to_public_key(), utxo.note.pk);
+    assert_ne!(fake_key.to_public_key(), note.public_key);
     let (block, _) = try_build_block_with_transactions(
         &cryptarchia,
         genesis_id,
-        utxo,
-        &zk_key,
+        &note,
+        secret_key,
+        &commitment_paths(&[note])[0],
         Slot::new(1),
         UncleHeaders::empty(),
-        BlockTransactions::try_new(vec![transfer_tx_with_fake_sig(utxo, &fake_key)], u16::MAX)
+        BlockTransactions::try_new(vec![transfer_tx_with_fake_sig(&note, &fake_key)], u16::MAX)
             .unwrap(),
     )
     .expect("should find a winning slot");
@@ -1444,6 +1062,276 @@ fn ledger_is_not_committed_if_block_contains_invalid_deferred_proof() {
     assert_eq!(cryptarchia.tip(), genesis_id, "tip should not advance");
 }
 
+/// Block Header Validation: a copy of a block failing an Operation proof shares
+/// the ID of the genuine block, which stays applicable.
+#[test]
+fn a_copy_failing_an_operation_proof_leaves_the_genuine_block_applicable() {
+    let config = ledger_config(NonZero::<u32>::new(1).unwrap());
+    let genesis_id: HeaderId = [0; 32].into();
+    let (secret_key, leader_note) = note();
+    let (funding_key, funding_note) = note();
+    let genesis_notes = [leader_note, funding_note];
+    let paths = commitment_paths(&genesis_notes);
+    let mut cryptarchia = Cryptarchia::from_genesis(
+        genesis_id,
+        LedgerState::from_notes(genesis_notes, &config, &genesis_parameters()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    )
+    .unwrap();
+
+    let (block, _) = try_build_block_with_transactions(
+        &cryptarchia,
+        genesis_id,
+        &leader_note,
+        secret_key,
+        &paths[0],
+        Slot::new(1),
+        UncleHeaders::empty(),
+        BlockTransactions::try_new(
+            vec![burn_tx(&funding_note, funding_key, &paths[1])],
+            u16::MAX,
+        )
+        .unwrap(),
+    )
+    .expect("should find a winning slot");
+    let id = block.header().id();
+    let slot = block.header().slot();
+
+    let tampered_proof = OpProofs::from([OpProof::ZkTransfer(ZkTransferProof::new(
+        CompressedGroth16Proof::from_bytes(&[0u8; 128]),
+    ))]);
+    let copy: Block<SignedOps<Preverified, StandardMode>> = Block::reconstruct(
+        block.header().clone(),
+        UncleHeaders::empty(),
+        BlockTransactions::try_new(
+            vec![
+                SignedOps::from_parts(
+                    burn_ops(&funding_note, funding_key, &paths[1]),
+                    tampered_proof,
+                )
+                .unwrap()
+                .preverify()
+                .unwrap(),
+            ],
+            u16::MAX,
+        )
+        .unwrap(),
+    );
+    assert_eq!(copy.header().id(), id);
+
+    let Err(err) = cryptarchia.try_apply_block(copy, slot) else {
+        panic!("expected the copy to be rejected");
+    };
+    assert!(matches!(
+        apply_block_api_error(err, id),
+        ApiError::InvalidOperationProof(block_id) if block_id == id
+    ));
+    assert_eq!(cryptarchia.tip(), genesis_id);
+
+    cryptarchia
+        .try_apply_block(block, slot)
+        .expect("the genuine block must still apply");
+    assert_eq!(cryptarchia.tip(), id);
+}
+
+/// The length of a channel configuration proof enters the storage fee, and so
+/// the reward the block ID covers, so a relayer must not be able to lengthen
+/// it. A copy with one genuine signature too many fails as a bad copy, before
+/// the reward is compared, and the genuine block stays applicable.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the forged-copy and genuine-block checks in one test"
+)]
+fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
+    let config = ledger_config(NonZero::<u32>::new(1).unwrap());
+    let genesis_id: HeaderId = [0; 32].into();
+    let (secret_key, leader_note) = note();
+    let (create_key, create_note) = note();
+    let create_note = Note::new(
+        1_000_000_000_000_000,
+        create_note.nonce,
+        create_note.public_key,
+    );
+    let (update_key, update_note) = note();
+    let update_note = Note::new(
+        1_000_000_000_000_000,
+        update_note.nonce,
+        update_note.public_key,
+    );
+    let genesis_notes = [leader_note, create_note, update_note];
+    let paths = commitment_paths(&genesis_notes);
+    let mut cryptarchia = Cryptarchia::from_genesis(
+        genesis_id,
+        LedgerState::from_notes(genesis_notes, &config, &genesis_parameters()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    )
+    .unwrap();
+
+    // Two keys accredited and a threshold of one, so that a second signature
+    // passes every check but the count.
+    let channel_keys = [
+        Ed25519Key::from_bytes(&[1; 32]),
+        Ed25519Key::from_bytes(&[2; 32]),
+    ];
+    let config_op = |parent| {
+        ChannelConfigOp::new(
+            ChannelId::from([3; 32]),
+            parent,
+            [channel_keys[0].public_key(), channel_keys[1].public_key()].into(),
+            0.into(),
+            0.into(),
+            NonZero::<u16>::MIN,
+        )
+        .unwrap()
+    };
+
+    let create_op = config_op(MsgId::root());
+    let (parent, _) = try_build_block_with_transactions(
+        &cryptarchia,
+        genesis_id,
+        &leader_note,
+        secret_key,
+        &paths[0],
+        Slot::new(1),
+        UncleHeaders::empty(),
+        BlockTransactions::try_new(
+            vec![channel_config_tx(
+                &create_note,
+                create_key,
+                &paths[1],
+                create_op.clone(),
+                &[],
+            )],
+            u16::MAX,
+        )
+        .unwrap(),
+    )
+    .expect("should find a winning slot");
+    let parent_id = parent.header().id();
+    let parent_slot = parent.header().slot();
+    cryptarchia.try_apply_block(parent, parent_slot).unwrap();
+
+    let update_tx = |signers: &[&Ed25519Key]| {
+        channel_config_tx(
+            &update_note,
+            update_key,
+            &paths[2],
+            config_op(create_op.id()),
+            signers,
+        )
+    };
+    let (block, _) = try_build_block_with_transactions(
+        &cryptarchia,
+        parent_id,
+        &leader_note,
+        secret_key,
+        &paths[0],
+        parent_slot.strict_add(1.into()),
+        UncleHeaders::empty(),
+        BlockTransactions::try_new(vec![update_tx(&[&channel_keys[0]])], u16::MAX).unwrap(),
+    )
+    .expect("should find a winning slot");
+    let id = block.header().id();
+    let slot = block.header().slot();
+
+    let copy: Block<SignedOps<Preverified, StandardMode>> = Block::reconstruct(
+        block.header().clone(),
+        UncleHeaders::empty(),
+        BlockTransactions::try_new(
+            vec![update_tx(&[&channel_keys[0], &channel_keys[1]])],
+            u16::MAX,
+        )
+        .unwrap(),
+    );
+    assert_eq!(copy.header().id(), id);
+
+    let Err(err) = cryptarchia.try_apply_block(copy, slot) else {
+        panic!("expected the copy to be rejected");
+    };
+    assert!(matches!(
+        apply_block_api_error(err, id),
+        ApiError::InvalidOperationProof(block_id) if block_id == id
+    ));
+    assert_eq!(cryptarchia.tip(), parent_id);
+
+    cryptarchia
+        .try_apply_block(block, slot)
+        .expect("the genuine block must still apply");
+    assert_eq!(cryptarchia.tip(), id);
+}
+
+/// Block Proposal Validation: an unauthenticated proposal is discarded from its
+/// header alone, leaving the chain untouched.
+#[test]
+fn proposal_header_check_classifies_without_touching_the_chain() {
+    let config = ledger_config(NonZero::<u32>::new(1).unwrap());
+    let genesis_id: HeaderId = [0; 32].into();
+    let (secret_key, note) = note();
+    let cryptarchia = Cryptarchia::from_genesis(
+        genesis_id,
+        LedgerState::from_notes([note], &config, &genesis_parameters()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    )
+    .unwrap();
+    let (block, _) = try_build_block(
+        &cryptarchia,
+        genesis_id,
+        &note,
+        secret_key,
+        Slot::new(1),
+        UncleHeaders::empty(),
+    )
+    .expect("should find a winning slot");
+    let header = block.header();
+    let slot = header.slot();
+    let check = |header: &Header, current_slot: Slot| {
+        cryptarchia
+            .verify_header(header.clone(), UncleHeaders::empty(), current_slot)
+            .map(|_| ())
+            .map_err(ApiError::from)
+    };
+
+    check(header, slot).expect("the genuine header must pass");
+    assert_eq!(cryptarchia.tip(), genesis_id);
+
+    // The `msg` of the proof covers the body root, so this header fails on the
+    // proof alone: its parent and slot are those of the genuine one.
+    let forged = Header::new(
+        genesis_id,
+        ContentId::from([1; 32]),
+        slot,
+        header.leader_proof().clone(),
+    );
+    assert!(matches!(
+        check(&forged, slot),
+        Err(ApiError::InvalidLeaderProof)
+    ));
+
+    let unknown_parent: HeaderId = [1; 32].into();
+    let orphan = Header::new(
+        unknown_parent,
+        *header.body_root(),
+        slot,
+        header.leader_proof().clone(),
+    );
+    assert!(matches!(
+        check(&orphan, slot),
+        Err(ApiError::ParentMissing { parent, .. }) if parent == unknown_parent
+    ));
+
+    // The forged header reaches this error only if the wallclock check runs
+    // before the proof.
+    assert!(matches!(
+        check(&forged, Slot::genesis()),
+        Err(ApiError::FutureBlock { block_slot, current_slot })
+            if block_slot == slot && current_slot == Slot::genesis()
+    ));
+}
+
 /// Verifies `block` at `current_slot`, as a block from the network is, and
 /// processes it.
 async fn verify_and_process_block(
@@ -1455,24 +1343,26 @@ async fn verify_and_process_block(
     lib_tx: &broadcast::Sender<crate::LibUpdate>,
 ) -> Result<crate::service::ProcessBlockOutcome<SignedOps<Preverified, StandardMode>>, Error> {
     let block = cryptarchia.verify_block(block, current_slot)?;
-    process_block(cryptarchia, block, relays, new_block_tx, lib_tx, None).await
+    process_block(cryptarchia, block, relays, new_block_tx, lib_tx).await
 }
-
 /// Creates a transfer tx with a fake sig.
-fn transfer_tx_with_fake_sig(utxo: Utxo, fake_key: &ZkKey) -> SignedOps<Preverified, StandardMode> {
-    let mut output_note = Note::new(1, fake_key.to_public_key());
+fn transfer_tx_with_fake_sig(
+    note: &Note,
+    fake_key: &ZkKey,
+) -> SignedOps<Preverified, StandardMode> {
+    let mut output_note = Note::new(1, Fr::ZERO, fake_key.to_public_key());
     let gas_context = OpsGasContext::from_channels(
         &Channels::new(),
-        GasPrices::default(),
+        GasPrices::new(1_000_000_000, 1_000_000_000),
         ledger_config(NonZero::new(1).unwrap()).gas_profile,
     );
-    let fees = transfer_tx(utxo, output_note, fake_key)
+    let fees = transfer_tx(note, output_note, fake_key, 0)
         .op_refs()
         .total_gas_cost(&gas_context)
         .unwrap();
-    output_note.value = utxo.note.value - fees.into_inner();
+    output_note.value = note.value - fees.into_inner();
 
-    transfer_tx(utxo, output_note, fake_key)
+    transfer_tx(note, output_note, fake_key, fees.into_inner())
         .preverify()
         .expect("a fake signature is only caught by the stateful checks")
 }
@@ -1480,34 +1370,103 @@ fn transfer_tx_with_fake_sig(utxo: Utxo, fake_key: &ZkKey) -> SignedOps<Preverif
 /// The fork digest the transactions of these tests carry.
 const FORK_DIGEST: ForkDigest = ForkDigest::new([0x11; 32]);
 
-/// Creates a tx spending `utxo` with no outputs, so its whole value pays the
-/// fee.
-fn burn_tx(utxo: Utxo, key: &ZkKey) -> SignedOps<Preverified, StandardMode> {
+/// The Operation spending `note` with no outputs.
+fn burn_op(note: &Note, secret_key: Fr, path: &MerklePath) -> Op {
+    Op::Transfer(TransferOp::new(
+        [derive_note_nullifier(
+            &note.commitment(),
+            &ZkKey::new(secret_key).nullifier_key(),
+        )]
+        .into(),
+        OutputCommitments::default(),
+        path.root::<ZkHasher>(note.commitment().0),
+        note.value,
+    ))
+}
+
+/// The Operations of a tx spending `note` with no outputs.
+fn burn_ops(note: &Note, secret_key: Fr, path: &MerklePath) -> Ops {
+    Ops::new(FORK_DIGEST, [burn_op(note, secret_key, path)])
+}
+
+/// Creates a tx spending `note` to pay for `config_op`, signed by `signers`
+/// with the channel key indexes of their positions.
+fn channel_config_tx(
+    note: &Note,
+    secret_key: Fr,
+    path: &MerklePath,
+    config_op: ChannelConfigOp,
+    signers: &[&Ed25519Key],
+) -> SignedOps<Preverified, StandardMode> {
     let ops = Ops::new(
         FORK_DIGEST,
-        [Op::Transfer(TransferOp::new(
-            BoundedInputs::from(utxo.id()).into(),
-            Outputs::new([]),
-        ))],
+        [
+            burn_op(note, secret_key, path),
+            Op::ChannelConfig(config_op),
+        ],
     );
-    let op_proofs = OpProofs::from([OpProof::ZkSig(
-        ZkKey::multi_sign(std::slice::from_ref(key), &ops.hash().to_fr()).unwrap(),
-    )]);
+    let tx_hash = ops.hash();
+    let signatures = IndexedSignatures::try_from_iter(
+        (0..)
+            .zip(signers)
+            .map(|(index, key)| (index, key.sign_payload(tx_hash.as_signing_bytes()))),
+    )
+    .unwrap();
+    let op_proofs = OpProofs::from([
+        OpProof::ZkTransfer(ZkTransferProof::new(prove_transfer(
+            &[(*note, secret_key, path.clone())],
+            &[],
+            path.root::<ZkHasher>(note.commitment().0),
+            tx_hash.to_fr(),
+        ))),
+        OpProof::ChannelMultiSigProof(ChannelMultiSigProof::new(signatures)),
+    ]);
     SignedOps::from_parts(ops, op_proofs)
         .unwrap()
         .preverify()
         .unwrap()
 }
 
-fn transfer_tx(utxo: Utxo, output_note: Note, key: &ZkKey) -> SignedOps<Unverified, StandardMode> {
+/// Creates a tx spending `note` with no outputs, so its whole value pays the
+/// fee.
+fn burn_tx(note: &Note, secret_key: Fr, path: &MerklePath) -> SignedOps<Preverified, StandardMode> {
+    let root = path.root::<ZkHasher>(note.commitment().0);
+    let ops = burn_ops(note, secret_key, path);
+    let op_proofs = OpProofs::from([OpProof::ZkTransfer(ZkTransferProof::new(prove_transfer(
+        &[(*note, secret_key, path.clone())],
+        &[],
+        root,
+        ops.hash().to_fr(),
+    )))]);
+    SignedOps::from_parts(ops, op_proofs)
+        .unwrap()
+        .preverify()
+        .unwrap()
+}
+
+// Spends the note of a one note genesis by the nullifier `key` derives, with a
+// zero proof: `key` cannot prove the spend, only the deferred proof check
+// catches it.
+fn transfer_tx(
+    note: &Note,
+    output_note: Note,
+    key: &ZkKey,
+    excess_value: Value,
+) -> SignedOps<Unverified, StandardMode> {
     let transfer_op = TransferOp::new(
-        BoundedInputs::from(utxo.id()).into(),
-        Outputs::new([output_note]),
+        [derive_note_nullifier(
+            &note.commitment(),
+            &key.nullifier_key(),
+        )]
+        .into(),
+        [output_note.commitment()].into(),
+        commitment_paths(std::slice::from_ref(note))[0].root::<ZkHasher>(note.commitment().0),
+        excess_value,
     );
     let ops = Ops::new(FORK_DIGEST, [Op::Transfer(transfer_op)]);
-    let op_proofs = OpProofs::from([OpProof::ZkSig(
-        ZkKey::multi_sign(std::slice::from_ref(key), &ops.hash().to_fr()).unwrap(),
-    )]);
+    let op_proofs = OpProofs::from([OpProof::ZkTransfer(ZkTransferProof::new(
+        CompressedGroth16Proof::from_bytes(&[0u8; 128]),
+    ))]);
     SignedOps::from_parts(ops, op_proofs).expect("")
 }
 
@@ -1515,18 +1474,19 @@ fn test_chain_with_next_block() -> (Cryptarchia, Block<SignedOps<Preverified, St
     let k = 3.try_into().unwrap();
     let config = ledger_config(k);
     let genesis_id = [0; 32].into();
-    let (zk_key, utxo) = utxo();
+    let (secret_key, note) = note();
     let cryptarchia = Cryptarchia::from_genesis(
         genesis_id,
-        LedgerState::from_utxos([utxo], &config, 0, &ConsensusExcludedKeys::empty()),
+        LedgerState::from_notes([note], &config, &genesis_parameters()),
         single_era(config),
         lb_cryptarchia_engine::State::Online,
-    );
+    )
+    .unwrap();
     let (block, _) = try_build_block(
         &cryptarchia,
         cryptarchia.tip(),
-        utxo,
-        &zk_key,
+        &note,
+        secret_key,
         Slot::new(1),
         UncleHeaders::empty(),
     )
@@ -1559,7 +1519,7 @@ pub fn schedule(
     after_genesis: impl IntoIterator<Item = (u32, lb_ledger::Config)>,
 ) -> Arc<EraScheduledConfig> {
     let timing = |config: &lb_ledger::Config| EraTiming {
-        slot_duration: Duration::from_secs(1),
+        slot_duration: std::time::Duration::from_secs(1),
         epoch_length: EpochLength::epoch_length(config),
     };
     let after_genesis = after_genesis.into_iter().collect::<Vec<_>>();
@@ -1597,7 +1557,7 @@ pub fn single_consensus_era(
     config: lb_cryptarchia_engine::Config,
 ) -> Arc<EraSchedule<lb_cryptarchia_engine::Config>> {
     let timing = EraTiming {
-        slot_duration: Duration::from_secs(1),
+        slot_duration: std::time::Duration::from_secs(1),
         epoch_length: NonZero::<u64>::MIN,
     };
     Arc::new(
@@ -1633,6 +1593,46 @@ pub fn ledger_config_with_max_uncles(
 ) -> lb_ledger::Config {
     ledger_config_with_uncles(security_param, 12, max_uncles)
 }
+
+/// The costs of the deployments' current gas profile.
+/// The supply cap of a test chain, that of the deployments.
+pub const MAX_SUPPLY: Value = 10_000_000_000_000_000_000;
+
+/// The genesis parameters of a test chain: the supply cap and the genesis gas
+/// prices of the deployments.
+pub fn genesis_parameters() -> GenesisParameters {
+    GenesisParameters {
+        chain_id: "test".to_owned().try_into().unwrap(),
+        start_time: GenesisTime::new(0),
+        epoch_nonce: Fr::ZERO,
+        max_supply: MAX_SUPPLY,
+        pow_reward_pool: 0,
+        rewards_reserve: 1_000_000_000_000_000_000,
+        storage_gas_price: NonZero::new(1_000_000_000).unwrap(),
+        execution_gas_price: NonZero::new(1_000_000_000).unwrap(),
+    }
+}
+
+pub const GAS_PROFILE: GasProfile = GasProfile {
+    transfer: Gas::new(10),
+    channel_config: Gas::new(24),
+    channel_inscribe: Gas::new(26),
+    channel_deposit: Gas::new(26),
+    channel_withdraw: Gas::new(33),
+    sdp_declare: Gas::new(1693),
+    sdp_withdraw: Gas::new(0),
+    sdp_active: Gas::new(15117),
+    claim_pow_reward: Gas::new(1506),
+    kilobyte: Gas::new(30),
+    note_set: Gas::new(8961),
+    proof: Gas::new(4177),
+    root: Gas::new(2332),
+    buffered: Gas::new(60),
+    nullifier: Gas::new(1758),
+    commitment: Gas::new(58),
+    signature: Gas::new(557),
+    user_step: Gas::new(28),
+};
 
 /// [`ledger_config`] with `W`, the uncle reference window in blocks, and
 /// blocks carrying at most `max_uncles` uncles.
@@ -1683,8 +1683,10 @@ fn ledger_config_with_uncles(
         max_transactions: 1024,
         max_transactions_size: 2 * 1024 * 1024,
         max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+        root_window: 1024,
+        channel_withdraw_delay: 86_400.into(),
         execution_market: lb_ledger::config::ExecutionMarketConfig {
-            max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_193_460).unwrap(),
+            max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
             fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
             ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
         },
@@ -1693,26 +1695,22 @@ fn ledger_config_with_uncles(
             ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
         },
         block_rewards: lb_ledger::config::BlockRewardsConfig::new(
-            3_000_000_000,
-            120_000_000.try_into().unwrap(),
-            10_512,
-            NonNegativeRatio::new(62_500, 657.try_into().unwrap()),
-            ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+            lb_ledger::config::BlockRewardsParameters {
+                max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
+                min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
+                stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
+                pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                pooled_fees_window: 120.try_into().unwrap(),
+                blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+            },
+            10_000_000_000_000_000_000,
+            1.try_into().unwrap(),
+            ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
         )
         .unwrap(),
-        gas_profile: lb_core::mantle::gas::GasProfile {
-            transfer: 590.into(),
-            channel_config: 56.into(),
-            channel_inscribe: 56.into(),
-            channel_deposit: 590.into(),
-            channel_withdraw: 56.into(),
-            channel_transfer: 56.into(),
-            sdp_declare: 646.into(),
-            sdp_withdraw: 590.into(),
-            sdp_active: 590.into(),
-            leader_claim: 580.into(),
-            claim_pow_reward: 1.into(),
-        },
+        gas_profile: GAS_PROFILE,
         pow_config: PoWConfig {
             blend: BlendPoWConfig {
                 base_difficulty: ModulusShift::new::<19>(),
@@ -1727,20 +1725,66 @@ fn ledger_config_with_uncles(
     }
 }
 
+/// A proof of leadership verifies from the header alone, so a block overstating
+/// its reward passes it, and fails once its transactions have run. The error is
+/// not one of a bad copy: the block ID covers the value and the transactions.
+#[test]
+fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
+    let (secret_key, note) = note();
+    let genesis_id = GENESIS_ID.into();
+    let mut cryptarchia =
+        genesis_cryptarchia_on(note, single_era(ledger_config(3.try_into().unwrap())));
+    let (_, aged_path) = CommitmentMmr::new()
+        .push_with_paths(note.commitment(), &mut [])
+        .unwrap();
+    let (block, _) = build_block_paying(
+        &cryptarchia,
+        genesis_id,
+        &note,
+        secret_key,
+        &aged_path,
+        Slot::new(1),
+        UncleHeaders::empty(),
+        BlockTransactions::empty(),
+        1,
+    )
+    .expect("should find a winning slot");
+    let (id, slot) = (block.header().id(), block.header().slot());
+
+    cryptarchia
+        .verify_header(block.header().clone(), block.uncle_headers().clone(), slot)
+        .expect("the proof holds for the value the header carries");
+    let err = cryptarchia.try_apply_block(block, slot).err().unwrap();
+    assert!(matches!(
+        err,
+        Error::Ledger(LedgerError::WrongRewardValue { .. })
+    ));
+    assert!(matches!(
+        apply_block_api_error(err, id),
+        ApiError::Unexpected(_)
+    ));
+}
+
 /// Builds a block with no trasaction by grinding through slots
 pub fn try_build_block(
     cryptarchia: &Cryptarchia,
     parent: HeaderId,
-    utxo: Utxo,
-    key: &ZkKey,
+    note: &Note,
+    secret_key: Fr,
     start_slot: Slot,
     uncle_headers: UncleHeaders,
-) -> Option<(Block<SignedOps<Preverified, StandardMode>>, Ed25519Key)> {
+    // The reward key of the block is returned with it: its header does not show it.
+) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
+    // The aged path of the note of a one note genesis.
+    let (_, aged_path) = CommitmentMmr::new()
+        .push_with_paths(note.commitment(), &mut [])
+        .unwrap();
     try_build_block_with_transactions(
         cryptarchia,
         parent,
-        utxo,
-        key,
+        note,
+        secret_key,
+        &aged_path,
         start_slot,
         uncle_headers,
         BlockTransactions::empty(),
@@ -1748,46 +1792,123 @@ pub fn try_build_block(
 }
 
 /// Builds a block carrying `transactions` by grinding through slots
+#[expect(clippy::too_many_arguments, reason = "a test helper")]
 pub fn try_build_block_with_transactions(
     cryptarchia: &Cryptarchia,
     parent: HeaderId,
-    utxo: Utxo,
-    key: &ZkKey,
+    note: &Note,
+    secret_key: Fr,
+    aged_path: &MerklePath,
     start_slot: Slot,
     uncle_headers: UncleHeaders,
     transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
-) -> Option<(Block<SignedOps<Preverified, StandardMode>>, Ed25519Key)> {
+    // The reward key of the block is returned with it: its header does not show it.
+) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
+    build_block_paying(
+        cryptarchia,
+        parent,
+        note,
+        secret_key,
+        aged_path,
+        start_slot,
+        uncle_headers,
+        transactions,
+        0,
+    )
+}
+
+// The reward of the block, or 0 for a block the test wants invalid before that.
+fn computed_reward_value(
+    cryptarchia: &Cryptarchia,
+    parent: HeaderId,
+    slot: Slot,
+    uncle_headers: &UncleHeaders,
+    transactions: &BlockTransactions<SignedOps<Preverified, StandardMode>>,
+) -> Value {
+    let eras = cryptarchia.ledger.era_schedule();
+    cryptarchia
+        .ledger
+        .state(&parent)
+        .expect("the parent of the block is applied")
+        .clone()
+        .try_apply_proposal_header::<HeaderId>(slot, &uncle_headers.slots(), eras)
+        .and_then(|(state, _)| {
+            state.try_apply_block_transactions::<_, HeaderId>(eras, transactions.iter().cloned())
+        })
+        .and_then(|(state, gas_and_fees, _, _)| state.leader_reward(&gas_and_fees, eras))
+        .unwrap_or(0)
+}
+
+/// Builds a block whose header overstates its reward by `excess_reward`.
+#[expect(clippy::too_many_arguments, reason = "a test helper")]
+fn build_block_paying(
+    cryptarchia: &Cryptarchia,
+    parent: HeaderId,
+    note: &Note,
+    secret_key: Fr,
+    aged_path: &MerklePath,
+    start_slot: Slot,
+    uncle_headers: UncleHeaders,
+    transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
+    excess_reward: Value,
+) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
     let start_slot: u64 = start_slot.into();
+    let nullifier_key = ZkKey::new(secret_key).nullifier_key();
+    let nullifier = derive_note_nullifier(&note.commitment(), &nullifier_key);
     for slot in start_slot..=(start_slot + 1000) {
         let epoch_state = cryptarchia.epoch_state_for_slot(slot.into()).unwrap();
         let tip_state = cryptarchia.ledger.state(&cryptarchia.tip()).unwrap();
         let public_inputs = LeaderPublic::new(
-            epoch_state.utxo_merkle_root(),
-            tip_state.latest_utxos().root(),
+            epoch_state.eligible_root(),
+            tip_state.latest_note_sets().eligible_root(),
             epoch_state.nonce,
             slot,
             epoch_state.lottery_0,
             epoch_state.lottery_1,
         );
 
-        if !check_winning(utxo, public_inputs, &key.to_public_key(), *key.as_fr()) {
+        if !check_winning(note, public_inputs, nullifier_key, nullifier_key) {
             continue;
         }
 
-        let signing_key = Ed25519Key::generate(&mut rand::rng());
-        let private_inputs = LeaderPrivate::new(
-            public_inputs,
-            utxo,
-            &epoch_state.utxo_merkle_path(&utxo).unwrap(),
-            &tip_state.latest_utxos().path(&utxo.id()).unwrap(),
-            *key.as_fr(),
-            &signing_key.public_key(),
+        // A fresh reward note, so that two forks won at one slot get distinct
+        // reward commitments, and so distinct IDs.
+        let reward_key = ZkPublicKey::new(Fr::from(rand::rng().next_u64()));
+        let reward = Note::new(
+            computed_reward_value(
+                cryptarchia,
+                parent,
+                slot.into(),
+                &uncle_headers,
+                &transactions,
+            ) + excess_reward,
+            Fr::from(rand::rng().next_u64()),
+            reward_key,
         );
-        let proof = Groth16LeaderProof::prove(
-            private_inputs,
-            VoucherCm::from_secret(VoucherSecret::from(Fr::ZERO)),
+        let mut wallet = pol_wallet_inputs(
+            note,
+            NoteSetIndex::Ledger,
+            &nullifier,
+            aged_path,
+            &epoch_state.note_sets,
+            tip_state.latest_note_sets(),
         )
         .unwrap();
+        wallet.nullifier_key = nullifier_key;
+        wallet.staking_secret_key = nullifier_key;
+        wallet.reward_public_key = *reward.public_key.as_fr();
+        wallet.reward_nonce = reward.nonce;
+        // The block ID covers the entropy contribution, set before proving.
+        let unbound = LeaderPrivate::new(public_inputs, wallet, Fr::ZERO, reward.value);
+        let id = block_id(
+            &parent,
+            slot.into(),
+            &body_root(&uncle_headers, transactions.as_slice()),
+            &reward.commitment(),
+            reward.value,
+            &unbound.entropy_contribution(),
+        );
+        let proof = Groth16LeaderProof::prove(unbound.with_msg(pol_msg(&id))).unwrap();
 
         let block = Block::create(
             parent,
@@ -1796,10 +1917,9 @@ pub fn try_build_block_with_transactions(
             proof,
             transactions,
             config_for_slot(cryptarchia.ledger.era_schedule(), slot.into()).max_transactions_size,
-            &signing_key,
         )
         .unwrap();
-        return Some((block, signing_key));
+        return Some((block, reward_key));
     }
 
     None
@@ -1812,9 +1932,9 @@ pub fn chain_with_fork() -> (
     Cryptarchia,
     Block<SignedOps<Preverified, StandardMode>>,
     Block<SignedOps<Preverified, StandardMode>>,
-    Ed25519Key,
-    ZkKey,
-    Utxo,
+    ZkPublicKey,
+    Fr,
+    Note,
 ) {
     chain_with_fork_on(single_era(ledger_config(3.try_into().unwrap())))
 }
@@ -1827,21 +1947,21 @@ pub fn chain_with_fork_on(
     Cryptarchia,
     Block<SignedOps<Preverified, StandardMode>>,
     Block<SignedOps<Preverified, StandardMode>>,
-    Ed25519Key,
-    ZkKey,
-    Utxo,
+    ZkPublicKey,
+    Fr,
+    Note,
 ) {
     let genesis_id = GENESIS_ID.into();
-    let (zk_key, utxo) = utxo();
-    let mut cryptarchia = genesis_cryptarchia_on(utxo, era_schedule);
+    let (secret_key, note) = note();
+    let mut cryptarchia = genesis_cryptarchia_on(note, era_schedule);
 
     // Both extend the genesis, and the same key wins the same slot, so the
-    // two blocks differ only in their (randomly generated) block leaders.
+    // two blocks differ only in their (randomly generated) reward commitments.
     let (u1, u1_key) = try_build_block(
         &cryptarchia,
         genesis_id,
-        utxo,
-        &zk_key,
+        &note,
+        secret_key,
         Slot::new(1),
         UncleHeaders::empty(),
     )
@@ -1849,8 +1969,8 @@ pub fn chain_with_fork_on(
     let (b1, _) = try_build_block(
         &cryptarchia,
         genesis_id,
-        utxo,
-        &zk_key,
+        &note,
+        secret_key,
         Slot::new(1),
         UncleHeaders::empty(),
     )
@@ -1860,73 +1980,139 @@ pub fn chain_with_fork_on(
         .try_apply_block(b1.clone(), b1_header_slot)
         .unwrap();
 
-    (cryptarchia, b1, u1, u1_key, zk_key, utxo)
+    (cryptarchia, b1, u1, u1_key, secret_key, note)
 }
 
 pub const GENESIS_ID: [u8; 32] = [0; 32];
 
-/// A chain with only the genesis block, holding `utxo`.
-pub fn genesis_cryptarchia(utxo: Utxo) -> Cryptarchia {
-    genesis_cryptarchia_on(utxo, single_era(ledger_config(3.try_into().unwrap())))
+/// A chain with only the genesis block, holding `note`.
+/// Finalizes the nullifier store of `stored` at `lib`, a child of genesis,
+/// with its LIB state, as the pruning making it the LIB does.
+fn write_lib_state_at(stored: &Cryptarchia, lib: &Block<SignedOps<Preverified, StandardMode>>) {
+    let header = lib.header();
+    lb_ledger::Ledger::new_with_lib_state(
+        header.id(),
+        stored.ledger.state(&header.id()).unwrap().clone(),
+        Arc::clone(stored.ledger.era_schedule()),
+        &LibInfo {
+            parent: header.parent(),
+            slot: header.slot(),
+            length: 1,
+            uncle_slots: UncleSlots::default(),
+        },
+    )
+    .unwrap();
 }
 
-/// A chain with only the genesis block, holding `utxo`, over the eras of
-/// `era_schedule`.
-pub fn genesis_cryptarchia_on(utxo: Utxo, era_schedule: Arc<EraScheduledConfig>) -> Cryptarchia {
+pub fn genesis_cryptarchia(note: Note) -> Cryptarchia {
+    genesis_cryptarchia_on(note, single_era(ledger_config(3.try_into().unwrap())))
+}
+
+/// [`genesis_cryptarchia`], over the eras of `era_schedule`.
+pub fn genesis_cryptarchia_on(note: Note, era_schedule: Arc<EraScheduledConfig>) -> Cryptarchia {
     let genesis_config = era_schedule.genesis().parameters.clone();
     Cryptarchia::from_genesis(
         GENESIS_ID.into(),
-        LedgerState::from_utxos([utxo], &genesis_config, 0, &ConsensusExcludedKeys::empty()),
+        LedgerState::from_notes([note], &genesis_config, &genesis_parameters()),
         era_schedule,
         lb_cryptarchia_engine::State::Bootstrapping,
     )
+    .unwrap()
 }
 
-pub fn signed_header(block: &Block<SignedOps<Preverified, StandardMode>>) -> SignedHeader {
-    SignedHeader::new(block.header().clone(), *block.signature())
+/// A genesis block distributing the value of each of `notes` to its key and
+/// what the supply rule of Mantle Ledger Initialization leaves to another one.
+pub fn genesis_block_with(notes: &[Note]) -> GenesisBlock {
+    let distributed = notes.iter().map(|note| note.value).sum::<u64>();
+    GenesisBlockBuilder::new()
+        .try_add_notes(
+            notes
+                .iter()
+                .map(|note| GenesisAllocation {
+                    value: note.value,
+                    public_key: note.public_key,
+                })
+                .chain([GenesisAllocation {
+                    value: genesis_stake_supply(
+                        MAX_SUPPLY,
+                        genesis_parameters().pow_reward_pool,
+                        genesis_parameters().rewards_reserve,
+                    )
+                    .unwrap()
+                        - distributed,
+                    public_key: ZkPublicKey::new(Fr::from(1u64)),
+                }]),
+        )
+        .unwrap()
+        .set_inscription(InscriptionOp {
+            channel_id: GENESIS_CHANNEL_ID,
+            inscription: Inscription::new_unchecked(
+                GenesisParameters {
+                    chain_id: "test-chain".to_owned().try_into().unwrap(),
+                    ..genesis_parameters()
+                }
+                .encode_to_vec(),
+            ),
+            parent: MsgId::root(),
+            signer: UnverifiedEd25519PublicKey::from_bytes(&[0; 32]).unwrap(),
+            mini_blocks: MiniBlocks::default(),
+        })
+        .build()
+        .unwrap()
 }
 
-pub fn utxo() -> (ZkKey, Utxo) {
-    let mut op_id = [0u8; 32];
-    rand::rng().fill_bytes(&mut op_id);
-    let zk_sk = ZkKey::from(Fr::ZERO);
-    let utxo = Utxo {
-        op_id,
-        output_index: 0,
-        note: Note::new(10000, zk_sk.to_public_key()),
-    };
-    (zk_sk, utxo)
+/// The paths of `notes` in a commitment MMR holding them, in order.
+pub fn commitment_paths(notes: &[Note]) -> Vec<MerklePath> {
+    let mut mmr = CommitmentMmr::new();
+    let mut paths = Vec::new();
+    for note in notes {
+        let (next, path) = mmr.push_with_paths(note.commitment(), &mut paths).unwrap();
+        mmr = next;
+        paths.push(path);
+    }
+    paths
 }
 
-pub fn spawn_storage_service(rx: mpsc::Receiver<StorageMsg>) -> (JoinHandle<()>, TempDir) {
+pub fn signed_header(block: &Block<SignedOps<Preverified, StandardMode>>) -> Header {
+    block.header().clone()
+}
+
+// A note under a random secret key, so that the notes of one test differ.
+pub fn note() -> (Fr, Note) {
+    let secret_key = Fr::from(rand::rng().next_u64());
+    // 10_000 LOGOS, enough to pay a transfer at the genesis gas prices.
+    let note = Note::new(
+        10_000_000_000_000,
+        Fr::from(1u64),
+        ZkKey::new(secret_key).to_public_key(),
+    );
+    (secret_key, note)
+}
+
+pub fn spawn_storage_service(mut rx: mpsc::Receiver<StorageMsg>) -> (JoinHandle<()>, TempDir) {
     let db_dir = TempDir::new().unwrap();
-    let handle = spawn_storage_service_at(rx, db_dir.path().join("db"));
-    (handle, db_dir)
-}
-
-fn spawn_storage_service_at(
-    mut rx: mpsc::Receiver<StorageMsg>,
-    db_path: PathBuf,
-) -> JoinHandle<()> {
     let backend = RocksBackend::new(RocksBackendSettings {
-        db_path,
+        db_path: db_dir.path().join("db"),
         read_only: false,
         column_family: None,
     })
     .unwrap();
 
-    tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             StorageService::<TestRuntimeServiceId>::handle_storage_message(msg, &backend);
         }
-    })
+    });
+
+    (handle, db_dir)
 }
 
 pub struct TestRuntimeServiceId;
 
 impl
-    AsServiceId<CryptarchiaConsensus<SignedOps<Preverified, StandardMode>, SystemTimeBackend, Self>>
-    for TestRuntimeServiceId
+    AsServiceId<
+        CryptarchiaConsensus<SignedOps<Preverified, StandardMode>, SystemTimeBackend, MemKv, Self>,
+    > for TestRuntimeServiceId
 {
     const SERVICE_ID: Self = Self;
 }
