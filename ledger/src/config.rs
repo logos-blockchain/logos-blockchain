@@ -29,6 +29,10 @@ pub type EraScheduledConfig = EraSchedule<Config>;
 pub struct Config {
     pub epoch_config: lb_cryptarchia_engine::EpochConfig,
     pub consensus_config: lb_cryptarchia_engine::Config,
+    /// `MIN_TOTAL_STAKE_ESTIMATE`: the lowest total stake estimate the total
+    /// stake inference sets, which keeps every note below the zero crossing of
+    /// the lottery threshold.
+    pub min_total_stake_estimate: NonZeroU64,
     /// The most transactions a block may hold.
     pub max_transactions: u16,
     /// The most bytes a block's transactions may take in their canonical
@@ -1264,6 +1268,7 @@ mod tests {
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
             root_window: 1024,
+            min_total_stake_estimate: NonZeroU64::MIN,
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
@@ -1364,6 +1369,7 @@ mod tests {
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
             root_window: 1024,
+            min_total_stake_estimate: NonZeroU64::MIN,
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
@@ -1480,6 +1486,7 @@ mod tests {
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
             root_window: 1024,
+            min_total_stake_estimate: NonZeroU64::MIN,
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),

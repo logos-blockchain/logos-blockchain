@@ -81,7 +81,11 @@ impl BlockDensity {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
+    use std::{
+        collections::HashMap,
+        num::{NonZeroU32, NonZeroU64},
+        sync::Arc,
+    };
 
     use lb_core::{era::AcceptedForkDigests, sdp::MinStake};
     use lb_groth16::ModulusShift;
@@ -189,6 +193,7 @@ mod tests {
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
             root_window: 1024,
+            min_total_stake_estimate: NonZeroU64::MIN,
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),

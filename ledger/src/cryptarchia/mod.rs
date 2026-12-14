@@ -1312,6 +1312,7 @@ pub mod tests {
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
             root_window: 1024,
+            min_total_stake_estimate: NonZeroU64::MIN,
             channel_withdraw_delay: 86_400.into(),
             execution_market: ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
@@ -2517,7 +2518,11 @@ pub mod tests {
     #[test]
     fn test_epoch_state_for_slot_with_empty_epochs() {
         let utxo = note();
-        let config = config();
+        // A floor below the stake of the genesis note.
+        let config = Config {
+            min_total_stake_estimate: NonZeroU64::new(1_000).unwrap(),
+            ..config()
+        };
         let eras = single_era(config.clone());
         let epoch_length = config.epoch_length();
         let ledger_state = genesis_state(&[utxo]);
@@ -2553,13 +2558,14 @@ pub mod tests {
             )
             .expect("Should return epoch state for next epoch");
         assert_eq!(epoch_1_state.epoch, 1);
-        // With 0 density and LEARNING_RATE=1, total stake drops to minimum (1)
+        // With 0 density and LEARNING_RATE=1, total stake drops to the floor
         assert_eq!(
-            epoch_1_state.total_stake, 1,
-            "Total stake should drop to minimum for empty epochs"
+            epoch_1_state.total_stake, 1_000,
+            "Total stake should drop to the floor for empty epochs"
         );
 
-        // Query for epoch 3 (multiple skipped epochs) - stake stays at minimum
+        // Query for epoch 3 (multiple skipped epochs) - stake stays at the
+        // floor
         let epoch_2_slot: Slot = (2 * epoch_length + 1).into();
         let epoch_2_state = ledger_state
             .epoch_state_for_slot::<HeaderId>(
@@ -2571,8 +2577,8 @@ pub mod tests {
             .expect("Should synthesize epoch state for skipped epoch");
         assert_eq!(epoch_2_state.epoch, 2);
         assert_eq!(
-            epoch_2_state.total_stake, 1,
-            "Total stake should remain at minimum"
+            epoch_2_state.total_stake, 1_000,
+            "Total stake should remain at the floor"
         );
 
         // Verify nonce and note sets are preserved from current state

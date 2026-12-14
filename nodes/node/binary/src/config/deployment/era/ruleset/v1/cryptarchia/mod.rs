@@ -39,6 +39,12 @@ pub struct Settings {
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
     pub learning_rate: NonNegativeF64,
+    /// `MIN_TOTAL_STAKE_ESTIMATE / S_cap`: the lowest total stake estimate, as
+    /// a share of the supply cap. At `1/50` no note reaches the zero crossing
+    /// of the lottery threshold, near `2/c ≈ 59` times the estimate; a network
+    /// whose stake is far below that floor sets a smaller share and gives up
+    /// that bound.
+    pub min_total_stake_estimate: ProperFraction,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.

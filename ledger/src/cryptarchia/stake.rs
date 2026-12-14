@@ -1,3 +1,5 @@
+use std::num::{NonZeroI128, NonZeroU64};
+
 use lb_cryptarchia_engine::Epoch;
 use lb_log_targets::{diagnostic::BLEND_REACHABILITY, ledger};
 
@@ -10,6 +12,7 @@ pub const PRECISION: u64 = 1000;
 #[derive(Copy, Clone)]
 pub struct StakeInference {
     learning_rate: f64,
+    min_total_stake_estimate: NonZeroU64,
     slot_activation_coefficient: f64,
     period: u64,
 }
@@ -18,12 +21,14 @@ impl StakeInference {
     /// The inference closing `epoch`: it measures the block density of `epoch`
     /// with the slot activation coefficient and the period of the era of
     /// `epoch`, and infers the total stake of the epoch after it with the
-    /// learning rate of the era of that epoch.
+    /// learning rate and the minimum total stake estimate of the era of that
+    /// epoch.
     pub fn after_epoch(eras: &EraScheduledConfig, epoch: Epoch) -> Self {
         let measured = config_for_epoch(eras, epoch);
         let inferred = config_for_epoch(eras, epoch.strict_add(1.into()));
         Self {
             learning_rate: inferred.consensus_config.stake_inference_learning_rate(),
+            min_total_stake_estimate: inferred.min_total_stake_estimate,
             slot_activation_coefficient: measured.consensus_config.slot_activation_coeff().as_f64(),
             period: measured.total_stake_inference_period(),
         }
@@ -72,8 +77,10 @@ impl StakeInference {
             "TSI update"
         );
 
+        // Never below `MIN_TOTAL_STAKE_ESTIMATE`, whatever the measured
+        // density.
         new_total_stake_estimate
-            .max(1)
+            .max(NonZeroI128::from(self.min_total_stake_estimate).get())
             .try_into()
             .expect("After precision it should fit in a u64")
     }
@@ -99,7 +106,10 @@ mod tests {
 
     #[test]
     fn test_total_stake_inference_zero_block_density() {
-        let config = config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
+        let config = Config {
+            min_total_stake_estimate: NonZeroU64::new(200).unwrap(),
+            ..config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap())
+        };
         let inference = StakeInference::after_epoch(&single_era(config), Epoch::genesis());
         let total_stake_estimate = 1000u64;
         let period_block_density = 0u64;
@@ -107,8 +117,9 @@ mod tests {
         let result = inference
             .total_stake_inference::<PRECISION>(total_stake_estimate, period_block_density);
 
-        // minimum stake is 1
-        assert_eq!(result, 1);
+        // With no occupied slot and a learning rate of 1 the estimate would
+        // drop to 0: it stops at the floor instead.
+        assert_eq!(result, 200);
     }
 
     #[test]
@@ -214,6 +225,7 @@ mod tests {
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
             root_window: 1024,
+            min_total_stake_estimate: NonZeroU64::MIN,
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
