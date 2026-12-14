@@ -973,13 +973,16 @@ mod tests {
         })
     }
 
-    /// Uncle downloads that get `download` for whatever they ask.
+    /// The wait before a failed uncle download is repeated the first time.
+    const UNCLE_FIRST_WAIT: Duration = Duration::from_secs(1);
+
+    /// Uncle downloads over `network`.
     fn uncle_settings(
         network: NoopNetworkAdapter<Block<Tx>>,
     ) -> UncleSettings<NoopNetworkAdapter<Block<Tx>>> {
         UncleSettings {
             network,
-            first_wait: Duration::from_secs(1),
+            first_wait: UNCLE_FIRST_WAIT,
             wait_caps: one_era().map(|_| Duration::from_secs(1)),
             era: Era::genesis(),
         }
@@ -1631,6 +1634,36 @@ mod tests {
 
         chain.until(|state| state.tree.contains(&uncle_id)).await;
         assert_eq!(*local_tips.lock().unwrap(), [genesis(), a_id]);
+    }
+
+    /// An uncle download that ends with its era, before a response and then
+    /// within one, has not failed: it is requested again at once, and the
+    /// uncle arrives without the wait before a repeated download. The time is
+    /// paused, so that only that wait advances it past `UNCLE_FIRST_WAIT`.
+    #[tokio::test(start_paused = true)]
+    async fn an_uncle_download_that_ends_with_its_era_goes_on_at_once() {
+        let MissingUncleCase { tree, uncle, entry } = missing_uncle_case();
+        let uncle_id = uncle.header().id();
+        let (chain, ingestion, _tasks) = with_fake_chain_and_uncle_network(
+            &tree,
+            Slot::genesis(),
+            Vec::new(),
+            NoopNetworkAdapter::new(vec![(uncle_id, uncle)]).ending_with_their_era(1, 1),
+        );
+        chain.state().missing.push(entry);
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+        let started = tokio::time::Instant::now();
+
+        senders.download_uncles.try_send(()).unwrap();
+
+        chain.until(|state| state.tree.contains(&uncle_id)).await;
+        assert!(
+            started.elapsed() < UNCLE_FIRST_WAIT,
+            "the uncle came after {:?}",
+            started.elapsed()
+        );
     }
 
     /// The chain service admits the slots from 5 on, as it does when the

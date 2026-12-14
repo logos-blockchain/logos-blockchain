@@ -26,7 +26,7 @@ use tokio::time::{Sleep, sleep_until};
 use tracing::{debug, error};
 
 use crate::{
-    network::{BoxedStream, NetworkAdapter},
+    network::{BoxedStream, NetworkAdapter, ended_with_its_era},
     sync::{
         LOG_TARGET,
         local_tips::LocalTips,
@@ -235,10 +235,6 @@ where
     .boxed()
 }
 
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "Reading the local tips, the request and each response end a download on their own"
-)]
 async fn next_block<Cryptarchia, NetAdapter, RuntimeServiceId>(
     mut download: Download<Cryptarchia, NetAdapter>,
 ) -> Option<(Block<Cryptarchia::Tx>, Download<Cryptarchia, NetAdapter>)>
@@ -274,8 +270,10 @@ where
                     download.received = false;
                 }
                 Err(error) => {
-                    debug!(target: LOG_TARGET, ?uncle, %error, "uncle download request failed");
-                    return None;
+                    if !goes_on_after(uncle, &error, "request") {
+                        return None;
+                    }
+                    continue;
                 }
             }
         }
@@ -299,12 +297,28 @@ where
                 return Some((block, download));
             }
             Some(Err(error)) => {
-                debug!(target: LOG_TARGET, ?uncle, %error, "uncle download response failed");
-                return None;
+                if !goes_on_after(uncle, &error, "response") {
+                    return None;
+                }
+                download.blocks = None;
             }
             None if download.received => download.blocks = None,
             None => return None,
         }
+    }
+}
+
+/// Whether the download of `uncle` goes on after its `step`, a request or a
+/// response, ended with `error`. It goes on, requested again at once under the
+/// era in force, if the step ended with its era: that is not a failed
+/// download.
+fn goes_on_after(uncle: HeaderId, error: &DynError, step: &str) -> bool {
+    if ended_with_its_era(error) {
+        debug!(target: LOG_TARGET, ?uncle, "the uncle download {step} ended with its era; requesting again");
+        true
+    } else {
+        debug!(target: LOG_TARGET, ?uncle, %error, "uncle download {step} failed");
+        false
     }
 }
 

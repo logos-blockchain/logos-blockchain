@@ -1064,8 +1064,11 @@ mod tests {
         proofs::leader_proof::Groth16LeaderProof,
     };
     use lb_cryptarchia_engine::Era;
-    use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
-    use lb_network_service::{backends::mock::Mock, message::BackendNetworkMsg};
+    use lb_cryptarchia_sync::{AdditionalBlocks, ChainSyncError, ChainSyncErrorKind, TipResponse};
+    use lb_network_service::{
+        backends::{libp2p::PeerId, mock::Mock},
+        message::BackendNetworkMsg,
+    };
     use lb_tx_service::TxsByPrefix;
     use overwatch::services::relay::OutboundRelay;
 
@@ -1334,6 +1337,10 @@ mod tests {
         download: Vec<(HeaderId, Block)>,
         /// How many responses, first, end after their first block.
         ended_after_a_block: Arc<AtomicUsize>,
+        /// How many requests, first, end with their era before a response.
+        era_ended_requests: Arc<AtomicUsize>,
+        /// How many responses, next, end with their era before a block.
+        era_ended_responses: Arc<AtomicUsize>,
         /// The known blocks each request names, in order.
         pub known_blocks: Arc<std::sync::Mutex<Vec<Vec<HeaderId>>>>,
         /// The local tip each request sends, in order.
@@ -1347,6 +1354,8 @@ mod tests {
             Self {
                 download,
                 ended_after_a_block: Arc::new(AtomicUsize::new(0)),
+                era_ended_requests: Arc::new(AtomicUsize::new(0)),
+                era_ended_responses: Arc::new(AtomicUsize::new(0)),
                 known_blocks: Arc::default(),
                 local_tips: Arc::default(),
                 targets: Arc::default(),
@@ -1358,6 +1367,21 @@ mod tests {
             self.ended_after_a_block.store(responses, Ordering::SeqCst);
             self
         }
+
+        /// Ends the first `requests` requests with their era before a
+        /// response, and the `responses` responses after them before a block.
+        pub fn ending_with_their_era(self, requests: usize, responses: usize) -> Self {
+            self.era_ended_requests.store(requests, Ordering::SeqCst);
+            self.era_ended_responses.store(responses, Ordering::SeqCst);
+            self
+        }
+    }
+
+    fn era_ended() -> DynError {
+        Box::new(ChainSyncError::new(
+            PeerId::random(),
+            ChainSyncErrorKind::EraEnded,
+        ))
     }
 
     fn take_one(count: &AtomicUsize) -> bool {
@@ -1430,6 +1454,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(additional_blocks.iter().copied().collect());
+            if take_one(&self.era_ended_requests) {
+                return Err(era_ended());
+            }
+            if take_one(&self.era_ended_responses) {
+                return Ok(Box::new(stream::iter([Err(era_ended())])));
+            }
             if take_one(&self.ended_after_a_block) {
                 return Ok(Box::new(stream::iter(
                     self.download.first().cloned().map(Ok),
