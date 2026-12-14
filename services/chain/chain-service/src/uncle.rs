@@ -128,6 +128,11 @@ impl StatelessVerifiedUncleHeaders {
         Ok(Self(uncle_headers))
     }
 
+    /// The blocks whose ledger states [`Self::verify`] reads.
+    pub(crate) fn required_ledger_states(&self) -> impl Iterator<Item = HeaderId> {
+        self.0.parents()
+    }
+
     /// Verifies the proof of leadership of every uncle against the ledger of
     /// `cryptarchia`.
     pub(crate) fn verify(self, cryptarchia: &Cryptarchia) -> Result<VerifiedUncleHeaders, Error> {

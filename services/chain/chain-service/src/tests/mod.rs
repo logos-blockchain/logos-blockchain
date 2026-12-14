@@ -644,6 +644,32 @@ fn header_not_newer_than_its_parent_is_rejected() {
     ));
 }
 
+/// The checks that need no ledger state pass without the ledger state of the
+/// parent, and tell that the remaining checks read it.
+#[test]
+fn stateless_checks_need_no_ledger_state() {
+    let (mut cryptarchia, block) = test_chain_with_next_block();
+    let parent = block.header().parent();
+    cryptarchia.ledger.remove_state(&parent);
+
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .expect("the checks should pass without the ledger state of the parent");
+    assert_eq!(
+        header.required_ledger_states().collect::<Vec<_>>(),
+        vec![parent]
+    );
+
+    assert!(matches!(
+        header.verify(&cryptarchia),
+        Err(Error::ParentMissing { .. })
+    ));
+}
+
 /// A copy of a block carrying other transactions than its header commits to
 /// is rejected, even though its header is valid.
 #[test]

@@ -95,6 +95,13 @@ impl StatelessVerifiedBlockHeader {
         })
     }
 
+    /// The blocks whose ledger states [`Self::verify`] reads.
+    pub(crate) fn required_ledger_states(&self) -> impl Iterator<Item = HeaderId> + '_ {
+        self.uncle_headers
+            .required_ledger_states()
+            .chain([self.header.parent()])
+    }
+
     /// Verifies the proofs of leadership of the block and of its uncles
     /// against the ledger of `cryptarchia`.
     pub(crate) fn verify(self, cryptarchia: &Cryptarchia) -> Result<VerifiedBlockHeader, Error> {
