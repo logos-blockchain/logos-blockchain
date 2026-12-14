@@ -15,6 +15,7 @@ use lb_cryptarchia_engine::Slot;
 use lb_ledger::LedgerError;
 use lb_network_service::message::ChainSyncEvent;
 use overwatch::{
+    DynError,
     overwatch::OverwatchHandle,
     services::{AsServiceId, ServiceData, relay::OutboundRelay},
 };
@@ -82,6 +83,12 @@ pub enum ApiError {
     /// recovers.
     #[error("Local storage failed while applying block {id}: {reason}")]
     Storage { id: HeaderId, reason: String },
+    #[error("Failed to load events for block {id}: {source}")]
+    BlockEventsRead {
+        id: HeaderId,
+        #[source]
+        source: DynError,
+    },
     #[error("Unexpected Error: {0}")]
     Unexpected(String),
 }
@@ -529,9 +536,11 @@ where
                 ApiError::CommsFailure(format!("{error} while sending GetBlockEvents"))
             })?;
 
-        rx.await.map_err(|relay_error| {
-            ApiError::CommsFailure(format!("{relay_error} while receiving GetBlockEvents"))
-        })
+        rx.await
+            .map_err(|relay_error| {
+                ApiError::CommsFailure(format!("{relay_error} while receiving GetBlockEvents"))
+            })?
+            .map_err(|source| ApiError::BlockEventsRead { id, source })
     }
 
     /// Selects uncles for a new block extending `parent` at `slot`.

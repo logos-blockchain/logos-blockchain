@@ -9,10 +9,32 @@ use serde::Serialize;
 
 pub fn from_stream<T>(stream: impl Stream<Item = T> + Send + 'static) -> Response
 where
+    T: Serialize + 'static,
+{
+    from_stream_propagating_errors(stream.map(Ok))
+}
+
+/// Serializes successful items and skips stream errors.
+pub fn from_stream_skipping_errors<T>(
+    stream: impl Stream<Item = Result<T, DynError>> + Send + 'static,
+) -> Response
+where
+    T: Serialize + Send + 'static,
+{
+    let stream = stream.filter_map(|item| futures::future::ready(item.ok()));
+    from_stream(stream)
+}
+
+/// Serializes items and sends errors through the response body.
+/// A stream error ends the HTTP response.
+pub fn from_stream_propagating_errors<T>(
+    stream: impl Stream<Item = Result<T, DynError>> + Send + 'static,
+) -> Response
+where
     T: Serialize,
 {
     let stream = stream.map(|item| {
-        let mut bytes = serde_json::to_vec(&item).map_err(|error| Box::new(error) as DynError)?;
+        let mut bytes = serde_json::to_vec(&item?).map_err(|error| Box::new(error) as DynError)?;
         bytes.push(b'\n');
         Ok::<_, DynError>(bytes)
     });
@@ -25,16 +47,6 @@ where
         .body(stream_body)
         .unwrap()
         .into_response()
-}
-
-pub fn from_stream_result<T>(
-    stream: impl Stream<Item = Result<T, DynError>> + Send + 'static,
-) -> Response
-where
-    T: Serialize + Send + 'static,
-{
-    let stream = stream.filter_map(|item| futures::future::ready(item.ok()));
-    from_stream(stream)
 }
 
 #[cfg(test)]
@@ -51,10 +63,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_from_stream_result_ok() {
-        let test_data = vec![TestData { value: 1 }, TestData { value: 2 }];
-        let stream = stream::iter(test_data.into_iter().map(Ok::<_, DynError>));
-        let response = from_stream_result(stream);
+    async fn result_stream_skips_errors_and_keeps_later_items() {
+        let error: DynError = std::io::Error::other("Missed a block event").into();
+        let stream = stream::iter([
+            Ok(TestData { value: 1 }),
+            Err(error),
+            Ok(TestData { value: 2 }),
+        ]);
+        let response = from_stream_skipping_errors(stream);
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -72,16 +88,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_error_stream_result_err() {
-        let error = "Test error";
-        let error: DynError = std::io::Error::other(error).into();
-        let stream = stream::iter(vec![Err::<TestData, DynError>(error)]);
-        let response = from_stream_result(stream);
+    async fn response_body_reports_an_error_after_a_good_item() {
+        let error: DynError = std::io::Error::other("Failed to read the next block").into();
+        let stream = stream::iter([Ok(TestData { value: 1 }), Err(error)]);
+        let response = from_stream_propagating_errors(stream);
 
         assert_eq!(response.status(), StatusCode::OK);
-        let body_bytes = body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert_eq!(body_bytes.iter().as_slice(), b"");
+        let mut body = response.into_body().into_data_stream();
+
+        let first = body.next().await.unwrap().unwrap();
+        assert_eq!(first.as_ref(), b"{\"value\":1}\n");
+        let error = body.next().await.unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "Failed to read the next block");
     }
 }

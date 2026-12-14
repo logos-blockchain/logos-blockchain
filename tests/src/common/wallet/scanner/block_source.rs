@@ -1,6 +1,6 @@
 use std::num::NonZero;
 
-use futures::StreamExt as _;
+use futures::TryStreamExt as _;
 use lb_api_common::{
     paths::BLOCK_EVENTS,
     queries::{BlockFilter, BlockSortOrder, BlocksStreamQuery},
@@ -37,7 +37,7 @@ pub async fn stream_blocks_range(
     let genesis_parent = HeaderId::from([0; 32]);
     let mut streamed_blocks = 0usize;
 
-    while let Some(event) = stream.next().await {
+    while let Some(event) = stream.try_next().await? {
         if event.block.header.parent_block == genesis_parent {
             continue;
         }

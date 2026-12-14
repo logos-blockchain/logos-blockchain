@@ -287,7 +287,7 @@ pub enum Query {
     },
     GetBlockEvents {
         id: HeaderId,
-        reply_channel: oneshot::Sender<Option<Events>>,
+        reply_channel: oneshot::Sender<Result<Option<Events>, DynError>>,
     },
     /// Verifies a block header against the block tree and the current slot.
     VerifyHeader {
