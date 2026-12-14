@@ -219,12 +219,6 @@ impl<Tx> StoredBlock<Tx> {
             .await?
             .map(|block| Self(BlockWithVerifiedHeader(block))))
     }
-
-    /// Only for testing
-    #[cfg(test)]
-    pub(crate) const fn new_unchecked(block: Block<Tx>) -> Self {
-        Self(BlockWithVerifiedHeader(block))
-    }
 }
 
 impl<Tx> BlockToApply<Tx> for StoredBlock<Tx> {
