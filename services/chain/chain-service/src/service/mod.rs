@@ -1124,10 +1124,15 @@ where
 
     /// Selects uncles for a new block extending `parent` at `slot`, at most as
     /// many as the era of `slot` allows, with `message_traversal` as `T_M` in
-    /// slots.
-    fn select_uncles(&self, parent: HeaderId, slot: Slot, message_traversal: u64) -> Uncles {
+    /// slots. Fails if `parent` is not in the block tree.
+    fn select_uncles(
+        &self,
+        parent: HeaderId,
+        slot: Slot,
+        message_traversal: u64,
+    ) -> Result<Uncles, Error> {
         let Some(parent_branch) = self.cryptarchia.consensus.branches().get(&parent) else {
-            return Uncles::empty();
+            return Err(Error::ParentNotInTree(parent));
         };
 
         let uncles = self
@@ -1146,8 +1151,8 @@ where
             .parameters
             .consensus_config
             .max_uncles();
-        Uncles::try_new(uncles, max_uncles)
-            .expect("at most as many uncles as the era allows are selected")
+        Ok(Uncles::try_new(uncles, max_uncles)
+            .expect("at most as many uncles as the era allows are selected"))
     }
 
     /// Records that `broadcast` holds for `block`, and persists it if it is
@@ -3463,6 +3468,45 @@ mod tests {
         ));
     }
 
+    /// A parent with no candidates gets no uncles, and a parent missing from
+    /// the tree gets an error, so the leader can tell the two apart.
+    #[tokio::test]
+    async fn uncles_are_selected_only_for_a_parent_in_the_tree() {
+        let (_, note) = note();
+        let chain = genesis_cryptarchia(note);
+        let genesis = chain.tip();
+        let missing = HeaderId::from([9; 32]);
+        let (service, handle) = service_in(Following, chain, Slot::genesis(), Duration::ZERO);
+        tokio::spawn(service.process_following());
+        let select = async |parent| {
+            let (reply_channel, uncles) = oneshot::channel();
+            handle
+                .send(
+                    Query::SelectUncles {
+                        parent,
+                        slot: Slot::new(1),
+                        message_traversal: 0,
+                        reply_channel,
+                    }
+                    .into(),
+                )
+                .await;
+            replied(uncles).await
+        };
+
+        assert_eq!(
+            select(genesis)
+                .await
+                .expect("the parent is in the tree")
+                .len(),
+            0
+        );
+        assert!(matches!(
+            select(missing).await,
+            Err(Error::ParentNotInTree(parent)) if parent == missing
+        ));
+    }
+
     /// The uncle has a slot of its own: a block can't take as an uncle one in
     /// a slot its chain has filled. It is broadcast, and `T_M` is 0.
     #[tokio::test]
@@ -3516,7 +3560,11 @@ mod tests {
             .await;
 
         assert_eq!(
-            replied(uncles).await.iter().collect::<Vec<_>>(),
+            replied(uncles)
+                .await
+                .expect("the parent is in the tree")
+                .iter()
+                .collect::<Vec<_>>(),
             [&uncle_entry(&uncle)]
         );
     }

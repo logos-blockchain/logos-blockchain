@@ -132,6 +132,8 @@ pub enum Error {
     HeaderIdNotFound(HeaderId),
     #[error("Parent header ID not found for child={0}")]
     ParentIdNotFound(HeaderId),
+    #[error("The parent {0} is not in the tree")]
+    ParentNotInTree(HeaderId),
     #[error("Awaiting genesis time")]
     AwaitingGenesisTime,
     #[error(
@@ -323,12 +325,13 @@ pub enum Query {
         reply_channel: oneshot::Sender<Result<VerifiedBlockHeader, Error>>,
     },
     /// Selects uncles for a new block extending `parent` at `slot`, with
-    /// `message_traversal` as `T_M` in slots.
+    /// `message_traversal` as `T_M` in slots. Fails with
+    /// [`Error::ParentNotInTree`] if `parent` is not in the block tree.
     SelectUncles {
         parent: HeaderId,
         slot: Slot,
         message_traversal: u64,
-        reply_channel: oneshot::Sender<Uncles>,
+        reply_channel: oneshot::Sender<Result<Uncles, Error>>,
     },
     /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
     AdmitsBlockAt {
