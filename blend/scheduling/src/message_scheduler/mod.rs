@@ -7,7 +7,6 @@ use core::{
     time::Duration,
 };
 
-use fork_stream::StreamExt as _;
 use futures::{Stream, StreamExt as _};
 use lb_log_targets::blend;
 use rand::RngCore;
@@ -19,7 +18,7 @@ use crate::{
     cover_traffic::EpochCoverTraffic,
     message_scheduler::{
         epoch_info::EpochInfo,
-        round_info::{RoundInfo, RoundReleaseType, RoundStream},
+        round_info::{Round, RoundInfo, RoundReleaseType, RoundStream},
     },
     release_delayer::EpochProcessedMessageDelayer,
 };
@@ -39,17 +38,16 @@ const OLD_EPOCH: &str = "old epoch";
 
 /// The round-advancing logic shared by the current- and old-epoch schedulers.
 ///
-/// Advances `round_clock`, then asks `poll_release_type` what is due for
-/// release this round: `Poll::Ready(None)` to end the stream, `Poll::Pending`
-/// for nothing, or `Poll::Ready(Some(_))` for the release type. A round is
-/// emitted whenever there is anything to send, which includes the case where
-/// the only thing pending is a queued data message.
+/// Advances `round_clock`, then asks `release_type` what else is due for
+/// release in the new round. A round is emitted whenever there is anything to
+/// send, which includes the case where the only thing pending is a queued data
+/// message.
 fn poll_round_info<ProcessedMessage, DataMessage>(
     epoch: &str,
     round_clock: &mut RoundStream,
     data_messages: &mut Vec<DataMessage>,
     cx: &mut Context<'_>,
-    poll_release_type: impl FnOnce(&mut Context<'_>) -> Poll<Option<RoundReleaseType<ProcessedMessage>>>,
+    release_type: impl FnOnce(Round) -> Option<RoundReleaseType<ProcessedMessage>>,
 ) -> Poll<Option<RoundInfo<ProcessedMessage, DataMessage>>>
 where
     ProcessedMessage: Debug,
@@ -63,24 +61,14 @@ where
     };
     trace!(target: LOG_TARGET, "New round {new_round} started for the {epoch}.");
 
-    // Determine the release type without consuming `data_messages` yet, so the
-    // early-return arms below cannot drop already-taken data messages.
-    let release_type = match poll_release_type(cx) {
-        Poll::Ready(None) => return Poll::Ready(None),
-        // Nothing else is due at this round, so we return `Ready` only if we have data
-        // messages to release. Else, we return `Pending`.
-        Poll::Pending => {
-            if data_messages.is_empty() {
-                // Awake to trigger a new round clock tick.
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            None
-        }
-        Poll::Ready(Some(release_type)) => Some(release_type),
-    };
+    let release_type = release_type(new_round);
+    // Nothing is due at this round, so we return `Pending`.
+    if release_type.is_none() && data_messages.is_empty() {
+        // Awake to trigger a new round clock tick.
+        cx.waker().wake_by_ref();
+        return Poll::Pending;
+    }
 
-    // Safe to take now: every path from here on emits the data messages.
     let round_info = RoundInfo {
         data_messages: take(data_messages),
         release_type,
@@ -106,13 +94,13 @@ pub struct EpochMessageScheduler<Rng, ProcessedMessage, DataMessage> {
     /// The module responsible for randomly generated cover messages, given the
     /// allowed epoch quota and accounting for data messages generated within
     /// the epoch.
-    cover_traffic: EpochCoverTraffic<Rng, RoundStream>,
+    cover_traffic: EpochCoverTraffic<Rng>,
     /// The module responsible for delaying the release of processed messages
     /// that have not been fully decapsulated.
-    release_delayer: EpochProcessedMessageDelayer<RoundStream, Rng, ProcessedMessage>,
+    release_delayer: EpochProcessedMessageDelayer<Rng, ProcessedMessage>,
     /// The queue of data messages that are stored in between rounds.
     data_messages: Vec<DataMessage>,
-    /// The multi-consumer stream forked on each sub-stream.
+    /// The round clock, the only one driving this scheduler's components.
     round_clock: RoundStream,
 }
 
@@ -139,8 +127,7 @@ where
                 .enumerate()
                 .skip(1)
                 .map(|(round, _)| (round as u128).into()),
-        )
-        .fork();
+        );
 
         let cover_traffic = EpochCoverTraffic::new(
             crate::cover_traffic::Settings {
@@ -156,21 +143,19 @@ where
                 message_count: epoch_info.core_quota.get() / u64::from(settings.num_blend_layers),
             },
             rng.clone(),
-            Box::new(round_clock.clone()) as RoundStream,
         );
         let release_delayer = EpochProcessedMessageDelayer::new(
             crate::release_delayer::Settings {
                 maximum_release_delay_in_rounds: settings.maximum_release_delay_in_rounds,
             },
             rng,
-            Box::new(round_clock.clone()) as RoundStream,
         );
 
         Self {
             cover_traffic,
             release_delayer,
             data_messages: Vec::new(),
-            round_clock: Box::new(round_clock) as RoundStream,
+            round_clock,
         }
     }
 
@@ -229,8 +214,8 @@ where
 impl<Rng, ProcessedMessage, DataMessage> EpochMessageScheduler<Rng, ProcessedMessage, DataMessage> {
     #[cfg(test)]
     pub fn with_test_values(
-        cover_traffic: EpochCoverTraffic<Rng, RoundStream>,
-        release_delayer: EpochProcessedMessageDelayer<RoundStream, Rng, ProcessedMessage>,
+        cover_traffic: EpochCoverTraffic<Rng>,
+        release_delayer: EpochProcessedMessageDelayer<Rng, ProcessedMessage>,
         round_clock: RoundStream,
         data_messages: Vec<DataMessage>,
     ) -> Self {
@@ -243,9 +228,7 @@ impl<Rng, ProcessedMessage, DataMessage> EpochMessageScheduler<Rng, ProcessedMes
     }
 
     #[cfg(any(test, feature = "unsafe-test-functions"))]
-    pub fn release_delayer(
-        &self,
-    ) -> &EpochProcessedMessageDelayer<RoundStream, Rng, ProcessedMessage> {
+    pub const fn release_delayer(&self) -> &EpochProcessedMessageDelayer<Rng, ProcessedMessage> {
         &self.release_delayer
     }
 }
@@ -275,32 +258,20 @@ where
             data_messages,
         } = &mut *self;
 
-        poll_round_info(CURRENT_EPOCH, round_clock, data_messages, cx, |cx| {
-            // We poll the sub-streams and return the right result accordingly.
-            // Both are polled unconditionally so that both register
-            // their waker.
-            let cover_traffic_output = cover_traffic.poll_next_unpin(cx);
-            let release_delayer_output = release_delayer.poll_next_unpin(cx);
+        poll_round_info(CURRENT_EPOCH, round_clock, data_messages, cx, |round| {
+            // Both components see every round, so both are always advanced.
+            let cover_message = cover_traffic.on_new_round(round);
+            let processed_messages = release_delayer.on_new_round(round);
 
-            match (cover_traffic_output, release_delayer_output) {
-                // Bubble up `Poll::Ready(None)` if any sub-stream returns it.
-                (Poll::Ready(None), _) | (_, Poll::Ready(None)) => Poll::Ready(None),
-                // Neither sub-stream is ready, so only queued data messages are due.
-                (Poll::Pending, Poll::Pending) => Poll::Pending,
-                // Cover message, no processed messages.
-                (Poll::Ready(Some(())), Poll::Pending) => {
-                    Poll::Ready(Some(RoundReleaseType::OnlyCoverMessage))
+            match (cover_message, processed_messages) {
+                (false, None) => None,
+                (true, None) => Some(RoundReleaseType::OnlyCoverMessage),
+                (false, Some(processed_messages)) => {
+                    Some(RoundReleaseType::OnlyProcessedMessages(processed_messages))
                 }
-                // Processed messages, no cover message.
-                (Poll::Pending, Poll::Ready(Some(processed_messages))) => Poll::Ready(Some(
-                    RoundReleaseType::OnlyProcessedMessages(processed_messages),
-                )),
-                // Cover and processed messages.
-                (Poll::Ready(Some(())), Poll::Ready(Some(processed_messages))) => {
-                    Poll::Ready(Some(RoundReleaseType::ProcessedAndCoverMessages(
-                        processed_messages,
-                    )))
-                }
+                (true, Some(processed_messages)) => Some(
+                    RoundReleaseType::ProcessedAndCoverMessages(processed_messages),
+                ),
             }
         })
     }
@@ -337,10 +308,10 @@ impl Default for Settings {
 pub struct OldEpochMessageScheduler<Rng, ProcessedMessage, DataMessage> {
     /// The module responsible for delaying the release of processed messages
     /// that have not been fully decapsulated.
-    release_delayer: EpochProcessedMessageDelayer<RoundStream, Rng, ProcessedMessage>,
+    release_delayer: EpochProcessedMessageDelayer<Rng, ProcessedMessage>,
     /// The data messages the old epoch had queued but not yet released.
     data_messages: Vec<DataMessage>,
-    /// The multi-consumer stream forked on each sub-stream.
+    /// The round clock, the only one driving this scheduler's components.
     round_clock: RoundStream,
 }
 
@@ -368,13 +339,13 @@ where
             round_clock,
         } = &mut *self;
 
-        poll_round_info(OLD_EPOCH, round_clock, data_messages, cx, |cx| {
+        poll_round_info(OLD_EPOCH, round_clock, data_messages, cx, |round| {
             // The old epoch generates no cover traffic, so the only thing that
             // can come due besides the leftover data messages is a
             // batch of processed messages.
             release_delayer
-                .poll_next_unpin(cx)
-                .map(|messages| messages.map(RoundReleaseType::OnlyProcessedMessages))
+                .on_new_round(round)
+                .map(RoundReleaseType::OnlyProcessedMessages)
         })
     }
 }
@@ -383,9 +354,7 @@ impl<Rng, ProcessedMessage, DataMessage>
     OldEpochMessageScheduler<Rng, ProcessedMessage, DataMessage>
 {
     #[cfg(any(test, feature = "unsafe-test-functions"))]
-    pub fn release_delayer(
-        &self,
-    ) -> &EpochProcessedMessageDelayer<RoundStream, Rng, ProcessedMessage> {
+    pub const fn release_delayer(&self) -> &EpochProcessedMessageDelayer<Rng, ProcessedMessage> {
         &self.release_delayer
     }
 }
