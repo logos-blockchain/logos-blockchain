@@ -260,16 +260,15 @@ impl Debug for LeaderMsg {
 pub struct LeaderSettings {
     /// The ledger config of every era.
     pub era_schedule: Arc<EraScheduledConfig>,
-    /// The node's schedule fingerprint: that of the last fork of
-    /// `fork_fingerprints`, whose era need not have begun. The leader reports
-    /// it from the first slot of the epoch after the one it starts in, and the
-    /// one it reported before until then ([`LeaderState`]), as
+    /// The fingerprint of the fork of every era of the node's schedule. The
+    /// node's schedule fingerprint in an epoch is that of the next era, the
+    /// first that has not begun, or that of the era in force when the schedule
+    /// holds no later era. The leader reports it from the first slot of the
+    /// epoch after the one it starts in, and the one it reported before until
+    /// then ([`LeaderState`]), or that of the era in force if it has reported
+    /// none, as
     /// [Readiness](https://lip.logos.co/blockchain/raw/bedrock-eras.html#readiness)
     /// describes.
-    pub schedule_fingerprint: ForkFingerprint,
-    /// The fingerprint of the fork of every era. A leader that has never
-    /// reported a schedule fingerprint reports that of the era in force until
-    /// it reports the node's.
     pub fork_fingerprints: EraSchedule<ForkFingerprint>,
     pub wallet_config: LeaderWalletConfig,
     /// Storage-recovery bookkeeping, populated by the runtime on startup: the
@@ -289,9 +288,10 @@ impl StorageRecoverySettings for LeaderSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaderState {
     /// The last schedule fingerprint the leader reported from the node's
-    /// schedule. After a restart with another schedule, the leader keeps
-    /// reporting it until the next epoch begins. `None` until the leader has
-    /// reported one.
+    /// schedule. When the leader starts, it keeps reporting it until the next
+    /// epoch begins, if the node's schedule fingerprint is another one then, as
+    /// after an update that changes the next era of the node's schedule. `None`
+    /// until the leader has reported one.
     pub reported_schedule_fingerprint: Option<ForkFingerprint>,
 }
 
@@ -547,7 +547,6 @@ where
 
         let LeaderSettings {
             era_schedule,
-            schedule_fingerprint,
             fork_fingerprints,
             wallet_config,
             ..
@@ -589,11 +588,8 @@ where
         let mut state = core::mem::take(&mut self.state);
         let mut reported_schedule_fingerprint = ReportedScheduleFingerprint::starting_in(
             current_slot_tick.epoch,
-            schedule_fingerprint,
+            fork_fingerprints,
             state.reported_schedule_fingerprint,
-            fork_fingerprints
-                .get(current_era)
-                .map_or(schedule_fingerprint, |era| *era.parameters),
         );
         if reported_schedule_fingerprint
             .fingerprint_to_keep()

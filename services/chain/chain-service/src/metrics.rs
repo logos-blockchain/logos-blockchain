@@ -28,7 +28,8 @@ pub fn emit_block_imported_metric() {
 /// reported, in hex: the first four digits of the fork digest it is taken from,
 /// as the API serves fork digests. Leaders win slots in proportion to their
 /// stake, so the share of the blocks of a window that carry a fingerprint
-/// estimates the share of the stake whose nodes run the schedule it names.
+/// estimates the share of the stake whose nodes are ready for the era of the
+/// fork it names: they schedule that era, after the same eras.
 pub fn emit_block_schedule_fingerprint_metric(schedule_fingerprint: ForkFingerprint) {
     lb_tracing::increase_counter_u64!(
         consensus_block_schedule_fingerprints_total,

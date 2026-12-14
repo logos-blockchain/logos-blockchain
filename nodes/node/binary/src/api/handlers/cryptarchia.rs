@@ -8,7 +8,7 @@ use lb_core::header::HeaderId;
 use serde::Deserialize;
 
 use crate::api::{
-    calls::{self, Handle, cryptarchia, time},
+    calls::{Handle, cryptarchia, time},
     errors::ErrorBody,
 };
 
@@ -25,25 +25,18 @@ pub async fn cryptarchia_info(State(handle): State<Handle>) -> Response {
 }
 
 /// The era in force comes from the time service's clock. Its fork digest, and
-/// that of the last era, come from the deployment, handed to the API backend
-/// like the chain ID.
+/// that of the era after it, come from the deployment, handed to the API
+/// backend like the chain ID.
 #[utoipa::path(
     get,
     path = paths::CHAIN_FORK,
     responses(
-        (status = 200, description = "The fork digest a transaction signed now carries, and the node's schedule fingerprint, which the blocks it proposes carry from the next epoch after its schedule changes", body = ChainForkResponseBody),
+        (status = 200, description = "The fork digest a transaction signed now carries, and the node's schedule fingerprint: that of the fork of the next era of its schedule, or of the era in force when it schedules no later era. The blocks the node proposes carry it, but for the rest of the epoch the node starts in, when they carried another before", body = ChainForkResponseBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
 pub async fn chain_fork(State(handle): State<Handle>) -> Response {
-    make_request_and_return_response!(async {
-        let fork_digest = time::fork_digest_in_force(&handle).await?;
-        let schedule_fingerprint = time::schedule_fingerprint(&handle)?;
-        Ok::<_, calls::Error>(ChainForkResponseBody {
-            fork_digest,
-            schedule_fingerprint,
-        })
-    })
+    make_request_and_return_response!(time::chain_fork(&handle))
 }
 
 #[derive(Deserialize)]

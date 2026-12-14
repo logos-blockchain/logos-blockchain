@@ -14,8 +14,12 @@ pub struct ChainIdResponseBody {
     pub chain_id: ChainId,
 }
 
-/// The node's forks: the digest of the one its clock is in, and the fingerprint
-/// of the last one it schedules.
+/// The node's forks.
+///
+/// `fork_digest` is the digest of the fork of the era the node's clock is in.
+/// `schedule_fingerprint` is the node's schedule fingerprint: the fingerprint
+/// of the fork of the next era it schedules, or of the era its clock is in
+/// when it schedules no later era.
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct ChainForkResponseBody {
     pub fork_digest: ForkDigest,
