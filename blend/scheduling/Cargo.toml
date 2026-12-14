@@ -13,7 +13,6 @@ version     = { workspace = true }
 workspace = true
 
 [dependencies]
-fork_stream           = { workspace = true }
 futures               = { workspace = true }
 lb-blend-membership   = { workspace = true }
 lb-blend-message      = { workspace = true }
