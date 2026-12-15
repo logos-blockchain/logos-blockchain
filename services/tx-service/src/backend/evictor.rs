@@ -6,7 +6,11 @@ use std::{
 use indexmap::{IndexMap, IndexSet};
 use lb_core::mantle::traits::Hashable;
 use lb_cryptarchia_engine::Slot;
-use lb_time::Era;
+use lb_time::{
+    Era,
+    era::{EraSchedule, EraTiming},
+};
+use time::OffsetDateTime;
 
 use crate::backend::{
     AdmissionTime, IncludedItem,
@@ -25,6 +29,8 @@ where
     policies: Vec<Box<dyn EvictionPolicy<Tx, BlockId>>>,
     /// Highest slot of any processed block, `None` until the first one.
     slot: Option<Slot>,
+    /// The slot timing of every era, to tell the slot in progress.
+    era_timing: Option<EraSchedule<EraTiming>>,
 }
 
 impl<Tx, BlockId> Evictor<Tx, BlockId>
@@ -43,16 +49,26 @@ where
         Self {
             policies,
             slot: None,
+            era_timing: settings.era_timing.clone(),
         }
     }
 
     /// The clock at wall-clock time `now_millis`, in the era in force `era`.
-    const fn clock(&self, now_millis: u64, era: Era) -> PolicyClock {
+    fn clock(&self, now_millis: u64, era: Era) -> PolicyClock {
         PolicyClock {
             now_millis,
             era,
             slot: self.slot,
+            slot_in_progress: self.slot_in_progress(now_millis),
         }
+    }
+
+    /// The slot in progress at `now_millis`, if the slot timing is known and
+    /// the time does not predate genesis.
+    fn slot_in_progress(&self, now_millis: u64) -> Option<Slot> {
+        let nanos = i128::from(now_millis).checked_mul(1_000_000)?;
+        let now = OffsetDateTime::from_unix_timestamp_nanos(nanos).ok()?;
+        self.era_timing.as_ref()?.slot_at(now)
     }
 
     /// Whether some policy would evict `tx` the moment it was added.

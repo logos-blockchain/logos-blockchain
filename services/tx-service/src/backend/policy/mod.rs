@@ -29,6 +29,9 @@ pub struct PolicyClock {
     pub era: Era,
     /// Highest slot of any processed block, `None` until the first one.
     pub slot: Option<Slot>,
+    /// The slot in progress at `now_millis`, `None` if the slot timing is
+    /// unknown or the time predates genesis.
+    pub slot_in_progress: Option<Slot>,
 }
 
 /// Slots of the blocks a transaction refers to, as far as the pool could
