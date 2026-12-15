@@ -218,6 +218,117 @@ fn block_extending_a_kept_ancestor_of_the_lib_is_applied() {
     assert!(cryptarchia.ledger.state(&fork_id).is_some());
 }
 
+/// A block that forks from the chain of the LIB below the LIB, within its
+/// uncle window, is admitted and can be an uncle, but is not announced to the
+/// new-block subscribers: it can never be canonical. A block extending the tip
+/// is announced.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_below_the_lib_is_admitted_but_not_announced() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, mut new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let genesis_id: HeaderId = GENESIS_ID.into();
+    let mut cryptarchia =
+        genesis_cryptarchia_on(note, single_era(ledger_config(NonZero::new(1).unwrap())));
+
+    // G - B1 - B2 - B3
+    let mut block_ids = vec![genesis_id];
+    let mut slot = Slot::new(1);
+    while block_ids.len() < 4 {
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            *block_ids.last().unwrap(),
+            &note,
+            secret_key,
+            slot,
+            Uncles::empty(),
+        )
+        .expect("should find a winning slot");
+        block_ids.push(block.header().id());
+        slot = block.header().slot().strict_add(1.into());
+        let block_slot = block.header().slot();
+        cryptarchia.try_apply_block(block, block_slot).unwrap();
+    }
+
+    // With k=1 the LIB moves to B2, and B1 stays within its uncle window.
+    let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
+    cryptarchia.prune_ledger_states(&pruned_blocks);
+    assert_eq!(cryptarchia.lib(), block_ids[2]);
+
+    // F extends B1, below the LIB. C then extends the tip B3.
+    let (fork, _) = try_build_block(
+        &cryptarchia,
+        block_ids[1],
+        &note,
+        secret_key,
+        slot,
+        Uncles::empty(),
+    )
+    .expect("should find a winning slot");
+    let (fork_id, fork_slot) = (fork.header().id(), fork.header().slot());
+    verify_and_process_block(
+        &mut cryptarchia,
+        fork,
+        fork_slot,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("a block within the uncle window of the LIB is admitted");
+    assert!(cryptarchia.has_block(&fork_id));
+
+    let (child, _) = try_build_block(
+        &cryptarchia,
+        block_ids[3],
+        &note,
+        secret_key,
+        fork_slot.strict_add(1.into()),
+        Uncles::empty(),
+    )
+    .expect("should find a winning slot");
+    let (child_id, child_slot) = (child.header().id(), child.header().slot());
+    verify_and_process_block(
+        &mut cryptarchia,
+        child,
+        child_slot,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("a block extending the tip is applied");
+
+    let mut announced = Vec::new();
+    while let Ok(event) = new_block_rx.try_recv() {
+        announced.push(event.block_id);
+    }
+    assert_eq!(announced, [child_id], "F is not announced, and C is");
+
+    // F, once broadcast, is an uncle the next block can reference.
+    assert!(cryptarchia.consensus.mark_broadcast(fork_id));
+    let child_branch = cryptarchia.consensus.branches().get(&child_id).unwrap();
+    let uncles = cryptarchia
+        .consensus
+        .select_uncles(child_branch, child_slot.strict_add(1.into()), 0)
+        .into_iter()
+        .map(lb_cryptarchia_engine::Branch::id)
+        .collect::<Vec<_>>();
+    assert_eq!(uncles, [fork_id]);
+}
+
 #[test]
 fn the_base_of_the_ledger_is_the_newest_ancestor_the_engine_removed() {
     let (secret_key, note) = note();

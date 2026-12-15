@@ -523,6 +523,8 @@ pub(crate) struct TryApplyBlockOutcome {
     pub(crate) reorged_blocks: ReorgedBlocks<HeaderId>,
     pub(crate) newly_canonical_blocks: Vec<HeaderId>,
     pub(crate) events: Events,
+    /// See [`lb_cryptarchia_engine::ReceiveBlockOutcome::descends_from_lib`].
+    pub(crate) descends_from_lib: bool,
 }
 
 impl Cryptarchia {
@@ -744,6 +746,7 @@ impl Cryptarchia {
             reorged_blocks: outcome.reorged_blocks,
             newly_canonical_blocks: outcome.newly_canonical_blocks,
             events,
+            descends_from_lib: outcome.descends_from_lib,
         })
     }
 

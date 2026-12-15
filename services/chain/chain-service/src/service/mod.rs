@@ -131,6 +131,10 @@ struct PreparedBlock<Tx> {
     block_slot: Slot,
     schedule_fingerprint: ForkFingerprint,
     tx_count: usize,
+    /// Whether the block descends from the LIB it was admitted under. Only
+    /// such a block is announced to the new-block subscribers: any other is in
+    /// the tree only for Uncle Selection.
+    descends_from_lib: bool,
     outcome: ProcessBlockOutcome<Tx>,
 }
 
@@ -1483,6 +1487,7 @@ where
                 pruned_blocks,
                 reorged_blocks,
                 newly_canonical_blocks,
+                descends_from_lib,
                 ..
             },
         encoded_block,
@@ -1551,6 +1556,7 @@ where
         block_slot: header.slot(),
         schedule_fingerprint: header.schedule_fingerprint(),
         tx_count,
+        descends_from_lib,
         outcome: ProcessBlockOutcome {
             pruned_blocks,
             reorged_block_ids: reorged_blocks.iter().copied().collect(),
@@ -1576,6 +1582,7 @@ async fn commit_block<Tx>(
         block_id,
         block_slot,
         tx_count,
+        descends_from_lib,
         outcome,
         ..
     }: PreparedBlock<Tx>,
@@ -1589,20 +1596,22 @@ async fn commit_block<Tx>(
     *cryptarchia = candidate;
     metrics::emit_block_transactions_metric(tx_count);
 
-    let processed_block_event = {
-        let tip = cryptarchia.tip_branch();
-        let lib = cryptarchia.lib_branch();
-        ProcessedBlockEvent {
-            block_id,
-            block_slot,
-            tip: tip.id(),
-            tip_slot: tip.slot(),
-            lib: lib.id(),
-            lib_slot: lib.slot(),
+    if descends_from_lib {
+        let processed_block_event = {
+            let tip = cryptarchia.tip_branch();
+            let lib = cryptarchia.lib_branch();
+            ProcessedBlockEvent {
+                block_id,
+                block_slot,
+                tip: tip.id(),
+                tip_slot: tip.slot(),
+                lib: lib.id(),
+                lib_slot: lib.slot(),
+            }
+        };
+        if let Err(e) = new_block_subscription_sender.send(processed_block_event) {
+            debug!(target: LOG_TARGET, "No new-block subscribers to notify: {e}");
         }
-    };
-    if let Err(e) = new_block_subscription_sender.send(processed_block_event) {
-        debug!(target: LOG_TARGET, "No new-block subscribers to notify: {e}");
     }
 
     if prev_lib != new_lib {

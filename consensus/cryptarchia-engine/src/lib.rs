@@ -586,6 +586,10 @@ pub struct ReceiveBlockOutcome<Id> {
     pub pruned_blocks: PrunedBlocks<Id>,
     pub reorged_blocks: ReorgedBlocks<Id>,
     pub newly_canonical_blocks: Vec<Id>,
+    /// Whether the block descends from the LIB it was admitted under. A block
+    /// that does not can never be canonical: it is in the tree only for Uncle
+    /// Selection.
+    pub descends_from_lib: bool,
 }
 
 /// Information about a fork's divergence from the canonical branch.
@@ -667,11 +671,16 @@ where
     ) -> Result<ReceiveBlockOutcome<Id>, Error<Id>> {
         let old_local_chain = self.local_chain.clone();
 
-        if let Some(parent_branch) = self.branches.get(&parent)
-            && !self.admits_child_of(parent_branch)
-        {
-            return Err(Error::OutsideUncleWindow(id));
-        }
+        let descends_from_lib = match self.branches.get(&parent) {
+            Some(parent_branch) => {
+                let fork_point = self
+                    .admitted_fork_point(parent_branch)
+                    .ok_or(Error::OutsideUncleWindow(id))?;
+                fork_point.id == self.lib()
+            }
+            // `apply_header` reports the missing parent.
+            None => false,
+        };
         self.branches.apply_header(id, parent, slot, uncles)?;
         self.settle_uncles(id);
         self.local_chain = self.fork_choice().clone();
@@ -711,6 +720,7 @@ where
             pruned_blocks,
             reorged_blocks,
             newly_canonical_blocks,
+            descends_from_lib,
         })
     }
 
@@ -850,9 +860,16 @@ where
     /// `w(LIB) ≥ 1`.
     #[must_use]
     pub fn admits_child_of(&self, parent: &Branch<Id>) -> bool {
+        self.admitted_fork_point(parent).is_some()
+    }
+
+    /// The fork point with the LIB of a block extending `parent`, if the block
+    /// passes rule 7 of Block Header Validation (see
+    /// [`Self::admits_child_of`]).
+    fn admitted_fork_point<'a>(&'a self, parent: &'a Branch<Id>) -> Option<&'a Branch<Id>> {
         self.branches
             .lca(parent, self.lib_branch())
-            .is_some_and(|fork_point| self.within_uncle_window(fork_point.slot))
+            .filter(|fork_point| self.within_uncle_window(fork_point.slot))
     }
 
     /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
