@@ -206,7 +206,7 @@ impl Header {
     /// of the fork of the next era in its schedule, or of the era of the
     /// block's slot when it schedules no later era, which shows which schedule
     /// it runs up to that era, or, in the epoch the proposer starts in, the
-    /// one it reported before. No rule reads it.
+    /// one that the schedule it reported from before gives. No rule reads it.
     #[must_use]
     pub const fn schedule_fingerprint(&self) -> ForkFingerprint {
         self.schedule_fingerprint
