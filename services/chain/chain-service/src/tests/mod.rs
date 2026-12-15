@@ -2461,3 +2461,267 @@ impl Display for TestRuntimeServiceId {
         write!(f, "TestRuntimeServiceId")
     }
 }
+
+/// What happens to the spends of the canonical chain across a restart.
+///
+/// `G - b1 - ... - b{height}` with `k = 1`, applied in Bootstrapping with the
+/// LIB at genesis, each `b{i}` spending funding note `i`. The store is then
+/// finalized at `b1`, and the node restarts from it: in Bootstrapping (forced),
+/// or in Online (a recorded engine state inside the grace period). On the
+/// recovered tip, a block spending a new note must be applied, a block spending
+/// the note of `b2` again must be refused, and the tip's nullifier tree must
+/// hold the nullifier of that note.
+#[expect(clippy::too_many_lines, reason = "a reproduction, step by step")]
+async fn spends_across_a_restart(height: usize, online: bool) {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    let config = ledger_config(1.try_into().unwrap());
+    // Fixed keys, so that the nullifiers and the tree they fill are the same
+    // at every run.
+    let keyed = |seed: u64| {
+        let secret_key = Fr::from(seed);
+        let note = Note::new(
+            10_000_000_000_000,
+            Fr::from(1u64),
+            ZkKey::new(secret_key).to_public_key(),
+        );
+        (secret_key, note)
+    };
+    // With these keys, the new spend's insertion reads nodes of b2 and b3.
+    let base = 3_000;
+    let (leader_key, leader_note) = keyed(base);
+    // One note for each block, and one for the new spend after the restart.
+    let funding: Vec<(Fr, Note)> = (0..=height as u64).map(|i| keyed(base + 1 + i)).collect();
+    let notes: Vec<Note> = core::iter::once(leader_note)
+        .chain(funding.iter().map(|(_, note)| *note))
+        .collect();
+    let paths = commitment_paths(&notes);
+    let spend = |i: usize| burn_tx(&funding[i].1, funding[i].0, &paths[i + 1]);
+    let nullifier = |i: usize| {
+        derive_note_nullifier(
+            &funding[i].1.commitment(),
+            &ZkKey::new(funding[i].0).nullifier_key(),
+        )
+    };
+    let mut stored = Cryptarchia::from_genesis(
+        GENESIS_ID.into(),
+        LedgerState::from_notes(notes.clone(), &config, &genesis_parameters()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    )
+    .unwrap();
+
+    // Before the restart: the blocks are verified and stored, each spending
+    // its note. b1's state leaves memory as the chain grows, so it is kept
+    // here to finalize the store at b1.
+    let mut blocks = Vec::new();
+    let mut b1_state = None;
+    let mut slot = Slot::new(1);
+    for i in 0..height {
+        let (block, _) = try_build_block_with_transactions(
+            &stored,
+            stored.tip(),
+            &leader_note,
+            leader_key,
+            &paths[0],
+            slot,
+            UncleHeaders::empty(),
+            BlockTransactions::try_new(vec![spend(i)], u16::MAX).unwrap(),
+        )
+        .unwrap();
+        slot = block.header().slot().strict_add(1.into());
+        apply_block(&mut stored, block.clone(), &relays, &new_block_tx, &lib_tx).await;
+        if i == 0 {
+            b1_state = stored.ledger.state(&block.header().id()).cloned();
+        }
+        blocks.push(block);
+    }
+    let (b1, tip) = (&blocks[0], blocks.last().unwrap());
+    let (b1_id, tip_id) = (b1.header().id(), tip.header().id());
+
+    // The blocks to apply after the restart are built now, on the tip of the
+    // chain before the restart: (a) one spending a new note, and (b) one
+    // spending the note of b2 again.
+    let build_on_tip = |slot, tx| {
+        try_build_block_with_transactions(
+            &stored,
+            tip_id,
+            &leader_note,
+            leader_key,
+            &paths[0],
+            slot,
+            UncleHeaders::empty(),
+            BlockTransactions::try_new(vec![tx], u16::MAX).unwrap(),
+        )
+        .unwrap()
+        .0
+    };
+    let valid = build_on_tip(slot, spend(height));
+    let double = build_on_tip(valid.header().slot().strict_add(1.into()), spend(1));
+    let leader_nullifier = derive_note_nullifier(
+        &leader_note.commitment(),
+        &ZkKey::new(leader_key).nullifier_key(),
+    );
+
+    // The store was finalized at `b1` before the restart.
+    lb_ledger::Ledger::new_with_lib_state(
+        b1_id,
+        b1_state.unwrap(),
+        Arc::clone(stored.ledger.era_schedule()),
+        &LibInfo {
+            parent: b1.header().parent(),
+            slot: b1.header().slot(),
+            length: 1,
+            uncle_slots: UncleSlots::default(),
+        },
+    )
+    .unwrap();
+    let recovery_state = CryptarchiaConsensusState {
+        tip: tip_id,
+        tip_era: TipEra {
+            slot: tip.header().slot(),
+            fork_digest: ForkDigest::from([0; 32]),
+        },
+        lib: b1_id,
+        lib_block_length: 1,
+        lib_block_slot: b1.header().slot(),
+        lib_block_uncle_slots: UncleSlots::default(),
+        genesis_id: GENESIS_ID.into(),
+        storage_blocks_to_remove: HashSet::new(),
+        immutable_blocks_to_index: BTreeMap::new(),
+        last_engine_state: online.then(|| crate::states::LastEngineState {
+            timestamp: std::time::SystemTime::now(),
+            state: lb_cryptarchia_engine::State::Online,
+        }),
+    };
+    let bootstrap_config = BootstrapConfig {
+        prolonged_bootstrap_period: std::time::Duration::ZERO,
+        force_bootstrap: !online,
+        offline_grace_period: OfflineGracePeriodConfig::default(),
+    };
+    let mut recovered = CryptarchiaConsensus::<
+        Tx,
+        SystemTimeBackend,
+        MemKv,
+        TestRuntimeServiceId,
+    >::initialize_cryptarchia(
+        &recovery_state,
+        stored.ledger.store(),
+        &genesis_block_with(&notes).into(),
+        &bootstrap_config,
+        Arc::clone(stored.ledger.era_schedule()),
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the chain should be recovered")
+    .cryptarchia;
+    eprintln!(
+        "height {height}, online {online}: recovered {:?}, LIB height {}, tip height {}",
+        recovered.state(),
+        recovered.lib_branch().length(),
+        recovered.tip_branch().length(),
+    );
+    assert_eq!(recovered.tip(), tip_id);
+    let in_memory: Vec<usize> = (1..=height)
+        .filter(|i| {
+            recovered
+                .ledger
+                .state(&blocks[i - 1].header().id())
+                .is_some()
+        })
+        .collect();
+    eprintln!("blocks with a state in memory after the restart: {in_memory:?}");
+
+    // The tip's nullifier tree holds the nullifier of the note b2 spent.
+    let found = recovered
+        .ledger
+        .state(&tip_id)
+        .expect("the state of the tip is kept")
+        .latest_note_sets()
+        .ledger()
+        .contains_nullifier(&nullifier(1));
+    eprintln!("the tip's nullifier tree holds b2's nullifier: {found:?}");
+
+    // The tip's nullifier tree tells the leader note unspent, as a proposal
+    // on the tip needs.
+    let unspent = recovered
+        .ledger
+        .state(&tip_id)
+        .expect("the state of the tip is kept")
+        .latest_note_sets()
+        .ledger()
+        .contains_nullifier(&leader_nullifier);
+    eprintln!("the tip's nullifier tree holds the leader note's nullifier: {unspent:?}");
+
+    // (a) The block on the tip spending a new note.
+    let valid_slot = valid.header().slot();
+    let applied = verify_and_process_block(
+        &mut recovered,
+        valid,
+        valid_slot,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .map(|_| ());
+    eprintln!("a new spend on the tip: {applied:?}");
+
+    // (b) The block on the tip spending the note of b2 again.
+    let double_slot = double.header().slot();
+    let double_spent = verify_and_process_block(
+        &mut recovered,
+        double,
+        double_slot,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .map(|_| ());
+    eprintln!("b2's note spent again on the tip: {double_spent:?}");
+
+    assert!(matches!(found, Ok(true)), "b2's nullifier: {found:?}");
+    assert!(
+        matches!(unspent, Ok(false)),
+        "the leader note's nullifier: {unspent:?}"
+    );
+    assert!(applied.is_ok(), "the new spend: {applied:?}");
+    assert!(
+        format!("{double_spent:?}").contains("AlreadySpent"),
+        "the double spend: {double_spent:?}"
+    );
+}
+
+/// The tip is 4 blocks above the LIB b1, more than `k + 1 = 2`: the
+/// Bootstrapping replay leaves b2's state out of memory.
+#[tokio::test(flavor = "multi_thread")]
+async fn spends_survive_a_bootstrapping_restart_deeper_than_k() {
+    spends_across_a_restart(5, false).await;
+}
+
+/// Control: the tip is 2 blocks above the LIB b1, at most `k + 1`.
+#[tokio::test(flavor = "multi_thread")]
+async fn spends_survive_a_bootstrapping_restart_within_k() {
+    spends_across_a_restart(3, false).await;
+}
+
+/// Control: the same chain as the deeper test, restarted in Online.
+#[tokio::test(flavor = "multi_thread")]
+async fn spends_survive_an_online_restart_deeper_than_k() {
+    spends_across_a_restart(5, true).await;
+}
