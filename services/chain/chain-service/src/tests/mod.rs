@@ -88,6 +88,7 @@ use crate::{
     api::{ApiError, apply_block_api_error},
     relays::CryptarchiaConsensusRelays,
     service::{get_block_ids, go_online, process_block, store_immutable_blocks_index},
+    verified::StoredBlock,
 };
 
 /// A bootstrapping chain `G -- B1 -- B2 -- B3` with `k = 1`, and the slots and
@@ -530,8 +531,8 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
 
 /// A block from the network must still be rejected if its slot is ahead of the
 /// current slot, while the same block replayed from storage is accepted.
-#[test]
-fn future_block_is_rejected_only_from_network() {
+#[tokio::test(flavor = "multi_thread")]
+async fn future_block_is_rejected_only_from_network() {
     let (cryptarchia, block) = test_chain_with_next_block();
     let block_slot = block.header().slot();
     let current_slot = block_slot.checked_sub(1.into()).unwrap();
@@ -543,11 +544,28 @@ fn future_block_is_rejected_only_from_network() {
             if s == block_slot && c == current_slot
     ));
 
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let storage =
+        StorageApi::<SignedOps<Preverified, StandardMode>>::new(OutboundRelay::new(storage_tx));
+    storage
+        .store_block_data(
+            block.header().id(),
+            block.header().parent(),
+            block.encode_to_vec().into(),
+            bytes::Bytes::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let stored = StoredBlock::load(&storage, &block.header().id())
+        .await
+        .unwrap()
+        .expect("the block should be stored");
+
     let mut cryptarchia = cryptarchia;
     cryptarchia
-        .try_apply_block_with_state_retention(&BlockWithVerifiedHeader::new_unchecked(
-            block.clone(),
-        ))
+        .try_apply_block_with_state_retention(&stored)
         .expect("a stored block should be replayed regardless of the current slot");
     assert_eq!(cryptarchia.tip(), block.header().id());
 }
