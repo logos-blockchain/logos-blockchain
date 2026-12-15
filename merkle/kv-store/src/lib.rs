@@ -139,6 +139,19 @@ pub trait KvStore: Send + Sync {
     /// Returns every entry whose key starts with `prefix`, in key order.
     fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<KvEntry>, Self::Error>;
 
+    /// Returns the first `limit` entries whose key starts with `prefix`, in
+    /// key order. The default reads them all and keeps the first `limit`; a
+    /// store that can stop early should.
+    fn scan_prefix_limited(
+        &self,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<KvEntry>, Self::Error> {
+        let mut entries = self.scan_prefix(prefix)?;
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
     /// Applies the writes of `batch` atomically: all of them or none.
     fn write_batch(&self, batch: WriteBatch) -> Result<(), Self::Error>;
 }
@@ -156,6 +169,14 @@ impl<S: KvStore + ?Sized> KvStore for Arc<S> {
 
     fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<KvEntry>, Self::Error> {
         (**self).scan_prefix(prefix)
+    }
+
+    fn scan_prefix_limited(
+        &self,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<KvEntry>, Self::Error> {
+        (**self).scan_prefix_limited(prefix, limit)
     }
 
     fn write_batch(&self, batch: WriteBatch) -> Result<(), Self::Error> {
@@ -213,6 +234,16 @@ impl<S: KvStore> KvStore for ErasedKv<S> {
 
     fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<KvEntry>, Self::Error> {
         self.0.scan_prefix(prefix).map_err(StoreError::new)
+    }
+
+    fn scan_prefix_limited(
+        &self,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<KvEntry>, Self::Error> {
+        self.0
+            .scan_prefix_limited(prefix, limit)
+            .map_err(StoreError::new)
     }
 
     fn write_batch(&self, batch: WriteBatch) -> Result<(), Self::Error> {
@@ -305,6 +336,19 @@ impl<S: KvStore> KvStore for Prefixed<S> {
         Ok(self
             .store
             .scan_prefix(&self.key(prefix))?
+            .into_iter()
+            .map(|entry| self.strip(entry))
+            .collect())
+    }
+
+    fn scan_prefix_limited(
+        &self,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<KvEntry>, Self::Error> {
+        Ok(self
+            .store
+            .scan_prefix_limited(&self.key(prefix), limit)?
             .into_iter()
             .map(|entry| self.strip(entry))
             .collect())
@@ -437,6 +481,25 @@ impl KvStore for MemKv {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .range(Self::range_bounds(prefix))
+            .map(|(key, value)| KvEntry {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect())
+    }
+
+    fn scan_prefix_limited(
+        &self,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<KvEntry>, Self::Error> {
+        self.count_read();
+        Ok(self
+            .entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .range(Self::range_bounds(prefix))
+            .take(limit)
             .map(|(key, value)| KvEntry {
                 key: key.clone(),
                 value: value.clone(),

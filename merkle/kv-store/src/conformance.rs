@@ -11,6 +11,7 @@ pub fn run<S: KvStore>(make: impl Fn() -> S) {
     get_prev_stays_within_prefix(&make());
     get_prev_handles_bounds(&make());
     scan_prefix_is_ordered_and_bounded(&make());
+    scan_prefix_limited_keeps_the_first_entries(&make());
     delete_prefix_removes_only_the_range(&make());
     delete_prefix_handles_max_bytes(&make());
 }
@@ -126,6 +127,25 @@ fn scan_prefix_is_ordered_and_bounded<S: KvStore>(store: &S) {
     );
     assert_eq!(store.scan_prefix(b"u/").unwrap(), vec![]);
     assert_eq!(store.scan_prefix(b"").unwrap().len(), 5);
+}
+
+fn scan_prefix_limited_keeps_the_first_entries<S: KvStore>(store: &S) {
+    put_all(
+        store,
+        &[
+            (b"s/3", b"c"),
+            (b"s/1", b"a"),
+            (b"s/2", b"b"),
+            (b"t/1", b"d"),
+        ],
+    );
+    assert_eq!(
+        store.scan_prefix_limited(b"s/", 2).unwrap(),
+        vec![entry(b"s/1", b"a"), entry(b"s/2", b"b")]
+    );
+    assert_eq!(store.scan_prefix_limited(b"s/", 10).unwrap().len(), 3);
+    assert_eq!(store.scan_prefix_limited(b"s/", 0).unwrap(), vec![]);
+    assert_eq!(store.scan_prefix_limited(b"u/", 5).unwrap(), vec![]);
 }
 
 fn delete_prefix_removes_only_the_range<S: KvStore>(store: &S) {

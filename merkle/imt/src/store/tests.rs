@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use ark_ff::Field as _;
-use lb_kv_store::{Bytes, DynKvStore, ErasedKv, KvEntry, MemKv, RocksKv};
+use lb_kv_store::{Bytes, DynKvStore, ErasedKv, KvEntry, MemKv, RocksKv, WriteOp};
 use proptest::prelude::*;
 
 use super::*;
@@ -68,6 +68,10 @@ struct Sim {
     // the length the garbage was last collected up to
     floor: u64,
     next_id: u64,
+    // the writes of a chunk of the collection
+    gc_chunk_ops: usize,
+    // whether advancing the LIB and unpinning collect the garbage
+    collects: bool,
 }
 
 impl Sim {
@@ -97,7 +101,15 @@ impl Sim {
             lib: GENESIS,
             floor: 1,
             next_id: 1,
+            gc_chunk_ops: DEFAULT_GC_OPS_PER_WRITE,
+            collects: true,
         }
+    }
+
+    // The same, collecting the garbage in chunks of about `ops` writes.
+    fn with_gc_chunk_ops(mut self, ops: usize) -> Self {
+        self.gc_chunk_ops = ops;
+        self
     }
 
     fn live(&self) -> Vec<u64> {
@@ -183,22 +195,27 @@ impl Sim {
 
     fn unpin(&mut self, id: u64) {
         self.pins.remove(&id);
-        self.collect_garbage();
+        if self.collects {
+            self.collect_garbage();
+        }
+    }
+
+    // The floor every retained state is at least as long as.
+    fn retention_floor(&self) -> u64 {
+        let lib_len = self.blocks[&self.lib].imt.len();
+        self.pins
+            .values()
+            .map(|pin| pin.imt.len())
+            .chain([lib_len])
+            .min()
+            .unwrap()
     }
 
     // Collects the garbage up to the oldest state still read: the LIB, or a
     // pinned state below it.
     fn collect_garbage(&mut self) {
-        let lib_len = self.blocks[&self.lib].imt.len();
-        let floor = self
-            .pins
-            .values()
-            .map(|pin| pin.imt.len())
-            .chain([lib_len])
-            .min()
-            .unwrap();
-        let batch = Tree::collect_garbage(&self.store, floor).unwrap();
-        self.store.write_batch(batch).unwrap();
+        let floor = self.retention_floor();
+        Tree::collect_all_garbage(&self.store, floor, self.gc_chunk_ops).unwrap();
         self.floor = floor;
     }
 
@@ -249,7 +266,9 @@ impl Sim {
             .into_iter()
             .filter(|(id, _)| self.descends_from(new_lib, *id) || self.descends_from(*id, new_lib))
             .collect();
-        self.collect_garbage();
+        if self.collects {
+            self.collect_garbage();
+        }
     }
 
     // Drops every state, reopens the LIB from the store and replays the blocks
@@ -534,6 +553,74 @@ fn test_single_chain_matches_oracle() {
     sim.check(&frs(&[1, 2, 250, 499, 501, 10_000]));
     sim.advance_lib(tip);
     sim.check(&frs(&[1, 2, 250, 499, 501, 10_000]));
+    sim.assert_no_garbage();
+}
+
+// A chain longer than one scan of `gc/` keys, finalized at once as when a node
+// leaves bootstrapping.
+fn long_chain(sim: &mut Sim) -> u64 {
+    let mut tip = GENESIS;
+    for block in 0..(GC_KEYS_PER_SCAN as u64 + 44) {
+        tip = sim.extend(tip, &frs(&[block * 7 + 3, block * 7 + 5]));
+    }
+    tip
+}
+
+#[test]
+fn test_collection_in_chunks_of_one_block_leaves_no_garbage() {
+    let mut sim = Sim::new().with_gc_chunk_ops(1);
+    let tip = long_chain(&mut sim);
+    sim.advance_lib(tip);
+    sim.check(&frs(&[1, 3, 4, 2_000, 10_000]));
+    sim.assert_no_garbage();
+}
+
+#[test]
+fn test_a_chunk_holds_whole_blocks_within_its_budget() {
+    let mut sim = Sim::new();
+    sim.collects = false;
+    let tip = long_chain(&mut sim);
+    sim.advance_lib(tip);
+    let floor = sim.retention_floor();
+
+    // A budget of one write still takes one whole block, and its `gc/` key.
+    let Garbage { writes, complete } = Tree::collect_garbage(&sim.store, floor, 1).unwrap();
+    assert!(!complete);
+    assert!(writes.len() > 1);
+    let gc_deletes = writes
+        .ops()
+        .iter()
+        .filter(|op| matches!(op, WriteOp::Delete { key } if key.starts_with(&GcKey::prefix())))
+        .count();
+    assert_eq!(gc_deletes, 1);
+
+    // A larger budget stops at the first block that reaches it: past the
+    // budget by less than one block's writes, a few dozen here.
+    let Garbage { writes, complete } = Tree::collect_garbage(&sim.store, floor, 200).unwrap();
+    assert!(!complete);
+    assert!((200..300).contains(&writes.len()));
+}
+
+#[test]
+fn test_an_interrupted_collection_resumes() {
+    let mut sim = Sim::new();
+    sim.collects = false;
+    let tip = long_chain(&mut sim);
+    sim.advance_lib(tip);
+    let floor = sim.retention_floor();
+    let probes = frs(&[1, 3, 4, 2_000, 10_000]);
+
+    // The node stops after writing a few chunks.
+    for _ in 0..3 {
+        let Garbage { writes, complete } = Tree::collect_garbage(&sim.store, floor, 50).unwrap();
+        assert!(!complete);
+        sim.store.write_batch(writes).unwrap();
+    }
+    sim.check(&probes);
+
+    // The next run collects the rest.
+    sim.collect_garbage();
+    sim.check(&probes);
     sim.assert_no_garbage();
 }
 
@@ -1028,7 +1115,7 @@ fn test_storage_errors_propagate() {
     assert!(matches!(imt.insert(fr(1)), Err(ImtError::Storage(_))));
     assert!(matches!(imt.contains(&fr(1)), Err(ImtError::Storage(_))));
     assert!(matches!(
-        Imt::<_, ZkHasher, 40>::collect_garbage(&store, 1),
+        Imt::<_, ZkHasher, 40>::collect_garbage(&store, 1, DEFAULT_GC_OPS_PER_WRITE),
         Err(ImtError::Storage(_))
     ));
 }
@@ -1108,6 +1195,18 @@ proptest! {
     #[test]
     fn test_forks_match_oracle(ops in prop::collection::vec(op(), 1..24)) {
         run_ops(Sim::new(), ops);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    // The same, collecting one block at a time.
+    #[test]
+    fn test_forks_match_oracle_collecting_in_small_chunks(
+        ops in prop::collection::vec(op(), 1..24),
+    ) {
+        run_ops(Sim::new().with_gc_chunk_ops(1), ops);
     }
 }
 
