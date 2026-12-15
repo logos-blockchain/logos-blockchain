@@ -1373,15 +1373,13 @@ mod tests {
         );
     }
 
-    /// The provider ending its era's transition period before the requester
-    /// does closes the response as any stream that stops does.
-    #[tokio::test]
-    async fn a_response_the_provider_ends_with_its_era_stops() {
-        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
-            connect_provider_and_downloader(era_end_config()).await;
+    /// A provider that serves 10 blocks, one every 200 ms, and runs the
+    /// commands it receives.
+    fn run_commanded_provider(
+        mut provider_swarm: Swarm<Behaviour>,
+    ) -> mpsc::UnboundedSender<(Command, oneshot::Sender<()>)> {
         let (provider_commands, mut received) =
             mpsc::unbounded_channel::<(Command, oneshot::Sender<()>)>();
-        let mut provider_swarm = provider_swarm;
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -1405,6 +1403,89 @@ mod tests {
                 }
             }
         });
+        provider_commands
+    }
+
+    /// The provider ending its era's transition period first, while the
+    /// requester's is open, ends the response with its era.
+    #[tokio::test]
+    async fn a_response_the_provider_ends_first_ends_with_its_era() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        let provider_commands = run_commanded_provider(provider_swarm);
+        let reply = request_all_blocks(&mut downloader_swarm, provider_peer_id);
+        let commands = drive(downloader_swarm);
+        let mut stream = reply.await.expect("the response is handed over");
+        for _ in 0..2 {
+            assert!(matches!(stream.next().await, Some(Ok(_))));
+        }
+
+        run_on(&commands, |behaviour| {
+            behaviour.start_new_era(NEXT_ERA_PROTOCOL);
+        })
+        .await;
+        end_the_era(&provider_commands).await;
+        let (blocks, errors) = read_to_end(&mut stream).await;
+
+        assert!(blocks < 8, "{blocks} more blocks were read");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].is_era_ended(), "{:?}", errors[0].kind);
+
+        // Sent again, it goes over the new era's protocol, the only one the
+        // provider still serves.
+        let (resend, resent) = oneshot::channel();
+        run_on(&commands, move |behaviour| {
+            behaviour.request_blocks(
+                provider_peer_id,
+                HeaderId::from([0; 32]),
+                HeaderId::from([0; 32]),
+                HeaderId::from([0; 32]),
+                AdditionalBlocks::empty(),
+                resend,
+            );
+        })
+        .await;
+        let mut stream = resent.await.expect("the response is handed over");
+        let (blocks, errors) = read_to_end(&mut stream).await;
+
+        assert_eq!(blocks, 10);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// A tip request that times out while the requester's transition period is
+    /// open ended with its era.
+    #[tokio::test]
+    async fn a_tip_request_that_times_out_in_the_transition_ends_with_its_era() {
+        let config = Config {
+            peer_response_timeout: Duration::from_secs(1),
+            ..era_end_config()
+        };
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(config).await;
+        tokio::spawn(run_slow_provider(provider_swarm));
+        let reply = request_tip(&mut downloader_swarm, provider_peer_id);
+        let commands = drive(downloader_swarm);
+        run_on(&commands, |behaviour| {
+            behaviour.start_new_era(NEXT_ERA_PROTOCOL);
+        })
+        .await;
+
+        let error = tokio::time::timeout(Duration::from_secs(10), reply)
+            .await
+            .expect("the request ends within 10 s")
+            .expect("the request is answered")
+            .expect_err("the tip comes after 3 s");
+
+        assert!(error.is_era_ended(), "{:?}", error.kind);
+    }
+
+    /// A response that stops while the requester's era is in force has failed,
+    /// whatever ended it.
+    #[tokio::test]
+    async fn a_response_that_stops_in_its_era_fails() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        let provider_commands = run_commanded_provider(provider_swarm);
         let reply = request_all_blocks(&mut downloader_swarm, provider_peer_id);
         let _commands = drive(downloader_swarm);
         let mut stream = reply.await.expect("the response is handed over");

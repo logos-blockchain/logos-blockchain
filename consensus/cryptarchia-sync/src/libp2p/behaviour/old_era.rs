@@ -15,8 +15,10 @@ pub(super) struct OldEra {
 impl OldEra {
     /// What is left of the chain sync over a protocol once its era is over.
     /// The handle to the protocol's incoming streams is dropped, which refuses
-    /// every stream opened over it from now on.
+    /// every stream opened over it from now on. The era's transition period
+    /// starts.
     pub(super) fn new(sync_protocol_state: SyncProtocolState) -> Self {
+        sync_protocol_state.ending.start_transition();
         Self {
             ongoing_requests: sync_protocol_state.ongoing_requests,
             ending: sync_protocol_state.ending,
