@@ -3,6 +3,7 @@ eras:
 genesis_block:
   header:
     slot: 0
+    schedule_fingerprint: '0000'
     parent_block: '0000000000000000000000000000000000000000000000000000000000000000'
     body_root: ff00a1e5d24c64bbfc132420d5761debe45228ce084c0fd89deae3fa112af445
     proof_of_leadership:

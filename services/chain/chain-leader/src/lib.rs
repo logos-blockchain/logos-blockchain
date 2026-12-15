@@ -6,6 +6,7 @@ mod mempool;
 mod metrics;
 mod proposal;
 mod relays;
+mod schedule_fingerprint;
 mod tx_selection;
 mod wallet;
 
@@ -25,6 +26,7 @@ use lb_chain_service::{
 };
 use lb_core::{
     block::{Block, BlockTransactions, Error as BlockError, UncleHeaders},
+    era::ForkFingerprint,
     header::HeaderId,
     mantle::{
         Note, OpRef, SignedOps,
@@ -35,15 +37,18 @@ use lb_core::{
     proofs::leader_proof::{Error as LeaderProofError, LeaderPrivate},
     sdp::blend::PolEpochState,
 };
-use lb_cryptarchia_engine::Slot;
+use lb_cryptarchia_engine::{EraSchedule, Slot};
 use lb_key_management_system_service::{api::KmsServiceApi, keys::ZkPublicKey};
 use lb_ledger::{
     LedgerState,
     config::{EraScheduledConfig, config_for_slot},
 };
 use lb_log_targets::{chain, diagnostic::BLEND_REACHABILITY};
-use lb_services_utils::wait_until_services_are_ready;
-use lb_storage_service::StorageService;
+use lb_services_utils::{
+    overwatch::{RecoveryData, RecoveryOperator, StorageRecoverySettings},
+    wait_until_services_are_ready,
+};
+use lb_storage_service::{StorageService, recovery::StorageRecoveryBackend};
 use lb_time_service::{SlotTick, TimeService, TimeServiceMessage, api::TimeServiceApi};
 use lb_tx_service::{
     TxMempoolService,
@@ -55,9 +60,13 @@ use lb_utils::tokio::task::{spawn, spawn_blocking};
 use lb_wallet_service::api::{WalletApi, WalletApiError};
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
-    services::{AsServiceId, ServiceCore, ServiceData, relay::OutboundRelay},
+    services::{
+        AsServiceId, ServiceCore, ServiceData,
+        relay::OutboundRelay,
+        state::{ServiceState, StateUpdater},
+    },
 };
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::{
     runtime::Handle,
@@ -79,6 +88,7 @@ use crate::{
     mempool::{MempoolAdapter as _, adapter::MempoolAdapter},
     proposal::{assemble_block, block_msg},
     relays::CryptarchiaConsensusRelays,
+    schedule_fingerprint::ReportedScheduleFingerprint,
 };
 
 /// How many slots wait for the one underway before the next ones are skipped. A
@@ -89,26 +99,27 @@ const MAX_QUEUED_SLOTS: usize = 16;
 
 /// Checks each slot for a win and builds and publishes its block, in turn, so
 /// that a win builds on the block of the win before it rather than forking off
-/// it.
+/// it. Each slot comes with the schedule fingerprint its block reports, which
+/// is that of the slot's epoch however late the build starts.
 ///
 /// A build is given up on once `tip_slot` has moved past its slot, as its block
 /// would only come in behind the chain. A block of the same slot doesn't stop
 /// it: fork choice settles between the two. Publishing isn't given up on, as a
 /// block should not be left applied but unpublished.
 async fn propose_in_turn<Block, Build, Built, Publish, Published>(
-    mut slots: mpsc::Receiver<Slot>,
+    mut slots: mpsc::Receiver<(Slot, ForkFingerprint)>,
     mut tip_slot: watch::Receiver<Slot>,
     mut build: Build,
     mut publish: Publish,
 ) where
-    Build: FnMut(Slot) -> Built,
+    Build: FnMut(Slot, ForkFingerprint) -> Built,
     Built: Future<Output = Option<Block>>,
     Publish: FnMut(Block) -> Published,
     Published: Future<Output = ()>,
 {
-    while let Some(slot) = slots.recv().await {
+    while let Some((slot, schedule_fingerprint)) = slots.recv().await {
         tokio::select! {
-            built = build(slot) => {
+            built = build(slot, schedule_fingerprint) => {
                 if let Some(block) = built {
                     publish(block).await;
                 }
@@ -249,7 +260,70 @@ impl Debug for LeaderMsg {
 pub struct LeaderSettings {
     /// The ledger config of every era.
     pub era_schedule: Arc<EraScheduledConfig>,
+    /// The fingerprint of the fork of every era of the node's schedule. The
+    /// node's schedule fingerprint in an epoch is that of the next era, the
+    /// first that has not begun, or that of the era in force when the schedule
+    /// holds no later era. The leader reports it from the first slot of the
+    /// epoch after the one it starts in, and the one it reported before until
+    /// then ([`LeaderState`]), or that of the era in force if it has reported
+    /// none, as
+    /// [Readiness](https://lip.logos.co/blockchain/raw/bedrock-eras.html#readiness)
+    /// describes.
+    pub fork_fingerprints: EraSchedule<ForkFingerprint>,
     pub wallet_config: LeaderWalletConfig,
+    /// Storage-recovery bookkeeping, populated by the runtime on startup: the
+    /// [`LeaderState`] the leader kept before it stopped.
+    pub recovery_data: RecoveryData,
+}
+
+impl StorageRecoverySettings for LeaderSettings {
+    const RECOVERY_KEY_SUFFIX: &'static [u8] = b"chain-leader";
+
+    fn recovery_data(&self) -> &RecoveryData {
+        &self.recovery_data
+    }
+}
+
+/// What the leader keeps across restarts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaderState {
+    /// The last schedule fingerprint the leader reported from the node's
+    /// schedule. When the leader starts, it keeps reporting it until the next
+    /// epoch begins, if the node's schedule fingerprint is another one then, as
+    /// after an update that changes the next era of the node's schedule. `None`
+    /// until the leader has reported one.
+    pub reported_schedule_fingerprint: Option<ForkFingerprint>,
+}
+
+impl ServiceState for LeaderState {
+    type Settings = LeaderSettings;
+    type Error = core::convert::Infallible;
+
+    fn from_settings(_settings: &Self::Settings) -> Result<Self, Self::Error> {
+        Ok(Self::default())
+    }
+}
+
+/// Keeps the schedule fingerprint the leader reports across restarts, once it
+/// is the node's own and unless it is kept already.
+fn keep_reported_schedule_fingerprint(
+    reported: &ReportedScheduleFingerprint,
+    state: &mut LeaderState,
+    state_updater: &StateUpdater<Option<LeaderState>>,
+) {
+    let Some(schedule_fingerprint) = reported.fingerprint_to_keep() else {
+        return;
+    };
+    if state.reported_schedule_fingerprint == Some(schedule_fingerprint) {
+        return;
+    }
+    state.reported_schedule_fingerprint = Some(schedule_fingerprint);
+    state_updater.update(Some(state.clone()));
+    info!(
+        target: LOG_TARGET,
+        %schedule_fingerprint,
+        "Reporting the node's schedule fingerprint"
+    );
 }
 
 #[expect(clippy::allow_attributes_without_reason)]
@@ -280,6 +354,7 @@ pub struct CryptarchiaLeader<
     Wallet: lb_wallet_service::api::WalletServiceData,
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
+    state: LeaderState,
 }
 
 impl<
@@ -319,8 +394,9 @@ where
     Wallet: lb_wallet_service::api::WalletServiceData,
 {
     type Settings = LeaderSettings;
-    type State = overwatch::services::state::NoState<Self::Settings>;
-    type StateOperator = overwatch::services::state::NoOperator<Self::State>;
+    type State = LeaderState;
+    type StateOperator =
+        RecoveryOperator<StorageRecoveryBackend<Self::State, Self::Settings, RuntimeServiceId>>;
     type Message = LeaderMsg;
 }
 
@@ -408,10 +484,11 @@ where
 {
     fn init(
         service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
-        _initial_state: Self::State,
+        initial_state: Self::State,
     ) -> Result<Self, DynError> {
         Ok(Self {
             service_resources_handle,
+            state: initial_state,
         })
     }
 
@@ -470,7 +547,9 @@ where
 
         let LeaderSettings {
             era_schedule,
+            fork_fingerprints,
             wallet_config,
+            ..
         } = self
             .service_resources_handle
             .settings_handle
@@ -492,7 +571,7 @@ where
                 .expect("Relay with KMS service should be available."),
         );
 
-        let (mut current_era, mut slot_timer, mut era_transition_ends) = {
+        let (current_slot_tick, mut slot_timer, mut era_transition_ends) = {
             let time_service_api =
                 TimeServiceApi::<TimeService<TimeBackend, RuntimeServiceId>>::new(
                     &self.service_resources_handle.overwatch_handle,
@@ -501,8 +580,33 @@ where
             let (current_slot_tick, slot_timer) =
                 time_service_api.subscribe_to_epoch_slots().await?;
             let era_transition_ends = time_service_api.subscribe_to_era_transition_ends().await?;
-            (current_slot_tick.era, slot_timer, era_transition_ends)
+            (current_slot_tick, slot_timer, era_transition_ends)
         };
+        let mut current_era = current_slot_tick.era;
+
+        let state_updater = self.service_resources_handle.state_updater.clone();
+        let mut state = core::mem::take(&mut self.state);
+        let mut reported_schedule_fingerprint = ReportedScheduleFingerprint::starting_in(
+            current_slot_tick.epoch,
+            fork_fingerprints,
+            state.reported_schedule_fingerprint,
+        );
+        if reported_schedule_fingerprint
+            .fingerprint_to_keep()
+            .is_none()
+        {
+            info!(
+                target: LOG_TARGET,
+                reported = %reported_schedule_fingerprint.reported(),
+                scheduled = %reported_schedule_fingerprint.scheduled(),
+                "Reporting another schedule fingerprint than the node's until the next epoch begins"
+            );
+        }
+        keep_reported_schedule_fingerprint(
+            &reported_schedule_fingerprint,
+            &mut state,
+            &state_updater,
+        );
 
         // Proposals take seconds of proving, so the loop polls the one underway
         // along with its other inputs, to see every slot.
@@ -519,9 +623,10 @@ where
             propose_in_turn(
                 slots_rx,
                 tip_slot_rx,
-                |slot| {
+                |slot, schedule_fingerprint| {
                     Self::build_block_for(
                         slot,
+                        schedule_fingerprint,
                         &cryptarchia_api,
                         &wallet_api,
                         &kms_api,
@@ -559,7 +664,13 @@ where
                             relays.mempool_adapter_mut().rotate_era(era).await;
                             current_era = era;
                         }
-                        if slots.try_send(slot).is_err() {
+                        reported_schedule_fingerprint.advance_to(epoch);
+                        keep_reported_schedule_fingerprint(
+                            &reported_schedule_fingerprint,
+                            &mut state,
+                            &state_updater,
+                        );
+                        if slots.try_send((slot, reported_schedule_fingerprint.reported())).is_err() {
                             metrics::consensus_proposals_create_failed("slots_queue_full");
                             error!(target: LOG_TARGET, "Too many slots waiting for the one underway: skipping {slot:?}");
                         }
@@ -667,9 +778,11 @@ where
         + AsServiceId<PreloadKmsService<RuntimeServiceId>>,
 {
     /// Builds the block of `slot` on the current tip, if a note of the node's
-    /// wins it, with its reward note.
+    /// wins it, with its reward note. The block reports `schedule_fingerprint`.
+    #[expect(clippy::too_many_arguments, reason = "Need all args")]
     async fn build_block_for(
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
         wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
         kms_api: &KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>,
@@ -715,6 +828,7 @@ where
         Box::pin(Self::propose_block(
             wallet_tip,
             slot,
+            schedule_fingerprint,
             winning,
             cryptarchia_api,
             wallet_api,
@@ -810,6 +924,7 @@ where
     async fn propose_block(
         parent: HeaderId,
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         winning: WinningNote,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
         wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
@@ -905,6 +1020,7 @@ where
             let msg = block_msg(
                 &parent,
                 slot,
+                schedule_fingerprint,
                 &uncle_headers,
                 txs.as_slice(),
                 &reward.commitment(),
@@ -914,6 +1030,7 @@ where
             assemble_block(
                 parent,
                 slot,
+                schedule_fingerprint,
                 uncle_headers,
                 txs,
                 max_transactions_size,
@@ -1068,12 +1185,63 @@ mod tests {
     use super::*;
 
     /// The slots, one after the other, with no more to come.
-    fn slots(slots: impl IntoIterator<Item = u64>) -> mpsc::Receiver<Slot> {
+    fn slots(slots: impl IntoIterator<Item = u64>) -> mpsc::Receiver<(Slot, ForkFingerprint)> {
         let (sender, receiver) = mpsc::channel(MAX_QUEUED_SLOTS);
         for slot in slots {
-            assert!(sender.try_send(Slot::new(slot)).is_ok());
+            assert!(
+                sender
+                    .try_send((Slot::new(slot), ForkFingerprint::GENESIS))
+                    .is_ok()
+            );
         }
         receiver
+    }
+
+    /// The state the leader keeps round-trips through the encoding of the
+    /// storage that keeps it across restarts.
+    #[test]
+    fn leader_state_round_trips_through_its_storage_encoding() {
+        use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
+
+        for state in [
+            LeaderState::default(),
+            LeaderState {
+                reported_schedule_fingerprint: Some(ForkFingerprint::new([0x88, 0x99])),
+            },
+        ] {
+            let bytes = state.to_bytes().unwrap();
+            assert_eq!(LeaderState::from_bytes(&bytes).unwrap(), state);
+        }
+    }
+
+    /// Each build gets the fingerprint its slot was queued with.
+    #[tokio::test]
+    async fn each_slot_is_built_with_the_fingerprint_it_was_queued_with() {
+        let built = &Mutex::new(Vec::new());
+        let (_tip, tip_slot) = watch::channel(Slot::genesis());
+        let (sender, receiver) = mpsc::channel(MAX_QUEUED_SLOTS);
+        let previous = ForkFingerprint::new([0x11, 0x22]);
+        let scheduled = ForkFingerprint::new([0x33, 0x44]);
+        for queued in [(Slot::new(1), previous), (Slot::new(2), scheduled)] {
+            assert!(sender.try_send(queued).is_ok());
+        }
+        drop(sender);
+
+        propose_in_turn(
+            receiver,
+            tip_slot,
+            async move |slot, schedule_fingerprint| {
+                built.lock().unwrap().push((slot, schedule_fingerprint));
+                None::<()>
+            },
+            async |()| {},
+        )
+        .await;
+
+        assert_eq!(
+            *built.lock().unwrap(),
+            [(Slot::new(1), previous), (Slot::new(2), scheduled)]
+        );
     }
 
     #[tokio::test]
@@ -1085,7 +1253,7 @@ mod tests {
         propose_in_turn(
             slots([1, 2, 3]),
             tip_slot,
-            async move |slot| {
+            async move |slot, _| {
                 assert_eq!(building.fetch_add(1, Ordering::SeqCst), 0);
                 sleep(Duration::from_millis(1)).await;
                 building.fetch_sub(1, Ordering::SeqCst);
@@ -1110,7 +1278,7 @@ mod tests {
         let proposing = propose_in_turn(
             slots([1, 3]),
             tip_slot,
-            move |slot| {
+            move |slot, _| {
                 let build_is_stuck = slot == stuck;
                 async move {
                     if build_is_stuck {
@@ -1143,7 +1311,7 @@ mod tests {
         propose_in_turn(
             slots([1]),
             tip_slot,
-            async move |slot| {
+            async move |slot, _| {
                 tip.send_replace(slot);
                 sleep(Duration::from_millis(10)).await;
                 Some(slot)
@@ -1164,7 +1332,7 @@ mod tests {
         propose_in_turn(
             slots([1]),
             tip_slot,
-            async |slot| Some(slot),
+            async |slot, _| Some(slot),
             async move |slot| {
                 tip.send_replace(Slot::new(2));
                 sleep(Duration::from_millis(10)).await;
