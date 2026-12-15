@@ -69,6 +69,12 @@ where
     /// `key` was released: the pool no longer holds even its body.
     fn on_release(&mut self, key: &Tx::Hash);
 
+    /// The slot of `block_id`, if this policy remembers the block. Lets the
+    /// pool resolve a block a transaction refers to without reading storage.
+    fn known_block_slot(&self, _block_id: &BlockId) -> Option<Slot> {
+        None
+    }
+
     /// The chain processed `block_id` at `slot`.
     fn on_processed_block(&mut self, _block_id: &BlockId, _slot: Slot) {}
 

@@ -41,7 +41,9 @@ pub trait MempoolStorageAdapter<RuntimeServiceId>: Send + Sync {
     async fn remove_items(&mut self, keys: &[Self::Key]) -> Result<(), Self::Error>;
 
     /// Slots of the stored blocks among `block_ids`. Every block is looked
-    /// up on its own, so one failed lookup does not lose the others.
+    /// up on its own, so one failed lookup does not lose the others. Only
+    /// the slot is needed, so an implementation should read no more of a
+    /// block than its header.
     async fn get_block_slots(
         &self,
         block_ids: &[Self::BlockId],

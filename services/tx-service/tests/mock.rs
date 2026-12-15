@@ -265,6 +265,8 @@ struct InMemoryStorageAdapter {
     block_slots: Arc<Mutex<HashMap<HeaderId, Slot>>>,
     /// Blocks whose lookup fails instead of answering.
     failing_blocks: Arc<Mutex<HashSet<HeaderId>>>,
+    /// How many blocks were looked up.
+    block_lookups: Arc<AtomicUsize>,
 }
 
 impl InMemoryStorageAdapter {
@@ -282,6 +284,10 @@ impl InMemoryStorageAdapter {
             .expect("in-memory storage adapter lock should not be poisoned")
             .insert(block_id);
         self
+    }
+
+    fn block_lookups(&self) -> usize {
+        self.block_lookups.load(Ordering::SeqCst)
     }
 }
 
@@ -350,6 +356,8 @@ impl MempoolStorageAdapter<RuntimeServiceId> for InMemoryStorageAdapter {
         &self,
         block_ids: &[Self::BlockId],
     ) -> BlockSlotLookup<Self::BlockId, Self::Error> {
+        self.block_lookups
+            .fetch_add(block_ids.len(), Ordering::SeqCst);
         let known = self
             .block_slots
             .lock()
@@ -2091,6 +2099,113 @@ async fn claim_with_unknown_anchor_waits_for_its_block() {
     pool.on_processed_block(anchor, Slot::from(100u64), Slot::genesis())
         .await;
     assert_eq!(pool.status(&[claim_id]), vec![Status::Unknown]);
+}
+
+/// A transaction claiming the `PoW` reward for one puzzle per anchor.
+fn multi_claim_tx(anchors: &[HeaderId]) -> Ops {
+    let ops: lb_core::mantle::transactions::TxList<Op> = anchors
+        .iter()
+        .map(|anchor| {
+            Op::ClaimPowReward(ClaimPowRewardOp {
+                block_hash: (*anchor).into(),
+                ..ClaimPowRewardOp::sample()
+            })
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| panic!("at most the ops a transaction holds"));
+    Ops::new(FORK_DIGEST, ops)
+}
+
+/// The anchor of a claim anchored to a block the chain processed recently
+/// resolves from memory, without a storage read.
+#[tokio::test]
+async fn recent_anchor_resolves_without_storage() {
+    let anchor = HeaderId::from([1u8; 32]);
+    let storage = InMemoryStorageAdapter::default().with_block(anchor, 100);
+    let mut pool = InMemoryPool::new(pow_claim_settings(), Era::genesis(), storage.clone());
+    pool.on_processed_block(anchor, Slot::from(100u64), Slot::genesis())
+        .await;
+
+    let claim = claim_tx(anchor);
+    let claim_id = claim.hash();
+    pool.add_item(claim_id, claim)
+        .await
+        .expect("claim tx should be added");
+    assert_eq!(storage.block_lookups(), 0);
+
+    // The anchor still resolved: the claim is evicted at its deadline.
+    processed_block(&mut pool, 130).await;
+    assert_eq!(pool.status(&[claim_id]), vec![Status::Pending]);
+    processed_block(&mut pool, 131).await;
+    assert_eq!(pool.status(&[claim_id]), vec![Status::Unknown]);
+}
+
+/// Once a claim anchored to a block would be expired, the block is no longer
+/// remembered, and a claim anchored to it is refused after a storage read.
+#[tokio::test]
+async fn expired_anchor_is_forgotten_and_refused_from_storage() {
+    let anchor = HeaderId::from([1u8; 32]);
+    let storage = InMemoryStorageAdapter::default().with_block(anchor, 100);
+    let mut pool = InMemoryPool::new(pow_claim_settings(), Era::genesis(), storage.clone());
+    pool.on_processed_block(anchor, Slot::from(100u64), Slot::genesis())
+        .await;
+    processed_block(&mut pool, 131).await;
+
+    let claim = claim_tx(anchor);
+    let error = pool
+        .add_item(claim.hash(), claim)
+        .await
+        .expect_err("an expired claim must be refused");
+    assert!(matches!(error, MempoolError::Expired));
+    assert_eq!(storage.block_lookups(), 1);
+}
+
+/// A claim transaction with the most claims a transaction can hold, each
+/// anchored to a different stored block past its deadline, is refused after
+/// the first batch of storage reads rather than one read per anchor.
+#[tokio::test]
+async fn many_expired_anchors_are_refused_after_one_batch_of_lookups() {
+    let anchors = (0..u8::MAX)
+        .map(|index| HeaderId::from([index; 32]))
+        .collect::<Vec<_>>();
+    let storage = anchors
+        .iter()
+        .fold(InMemoryStorageAdapter::default(), |storage, anchor| {
+            storage.with_block(*anchor, 100)
+        });
+    let mut pool = InMemoryPool::new(pow_claim_settings(), Era::genesis(), storage.clone());
+    processed_block(&mut pool, 131).await;
+
+    let claim = multi_claim_tx(&anchors);
+    let error = pool
+        .add_item(claim.hash(), claim)
+        .await
+        .expect_err("an expired claim must be refused");
+    assert!(matches!(error, MempoolError::Expired));
+    assert_eq!(storage.block_lookups(), 16);
+}
+
+/// Unknown anchors don't stop the lookup: an expired anchor behind them is
+/// still found, a batch at a time.
+#[tokio::test]
+async fn expired_anchor_behind_unknown_ones_is_found() {
+    let expired = HeaderId::from([0xFF; 32]);
+    let mut anchors = (0..20u8)
+        .map(|index| HeaderId::from([index; 32]))
+        .collect::<Vec<_>>();
+    anchors.push(expired);
+    let storage = InMemoryStorageAdapter::default().with_block(expired, 100);
+    let mut pool = InMemoryPool::new(pow_claim_settings(), Era::genesis(), storage.clone());
+    processed_block(&mut pool, 131).await;
+
+    let claim = multi_claim_tx(&anchors);
+    let error = pool
+        .add_item(claim.hash(), claim)
+        .await
+        .expect_err("an expired claim must be refused");
+    assert!(matches!(error, MempoolError::Expired));
+    assert_eq!(storage.block_lookups(), anchors.len());
 }
 
 /// A failed anchor lookup is logged and the claim parked, so the claims
