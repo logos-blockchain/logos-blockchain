@@ -52,6 +52,7 @@ pub async fn channel_step(
     path = paths::CHANNEL_PREPARE_DEPOSIT,
     responses(
         (status = 200, description = "Signed channel deposit and holder opening; not submitted"),
+        (status = 400, description = "Required fee exceeds max_tx_fee", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
@@ -67,6 +68,7 @@ pub async fn prepare_channel_deposit(
     path = paths::CHANNEL_WITHDRAW,
     responses(
         (status = 200, description = "Submit a channel withdrawal"),
+        (status = 400, description = "Required fee exceeds max_tx_fee", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
