@@ -6,6 +6,7 @@ use std::{
 };
 
 use lb_core::{
+    block::{BlockLimits, Proposal},
     era::ForkDigest,
     mantle::gas::{Gas, GasProfile},
 };
@@ -19,7 +20,11 @@ pub const SLOTS_PER_EPOCH: u64 = 100;
 
 /// The size of a Blend payload body in the eras [`era_schedule`] builds: the
 /// largest block proposal of an era that allows four uncles.
-pub const PAYLOAD_BODY_SIZE: usize = 17_757;
+pub const PAYLOAD_BODY_SIZE: usize = Proposal::max_encoded_size(BlockLimits {
+    max_uncles: 4,
+    max_transactions: 1024,
+    max_transactions_size: 2 * 1024 * 1024,
+});
 
 /// The costs of the deployments' current gas profile.
 pub const GAS_PROFILE: GasProfile = GasProfile {
