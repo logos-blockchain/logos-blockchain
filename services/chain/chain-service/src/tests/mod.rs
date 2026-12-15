@@ -15,6 +15,7 @@ use lb_core::{
     },
     crypto::ZkHasher,
     era::{AcceptedForkDigests, ForkDigest, ForkFingerprint},
+    events::Events,
     header::{ContentId, Header, block_id, pol_msg},
     mantle::{
         GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Value,
@@ -47,7 +48,7 @@ use lb_core::{
     },
     sdp::ServiceParameters,
 };
-use lb_cryptarchia_engine::{EpochConfig, EraSchedule, Slot, UncleSlots};
+use lb_cryptarchia_engine::{Epoch, EpochConfig, EraSchedule, Slot, UncleSlots};
 use lb_cryptarchia_sync::HeaderId;
 use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Fr};
 use lb_imt::store::ImtError;
@@ -74,6 +75,7 @@ use lb_storage_service::{
 use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraTiming};
 use lb_time_service::backends::SystemTimeBackend;
 use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+use lb_wallet::{KnownNote, KnownNotes, WalletBlock, WalletState};
 use overwatch::services::{AsServiceId, relay::OutboundRelay};
 use rand::Rng as _;
 use tempfile::TempDir;
@@ -790,7 +792,7 @@ fn a_block_is_valid_whatever_schedule_fingerprint_it_carries() {
             cryptarchia.tip(),
             &note,
             secret_key,
-            &aged_path,
+            &|_| aged_path.clone(),
             Slot::new(1),
             schedule_fingerprint,
             Uncles::empty(),
@@ -2287,7 +2289,7 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
         genesis_id,
         &note,
         secret_key,
-        &aged_path,
+        &|_| aged_path.clone(),
         Slot::new(1),
         SCHEDULE_FINGERPRINT,
         Uncles::empty(),
@@ -2360,7 +2362,7 @@ pub fn try_build_block_with_transactions(
         parent,
         note,
         secret_key,
-        aged_path,
+        &|_| aged_path.clone(),
         start_slot,
         SCHEDULE_FINGERPRINT,
         uncles,
@@ -2399,7 +2401,7 @@ fn build_block_paying(
     parent: HeaderId,
     note: &Note,
     secret_key: Fr,
-    aged_path: &MerklePath,
+    aged_path: &dyn Fn(Epoch) -> MerklePath,
     start_slot: Slot,
     schedule_fingerprint: ForkFingerprint,
     uncles: Uncles,
@@ -2434,11 +2436,17 @@ fn build_block_paying(
             Fr::from(rand::rng().next_u64()),
             reward_key,
         );
+        let aged_path = aged_path(
+            cryptarchia
+                .ledger
+                .era_schedule()
+                .epoch_for_slot(slot.into()),
+        );
         let mut wallet = pol_wallet_inputs(
             note,
             NoteSetIndex::Ledger,
             &nullifier,
-            aged_path,
+            &aged_path,
             &epoch_state.note_sets,
             tip_state.latest_note_sets(),
         )
@@ -2474,6 +2482,123 @@ fn build_block_paying(
     }
 
     None
+}
+
+/// The wallet of the leader of a chain whose genesis holds its one note. It
+/// follows the note sets of each block applied, so that a block is proven with
+/// the path of the note in the aged ledger set of the block's epoch.
+pub struct LeaderWallet {
+    note: Note,
+    secret_key: Fr,
+    known: KnownNotes,
+    states: HashMap<HeaderId, WalletState>,
+}
+
+impl LeaderWallet {
+    #[must_use]
+    pub fn new(note: Note, secret_key: Fr) -> Self {
+        let nullifier =
+            derive_note_nullifier(&note.commitment(), &ZkKey::new(secret_key).nullifier_key());
+        let known = KnownNotes::new_sync().insert(
+            note.commitment(),
+            KnownNote {
+                note,
+                note_set: NoteSetIndex::Ledger,
+                nullifier,
+            },
+        );
+        let genesis = WalletState::from_genesis(&known, &[note], &[], Epoch::new(0)).unwrap();
+        Self {
+            note,
+            secret_key,
+            known,
+            states: HashMap::from([(GENESIS_ID.into(), genesis)]),
+        }
+    }
+
+    /// Follows `block`, which `cryptarchia` applied with `events`.
+    pub fn apply(
+        &mut self,
+        cryptarchia: &Cryptarchia,
+        block: &Block<SignedOps<Preverified, StandardMode>>,
+        events: &Events,
+    ) {
+        let epoch = cryptarchia
+            .ledger
+            .era_schedule()
+            .epoch_for_slot(block.header().slot());
+        let state = self.states[&block.header().parent()]
+            .apply_block(&self.known, &WalletBlock::from_block(block, epoch, events))
+            .unwrap();
+        self.states.insert(block.header().id(), state);
+    }
+
+    /// [`try_build_block`] on `parent`, a block the wallet follows.
+    pub fn try_build_block(
+        &self,
+        cryptarchia: &Cryptarchia,
+        parent: HeaderId,
+        start_slot: Slot,
+        uncles: Uncles,
+    ) -> Option<(Block<SignedOps<Preverified, StandardMode>>, ZkPublicKey)> {
+        let state = &self.states[&parent];
+        build_block_paying(
+            cryptarchia,
+            parent,
+            &self.note,
+            self.secret_key,
+            &|epoch| self.aged_path(state, epoch),
+            start_slot,
+            SCHEDULE_FINGERPRINT,
+            uncles,
+            BlockTransactions::empty(),
+            0,
+        )
+    }
+
+    // The path of the note in the aged ledger set of a block of `epoch` on
+    // top of `state`.
+    fn aged_path(&self, state: &WalletState, epoch: Epoch) -> MerklePath {
+        state
+            .aged_notes_at(epoch)
+            .unwrap()
+            .into_iter()
+            .find_map(|(owned, path)| (owned.note == self.note).then_some(path))
+            .expect("the note is unspent")
+    }
+}
+
+/// A block of the third epoch, whose aged ledger set holds the reward notes of
+/// earlier blocks, is proven with the path of its leader's note in that set.
+#[test]
+fn a_block_of_the_third_epoch_is_proven_against_its_aged_ledger_set() {
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let mut cryptarchia =
+        genesis_cryptarchia_on(note, single_era(ledger_config(1.try_into().unwrap())));
+    let mut wallet = LeaderWallet::new(note, secret_key);
+    let third_epoch = Epoch::new(2);
+    loop {
+        let tip = cryptarchia.tip_branch();
+        let (block, _) = wallet
+            .try_build_block(
+                &cryptarchia,
+                tip.id(),
+                tip.slot().strict_add(1.into()),
+                Uncles::empty(),
+            )
+            .expect("should find a winning slot");
+        let (_, _, events) = cryptarchia
+            .try_apply_block(block.clone(), block.header().slot())
+            .unwrap();
+        wallet.apply(&cryptarchia, &block, &events);
+        let epoch = cryptarchia
+            .ledger
+            .era_schedule()
+            .epoch_for_slot(block.header().slot());
+        if epoch >= third_epoch {
+            break;
+        }
+    }
 }
 
 /// A chain `G --- B1` with a fork block `U1` also extending `G`, at the

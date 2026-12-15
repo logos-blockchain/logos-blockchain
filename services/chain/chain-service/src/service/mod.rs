@@ -2068,8 +2068,8 @@ mod tests {
         CryptarchiaInfo,
         sync::config::BlockProviderConfig,
         tests::{
-            genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on, ledger_config, note,
-            single_era, spawn_storage_service, try_build_block, uncle_entry,
+            LeaderWallet, genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on,
+            ledger_config, note, single_era, spawn_storage_service, try_build_block, uncle_entry,
         },
     };
 
@@ -2332,17 +2332,11 @@ mod tests {
         //            f3
         let (secret_key, note) = note();
         let chain = genesis_cryptarchia_on(note, single_era(ledger_config(1.try_into().unwrap())));
-        let (blocks, at_b2) = chain_past_the_window_of_b3(&chain, &note, secret_key);
+        let (blocks, at_b2, wallet) = chain_past_the_window_of_b3(&chain, &note, secret_key);
         let (b2, tip) = (blocks[1].header().id(), blocks.last().unwrap().header());
-        let (f3, _) = try_build_block(
-            &at_b2,
-            b2,
-            &note,
-            secret_key,
-            tip.slot().strict_add(1.into()),
-            Uncles::empty(),
-        )
-        .unwrap();
+        let (f3, _) = wallet
+            .try_build_block(&at_b2, b2, tip.slot().strict_add(1.into()), Uncles::empty())
+            .unwrap();
         let tip = tip.id();
 
         let (service, handle) = service_in(Following, chain, f3.header().slot(), Duration::ZERO);
@@ -2378,7 +2372,7 @@ mod tests {
         // G - b1 - b2 - b3 - ... - bn
         let (secret_key, note) = note();
         let chain = genesis_cryptarchia_on(note, single_era(ledger_config(1.try_into().unwrap())));
-        let (blocks, _) = chain_past_the_window_of_b3(&chain, &note, secret_key);
+        let (blocks, _, _) = chain_past_the_window_of_b3(&chain, &note, secret_key);
         let (b1, b2) = (blocks[0].header().id(), blocks[1].header().clone());
         let current_slot = blocks.last().unwrap().header().slot();
 
@@ -2411,7 +2405,7 @@ mod tests {
     /// Builds on `chain`, with `k = 1`, blocks `b1`, `b2`, ... up to a tip
     /// whose base candidate is `b3` or newer, so that keeping the recent
     /// ledger states drops those of `b1` and `b2`. Returns them with `chain`
-    /// at `b2`.
+    /// at `b2` and the wallet of their leader.
     fn chain_past_the_window_of_b3(
         chain: &Cryptarchia,
         note: &Note,
@@ -2419,7 +2413,9 @@ mod tests {
     ) -> (
         Vec<Block<SignedOps<Preverified, StandardMode>>>,
         Cryptarchia,
+        LeaderWallet,
     ) {
+        let mut wallet = LeaderWallet::new(*note, secret_key);
         let mut local = chain.clone();
         let mut blocks: Vec<Block<SignedOps<Preverified, StandardMode>>> = Vec::new();
         let mut at_b2 = None;
@@ -2432,24 +2428,24 @@ mod tests {
             ) > blocks[blocks.len() - 2].header().slot().into_inner()
         {
             let tip = local.tip_branch();
-            let (block, _) = try_build_block(
-                &local,
-                tip.id(),
-                note,
-                secret_key,
-                tip.slot().strict_add(1.into()),
-                Uncles::empty(),
-            )
-            .unwrap();
-            local
+            let (block, _) = wallet
+                .try_build_block(
+                    &local,
+                    tip.id(),
+                    tip.slot().strict_add(1.into()),
+                    Uncles::empty(),
+                )
+                .unwrap();
+            let (_, _, events) = local
                 .try_apply_block(block.clone(), block.header().slot())
                 .unwrap();
+            wallet.apply(&local, &block, &events);
             if blocks.len() == 1 {
                 at_b2 = Some(local.clone());
             }
             blocks.push(block);
         }
-        (blocks, at_b2.unwrap())
+        (blocks, at_b2.unwrap(), wallet)
     }
 
     #[tokio::test]
