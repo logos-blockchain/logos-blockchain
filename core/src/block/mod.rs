@@ -54,6 +54,8 @@ pub enum Error {
 pub enum HeaderError {
     #[error("Expected a non-genesis slot")]
     GenesisSlot,
+    #[error("Expected a slot after the parent's slot")]
+    SlotNotAfterParent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, BinaryEncode)]
@@ -424,16 +426,17 @@ pub struct TxInBlock<Tx> {
     pub slot: Slot,
 }
 
-/// Validates the header using only the content within the header.
+/// Verifies `header` without a ledger state: a slot after the genesis slot and
+/// after `parent_slot`.
 ///
 /// This does not check `body_root` because it commits to a body this function
 /// does not have. It should be checked separately by the caller.
-///
-/// This does not check `proof_of_leadership` and the parent header
-/// since they require a ledger state.
-pub fn verify_header_alone(header: &Header) -> Result<(), HeaderError> {
+pub fn verify_header_statelessly(header: &Header, parent_slot: Slot) -> Result<(), HeaderError> {
     if header.slot() == Slot::genesis() {
         return Err(HeaderError::GenesisSlot);
+    }
+    if header.slot() <= parent_slot {
+        return Err(HeaderError::SlotNotAfterParent);
     }
     Ok(())
 }
@@ -722,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn test_header_alone_rejects_genesis_slot() {
+    fn test_header_rejects_genesis_slot() {
         let parent_block = [0u8; 32].into();
         let proof = create_proof();
 
@@ -745,9 +748,31 @@ mod tests {
             proof,
         );
 
-        let err = verify_header_alone(&genesis_header).expect_err("genesis slot must be rejected");
+        let err = verify_header_statelessly(&genesis_header, Slot::genesis())
+            .expect_err("genesis slot must be rejected");
 
         assert!(matches!(err, HeaderError::GenesisSlot));
+    }
+
+    #[test]
+    fn test_header_rejects_slot_not_after_parent() {
+        let block = Block::create(
+            [0u8; 32].into(),
+            Slot::from(42u64),
+            UncleHeaders::empty(),
+            create_proof(),
+            BlockTransactions::<Ops>::empty(),
+            TEST_MAX_TRANSACTIONS_SIZE,
+        )
+        .expect("Valid block should be created");
+
+        verify_header_statelessly(block.header(), Slot::from(41u64))
+            .expect("a slot after the parent's slot is valid");
+        for parent_slot in [42u64, 43] {
+            let err = verify_header_statelessly(block.header(), Slot::from(parent_slot))
+                .expect_err("a slot not after the parent's slot must be rejected");
+            assert!(matches!(err, HeaderError::SlotNotAfterParent));
+        }
     }
 
     /// The maximum-size proposal of an era matches the era's size bound.

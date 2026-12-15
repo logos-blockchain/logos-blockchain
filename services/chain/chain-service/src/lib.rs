@@ -75,7 +75,7 @@ pub use crate::{
     states::{CryptarchiaConsensusState, TipEra, saved_tip_era},
     sync::config::{BlockProviderConfig, SyncConfig},
     uncle::UncleError,
-    verified::{BlockWithVerifiedHeader, VerifiedBlockHeader},
+    verified::{BlockWithVerifiedHeader, StatelessVerifiedBlockHeader, VerifiedBlockHeader},
 };
 use crate::{
     bootstrap::state::choose_engine_state,
@@ -597,24 +597,6 @@ impl Cryptarchia {
         ))
     }
 
-    /// Verifies a block header against the block tree at `current_slot`.
-    ///
-    /// Returns [`Error::AlreadyApplied`] without verifying it, if the block is
-    /// already applied.
-    pub fn verify_header(
-        &self,
-        header: Header,
-        uncle_headers: UncleHeaders,
-        current_slot: Slot,
-    ) -> Result<VerifiedBlockHeader, Error> {
-        let id = header.id();
-        if self.has_block(&id) {
-            return Err(Error::AlreadyApplied(id));
-        }
-
-        VerifiedBlockHeader::new(header, uncle_headers, self, current_slot)
-    }
-
     /// Verifies the header of `block` against the block tree at
     /// `current_slot`, as chain-network does for a block received in full.
     #[cfg(test)]
@@ -626,11 +608,13 @@ impl Cryptarchia {
     where
         Tx: StorageSize + lb_core::mantle::traits::Hashable<Hash = TxHash>,
     {
-        let header = self.verify_header(
+        let header = StatelessVerifiedBlockHeader::new(
             block.header().clone(),
             block.uncle_headers().clone(),
+            self,
             current_slot,
-        )?;
+        )?
+        .verify(self)?;
         let transactions =
             lb_core::block::BlockTransactions::try_new(block.into_transactions(), u16::MAX)
                 .map_err(|err| Error::InvalidBlock(err.to_string()))?;

@@ -56,7 +56,7 @@ use crate::{
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
-    verified::{BlockToApply, StoredBlock, VerifiedBlockHeader},
+    verified::{BlockToApply, StatelessVerifiedBlockHeader, StoredBlock, VerifiedBlockHeader},
 };
 
 pub struct ProcessBlockOutcome<Tx> {
@@ -429,8 +429,8 @@ where
         });
     }
 
-    /// Verifies `header` on `candidate`, after rebuilding the ledger states it
-    /// needs.
+    /// Verifies `header` on `candidate`, rebuilding the ledger states it needs
+    /// after the checks that need none.
     fn prepare_header_job(
         &self,
         mut candidate: Cryptarchia,
@@ -443,14 +443,21 @@ where
         Box::pin(async move {
             let (candidate, result) =
                 spawn_blocking("logos/chain/header-verification-blocking", move || {
-                    let result = restore_ledger_states_for_header(
-                        &mut candidate,
-                        &header,
-                        &uncle_headers,
-                        &storage,
-                        &Handle::current(),
+                    let result = StatelessVerifiedBlockHeader::new(
+                        *header,
+                        *uncle_headers,
+                        &candidate,
+                        current_slot,
                     )
-                    .and_then(|()| candidate.verify_header(*header, *uncle_headers, current_slot));
+                    .and_then(|header| {
+                        restore_ledger_states_for_header(
+                            &mut candidate,
+                            &header,
+                            &storage,
+                            &Handle::current(),
+                        )?;
+                        header.verify(&candidate)
+                    });
                     (candidate, result)
                 })
                 .await
@@ -859,7 +866,15 @@ where
                 self.pending_queries.push(Box::pin(async move {
                     let result = spawn_blocking(
                         "logos/chain/header-verification-blocking",
-                        move || cryptarchia.verify_header(*header, *uncle_headers, current_slot),
+                        move || {
+                            StatelessVerifiedBlockHeader::new(
+                                *header,
+                                *uncle_headers,
+                                &cryptarchia,
+                                current_slot,
+                            )?
+                            .verify(&cryptarchia)
+                        },
                     )
                     .await
                     .expect("Header verification should not fail");
@@ -1552,13 +1567,12 @@ async fn load_uncles<Tx>(
 }
 
 /// Rebuilds the ledger states that verifying `header` needs, if they are not
-/// in memory: the states of its parent and of the parents of its uncles.
+/// in memory.
 ///
 /// It blocks on storage, so it must run on a blocking thread of `runtime`.
 fn restore_ledger_states_for_header<Tx>(
     cryptarchia: &mut Cryptarchia,
-    header: &Header,
-    uncle_headers: &UncleHeaders,
+    header: &StatelessVerifiedBlockHeader,
     storage: &StorageApi<Tx>,
     runtime: &Handle,
 ) -> Result<(), Error>
@@ -1569,8 +1583,8 @@ where
         + BinaryDecode<Context = u32>
         + Hashable<Hash = TxHash>,
 {
-    for parent in uncle_headers.parents().chain([header.parent()]) {
-        restore_ledger_state(cryptarchia, parent, storage, runtime)?;
+    for block in header.required_ledger_states() {
+        restore_ledger_state(cryptarchia, block, storage, runtime)?;
     }
     Ok(())
 }
@@ -2499,6 +2513,61 @@ mod tests {
 
         assert!(handle.ledger_state(b2).await.is_some());
         assert_eq!(handle.info().await.tip, b4);
+    }
+
+    /// While bootstrapping, a header that fails the checks needing no ledger
+    /// state is rejected without rebuilding the state of its parent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_header_of_an_applied_block_rebuilds_no_state() {
+        // k=1
+        // G - b1 - b2 - b3 - b4
+        let (secret_key, note) = note();
+        let chain = genesis_cryptarchia_on(note, single_era(ledger_config(1.try_into().unwrap())));
+        let mut local = chain.clone();
+        let mut blocks = Vec::new();
+        for _ in 0..4 {
+            let tip = local.tip_branch();
+            let (block, _) = try_build_block(
+                &local,
+                tip.id(),
+                &note,
+                secret_key,
+                tip.slot().strict_add(1.into()),
+                UncleHeaders::empty(),
+            )
+            .unwrap();
+            local
+                .try_apply_block(block.clone(), block.header().slot())
+                .unwrap();
+            blocks.push(block);
+        }
+        let (b1, b2) = (blocks[0].header().id(), blocks[1].header().clone());
+        let current_slot = blocks[3].header().slot();
+
+        let (service, handle) = service_in(Following, chain, current_slot, Duration::ZERO);
+        tokio::spawn(service.process_following());
+        for block in blocks {
+            let applied = handle.apply(block).await;
+            assert!(replied(applied).await.is_ok());
+        }
+        assert!(handle.ledger_state(b1).await.is_none());
+
+        let (reply_channel, verified) = oneshot::channel();
+        handle
+            .send(
+                Query::VerifyHeader {
+                    header: Box::new(b2),
+                    uncle_headers: Box::new(UncleHeaders::empty()),
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await;
+        assert!(matches!(
+            replied(verified).await,
+            Err(Error::AlreadyApplied(_))
+        ));
+        assert!(handle.ledger_state(b1).await.is_none());
     }
 
     #[tokio::test]

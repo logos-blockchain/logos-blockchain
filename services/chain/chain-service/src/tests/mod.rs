@@ -10,7 +10,7 @@ use futures::StreamExt as _;
 use lb_binary_codec::canonical::BinaryEncode as _;
 use lb_core::{
     block::{
-        Block, BlockTransactions, TxInBlock, UncleHeaders, body_root,
+        Block, BlockTransactions, HeaderError, TxInBlock, UncleHeaders, body_root,
         genesis::{GenesisBlock, GenesisBlockBuilder},
     },
     crypto::ZkHasher,
@@ -91,7 +91,7 @@ use crate::{
     service::{
         get_block_ids, go_online, process_block, restore_ledger_state, store_immutable_blocks_index,
     },
-    verified::StoredBlock,
+    verified::{StatelessVerifiedBlockHeader, StoredBlock},
 };
 
 /// A bootstrapping chain `G -- B1 -- B2 -- B3` with `k = 1`, and the slots and
@@ -605,11 +605,68 @@ fn header_of_applied_block_is_reported_already_applied() {
         .try_apply_block(block.clone(), slot)
         .expect("the block should be applied");
 
-    let result =
-        cryptarchia.verify_header(block.header().clone(), block.uncle_headers().clone(), slot);
+    let result = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        slot,
+    );
     assert!(matches!(
         result,
         Err(Error::AlreadyApplied(id)) if id == block.header().id()
+    ));
+}
+
+/// A header at the slot of its parent is rejected before any ledger state is
+/// read.
+#[test]
+fn header_not_newer_than_its_parent_is_rejected() {
+    let (cryptarchia, b1, u1, ..) = chain_with_fork();
+    let block = Block::<SignedOps<Preverified, StandardMode>>::create(
+        b1.header().id(),
+        b1.header().slot(),
+        UncleHeaders::empty(),
+        u1.header().leader_proof().clone(),
+        BlockTransactions::empty(),
+        u32::MAX,
+    )
+    .unwrap();
+
+    let result = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        block.header().slot(),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::SlotNotAfterParent))
+    ));
+}
+
+/// The checks that need no ledger state pass without the ledger state of the
+/// parent, and tell that the remaining checks read it.
+#[test]
+fn stateless_checks_need_no_ledger_state() {
+    let (mut cryptarchia, block) = test_chain_with_next_block();
+    let parent = block.header().parent();
+    cryptarchia.ledger.remove_state(&parent);
+
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .expect("the checks should pass without the ledger state of the parent");
+    assert_eq!(
+        header.required_ledger_states().collect::<Vec<_>>(),
+        vec![parent]
+    );
+
+    assert!(matches!(
+        header.verify(&cryptarchia),
+        Err(Error::ParentMissing { .. })
     ));
 }
 
@@ -620,13 +677,14 @@ fn transactions_not_committed_to_are_rejected() {
     let (cryptarchia, block) = test_chain_with_next_block();
     let (secret_key, note) = note();
     let paths = commitment_paths(&[note]);
-    let header = cryptarchia
-        .verify_header(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            block.header().slot(),
-        )
-        .expect("the header is valid");
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .and_then(|header| header.verify(&cryptarchia))
+    .expect("the header is valid");
 
     let result = BlockWithVerifiedHeader::new(
         header,
@@ -1310,10 +1368,15 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
     let header = block.header();
     let slot = header.slot();
     let check = |header: &Header, current_slot: Slot| {
-        cryptarchia
-            .verify_header(header.clone(), UncleHeaders::empty(), current_slot)
-            .map(|_| ())
-            .map_err(ApiError::from)
+        StatelessVerifiedBlockHeader::new(
+            header.clone(),
+            UncleHeaders::empty(),
+            &cryptarchia,
+            current_slot,
+        )
+        .and_then(|header| header.verify(&cryptarchia))
+        .map(|_| ())
+        .map_err(ApiError::from)
     };
 
     check(header, slot).expect("the genuine header must pass");
@@ -1890,9 +1953,14 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
     .expect("should find a winning slot");
     let (id, slot) = (block.header().id(), block.header().slot());
 
-    cryptarchia
-        .verify_header(block.header().clone(), block.uncle_headers().clone(), slot)
-        .expect("the proof holds for the value the header carries");
+    StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        slot,
+    )
+    .and_then(|header| header.verify(&cryptarchia))
+    .expect("the proof holds for the value the header carries");
     let err = cryptarchia.try_apply_block(block, slot).err().unwrap();
     assert!(matches!(
         err,
