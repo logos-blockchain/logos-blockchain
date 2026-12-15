@@ -66,8 +66,8 @@ where
                         debug!(target: LOG_TARGET, "ignoring IbdCompleted: already in {:?} phase", self.phase);
                     }
                 },
-                Some(preparation) = OptionFuture::from(self.block_underway.as_mut()) => {
-                    self.finish_block(preparation).await;
+                Some(preparation) = OptionFuture::from(self.job_underway.as_mut()) => {
+                    self.finish_job(preparation).await;
                 }
                 Some(()) = self.pending_queries.next() => {}
                 Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
