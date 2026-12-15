@@ -87,7 +87,8 @@ where
 /// parallel, enqueues every fetched tip that is not yet in the local tree as
 /// an orphan into the [`OrphanBlocksDownloader`], drains the downloader, then
 /// re-fetches. IBD completes once every fetched tip is in the local tree or
-/// has been given up on after `tip_download_max_attempts` rounds.
+/// has been given up on after `tip_download_max_attempts` rounds, and fails
+/// if that leaves no tip in the local tree.
 ///
 /// The orphan downloader fans out across connected and discovered peers,
 /// so block downloads themselves are not restricted to the configured IBD
@@ -158,7 +159,7 @@ where
     /// 2. Enqueue tips into orphan downloader
     /// 3. Drain orphan downloader, downloading/applying blocks.
     /// 4. Repeat 1~3 until all tips are present in the local tree or given up
-    ///    on
+    ///    on, failing with [`Error::AllTipsAbandoned`] if none is present
     ///
     /// Between each round, sleep for `config.round_delay` to not overload the
     /// configured peers with tip requests if the block downloads have been
@@ -181,22 +182,25 @@ where
 
         let mut attempts: HashMap<HeaderId, usize> = HashMap::new();
         loop {
-            let mut unsynced_tips = self.collect_unsynced_tips(&config).await?;
+            let (synced, unsynced_tips) = self.collect_tips(&config).await?;
             attempts.retain(|tip, _| unsynced_tips.contains(tip));
-            unsynced_tips.retain(|tip| {
-                let attempt = attempts.entry(*tip).or_default();
-                if *attempt == config.tip_download_max_attempts {
-                    error!(target: LOG_TARGET, "giving up on tip {tip:?}: not downloaded after {attempt} rounds");
-                }
-                *attempt = attempt.saturating_add(1);
-                *attempt <= config.tip_download_max_attempts
-            });
-            if unsynced_tips.is_empty() {
-                info!(target: LOG_TARGET, "IBD complete: all configured peer tips are present in the local tree or given up on");
-                return Ok(());
+            let retryable_tips: HashSet<HeaderId> = unsynced_tips
+                .iter()
+                .copied()
+                .filter(|tip| {
+                    let attempt = attempts.entry(*tip).or_default();
+                    if *attempt == config.tip_download_max_attempts {
+                        error!(target: LOG_TARGET, "giving up on tip {tip:?}: not downloaded after {attempt} rounds");
+                    }
+                    *attempt = attempt.saturating_add(1);
+                    *attempt <= config.tip_download_max_attempts
+                })
+                .collect();
+            if retryable_tips.is_empty() {
+                return finish(synced, unsynced_tips.len());
             }
             let info = self.block_processor.info().await?;
-            enqueue_tips(&mut downloader, unsynced_tips, &info);
+            enqueue_tips(&mut downloader, retryable_tips, &info);
 
             self.drain_downloader(&mut downloader).await;
 
@@ -243,13 +247,14 @@ where
         }
     }
 
-    /// Fetches tips from the configured peers and returns those not yet in the
-    /// local tree. Returns [`Error::AllPeersFailed`] if no peer responded
-    /// across every retry attempt.
-    async fn collect_unsynced_tips(
+    /// Fetches tips from the configured peers and returns how many are in the
+    /// local tree, and those that are not yet. Returns
+    /// [`Error::AllPeersFailed`] if no peer responded across every retry
+    /// attempt.
+    async fn collect_tips(
         &self,
         config: &IbdConfig<NetAdapter::PeerId>,
-    ) -> Result<HashSet<HeaderId>, Error> {
+    ) -> Result<(usize, HashSet<HeaderId>), Error> {
         debug!(target: LOG_TARGET, "collecting unsynced tips from {} peers", config.peers.len());
 
         let tips = fetch_tips_with_retry(&self.network, config)
@@ -258,7 +263,8 @@ where
                 |_| error!(target: LOG_TARGET, "no configured peer returned a tip this round"),
             )?;
 
-        Ok(try_join_all(tips.into_iter().map(async |tip| {
+        let fetched = tips.len();
+        let unsynced_tips: HashSet<HeaderId> = try_join_all(tips.into_iter().map(async |tip| {
             self.block_processor
                 .has_processed_block(tip)
                 .await
@@ -267,7 +273,8 @@ where
         .await?
         .into_iter()
         .flatten()
-        .collect())
+        .collect();
+        Ok((fetched - unsynced_tips.len(), unsynced_tips))
     }
 }
 
@@ -336,6 +343,21 @@ where
     }
 }
 
+/// Ends IBD with `synced` tips in the local tree and `abandoned` given up on:
+/// fails if no tip is in the local tree.
+fn finish(synced: usize, abandoned: usize) -> Result<(), Error> {
+    if synced == 0 {
+        error!(target: LOG_TARGET, "IBD failed: gave up on all {abandoned} configured peer tips");
+        return Err(Error::AllTipsAbandoned);
+    }
+    if abandoned == 0 {
+        info!(target: LOG_TARGET, "IBD complete: all {synced} configured peer tips are present in the local tree");
+    } else {
+        warn!(target: LOG_TARGET, "IBD complete: {synced} configured peer tips are present in the local tree, {abandoned} given up on");
+    }
+    Ok(())
+}
+
 fn enqueue_tips<NetAdapter, RuntimeServiceId>(
     downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
     tips: HashSet<HeaderId>,
@@ -362,6 +384,8 @@ pub enum Error {
     AllPeersFailed(#[from] AllPeersFailed),
     #[error("Block processing failed: {0}")]
     BlockProcessing(#[from] ChainError),
+    #[error("No configured peer tip could be downloaded")]
+    AllTipsAbandoned,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -530,8 +554,8 @@ mod tests {
     /// A peer that streams a block whose parent is unknown to the consensus
     /// triggers `process_block` to fail, which must in turn call
     /// `cancel_active_download` on the orphan downloader. The IBD retries that
-    /// tip `tip_download_max_attempts` times, then gives up on it and
-    /// completes.
+    /// tip `tip_download_max_attempts` times, then gives up on it and, with no
+    /// other tip, fails.
     #[tokio::test]
     async fn block_apply_error_triggers_cancel() {
         let invalid_chain = vec![
@@ -549,15 +573,50 @@ mod tests {
             MockNetworkAdapter::<()>::new(vec![(NodeId(0), peer)]),
         );
 
-        tokio::time::timeout(
+        let result = tokio::time::timeout(
             Duration::from_secs(5),
             ibd.run(config([NodeId(0)].into()), &orphan_config()),
         )
         .await
-        .expect("IBD test timed out")
-        .expect("IBD should give up on the stuck tip and complete");
+        .expect("IBD test timed out");
 
+        assert!(matches!(result, Err(Error::AllTipsAbandoned)));
         assert_eq!(failures.load(Ordering::SeqCst), 2);
+    }
+
+    /// One peer is stuck on a tip that can't be downloaded while another's tip
+    /// keeps advancing: IBD gives up on the stuck tip and completes once the
+    /// advancing one is synced.
+    #[tokio::test]
+    async fn stuck_peer_does_not_block_an_advancing_one() {
+        let stuck = BlockProvider::new(
+            vec![Block::genesis(), Block::new(9, 100, 2, 2)],
+            Ok(Block::new(9, 100, 2, 2)),
+        );
+        let chain = vec![
+            Block::genesis(),
+            Block::new(1, GENESIS_ID, 1, 1),
+            Block::new(2, 1, 2, 2),
+            Block::new(3, 2, 3, 3),
+        ];
+        let healthy = BlockProvider::with_tips(
+            chain.clone(),
+            vec![
+                Ok(Block::new(1, GENESIS_ID, 1, 1)),
+                Ok(Block::new(2, 1, 2, 2)),
+                Ok(Block::new(3, 2, 3, 3)),
+            ],
+        );
+        let block_processor = run_ibd(
+            HashMap::from([(NodeId(0), stuck), (NodeId(1), healthy)]),
+            [NodeId(0), NodeId(1)].into(),
+        )
+        .await
+        .unwrap();
+
+        let cryptarchia = block_processor.cryptarchia;
+        assert!(chain.iter().all(|b| cryptarchia.has_block(&b.id)));
+        assert!(!cryptarchia.has_block(&[9; 32].into()));
     }
 
     /// Multi-round flow: round 1 syncs the peer's first reported tip, round 2
