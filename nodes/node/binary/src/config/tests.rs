@@ -230,6 +230,45 @@ fn an_offline_grace_period_as_long_as_the_finality_window_is_refused() {
 }
 
 #[test]
+fn an_offline_grace_period_shorter_than_two_message_traversals_and_n_is_refused() {
+    let mut run_config = RunConfig {
+        user: minimal_user_config(),
+        deployment: DeploymentSettings::default(),
+    };
+    let genesis_era = run_config.deployment.genesis_era_parameters();
+    let slot_duration = genesis_era.time.slot_duration();
+    let message_traversal = genesis_era.blend.message_traversal_rounds();
+    let n = genesis_era.slots_until_a_win().unwrap();
+    let f = genesis_era.cryptarchia.slot_activation_coeff.get().get();
+    let shortest = u32::try_from(2 * message_traversal + n).unwrap();
+    let grace_period = |run_config: &mut RunConfig, slots: u32| {
+        run_config
+            .user
+            .cryptarchia
+            .service
+            .bootstrap
+            .offline_grace_period
+            .grace_period = slot_duration * slots;
+    };
+
+    grace_period(&mut run_config, shortest - 1);
+    let error = check_offline_grace_period(&run_config)
+        .unwrap_err()
+        .to_string();
+    for part in [
+        format!("shorter than 2·T_M + n = {shortest} slots of {slot_duration:?} in era 0"),
+        format!("T_M {message_traversal} slots"),
+        format!("n = {n} at f {}/{}", f.numerator, f.denominator),
+        format!("{:?}", slot_duration * (shortest - 1)),
+    ] {
+        assert!(error.contains(&part), "{part:?} in {error}");
+    }
+
+    grace_period(&mut run_config, shortest);
+    check_offline_grace_period(&run_config).unwrap();
+}
+
+#[test]
 fn a_leader_funding_key_the_wallet_does_not_track_is_refused() {
     let mut config = minimal_user_config();
     assert!(check_leader_funding_key(&config).is_ok());

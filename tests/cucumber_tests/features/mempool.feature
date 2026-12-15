@@ -34,17 +34,25 @@ Feature: Mempool lifecycle
       | 2             | 0           | 0            |
     # Keep block production slow enough that the tx stays pending across restart.
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "60"
-    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "9"
+    # f = 6/10 stays below 1 − 1/e, which the lottery needs.
+    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "6"
     And I have user config override "cryptarchia.service.bootstrap.prolonged_bootstrap_period" as "seconds(0)"
     And I have a cluster with capacity of 1 nodes
     And no nodes are declared as blend providers
     And I have deployment config override "eras.0.blend.common.num_blend_layers" as "1"
     And I have deployment config override "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds" as "1"
+    # Each note holds α_i = 1/20 of the stake, and must keep c·α_i ≤ 0.25 with
+    # c = −ln(1 − f). At f = 3/5 that holds while D ≥ (c/5)·D_true =
+    # 0.183·D_true.
+    And the stake of each node's leader is split across 20 notes
     And I start nodes with wallet resources:
       | node_name | account_index | wallet_name | connected_to |
       | NODE_1    | 1             | WALLET_A    |              |
       | NODE_1    | 2             | WALLET_B    |              |
-    When node "NODE_1" is at height 2 in 360 seconds
+    # Fewer than 2 wins in 14 full 60-second slots at f = 3/5 has chance
+    # 0.4^14 + 14·0.6·0.4^13 = 5.9·10⁻⁵. The wait adds one slot for the
+    # partial slot it starts in.
+    When node "NODE_1" is at height 2 in 900 seconds
     And I prepare transfer transaction "TX_PENDING_RESTART" of 100 LOGOS from wallet "WALLET_A" to wallet "WALLET_B"
     And I submit prepared transaction "TX_PENDING_RESTART" to nodes:
       | node_name |

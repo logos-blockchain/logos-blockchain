@@ -81,6 +81,17 @@ fn blocks_streaming_config(mut config: RunConfig) -> RunConfig {
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 4.try_into().unwrap();
+            // One Blend layer, with release delay and network absorption of one
+            // round: `T_M = 1 · (1 + 1) + 1 = 3` slots, so that `2·T_M + n =
+            // 2·3 + 197 = 203` slots fit below `K = 3·⌊k/f⌋ − 1 = 209`.
+            parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
+            parameters
+                .blend
+                .core
+                .scheduler
+                .delayer
+                .maximum_release_delay_in_rounds = 1.try_into().unwrap();
+            parameters.blend.common.network_absorption_in_rounds = 1.try_into().unwrap();
             lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");

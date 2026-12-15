@@ -17,7 +17,10 @@ use lb_tracing::{
     filter::envfilter::{default_envfilter_config, parse_filter_directives},
     logging::local::{LogFormat, TextKind},
 };
-use lb_utils::yaml::{OnUnknownKeys, deserialize_from_value, deserialize_value_at_path, merge};
+use lb_utils::{
+    math::NonNegativeRatio,
+    yaml::{OnUnknownKeys, deserialize_from_value, deserialize_value_at_path, merge},
+};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
@@ -776,10 +779,12 @@ pub fn check_pow_claim_targets(user_config: &UserConfig) -> Result<()> {
 }
 
 /// Refuses an offline grace period `T_offline` that is not shorter than the
-/// finality window `K` of every era, at the era's slot duration.
+/// finality window `K` of every era, or shorter than `2·T_M + n` slots of
+/// every era, at the era's slot duration.
 ///
 /// Otherwise a fork built entirely while the node was offline can become
-/// immutable at the restart.
+/// immutable at the restart, or a running node can switch to the Bootstrap
+/// rule in an ordinary gap between blocks.
 pub fn check_offline_grace_period(run_config: &RunConfig) -> Result<()> {
     let grace_period = run_config
         .user
@@ -799,6 +804,31 @@ pub fn check_offline_grace_period(run_config: &RunConfig) -> Result<()> {
                  shorter than the finality window of era {}, {finality_window} slots of \
                  {slot_duration:?}: a fork built entirely while the node was offline could become \
                  immutable at the restart",
+                era.era.into_inner()
+            );
+        }
+        let message_traversal = parameters.blend.message_traversal_rounds();
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = parameters.cryptarchia.slot_activation_coeff.get().get();
+        let Some(n) = parameters.slots_until_a_win() else {
+            bail!(
+                "no offline grace period fits era {}: 2·T_M + n slots, with T_M \
+                 {message_traversal} slots and n the least whole number with (1 − f)^n ≤ ε at f \
+                 {numerator}/{denominator}, are not shorter than its finality window of \
+                 {finality_window} slots",
+                era.era.into_inner()
+            );
+        };
+        let shortest = 2 * message_traversal + n;
+        if grace_period.as_nanos() < slot_duration.as_nanos() * u128::from(shortest) {
+            bail!(
+                "the offline grace period of {grace_period:?} \
+                 (`cryptarchia.service.bootstrap.offline_grace_period.grace_period`) is shorter \
+                 than 2·T_M + n = {shortest} slots of {slot_duration:?} in era {}, with T_M \
+                 {message_traversal} slots and n = {n} at f {numerator}/{denominator}: a running \
+                 node could switch to the Bootstrap rule in an ordinary gap between blocks",
                 era.era.into_inner()
             );
         }

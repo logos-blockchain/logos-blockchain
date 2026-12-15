@@ -23,7 +23,10 @@ use lb_node::config::{
 use lb_sdp_service::DeclarationRequest;
 use lb_testing_framework::{
     DeploymentBuilder, LbcNodeConfig, NodeHttpClient, TopologyConfig as TfTopologyConfig,
-    configs::wallet::{WalletAccount, WalletConfig},
+    configs::{
+        deployment::SdpFundingConfig,
+        wallet::{WalletAccount, WalletConfig},
+    },
 };
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
@@ -314,12 +317,23 @@ async fn start_sdp_manual_cluster(
     let cluster_harness = build_local_manual_cluster(
         test_name,
         "tf-sdp",
-        DeploymentBuilder::new(TfTopologyConfig::with_node_numbers(1))
-            .with_wallet_config(WalletConfig::new(vec![
-                funding_wallet.clone(),
-                spare_wallet.clone(),
-            ]))
-            .with_test_context(test_name),
+        // The leader's stake is split across 20 notes, so that each note holds
+        // α_i = 1/20 of it. Each note must keep c·α_i ≤ 0.25, with
+        // c = −ln(1 − f), at every total stake estimate D the run reaches. At
+        // f = 3/5 that holds while D ≥ (c/5)·D_true = 0.183·D_true. Otherwise
+        // the node's second-order lottery wins less often than f, and the
+        // stake inference lowers D without end. Re-derive the count when f or
+        // the node count changes.
+        DeploymentBuilder::new(
+            TfTopologyConfig::with_node_numbers(1).with_sdp_funding_config(
+                SdpFundingConfig::default().with_leader_notes_per_node(NonZero::new(20).unwrap()),
+            ),
+        )
+        .with_wallet_config(WalletConfig::new(vec![
+            funding_wallet.clone(),
+            spare_wallet.clone(),
+        ]))
+        .with_test_context(test_name),
         Some(PathBuf::from(E2E_ARTIFACTS_DIR)),
     );
 
@@ -394,19 +408,23 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
         .deployment
         .update_genesis_era_parameters(|parameters| {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
-            parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
+            // k = 3, the least with `s_gen = ⌊k/4f⌋ = 1` slot at f = 3/5.
+            parameters.cryptarchia.security_param = NonZero::new(3).unwrap();
+            // f = 3/5 stays below 1 − 1/e, which the lottery needs. `2·T_M + n
+            // = 2·3 + 23 = 29` slots fit below `K = 7·⌊k/f⌋ − 1 =
+            // 34`, in a 75-slot epoch.
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeRatio::new(3, 5.try_into().unwrap())
                     .try_into()
                     .unwrap();
             parameters.blend.common.network_absorption_in_rounds = 1.try_into().unwrap();
-            // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
-            // Lottery Constants Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
+            // ⌊3/f⌋ = 5 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within
+            // the 35-slot Lottery Constants Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 3.try_into().unwrap();
             parameters.cryptarchia.epoch_config = EpochConfig {
-                epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
+                epoch_stake_distribution_stabilization: 7.try_into().unwrap(),
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
-                epoch_period_nonce_stabilization: 1.try_into().unwrap(),
+                epoch_period_nonce_stabilization: 7.try_into().unwrap(),
             };
             parameters.cryptarchia.learning_rate = 0.5.try_into().unwrap();
 

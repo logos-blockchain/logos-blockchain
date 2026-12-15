@@ -827,15 +827,15 @@ mod tests {
                 cryptarchia.finality_floor_in_slots,
             )
         };
-        // k = 3, f = 1/10 and every phase 1: both waiting phases last 30
-        // slots, so `K = 29`. With `T_M = 17` slots, Finality Floor derives
-        // `φ = 0`.
+        // k = 3, f = 1/10 and phases 8, 1 and 8: both waiting phases last
+        // 240 slots, so `K = 239`. With `T_M = 17` slots, Finality Floor
+        // derives `φ = 1`.
         let era_overrides = vec![
             override_of("eras.0.cryptarchia.security_param", 3),
             override_of("eras.0.cryptarchia.slot_activation_coeff.denominator", 10),
             override_of(
                 "eras.0.cryptarchia.epoch_config.epoch_stake_distribution_stabilization",
-                1,
+                8,
             ),
             override_of(
                 "eras.0.cryptarchia.epoch_config.epoch_period_nonce_buffer",
@@ -843,14 +843,14 @@ mod tests {
             ),
             override_of(
                 "eras.0.cryptarchia.epoch_config.epoch_period_nonce_stabilization",
-                1,
+                8,
             ),
             override_of("eras.0.cryptarchia.uncle_reference_window_in_block", 3),
         ];
 
         let mut config = test_run_config("test_fit_overridden_finality_window");
         apply_deployment_config_overrides(&mut config, &era_overrides).unwrap();
-        assert_eq!(finality(&config), (29, 0));
+        assert_eq!(finality(&config), (239, 1));
 
         // An override of `K` is kept as it is, and `φ` follows from it. `K =
         // 20` leaves 3 slots after one delay of `T_M = 17` slots, so `φ

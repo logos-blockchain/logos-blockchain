@@ -100,10 +100,12 @@ fn test_config(mut config: RunConfig) -> RunConfig {
         .deployment
         .update_genesis_era_parameters(|parameters| {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
+            // `K = 12·⌊k/f⌋ − 1 = 239` slots, so that `2·T_M + n = 2·17 + 197 =
+            // 231` slots fit below it.
             parameters.cryptarchia.epoch_config = EpochConfig {
-                epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
+                epoch_stake_distribution_stabilization: 12.try_into().unwrap(),
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
-                epoch_period_nonce_stabilization: 1.try_into().unwrap(),
+                epoch_period_nonce_stabilization: 12.try_into().unwrap(),
             };
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
             parameters.cryptarchia.slot_activation_coeff =

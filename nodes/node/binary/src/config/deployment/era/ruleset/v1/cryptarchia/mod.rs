@@ -22,6 +22,7 @@ use lb_utils::{
     net::MAX_WIRE_MESSAGE_SIZE,
 };
 use lb_wallet_service::SPEND_ROOT_DEPTH;
+use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -31,8 +32,38 @@ use crate::{
 
 pub(crate) mod codec;
 
+/// `1/ε` of Finality Floor, as an integer.
+const FINALITY_FLOOR_INVERSE_EPSILON: u32 = 1_000_000_000;
+
 /// `ε` of Finality Floor: the chance allowed that the chain misses the floor.
-const FINALITY_FLOOR_EPSILON: f64 = 1e-9;
+const FINALITY_FLOOR_EPSILON: f64 = 1.0 / FINALITY_FLOOR_INVERSE_EPSILON as f64;
+
+/// `n` of the offline grace period's lower bound: the least whole number with
+/// `(1 − f)^n ≤ ε`, or `None` if it exceeds `limit`.
+///
+/// `(1 − f)^n ≤ ε` holds exactly when `(1/ε)·(d − a)^n ≤ d^n` for `f = a/d`,
+/// which this compares in integers.
+#[must_use]
+pub fn slots_until_a_win(f: ProperFraction, limit: u64) -> Option<u64> {
+    let NonNegativeRatio {
+        numerator,
+        denominator,
+    } = f.get();
+    let denominator = BigUint::from(denominator.get());
+    let no_win = &denominator - BigUint::from(numerator);
+    let mut lhs = BigUint::from(FINALITY_FLOOR_INVERSE_EPSILON);
+    let mut rhs = BigUint::from(1u32);
+    let mut n = 0;
+    while lhs > rhs {
+        if n == limit {
+            return None;
+        }
+        lhs *= &no_win;
+        rhs *= &denominator;
+        n += 1;
+    }
+    Some(n)
+}
 
 /// Whether the chance that fewer than `n` blocks fit in `finality_window`
 /// slots is at most `ε`, as Finality Floor computes it.

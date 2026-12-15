@@ -67,6 +67,26 @@ impl Parameters {
             .derived_finality_floor(self.blend.message_traversal_rounds())
     }
 
+    /// `n` of the offline grace period's lower bound `2·T_M + n` slots: the
+    /// least whole number with `(1 − f)^n ≤ ε`. `None` if `2·T_M + n` slots
+    /// are not shorter than the finality window `K`, so that no offline grace
+    /// period fits the era.
+    #[must_use]
+    pub fn slots_until_a_win(&self) -> Option<u64> {
+        let limit = (self.cryptarchia.finality_window_in_slots.get() - 1)
+            .checked_sub(self.blend.message_traversal_rounds().checked_mul(2)?)?;
+        cryptarchia::slots_until_a_win(self.cryptarchia.slot_activation_coeff.get(), limit)
+    }
+
+    /// The shortest offline grace period of the era, `2·T_M + n` slots (see
+    /// [`Self::slots_until_a_win`]). `None` if no offline grace period fits
+    /// the era.
+    #[must_use]
+    pub fn shortest_offline_grace_period(&self) -> Option<u64> {
+        let n = self.slots_until_a_win()?;
+        Some(2 * self.blend.message_traversal_rounds() + n)
+    }
+
     #[must_use]
     pub const fn blend_round_duration(&self) -> Duration {
         self.blend.round_duration(&self.time.slot_duration())
@@ -85,7 +105,7 @@ mod tests {
 
     use lb_core::mantle::gas::Gas;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::NonNegativeRatio;
+    use lb_utils::math::{NonNegativeRatio, ProperFraction};
 
     use super::{
         Parameters,
@@ -567,6 +587,41 @@ mod tests {
                 "{file}"
             );
             assert_only_floor_accepted(finality_window, f, message_traversal, finality_floor);
+        }
+    }
+
+    fn proper_fraction(numerator: u32, denominator: u32) -> ProperFraction {
+        ProperFraction::new(numerator, NonZero::new(denominator).unwrap()).unwrap()
+    }
+
+    /// `n` is exact where `1/(1 − f)` is a power of ten, at which a float
+    /// logarithm can land on either side of a whole number.
+    #[test]
+    fn slots_until_a_win_is_exact_at_the_ties() {
+        assert_eq!(
+            cryptarchia::slots_until_a_win(proper_fraction(9, 10), u64::MAX),
+            Some(9)
+        );
+        assert_eq!(
+            cryptarchia::slots_until_a_win(proper_fraction(999, 1000), u64::MAX),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn slots_until_a_win_is_the_least_n_with_no_win_at_most_epsilon() {
+        for (f, n) in [
+            (proper_fraction(1, 2), 30),
+            (proper_fraction(1, 10), 197),
+            (proper_fraction(1, 30), 612),
+        ] {
+            assert_eq!(
+                cryptarchia::slots_until_a_win(f, u64::MAX),
+                Some(n),
+                "{f:?}"
+            );
+            assert_eq!(cryptarchia::slots_until_a_win(f, n), Some(n), "{f:?}");
+            assert_eq!(cryptarchia::slots_until_a_win(f, n - 1), None, "{f:?}");
         }
     }
 

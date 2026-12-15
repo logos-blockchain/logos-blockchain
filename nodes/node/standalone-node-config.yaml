@@ -90,8 +90,6 @@ cryptarchia:
     bootstrap:
       prolonged_bootstrap_period: 5s
       force_bootstrap: false
-      offline_grace_period:
-        grace_period: 5s
     sync:
       block_provider:
         batch_size: 1000

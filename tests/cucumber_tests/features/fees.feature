@@ -59,6 +59,12 @@ Feature: Fees
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "1"
     And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "1"
     And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.denominator" as "2"
+    And I have deployment config override "eras.0.blend.common.num_blend_layers" as "1"
+    And I have deployment config override "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds" as "1"
+    And I have deployment config override "eras.0.blend.common.network_absorption_in_rounds" as "1"
+    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_stake_distribution_stabilization" as "7"
+    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_period_nonce_buffer" as "3"
+    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_period_nonce_stabilization" as "7"
     And the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
       | 1             | 1           | 10000        |
@@ -77,7 +83,7 @@ Feature: Fees
     And I record per-block gas prices on node "NODE_1" for 125 slots in 300 seconds
     Then transaction "TRAFFIC_A" is included on node "NODE_1" in 60 seconds
     And transaction "TRAFFIC_B" is included on node "NODE_1" in 60 seconds
-    And recorded gas prices cross a 60-slot epoch boundary
+    And recorded gas prices cross a 102-slot epoch boundary
     And recorded execution gas prices follow the execution market spec reference
     And recorded storage gas prices respond to network usage
     And transaction "BUFFERED" prepared with a 50% priority fee reserve remains funded at current prices and at the peak recorded storage price on node "NODE_1"

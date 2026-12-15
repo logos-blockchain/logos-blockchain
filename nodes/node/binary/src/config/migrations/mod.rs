@@ -168,7 +168,7 @@ mod tests {
     use rustix::fs::Mode;
 
     use super::*;
-    use crate::UserConfig;
+    use crate::{UserConfig, config::cryptarchia::serde::service::OfflineGracePeriodConfig};
 
     /// The config and the keystore the 0.3.2 release's `init-config -p
     /// <peer>` wrote, as two documents.
@@ -222,13 +222,17 @@ mod tests {
     #[test]
     fn a_0_4_2_config_loses_the_state_recording_interval() {
         let standalone = include_str!("../../../../standalone-node-config.yaml");
-        let grace_period = "        grace_period: 5s\n";
-        assert!(standalone.contains(grace_period));
+        let force_bootstrap = "      force_bootstrap: false\n";
+        assert!(standalone.contains(force_bootstrap));
+        assert!(!standalone.contains("offline_grace_period"));
         let config = format!(
             "{VERSION_KEY}: 0.4.2\n{}",
             standalone.replace(
-                grace_period,
-                &format!("{grace_period}        state_recording_interval: 1m\n")
+                force_bootstrap,
+                &format!(
+                    "{force_bootstrap}      offline_grace_period:\n        \
+                     state_recording_interval: 1m\n"
+                )
             )
         );
         let dir = tempfile::tempdir().unwrap();
@@ -244,7 +248,7 @@ mod tests {
                 .bootstrap
                 .offline_grace_period
                 .grace_period,
-            Duration::from_secs(5)
+            OfflineGracePeriodConfig::default().grace_period
         );
         let upgraded = std::fs::read_to_string(&path).unwrap();
         assert!(!upgraded.contains("state_recording_interval"), "{upgraded}");

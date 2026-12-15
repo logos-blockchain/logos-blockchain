@@ -28,7 +28,7 @@ use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 use futures::stream::{self, StreamExt as _};
 use lb_core::sdp::ServiceType;
 use lb_key_management_system_service::keys::{Ed25519Key, Key};
-use lb_node::config::RunConfig;
+use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
 use lb_testing_framework::{DeploymentBuilder, LbcEnv, TopologyConfig as TfTopologyConfig};
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
@@ -80,6 +80,13 @@ fn config(mut config: RunConfig) -> RunConfig {
         .update_genesis_era_parameters(|parameters| {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.security_param = 5.try_into().unwrap();
+            // `K = 5·⌊k/f⌋ − 1 = 49` slots, so that `2·T_M + n = 2·5 + 30 = 40`
+            // slots fit below it.
+            parameters.cryptarchia.epoch_config = EpochConfig {
+                epoch_stake_distribution_stabilization: 5.try_into().unwrap(),
+                epoch_period_nonce_buffer: 3.try_into().unwrap(),
+                epoch_period_nonce_stabilization: 5.try_into().unwrap(),
+            };
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 3.try_into().unwrap();

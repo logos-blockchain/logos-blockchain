@@ -96,6 +96,8 @@ pub fn apply_wallet_genesis_overrides(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZero;
+
     use lb_core::mantle::{ops::OpRef, traits::MantleTx as _};
     use lb_sdp_service::DeclarationConfig;
 
@@ -155,6 +157,57 @@ mod tests {
                     .map(DeclarationConfig::id),
                 Some(declarations[i].id())
             );
+        }
+    }
+
+    #[test]
+    fn the_leader_stake_is_split_evenly_across_the_leader_notes_of_each_node() {
+        let notes = NonZero::new(20).unwrap();
+        let mut plan = DeploymentBuilder::new(
+            TopologyConfig::with_node_numbers(2).with_sdp_funding_config(
+                SdpFundingConfig::default().with_leader_notes_per_node(notes),
+            ),
+        )
+        .build()
+        .unwrap();
+        let leader_outputs = |plan: &crate::DeploymentPlan| {
+            let transfer = plan
+                .config()
+                .genesis_block
+                .as_ref()
+                .unwrap()
+                .genesis_tx()
+                .distribution()
+                .clone();
+            plan.nodes()
+                .iter()
+                .map(|node| {
+                    let leader = node.general.consensus_config.known_key.to_public_key();
+                    transfer
+                        .iter()
+                        .filter(|note| note.public_key == leader)
+                        .map(|note| note.value)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        // Wallet funding refills the leader stake after genesis is built, so
+        // the split must hold before and after it.
+        for wallets in [0, 4] {
+            if wallets > 0 {
+                apply_wallet_config_to_deployment(
+                    &mut plan,
+                    &WalletConfig::new(
+                        (0..wallets)
+                            .map(|i| WalletAccount::deterministic(i, 100, false).unwrap())
+                            .collect(),
+                    ),
+                );
+            }
+            let outputs = leader_outputs(&plan);
+            let all = outputs.iter().flatten().copied().collect::<Vec<_>>();
+            assert!(outputs.iter().all(|node| node.len() == notes.get()));
+            assert!(all.iter().max().unwrap() - all.iter().min().unwrap() <= 1);
         }
     }
 }
