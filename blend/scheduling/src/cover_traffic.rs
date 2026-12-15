@@ -1,10 +1,5 @@
-use core::{
-    num::{NonZeroU64, NonZeroU128},
-    pin::Pin,
-    task::{Context, Poll},
-};
+use core::num::{NonZeroU64, NonZeroU128};
 
-use futures::{Stream, StreamExt as _};
 use lb_log_targets::blend;
 use rand::RngExt as _;
 use tracing::{trace, warn};
@@ -13,11 +8,9 @@ use crate::message_scheduler::round_info::Round;
 
 const LOG_TARGET: &str = blend::scheduling::COVER;
 
-/// A scheduler for cover messages that can yield a new cover message when
-/// polled, as per the specification.
-pub struct EpochCoverTraffic<Rng, RoundClock> {
-    /// The clock ticking at the beginning of each new round.
-    round_clock: RoundClock,
+/// A scheduler for cover messages that decides, for each new round, whether a
+/// new cover message is due, as per the specification.
+pub struct EpochCoverTraffic<Rng> {
     /// The number of cover messages still to be emitted.
     remaining_messages: u64,
     /// The number of rounds remaining in this epoch (including the current
@@ -34,7 +27,7 @@ pub struct EpochCoverTraffic<Rng, RoundClock> {
     rng: Rng,
 }
 
-impl<Rng, RoundClock> EpochCoverTraffic<Rng, RoundClock>
+impl<Rng> EpochCoverTraffic<Rng>
 where
     Rng: rand::Rng,
 {
@@ -45,7 +38,6 @@ where
             message_count,
         }: Settings,
         rng: Rng,
-        round_clock: RoundClock,
     ) -> Self {
         trace!(target: LOG_TARGET, "Creating new cover message scheduler with {rounds_per_epoch} total rounds.");
 
@@ -57,7 +49,6 @@ where
         };
 
         Self {
-            round_clock,
             remaining_messages: effective_message_count,
             remaining_rounds: NonZeroU128::from(rounds_per_epoch).get().into(),
             unprocessed_data_messages: 0,
@@ -125,19 +116,27 @@ where
         }
         !should_skip
     }
+
+    /// Returns whether a cover message is due in the given new round.
+    pub fn on_new_round(&mut self, new_round: Round) -> bool {
+        if self.consume_round() {
+            trace!(target: LOG_TARGET, "Emitting new cover message for round {new_round}");
+            return true;
+        }
+        trace!(target: LOG_TARGET, "Not a pre-scheduled emission for round {new_round}.");
+        false
+    }
 }
 
-impl<Rng, RoundClock> EpochCoverTraffic<Rng, RoundClock> {
+impl<Rng> EpochCoverTraffic<Rng> {
     #[cfg(test)]
     pub const fn with_test_values(
-        round_clock: RoundClock,
         remaining_messages: u64,
         remaining_rounds: Round,
         rng: Rng,
         unprocessed_data_messages: usize,
     ) -> Self {
         Self {
-            round_clock,
             remaining_messages,
             remaining_rounds,
             unprocessed_data_messages,
@@ -163,32 +162,6 @@ impl<Rng, RoundClock> EpochCoverTraffic<Rng, RoundClock> {
     }
 }
 
-impl<Rng, RoundClock> Stream for EpochCoverTraffic<Rng, RoundClock>
-where
-    RoundClock: Stream<Item = Round> + Unpin,
-    Rng: rand::Rng + Unpin,
-{
-    type Item = ();
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let new_round = match self.round_clock.poll_next_unpin(cx) {
-            Poll::Ready(Some(new_round)) => new_round,
-            Poll::Ready(None) => return Poll::Ready(None),
-            Poll::Pending => return Poll::Pending,
-        };
-
-        // If a new cover message is scheduled...
-        if self.consume_round() {
-            trace!(target: LOG_TARGET, "Emitting new cover message for round {new_round}");
-            return Poll::Ready(Some(()));
-        }
-        trace!(target: LOG_TARGET, "Not a pre-scheduled emission for round {new_round}.");
-        // Awake to trigger a new round clock tick.
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
-}
-
 /// The settings to initialize the cover message scheduler.
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
@@ -201,106 +174,82 @@ pub struct Settings {
 
 #[cfg(test)]
 mod tests {
-    use core::{
-        num::NonZeroU64,
-        task::{Context, Poll},
-    };
+    use core::num::NonZeroU64;
 
-    use futures::{StreamExt as _, io::empty, task::noop_waker_ref};
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
-    use tokio_stream::iter;
 
     use crate::cover_traffic::{EpochCoverTraffic, Settings};
 
-    #[tokio::test]
-    async fn no_emission_on_empty_schedule() {
+    #[test]
+    fn no_emission_on_empty_schedule() {
         let mut scheduler = EpochCoverTraffic {
-            round_clock: iter([0u128]).map(Into::into),
             remaining_messages: 0,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 0,
             rng: UnwrapErr(SysRng),
         };
-        let mut cx = Context::from_waker(noop_waker_ref());
-
-        assert_eq!(scheduler.poll_next_unpin(&mut cx), Poll::Pending);
+        assert!(!scheduler.on_new_round(0.into()));
     }
 
-    #[tokio::test]
-    async fn no_emission_on_unscheduled_round() {
+    #[test]
+    fn no_emission_on_unscheduled_round() {
         let mut scheduler = EpochCoverTraffic {
-            round_clock: iter([0u128]).map(Into::into),
             remaining_messages: 0,
             remaining_rounds: 0.into(),
             unprocessed_data_messages: 0,
             rng: UnwrapErr(SysRng),
         };
-        let mut cx = Context::from_waker(noop_waker_ref());
-
-        assert_eq!(scheduler.poll_next_unpin(&mut cx), Poll::Pending);
+        assert!(!scheduler.on_new_round(0.into()));
     }
 
-    #[tokio::test]
-    async fn emission_on_scheduled_round_without_processed_messages() {
+    #[test]
+    fn emission_on_scheduled_round_without_processed_messages() {
         // With remaining_messages == remaining_rounds, probability is 1.0,
         // so this round is guaranteed to be a release round.
         let mut scheduler = EpochCoverTraffic {
-            round_clock: iter([0u128]).map(Into::into),
             remaining_messages: 1,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 0,
             rng: UnwrapErr(SysRng),
         };
-        let mut cx = Context::from_waker(noop_waker_ref());
-
-        assert_eq!(scheduler.poll_next_unpin(&mut cx), Poll::Ready(Some(())));
+        assert!(scheduler.on_new_round(0.into()));
         // Check that there is no scheduled round remaining.
         assert_eq!(scheduler.remaining_messages, 0);
     }
 
-    #[tokio::test]
-    async fn no_emission_on_scheduled_round_with_single_unprocessed_message() {
+    #[test]
+    fn no_emission_on_scheduled_round_with_single_unprocessed_message() {
         // remaining_messages == remaining_rounds == 1, so the round is
         // guaranteed to be a release round. With 1 unprocessed data message
         // and 1 pending cover message, the skip threshold is 1/1 = 1.0, so
         // the cover message is always skipped.
         let mut scheduler = EpochCoverTraffic {
-            round_clock: iter([0u128]).map(Into::into),
             remaining_messages: 1,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 1,
             rng: UnwrapErr(SysRng),
         };
-        let mut cx = Context::from_waker(noop_waker_ref());
-
-        assert_eq!(scheduler.poll_next_unpin(&mut cx), Poll::Pending);
+        assert!(!scheduler.on_new_round(0.into()));
         // Check that there is no scheduled round remaining.
         assert_eq!(scheduler.remaining_messages, 0);
         // Check that the number of processed messages has been decremented.
         assert_eq!(scheduler.unprocessed_data_messages, 0);
     }
 
-    #[tokio::test]
-    async fn no_emission_on_scheduled_round_with_multiple_unprocessed_messages() {
+    #[test]
+    fn no_emission_on_scheduled_round_with_multiple_unprocessed_messages() {
         // remaining_messages == remaining_rounds == 3 guarantees every round
         // is a release round. With 2 unprocessed data messages, exactly 2
         // release rounds will be skipped and 1 cover message will be emitted.
         let mut scheduler = EpochCoverTraffic {
-            round_clock: iter([0u128, 1u128, 2u128]).map(Into::into),
             remaining_messages: 3,
             remaining_rounds: 3.into(),
             unprocessed_data_messages: 2,
             rng: UnwrapErr(SysRng),
         };
-        let mut cx = Context::from_waker(noop_waker_ref());
-
-        let cover_message_count = (0u8..=2).fold(0u8, |count, _| {
-            if scheduler.poll_next_unpin(&mut cx) == Poll::Ready(Some(())) {
-                count + 1
-            } else {
-                count
-            }
-        });
+        let cover_message_count = (0u128..=2)
+            .filter(|round| scheduler.on_new_round((*round).into()))
+            .count();
 
         // Out of `3` scheduled release rounds, only one will yield a cover
         // message, since there's `2` unprocessed data messages.
@@ -320,7 +269,6 @@ mod tests {
                 message_count: 10,
             },
             UnwrapErr(SysRng),
-            empty(),
         );
 
         assert_eq!(scheduler.remaining_messages, 3);
@@ -329,7 +277,6 @@ mod tests {
     #[test]
     fn notify_new_data_message_without_scheduled_rounds() {
         let mut scheduler = EpochCoverTraffic {
-            round_clock: empty(),
             remaining_messages: 0,
             remaining_rounds: 0.into(),
             unprocessed_data_messages: 0,
@@ -342,7 +289,6 @@ mod tests {
     #[test]
     fn notify_new_data_message_with_scheduled_rounds() {
         let mut scheduler = EpochCoverTraffic {
-            round_clock: empty(),
             remaining_messages: 1,
             remaining_rounds: 1.into(),
             unprocessed_data_messages: 0,

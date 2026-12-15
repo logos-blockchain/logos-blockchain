@@ -115,8 +115,8 @@ where
             prolonged_bootstrap_period,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
             genesis_block,
-            block_underway: None,
-            queued_blocks: VecDeque::new(),
+            job_underway: None,
+            queued_jobs: VecDeque::new(),
             pending_queries: FuturesUnordered::new(),
         }
     }

@@ -458,7 +458,7 @@ mod tests {
         Ledger, LedgerState, LibState, Restored,
         cryptarchia::tests::{config, genesis_parameters},
         test_utils::single_era,
-        update::BatchVerifiedUpdate,
+        update::VerifiedUpdate,
     };
 
     type Id = [u8; 32];
@@ -664,7 +664,7 @@ mod tests {
         parent: Id,
         spent: &[(NoteSetIndex, Vec<u64>)],
         amend: impl FnOnce(LedgerState) -> LedgerState,
-    ) -> BatchVerifiedUpdate<Id> {
+    ) -> VerifiedUpdate<Id> {
         let mut state = ledger.state(&parent).unwrap().clone();
         state.block_number += 1;
         let mut state = amend(state);
@@ -673,7 +673,7 @@ mod tests {
             note_sets = spend(&note_sets, *index, nullifiers);
         }
         state.cryptarchia_ledger.note_sets = note_sets.end_block(state.block_number, 1024).unwrap();
-        BatchVerifiedUpdate {
+        VerifiedUpdate {
             id,
             state,
             events: Events::new(),
