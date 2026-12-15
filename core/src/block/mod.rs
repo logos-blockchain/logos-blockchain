@@ -775,6 +775,7 @@ mod tests {
         let block = Block::create(
             [0u8; 32].into(),
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             create_proof(),
             BlockTransactions::<Ops>::empty(),

@@ -529,6 +529,7 @@ mod tests {
             b1.header().id(),
             ContentId::from([0u8; 32]),
             b1.header().slot(),
+            u1.header().schedule_fingerprint(),
             u1.header().leader_proof().clone(),
         );
         let block = craft_block_with_uncles(

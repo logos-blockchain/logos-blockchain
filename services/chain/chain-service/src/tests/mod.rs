@@ -658,6 +658,7 @@ fn header_not_newer_than_its_parent_is_rejected() {
     let block = Block::<SignedOps<Preverified, StandardMode>>::create(
         b1.header().id(),
         b1.header().slot(),
+        u1.header().schedule_fingerprint(),
         UncleHeaders::empty(),
         u1.header().leader_proof().clone(),
         BlockTransactions::empty(),
