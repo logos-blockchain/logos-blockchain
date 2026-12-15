@@ -18,7 +18,7 @@ use tokio::sync::OnceCell;
 use tracing::warn;
 
 use crate::{
-    StorageService,
+    LOG_TARGET, StorageService,
     api::StorageApi,
     backend::StorageBackend as _,
     rocksdb::{RocksBackend, RocksBackendSettings},
@@ -102,7 +102,7 @@ where
         match State::from_bytes(&bytes) {
             Ok(state) => Ok(Some(state)),
             Err(error) if Settings::UNDECODABLE_STATE_IS_ABSENT => {
-                warn!("the saved state could not be decoded ({error}); starting without it");
+                warn!(target: LOG_TARGET, "the saved state could not be decoded ({error}); starting without it");
                 Ok(None)
             }
             Err(error) => Err(RecoveryError::Backend(format!(
