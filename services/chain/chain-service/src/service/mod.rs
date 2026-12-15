@@ -832,10 +832,14 @@ where
                 uncle_headers,
                 reply_channel,
             } => {
-                let needs_rebuild = header_parents(&header, &uncle_headers).any(|parent| {
-                    self.cryptarchia.has_block(&parent)
-                        && self.cryptarchia.ledger.state(&parent).is_none()
-                });
+                let needs_rebuild =
+                    uncle_headers
+                        .parents()
+                        .chain([header.parent()])
+                        .any(|parent| {
+                            self.cryptarchia.has_block(&parent)
+                                && self.cryptarchia.ledger.state(&parent).is_none()
+                        });
                 if needs_rebuild {
                     // Rebuilding ledger states changes the chain, so it is
                     // done as a chain job.
@@ -1547,17 +1551,6 @@ async fn load_uncles<Tx>(
         .expect("at most as many uncles as the era allows are selected")
 }
 
-/// The parent of `header` and the parents of its uncles.
-fn header_parents<'a>(
-    header: &'a Header,
-    uncle_headers: &'a UncleHeaders,
-) -> impl Iterator<Item = HeaderId> + 'a {
-    uncle_headers
-        .iter()
-        .map(Header::parent)
-        .chain([header.parent()])
-}
-
 /// Rebuilds the ledger states that verifying `header` needs, if they are not
 /// in memory: the states of its parent and of the parents of its uncles.
 ///
@@ -1576,7 +1569,7 @@ where
         + BinaryDecode<Context = u32>
         + Hashable<Hash = TxHash>,
 {
-    for parent in header_parents(header, uncle_headers) {
+    for parent in uncle_headers.parents().chain([header.parent()]) {
         restore_ledger_state(cryptarchia, parent, storage, runtime)?;
     }
     Ok(())
