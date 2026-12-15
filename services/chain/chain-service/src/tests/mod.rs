@@ -10,11 +10,11 @@ use futures::StreamExt as _;
 use lb_binary_codec::canonical::BinaryEncode as _;
 use lb_core::{
     block::{
-        Block, BlockTransactions, TxInBlock, UncleHeaders, body_root,
+        Block, BlockTransactions, HeaderError, TxInBlock, UncleHeaders, body_root,
         genesis::{GenesisBlock, GenesisBlockBuilder},
     },
     crypto::ZkHasher,
-    era::{AcceptedForkDigests, ForkDigest},
+    era::{AcceptedForkDigests, ForkDigest, ForkFingerprint},
     header::{ContentId, Header, block_id, pol_msg},
     mantle::{
         GenesisParameters, GenesisTime, Note, Op, OpProof, SignedOps, Value,
@@ -78,6 +78,7 @@ use overwatch::services::{AsServiceId, relay::OutboundRelay};
 use rand::Rng as _;
 use tempfile::TempDir;
 use tokio::{
+    runtime::Handle,
     sync::{broadcast, mpsc},
     task::JoinHandle,
 };
@@ -87,7 +88,10 @@ use crate::{
     CryptarchiaConsensusState, Error, LibInfo, OfflineGracePeriodConfig, TipEra,
     api::{ApiError, apply_block_api_error},
     relays::CryptarchiaConsensusRelays,
-    service::{get_block_ids, go_online, process_block, store_immutable_blocks_index},
+    service::{
+        get_block_ids, go_online, process_block, restore_ledger_state, store_immutable_blocks_index,
+    },
+    verified::{StatelessVerifiedBlockHeader, StoredBlock},
 };
 
 /// A bootstrapping chain `G -- B1 -- B2 -- B3` with `k = 1`, and the slots and
@@ -436,7 +440,7 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
-    assert_eq!(recovery_blocks.blocks, []);
+    assert_eq!(recovery_blocks.block_ids, []);
 }
 
 /// The chain must be recovered successfully from storage by skipping the uncle
@@ -530,8 +534,8 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
 
 /// A block from the network must still be rejected if its slot is ahead of the
 /// current slot, while the same block replayed from storage is accepted.
-#[test]
-fn future_block_is_rejected_only_from_network() {
+#[tokio::test(flavor = "multi_thread")]
+async fn future_block_is_rejected_only_from_network() {
     let (cryptarchia, block) = test_chain_with_next_block();
     let block_slot = block.header().slot();
     let current_slot = block_slot.checked_sub(1.into()).unwrap();
@@ -543,13 +547,63 @@ fn future_block_is_rejected_only_from_network() {
             if s == block_slot && c == current_slot
     ));
 
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let storage =
+        StorageApi::<SignedOps<Preverified, StandardMode>>::new(OutboundRelay::new(storage_tx));
+    storage
+        .store_block_data(
+            block.header().id(),
+            block.header().parent(),
+            block.encode_to_vec().into(),
+            bytes::Bytes::new(),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+    let stored = StoredBlock::load(&storage, &block.header().id())
+        .await
+        .unwrap()
+        .expect("the block should be stored");
+
     let mut cryptarchia = cryptarchia;
     cryptarchia
-        .try_apply_block_with_state_retention(&BlockWithVerifiedHeader::new_unchecked(
-            block.clone(),
-        ))
+        .try_apply_block_with_state_retention(&stored)
         .expect("a stored block should be replayed regardless of the current slot");
     assert_eq!(cryptarchia.tip(), block.header().id());
+}
+
+/// No rule reads the schedule fingerprint: a block is valid whether it carries
+/// the fingerprint of no known fork or the zero bytes of the genesis block.
+#[test]
+fn a_block_is_valid_whatever_schedule_fingerprint_it_carries() {
+    for schedule_fingerprint in [ForkFingerprint::new([0xde, 0xad]), ForkFingerprint::GENESIS] {
+        let (secret_key, note) = note();
+        let mut cryptarchia = genesis_cryptarchia(note);
+        let (_, aged_path) = CommitmentMmr::new()
+            .push_with_paths(note.commitment(), &mut [])
+            .unwrap();
+        let (block, _) = build_block_paying(
+            &cryptarchia,
+            cryptarchia.tip(),
+            &note,
+            secret_key,
+            &aged_path,
+            Slot::new(1),
+            schedule_fingerprint,
+            UncleHeaders::empty(),
+            BlockTransactions::empty(),
+            0,
+        )
+        .expect("should find a winning slot");
+        assert_eq!(block.header().schedule_fingerprint(), schedule_fingerprint);
+
+        let slot = block.header().slot();
+        cryptarchia
+            .try_apply_block(block.clone(), slot)
+            .expect("the block should be applied");
+        assert_eq!(cryptarchia.tip(), block.header().id());
+    }
 }
 
 /// A block whose parent this node does not have is reported as missing its
@@ -584,11 +638,69 @@ fn header_of_applied_block_is_reported_already_applied() {
         .try_apply_block(block.clone(), slot)
         .expect("the block should be applied");
 
-    let result =
-        cryptarchia.verify_header(block.header().clone(), block.uncle_headers().clone(), slot);
+    let result = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        slot,
+    );
     assert!(matches!(
         result,
         Err(Error::AlreadyApplied(id)) if id == block.header().id()
+    ));
+}
+
+/// A header at the slot of its parent is rejected before any ledger state is
+/// read.
+#[test]
+fn header_not_newer_than_its_parent_is_rejected() {
+    let (cryptarchia, b1, u1, ..) = chain_with_fork();
+    let block = Block::<SignedOps<Preverified, StandardMode>>::create(
+        b1.header().id(),
+        b1.header().slot(),
+        u1.header().schedule_fingerprint(),
+        UncleHeaders::empty(),
+        u1.header().leader_proof().clone(),
+        BlockTransactions::empty(),
+        u32::MAX,
+    )
+    .unwrap();
+
+    let result = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        block.header().slot(),
+    );
+    assert!(matches!(
+        result,
+        Err(Error::InvalidHeader(HeaderError::SlotNotAfterParent))
+    ));
+}
+
+/// The checks that need no ledger state pass without the ledger state of the
+/// parent, and tell that the remaining checks read it.
+#[test]
+fn stateless_checks_need_no_ledger_state() {
+    let (mut cryptarchia, block) = test_chain_with_next_block();
+    let parent = block.header().parent();
+    cryptarchia.ledger.remove_state(&parent);
+
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .expect("the checks should pass without the ledger state of the parent");
+    assert_eq!(
+        header.required_ledger_states().collect::<Vec<_>>(),
+        vec![parent]
+    );
+
+    assert!(matches!(
+        header.verify(&cryptarchia),
+        Err(Error::ParentMissing { .. })
     ));
 }
 
@@ -599,13 +711,14 @@ fn transactions_not_committed_to_are_rejected() {
     let (cryptarchia, block) = test_chain_with_next_block();
     let (secret_key, note) = note();
     let paths = commitment_paths(&[note]);
-    let header = cryptarchia
-        .verify_header(
-            block.header().clone(),
-            block.uncle_headers().clone(),
-            block.header().slot(),
-        )
-        .expect("the header is valid");
+    let header = StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        block.header().slot(),
+    )
+    .and_then(|header| header.verify(&cryptarchia))
+    .expect("the header is valid");
 
     let result = BlockWithVerifiedHeader::new(
         header,
@@ -1289,10 +1402,15 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
     let header = block.header();
     let slot = header.slot();
     let check = |header: &Header, current_slot: Slot| {
-        cryptarchia
-            .verify_header(header.clone(), UncleHeaders::empty(), current_slot)
-            .map(|_| ())
-            .map_err(ApiError::from)
+        StatelessVerifiedBlockHeader::new(
+            header.clone(),
+            UncleHeaders::empty(),
+            &cryptarchia,
+            current_slot,
+        )
+        .and_then(|header| header.verify(&cryptarchia))
+        .map(|_| ())
+        .map_err(ApiError::from)
     };
 
     check(header, slot).expect("the genuine header must pass");
@@ -1304,6 +1422,7 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
         genesis_id,
         ContentId::from([1; 32]),
         slot,
+        header.schedule_fingerprint(),
         header.leader_proof().clone(),
     );
     assert!(matches!(
@@ -1316,6 +1435,7 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
         unknown_parent,
         *header.body_root(),
         slot,
+        header.schedule_fingerprint(),
         header.leader_proof().clone(),
     );
     assert!(matches!(
@@ -1334,6 +1454,109 @@ fn proposal_header_check_classifies_without_touching_the_chain() {
 
 /// Verifies `block` at `current_slot`, as a block from the network is, and
 /// processes it.
+/// While bootstrapping, a ledger state deeper than `k` is removed from memory,
+/// and it is rebuilt from stored blocks when a fork needs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn ledger_state_deeper_than_k_is_rebuilt_for_a_fork() {
+    // k=1
+    // G(LIB) - b1 - b2 - b3 - b4 - b5
+    //                      \
+    //                       f4
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<_>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    let config = ledger_config(1.try_into().unwrap());
+    let genesis_id: HeaderId = [0; 32].into();
+    let (secret_key, note) = note();
+    let mut cryptarchia = Cryptarchia::from_genesis(
+        genesis_id,
+        LedgerState::from_notes([note], &config, &genesis_parameters()),
+        single_era(config),
+        lb_cryptarchia_engine::State::Bootstrapping,
+    )
+    .unwrap();
+
+    let mut chain = vec![cryptarchia.clone()];
+    for _ in 0..5 {
+        let tip = cryptarchia.tip_branch();
+        let (block, _) = try_build_block(
+            &cryptarchia,
+            tip.id(),
+            &note,
+            secret_key,
+            tip.slot().strict_add(1.into()),
+            UncleHeaders::empty(),
+        )
+        .unwrap();
+        apply_block(&mut cryptarchia, block, &relays, &new_block_tx, &lib_tx).await;
+        chain.push(cryptarchia.clone());
+    }
+    let [b1, b2, b3, b4, b5] = [1, 2, 3, 4, 5].map(|i| chain[i].tip());
+    let has_state = |cryptarchia: &Cryptarchia, block| cryptarchia.ledger.state(block).is_some();
+
+    assert!(has_state(&cryptarchia, &genesis_id));
+    assert!(!has_state(&cryptarchia, &b1));
+    assert!(!has_state(&cryptarchia, &b2));
+    assert!(!has_state(&cryptarchia, &b3));
+    assert!(has_state(&cryptarchia, &b4));
+    assert!(has_state(&cryptarchia, &b5));
+
+    // Replaying b1, b2 and b3 keeps the states of b3 and the 1 block below it.
+    let storage = relays.storage().clone();
+    let cryptarchia = tokio::task::spawn_blocking(move || {
+        let mut cryptarchia = cryptarchia;
+        restore_ledger_state(&mut cryptarchia, b3, &storage, &Handle::current()).unwrap();
+        cryptarchia
+    })
+    .await
+    .unwrap();
+    let mut cryptarchia = cryptarchia;
+    assert_eq!(cryptarchia.ledger.state(&b3), chain[3].ledger.state(&b3));
+    assert_eq!(cryptarchia.ledger.state(&b2), chain[2].ledger.state(&b2));
+    assert!(!has_state(&cryptarchia, &b1));
+
+    let (f4, _) = try_build_block(
+        &chain[3],
+        b3,
+        &note,
+        secret_key,
+        cryptarchia.tip_branch().slot().strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    let (f4_id, f4_slot) = (f4.header().id(), f4.header().slot());
+    apply_block(&mut cryptarchia, f4, &relays, &new_block_tx, &lib_tx).await;
+
+    // Only f4 and the 1 block below it are kept on the fork.
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
+    assert!(!has_state(&cryptarchia, &b2));
+
+    // The states of the fork are kept when another branch is extended.
+    let (b6, _) = try_build_block(
+        &cryptarchia,
+        b5,
+        &note,
+        secret_key,
+        f4_slot.strict_add(1.into()),
+        UncleHeaders::empty(),
+    )
+    .unwrap();
+    apply_block(&mut cryptarchia, b6, &relays, &new_block_tx, &lib_tx).await;
+    assert!(has_state(&cryptarchia, &b5));
+    assert!(has_state(&cryptarchia, &f4_id));
+    assert!(has_state(&cryptarchia, &b3));
+}
+
 async fn verify_and_process_block(
     cryptarchia: &mut Cryptarchia,
     block: Block<SignedOps<Preverified, StandardMode>>,
@@ -1345,6 +1568,21 @@ async fn verify_and_process_block(
     let block = cryptarchia.verify_block(block, current_slot)?;
     process_block(cryptarchia, block, relays, new_block_tx, lib_tx).await
 }
+
+/// Applies `block` at its own slot.
+async fn apply_block(
+    cryptarchia: &mut Cryptarchia,
+    block: Block<SignedOps<Preverified, StandardMode>>,
+    relays: &CryptarchiaConsensusRelays<SignedOps<Preverified, StandardMode>>,
+    new_block_tx: &broadcast::Sender<crate::ProcessedBlockEvent>,
+    lib_tx: &broadcast::Sender<crate::LibUpdate>,
+) {
+    let slot = block.header().slot();
+    verify_and_process_block(cryptarchia, block, slot, relays, new_block_tx, lib_tx)
+        .await
+        .unwrap();
+}
+
 /// Creates a transfer tx with a fake sig.
 fn transfer_tx_with_fake_sig(
     note: &Note,
@@ -1369,6 +1607,10 @@ fn transfer_tx_with_fake_sig(
 
 /// The fork digest the transactions of these tests carry.
 const FORK_DIGEST: ForkDigest = ForkDigest::new([0x11; 32]);
+
+/// The schedule fingerprint the blocks of these tests carry: that of
+/// [`FORK_DIGEST`].
+pub const SCHEDULE_FINGERPRINT: ForkFingerprint = FORK_DIGEST.fingerprint();
 
 /// The Operation spending `note` with no outputs.
 fn burn_op(note: &Note, secret_key: Fr, path: &MerklePath) -> Op {
@@ -1744,6 +1986,7 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
         secret_key,
         &aged_path,
         Slot::new(1),
+        SCHEDULE_FINGERPRINT,
         UncleHeaders::empty(),
         BlockTransactions::empty(),
         1,
@@ -1751,9 +1994,14 @@ fn a_block_overstating_its_reward_is_condemned_after_a_valid_proof() {
     .expect("should find a winning slot");
     let (id, slot) = (block.header().id(), block.header().slot());
 
-    cryptarchia
-        .verify_header(block.header().clone(), block.uncle_headers().clone(), slot)
-        .expect("the proof holds for the value the header carries");
+    StatelessVerifiedBlockHeader::new(
+        block.header().clone(),
+        block.uncle_headers().clone(),
+        &cryptarchia,
+        slot,
+    )
+    .and_then(|header| header.verify(&cryptarchia))
+    .expect("the proof holds for the value the header carries");
     let err = cryptarchia.try_apply_block(block, slot).err().unwrap();
     assert!(matches!(
         err,
@@ -1811,6 +2059,7 @@ pub fn try_build_block_with_transactions(
         secret_key,
         aged_path,
         start_slot,
+        SCHEDULE_FINGERPRINT,
         uncle_headers,
         transactions,
         0,
@@ -1839,7 +2088,8 @@ fn computed_reward_value(
         .unwrap_or(0)
 }
 
-/// Builds a block whose header overstates its reward by `excess_reward`.
+/// Builds a block reporting `schedule_fingerprint` whose header overstates its
+/// reward by `excess_reward`.
 #[expect(clippy::too_many_arguments, reason = "a test helper")]
 fn build_block_paying(
     cryptarchia: &Cryptarchia,
@@ -1848,6 +2098,7 @@ fn build_block_paying(
     secret_key: Fr,
     aged_path: &MerklePath,
     start_slot: Slot,
+    schedule_fingerprint: ForkFingerprint,
     uncle_headers: UncleHeaders,
     transactions: BlockTransactions<SignedOps<Preverified, StandardMode>>,
     excess_reward: Value,
@@ -1903,6 +2154,7 @@ fn build_block_paying(
         let id = block_id(
             &parent,
             slot.into(),
+            schedule_fingerprint,
             &body_root(&uncle_headers, transactions.as_slice()),
             &reward.commitment(),
             reward.value,
@@ -1913,6 +2165,7 @@ fn build_block_paying(
         let block = Block::create(
             parent,
             slot.into(),
+            schedule_fingerprint,
             uncle_headers,
             proof,
             transactions,

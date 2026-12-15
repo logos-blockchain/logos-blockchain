@@ -50,7 +50,7 @@ const NUM_BLEND_LAYERS: usize = 1;
 
 /// The size the payload body is padded to: the largest block proposal of an
 /// era that allows four uncles, so the signed message has its production size.
-const PAYLOAD_BODY_SIZE: u16 = 18_187;
+const PAYLOAD_BODY_SIZE: u16 = 18_197;
 
 /// Quota advertised by the proof fixture; the proven key index must stay below
 /// it.

@@ -13,6 +13,7 @@ pub use uncle::UncleHeaders;
 
 use crate::{
     crypto::{Digest as _, Hasher},
+    era::ForkFingerprint,
     header::{ContentId, Header, HeaderId},
     mantle::{
         traits::{Hashable, StorageSize},
@@ -54,6 +55,8 @@ pub enum Error {
 pub enum HeaderError {
     #[error("Expected a non-genesis slot")]
     GenesisSlot,
+    #[error("Expected a slot after the parent's slot")]
+    SlotNotAfterParent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, BinaryEncode)]
@@ -274,11 +277,12 @@ impl Proposal {
 pub type BlockTransactions<Tx> = UpperRuntimeBoundedVec<Tx, u16>;
 
 impl<Tx> Block<Tx> {
-    /// A block of `slot`, whose era allows its transactions
-    /// `max_transactions_size` bytes.
+    /// A block of `slot` carrying its leader's `schedule_fingerprint`, whose
+    /// era allows its transactions `max_transactions_size` bytes.
     pub fn create(
         parent_block: HeaderId,
         slot: Slot,
+        schedule_fingerprint: ForkFingerprint,
         uncle_headers: UncleHeaders,
         proof_of_leadership: Groth16LeaderProof,
         transactions: BlockTransactions<Tx>,
@@ -297,6 +301,7 @@ impl<Tx> Block<Tx> {
             parent_block,
             body_root(&uncle_headers, transactions.as_slice()),
             slot,
+            schedule_fingerprint,
             proof_of_leadership,
         );
 
@@ -424,16 +429,17 @@ pub struct TxInBlock<Tx> {
     pub slot: Slot,
 }
 
-/// Validates the header using only the content within the header.
+/// Verifies `header` without a ledger state: a slot after the genesis slot and
+/// after `parent_slot`.
 ///
 /// This does not check `body_root` because it commits to a body this function
 /// does not have. It should be checked separately by the caller.
-///
-/// This does not check `proof_of_leadership` and the parent header
-/// since they require a ledger state.
-pub fn verify_header_alone(header: &Header) -> Result<(), HeaderError> {
+pub fn verify_header_statelessly(header: &Header, parent_slot: Slot) -> Result<(), HeaderError> {
     if header.slot() == Slot::genesis() {
         return Err(HeaderError::GenesisSlot);
+    }
+    if header.slot() <= parent_slot {
+        return Err(HeaderError::SlotNotAfterParent);
     }
     Ok(())
 }
@@ -461,6 +467,7 @@ mod tests {
     use super::*;
     use crate::mantle::{
         fixtures::ops::op_values::FORK_DIGEST,
+        notes::NoteCommitment,
         traits::hashable,
         transactions::{Ops, TxList},
     };
@@ -471,6 +478,8 @@ mod tests {
     pub const TEST_MAX_TRANSACTIONS: u16 = 1024;
     /// The most bytes the tests' blocks' transactions may take.
     pub const TEST_MAX_TRANSACTIONS_SIZE: u32 = 2 * 1024 * 1024;
+    /// The schedule fingerprint the tests' blocks carry.
+    pub const TEST_SCHEDULE_FINGERPRINT: ForkFingerprint = ForkFingerprint::new([0x88, 0x99]);
 
     pub fn create_proof() -> Groth16LeaderProof {
         let (_, private_inputs) = crate::proofs::leader_proof::test_utils::note_set_leader_inputs(
@@ -519,6 +528,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership.clone(),
             transactions,
@@ -534,6 +544,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership,
             transactions,
@@ -578,6 +589,7 @@ mod tests {
         let proposal = Block::create(
             parent_block,
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             create_proof(),
             transactions,
@@ -598,6 +610,7 @@ mod tests {
         let block = Block::create(
             parent_block,
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             create_proof(),
             BlockTransactions::<Ops>::try_new(
@@ -647,6 +660,7 @@ mod tests {
         let _valid_block: Block<Ops> = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership.clone(),
             transactions,
@@ -663,6 +677,7 @@ mod tests {
         let _valid_block = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership.clone(),
             transactions,
@@ -680,6 +695,7 @@ mod tests {
         let invalid_transaction_inputs_result = Block::create(
             parent_block,
             slot,
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof_of_leadership,
             oversized,
@@ -708,6 +724,7 @@ mod tests {
         let block_result = Block::create(
             parent_block,
             Slot::from(0u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof,
             txs,
@@ -722,7 +739,7 @@ mod tests {
     }
 
     #[test]
-    fn test_header_alone_rejects_genesis_slot() {
+    fn test_header_rejects_genesis_slot() {
         let parent_block = [0u8; 32].into();
         let proof = create_proof();
 
@@ -730,6 +747,7 @@ mod tests {
         let valid = Block::create(
             parent_block,
             Slot::from(1u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::empty(),
             proof.clone(),
             BlockTransactions::<Ops>::empty(),
@@ -742,12 +760,36 @@ mod tests {
             parent_block,
             *valid.header().body_root(),
             Slot::genesis(),
+            TEST_SCHEDULE_FINGERPRINT,
             proof,
         );
 
-        let err = verify_header_alone(&genesis_header).expect_err("genesis slot must be rejected");
+        let err = verify_header_statelessly(&genesis_header, Slot::genesis())
+            .expect_err("genesis slot must be rejected");
 
         assert!(matches!(err, HeaderError::GenesisSlot));
+    }
+
+    #[test]
+    fn test_header_rejects_slot_not_after_parent() {
+        let block = Block::create(
+            [0u8; 32].into(),
+            Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
+            UncleHeaders::empty(),
+            create_proof(),
+            BlockTransactions::<Ops>::empty(),
+            TEST_MAX_TRANSACTIONS_SIZE,
+        )
+        .expect("Valid block should be created");
+
+        verify_header_statelessly(block.header(), Slot::from(41u64))
+            .expect("a slot after the parent's slot is valid");
+        for parent_slot in [42u64, 43] {
+            let err = verify_header_statelessly(block.header(), Slot::from(parent_slot))
+                .expect_err("a slot not after the parent's slot must be rejected");
+            assert!(matches!(err, HeaderError::SlotNotAfterParent));
+        }
     }
 
     /// The maximum-size proposal of an era matches the era's size bound.
@@ -762,6 +804,7 @@ mod tests {
         let proposal = Block::create(
             [0u8; 32].into(),
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             UncleHeaders::try_new(uncles, TEST_MAX_UNCLES).unwrap(),
             proof,
             BlockTransactions::<Ops>::try_new(
@@ -782,7 +825,7 @@ mod tests {
         assert_eq!(proposal.encoded_length(), max_size);
         assert_eq!(proposal.encode().len(), max_size);
         // Under 4 uncles, the size Blend pads every payload to.
-        assert_eq!(max_size, 17_752);
+        assert_eq!(max_size, 17_762);
     }
 
     #[test]
@@ -796,14 +839,49 @@ mod tests {
             UncleHeaders::max_encoded_size(TEST_MAX_UNCLES),
             1 + usize::from(TEST_MAX_UNCLES) * Header::CANONICAL_ENCODED_SIZE
         );
-        // 273 byte header, 4 uncle headers, 1024 references.
+        // 275 byte header, 4 uncle headers, 1024 references.
         assert_eq!(
             Proposal::max_encoded_size(limits),
-            273 + 1 + 4 * 273 + 16_386
+            275 + 1 + 4 * 275 + 16_386
         );
         assert_eq!(Groth16LeaderProof::CANONICAL_ENCODED_SIZE, 200);
-        assert_eq!(Header::CANONICAL_ENCODED_SIZE, 273);
-        assert_eq!(Proposal::max_encoded_size(limits), 17_752);
+        assert_eq!(Header::CANONICAL_ENCODED_SIZE, 275);
+        assert_eq!(Proposal::max_encoded_size(limits), 17_762);
+    }
+
+    /// The Block ID covers the schedule fingerprint, and the proof of
+    /// leadership is bound to the Block ID: a copy of a header that carries
+    /// another fingerprint is another block, which the proof of the original
+    /// does not prove.
+    #[test]
+    fn changing_the_schedule_fingerprint_changes_the_id_and_the_pol_msg() {
+        let block = Block::create(
+            [0u8; 32].into(),
+            Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
+            UncleHeaders::empty(),
+            Groth16LeaderProof::from_parts(
+                lb_pol::PoLProof::from_bytes(&[0x22u8; _]),
+                Fr::from(0x5555u64),
+                NoteCommitment(Fr::from(0x4444u64)),
+                0x6666,
+            ),
+            BlockTransactions::<Ops>::empty(),
+            TEST_MAX_TRANSACTIONS_SIZE,
+        )
+        .expect("valid block");
+        let header = block.header();
+
+        let changed = Header::new(
+            header.parent_block(),
+            *header.body_root(),
+            header.slot(),
+            ForkFingerprint::new([0x99, 0x88]),
+            header.leader_proof().clone(),
+        );
+
+        assert_ne!(changed.id(), header.id());
+        assert_ne!(changed.pol_msg(), header.pol_msg());
     }
 
     #[test]
@@ -872,6 +950,7 @@ mod tests {
             HeaderId::from([9u8; 32]),
             ContentId::from([9u8; 32]),
             Slot::from(slot),
+            TEST_SCHEDULE_FINGERPRINT,
             proof.clone(),
         )
     }
@@ -880,6 +959,7 @@ mod tests {
         Block::create(
             [0u8; 32].into(),
             Slot::from(42u64),
+            TEST_SCHEDULE_FINGERPRINT,
             uncle_headers,
             proof,
             BlockTransactions::empty(),

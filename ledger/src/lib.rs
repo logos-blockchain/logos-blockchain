@@ -14,7 +14,7 @@ mod update;
 #[cfg(test)]
 mod test_utils;
 
-use std::{hash::Hash, mem::replace, sync::Arc};
+use std::{collections::HashSet, hash::Hash, mem::replace, sync::Arc};
 
 pub use config::Config;
 pub use cryptarchia::EpochState;
@@ -65,12 +65,12 @@ use nullifier_storage::{
 };
 use rpds::{HashTrieMapSync, HashTrieSetSync};
 use thiserror::Error;
+pub use update::{PreparedUpdate, VerifiedUpdate};
 
 use crate::{
     block_rewards::BlockRewardsError,
     config::{EraScheduledConfig, ExecutionMarketConfig, config_for_slot},
     mantle::{helpers::MantleOperationVerificationHelper, pow::PowState, sdp::SdpLedger},
-    update::{BatchVerifiedUpdate, PreparedUpdate},
 };
 
 const LOG_TARGET: &str = ledger::ROOT;
@@ -487,8 +487,7 @@ where
     where
         Id: Into<BlockHash>,
     {
-        let kept: std::collections::HashSet<BlockId> =
-            self.states.keys().map(|id| block_id(*id)).collect();
+        let kept: HashSet<BlockId> = self.states.keys().map(|id| block_id(*id)).collect();
         Ok(self.storage.discard_lost(|block| kept.contains(&block))?)
     }
 
@@ -537,14 +536,11 @@ where
 
     /// Commits a new [`LedgerState`] created by [`Self::prepare_update`]: its
     /// nullifier trees are written in the store before it is kept.
-    pub fn commit_update(
-        &mut self,
-        update: BatchVerifiedUpdate<Id>,
-    ) -> Result<Events, LedgerError<Id>>
+    pub fn commit_update(&mut self, update: VerifiedUpdate<Id>) -> Result<Events, LedgerError<Id>>
     where
         Id: Into<BlockHash>,
     {
-        let BatchVerifiedUpdate {
+        let VerifiedUpdate {
             id,
             mut state,
             events,
@@ -558,6 +554,26 @@ where
 
     pub fn state(&self, id: &Id) -> Option<&LedgerState> {
         self.states.get(id)
+    }
+
+    /// Removes the state of `block` from memory. The nullifier trees it wrote
+    /// stay in the store.
+    pub fn remove_state(&mut self, block: &Id) -> bool {
+        self.states.remove_mut(block)
+    }
+
+    /// Removes from memory the state of every block that is not in `blocks`.
+    /// The nullifier trees they wrote stay in the store.
+    pub fn retain_states(&mut self, blocks: &HashSet<Id>) {
+        let removed: Vec<Id> = self
+            .states
+            .keys()
+            .filter(|block| !blocks.contains(block))
+            .copied()
+            .collect();
+        for block in removed {
+            self.states.remove_mut(&block);
+        }
     }
 
     /// The store the nullifier trees of the states are kept in.
