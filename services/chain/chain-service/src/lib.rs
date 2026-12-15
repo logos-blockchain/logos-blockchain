@@ -17,12 +17,12 @@ use std::{
     fmt::Display,
     marker::PhantomData,
     ops::RangeInclusive,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::Arc,
 };
 
 use educe::Educe;
-use futures::{Stream, TryStreamExt as _};
+use futures::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::BlockBroadcastService;
 use lb_core::{
@@ -75,7 +75,7 @@ pub use crate::{
     states::{CryptarchiaConsensusState, TipEra, saved_tip_era},
     sync::config::{BlockProviderConfig, SyncConfig},
     uncle::UncleError,
-    verified::{BlockWithVerifiedHeader, VerifiedBlockHeader},
+    verified::{BlockWithVerifiedHeader, StatelessVerifiedBlockHeader, VerifiedBlockHeader},
 };
 use crate::{
     bootstrap::state::choose_engine_state,
@@ -171,8 +171,8 @@ struct InitializedCryptarchia {
     fell_back_to_lib: bool,
 }
 
-struct RecoveryBlocks<Tx> {
-    blocks: Vec<StoredBlock<Tx>>,
+struct RecoveryBlocks {
+    block_ids: Vec<HeaderId>,
     fell_back_to_lib: bool,
 }
 
@@ -597,24 +597,6 @@ impl Cryptarchia {
         ))
     }
 
-    /// Verifies a block header against the block tree at `current_slot`.
-    ///
-    /// Returns [`Error::AlreadyApplied`] without verifying it, if the block is
-    /// already applied.
-    pub fn verify_header(
-        &self,
-        header: Header,
-        uncle_headers: UncleHeaders,
-        current_slot: Slot,
-    ) -> Result<VerifiedBlockHeader, Error> {
-        let id = header.id();
-        if self.has_block(&id) {
-            return Err(Error::AlreadyApplied(id));
-        }
-
-        VerifiedBlockHeader::new(header, uncle_headers, self, current_slot)
-    }
-
     /// Verifies the header of `block` against the block tree at
     /// `current_slot`, as chain-network does for a block received in full.
     #[cfg(test)]
@@ -626,11 +608,13 @@ impl Cryptarchia {
     where
         Tx: StorageSize + lb_core::mantle::traits::Hashable<Hash = TxHash>,
     {
-        let header = self.verify_header(
+        let header = StatelessVerifiedBlockHeader::new(
             block.header().clone(),
             block.uncle_headers().clone(),
+            self,
             current_slot,
-        )?;
+        )?
+        .verify(self)?;
         let transactions =
             lb_core::block::BlockTransactions::try_new(block.into_transactions(), u16::MAX)
                 .map_err(|err| Error::InvalidBlock(err.to_string()))?;
@@ -1132,48 +1116,63 @@ where
         Ok((current_slot, slot_timer))
     }
 
-    async fn load_recovery_blocks_from_storage(
+    async fn load_recovery_block_ids_from_storage(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> Result<Vec<StoredBlock<Tx>>, Error> {
-        let ids = load_block_ids_from_storage(tip, lib, storage.clone())
-            .try_collect::<Vec<_>>()
-            .await?;
-
-        let mut blocks = Vec::new();
+    ) -> Result<Vec<HeaderId>, Error> {
         // `load_block_ids_from_storage` walks from tip back to LIB and includes
         // LIB. Replay recovery blocks in LIB->tip order, skipping LIB
         // because Cryptarchia is already initialized from it.
-        for id in ids.into_iter().rev().skip(1) {
-            let block = StoredBlock::load(&storage, &id)
-                .await
-                .ok()
-                .flatten()
-                .ok_or(Error::HeaderIdNotFound(id))?;
-            blocks.push(block);
-        }
+        let mut ids = load_block_ids_from_storage(tip, lib, storage)
+            .try_collect::<Vec<_>>()
+            .await?;
+        ids.pop();
+        ids.reverse();
+        Ok(ids)
+    }
 
-        Ok(blocks)
+    /// Loads the stored blocks of `ids` one at a time, as the stream is read.
+    fn load_stored_blocks(
+        ids: impl IntoIterator<Item = HeaderId>,
+        storage: &StorageApi<Tx>,
+    ) -> impl Stream<Item = Result<StoredBlock<Tx>, Error>> {
+        stream::iter(ids).then(move |id| Self::load_stored_block(id, storage))
+    }
+
+    async fn load_stored_block(
+        id: HeaderId,
+        storage: &StorageApi<Tx>,
+    ) -> Result<StoredBlock<Tx>, Error> {
+        let block = StoredBlock::load(storage, &id)
+            .await
+            .map_err(|error| Error::Storage(format!("Failed to load block {id}: {error}")))?
+            .ok_or(Error::HeaderIdNotFound(id))?;
+        if block.as_block().header().id() != id {
+            return Err(Error::InvalidBlock(format!(
+                "Unexpected header id for stored block {id}"
+            )));
+        }
+        Ok(block)
     }
 
     async fn load_recovery_blocks_or_fall_back_to_lib(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> RecoveryBlocks<Tx> {
+    ) -> RecoveryBlocks {
         if tip == lib {
             // Cryptarchia already starts from LIB, so there is no branch to
             // replay.
             return RecoveryBlocks {
-                blocks: Vec::new(),
+                block_ids: Vec::new(),
                 fell_back_to_lib: false,
             };
         }
 
-        match Self::load_recovery_blocks_from_storage(tip, lib, storage).await {
-            Ok(blocks) => RecoveryBlocks {
-                blocks,
+        match Self::load_recovery_block_ids_from_storage(tip, lib, storage).await {
+            Ok(block_ids) => RecoveryBlocks {
+                block_ids,
                 fell_back_to_lib: false,
             },
             // TODO: Check if it's safe to remove this. We shouldn't fall back to LIB
@@ -1185,7 +1184,7 @@ where
                 );
 
                 RecoveryBlocks {
-                    blocks: Vec::new(),
+                    block_ids: Vec::new(),
                     fell_back_to_lib: true,
                 }
             }
@@ -1279,7 +1278,7 @@ where
             "loading stored blocks for chain recovery",
         );
         let RecoveryBlocks {
-            blocks,
+            block_ids,
             fell_back_to_lib,
         } = Self::load_recovery_blocks_or_fall_back_to_lib(
             recovery_state.tip,
@@ -1290,13 +1289,16 @@ where
         info!(
             target: LOG_TARGET,
             "found {} stored blocks to replay during chain recovery",
-            blocks.len()
+            block_ids.len()
         );
-        let n_blocks = blocks.len();
+        let n_blocks = block_ids.len();
 
-        // Phase 2: Apply each block in lib->tip order.
+        // Phase 2: Apply each block in lib->tip order, loading it only when it
+        // is applied.
         let mut pruned_blocks = PrunedBlocks::new();
-        for (i, block) in blocks.into_iter().enumerate() {
+        let mut blocks = pin!(Self::load_stored_blocks(block_ids, relays.storage()));
+        let mut applied = 0usize;
+        while let Some(block) = blocks.try_next().await? {
             let block_id = block.as_block().header().id();
             let outcome = process_block(
                 &mut cryptarchia,
@@ -1307,9 +1309,10 @@ where
             )
             .await
             .inspect_err(|error| {
-                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", i + 1);
+                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", applied + 1);
             })?;
-            debug!(target: LOG_TARGET, "{}/{} blocks applied during initialization", i + 1, n_blocks);
+            applied += 1;
+            debug!(target: LOG_TARGET, "{applied}/{n_blocks} blocks applied during initialization");
             pruned_blocks.extend(&outcome.pruned_blocks);
         }
 
