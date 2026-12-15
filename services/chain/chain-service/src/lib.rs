@@ -225,6 +225,12 @@ pub enum Query {
     HighestBlock {
         reply_channel: oneshot::Sender<(HeaderId, Slot)>,
     },
+    /// Returns the ID and slot of up to `limit` blocks of the local chain,
+    /// from the tip back towards the LIB, newest first.
+    RecentCanonicalBlocks {
+        limit: usize,
+        reply_channel: oneshot::Sender<Vec<(HeaderId, Slot)>>,
+    },
     GetHeaders {
         from_descendant: Option<HeaderId>,
         to_ancestor: Option<HeaderId>,
@@ -572,6 +578,29 @@ impl Cryptarchia {
             .branches()
             .max_by_key(|branch| branch.slot())
             .expect("the block tree has at least one tip")
+    }
+
+    /// The ID and slot of up to `limit` blocks of the local chain, from the
+    /// tip back towards the LIB, the LIB included, newest first. Read from the
+    /// block tree in memory.
+    #[must_use]
+    pub fn recent_canonical_blocks(&self, limit: usize) -> Vec<(HeaderId, Slot)> {
+        let branches = self.consensus.branches();
+        let lib = self.lib();
+        let mut blocks = Vec::new();
+        let mut current = self.tip();
+        while blocks.len() < limit {
+            let Some(branch) = branches.get(&current) else {
+                break;
+            };
+            blocks.push((branch.id(), branch.slot()));
+            // Genesis is its own parent.
+            if branch.id() == lib || branch.parent() == branch.id() {
+                break;
+            }
+            current = branch.parent();
+        }
+        blocks
     }
 
     /// Try to apply a block to the chain.
