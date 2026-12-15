@@ -37,7 +37,8 @@ pub enum ChainSyncErrorKind {
     Timeout(#[from] Elapsed),
 
     /// The request was dropped at the end of the transition period of the era
-    /// it was sent in. It is not a failed request.
+    /// it was sent in, or ended unanswered during that period. It is not a
+    /// failed request.
     #[error("Dropped at the end of the era's transition period")]
     EraEnded,
 }
