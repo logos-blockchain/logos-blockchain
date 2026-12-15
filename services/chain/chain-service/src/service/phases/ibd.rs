@@ -56,22 +56,37 @@ where
         + Unpin
         + 'static,
 {
-    /// Runs the phase until IBD completes.
-    /// A no-op if IBD has been already skipped during previous phases.
+    /// Runs the phase until IBD completes, or not at all if IBD has been
+    /// already skipped during previous phases. Then ends the hold of Commit
+    /// that a start under the Online rule sets.
     pub async fn process_initial_block_download(mut self) -> Service<ProlongedBootstrapPeriod, Tx> {
         info!(target: LOG_TARGET, "entering {:?} phase", self.phase);
 
         if self.phase.ibd_skipped {
             info!(target: LOG_TARGET, "IBD has been already skipped: finishing {:?} phase", self.phase);
-            return self.with_phase(ProlongedBootstrapPeriod);
+        } else {
+            self = self.run_event_loop().await;
         }
-
-        self.run_event_loop().await;
+        self = self.release_commit().await;
+        // The queued jobs go on after the release.
+        self.prepare_next_job();
         self.with_phase(ProlongedBootstrapPeriod)
     }
 
-    async fn run_event_loop(&mut self) {
+    /// Runs until IBD completes and no job is underway. Takes the Bootstrap
+    /// rule at a slot tick once the node has been offline for longer than
+    /// `T_offline`, as Following does.
+    async fn run_event_loop(mut self) -> Self {
+        // A tick that came while a job was underway, whose check waits for
+        // that job's end, as in Following.
+        let mut check_after_commit = false;
+        // The release of Commit changes the chain, which a job underway
+        // would undo when it ends.
+        let mut completed = false;
         loop {
+            if completed && self.job_underway.is_none() {
+                return self;
+            }
             tokio::select! {
                 Some(msg) = self.inbound_relay.next(), if self.takes_messages() => match msg {
                     ConsensusMsg::Query(query) => {
@@ -87,15 +102,28 @@ where
                     } => self.mark_broadcast(block, reply_channel),
                     ConsensusMsg::IbdCompleted => {
                         info!(target: LOG_TARGET, "IBD completed: finishing {:?} phase", self.phase);
-                        return;
+                        completed = true;
                     }
                     ConsensusMsg::LastRoundDone => ignore_last_round_done(),
                 },
-                Some(preparation) = OptionFuture::from(self.job_underway.as_mut()) => {
-                    self.finish_job(preparation).await;
+                Some(outcome) = OptionFuture::from(self.job_underway.as_mut()) => {
+                    self.commit_finished_job(outcome).await;
+                    if core::mem::take(&mut check_after_commit) && self.offline_too_long() {
+                        self = self.take_bootstrap_rule();
+                    }
+                    if !completed {
+                        self.prepare_next_job();
+                    }
                 }
                 Some(()) = self.pending_queries.next() => {}
-                Some(tick) = self.slot_timer.next() => self.follow_clock(&tick),
+                Some(tick) = self.slot_timer.next() => {
+                    self.follow_clock(&tick);
+                    if self.job_underway.is_some() {
+                        check_after_commit = true;
+                    } else if self.offline_too_long() {
+                        self = self.take_bootstrap_rule();
+                    }
+                }
             }
         }
     }

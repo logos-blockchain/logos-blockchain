@@ -997,6 +997,26 @@ impl Cryptarchia {
         )
     }
 
+    /// Holds Commit if the chain is under the Online rule: a start under it
+    /// runs no Commit until Initial Block Download completes or is skipped.
+    #[must_use]
+    fn hold_commit_if_online(self) -> Self {
+        if self.is_bootstrapping() {
+            return self;
+        }
+        Self {
+            consensus: self.consensus.hold_commit(),
+            ..self
+        }
+    }
+
+    /// Ends a hold of Commit and runs Commit on the local chain, which prunes
+    /// as [`Self::online`] does.
+    fn release_commit(self) -> (Self, PrunedBlocks<HeaderId>) {
+        let (consensus, pruned_blocks) = self.consensus.release_commit();
+        (Self { consensus, ..self }, pruned_blocks)
+    }
+
     /// Switches to the Bootstrap rule, keeping the LIB and the slot of the
     /// last switch to the Online rule.
     fn bootstrap(self) -> Self {
@@ -1651,6 +1671,8 @@ where
         )?;
         let mut pruned_blocks =
             Self::tree_from_base(&mut cryptarchia, recovery_state, relays.storage()).await?;
+        // Held before the blocks of the tree are replayed.
+        cryptarchia = cryptarchia.hold_commit_if_online();
         let lib_id = cryptarchia.lib();
 
         // Stream the already applied state.

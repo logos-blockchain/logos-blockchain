@@ -183,6 +183,10 @@ where
     branches: Branches<Id>,
     era_schedule: Arc<EraSchedule<Config>>,
     state: State,
+    /// Whether Commit is held: no block moves the LIB until
+    /// [`Cryptarchia::release_commit`], [`Cryptarchia::bootstrap`] or
+    /// [`Cryptarchia::online`].
+    commit_held: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -658,6 +662,7 @@ where
             branches,
             era_schedule,
             state,
+            commit_held: false,
         };
         cryptarchia.settle_uncles(id);
         cryptarchia
@@ -843,6 +848,9 @@ where
     /// forks and the blocks that became immutable are returned as
     /// [`PrunedBlocks`]. Otherwise, an empty [`PrunedBlocks`] is returned.
     fn update_lib(&mut self) -> PrunedBlocks<Id> {
+        if self.commit_held {
+            return PrunedBlocks::new();
+        }
         self.move_lib(State::lib(&*self))
     }
 
@@ -1352,18 +1360,42 @@ where
         None
     }
 
-    /// Switches to the Bootstrap rule. The LIB stays where it is.
+    /// Switches to the Bootstrap rule, and ends a hold of Commit without
+    /// running it. The LIB stays where it is.
     #[must_use]
     pub const fn bootstrap(mut self) -> Self {
         self.state = State::Bootstrapping;
+        self.commit_held = false;
         self
     }
 
     pub fn online(mut self) -> (Self, PrunedBlocks<Id>) {
         self.state = State::Online;
+        self.commit_held = false;
         // Update the LIB to the current local chain's tip
         let pruned_blocks = self.update_lib();
         (self, pruned_blocks)
+    }
+
+    /// Holds Commit: until [`Self::release_commit`], [`Self::bootstrap`] or
+    /// [`Self::online`], no block moves the LIB.
+    #[must_use]
+    pub const fn hold_commit(mut self) -> Self {
+        self.commit_held = true;
+        self
+    }
+
+    /// Ends a hold of Commit and runs Commit on the local chain. Returns the
+    /// blocks it prunes, as [`Self::online`] does.
+    pub fn release_commit(mut self) -> (Self, PrunedBlocks<Id>) {
+        self.commit_held = false;
+        let pruned_blocks = self.update_lib();
+        (self, pruned_blocks)
+    }
+
+    #[must_use]
+    pub const fn commit_held(&self) -> bool {
+        self.commit_held
     }
 
     pub fn era_schedule(&self) -> &EraSchedule<Config> {
@@ -2702,6 +2734,7 @@ pub mod tests {
 #[cfg(test)]
 mod uncle_tests {
     use std::{
+        collections::HashSet,
         num::{NonZero, NonZeroU32},
         sync::Arc,
     };
@@ -2850,6 +2883,58 @@ mod uncle_tests {
         assert_eq!(engine.lib(), 3);
         assert_eq!(pruned.stale_blocks, [x1, x2].into());
         assert!(engine.branches.tips.contains(&x3));
+    }
+
+    #[test]
+    fn a_held_commit_moves_no_lib_until_its_release() {
+        // K = 10 slots and φ = 2. A fork x(100) off genesis, then
+        // g(0) - b1(1) - ... - b20(20).
+        let config = || single_era(config_with_finality(10, TEST_MAX_UNCLES, 10, 2));
+        let blocks = || {
+            core::iter::once((100, 0, Slot::from(1)))
+                .chain((1..=20u64).map(|i| (i, i - 1, i.into())))
+        };
+
+        let mut reference = Cryptarchia::from_genesis(0, config(), State::Online);
+        let mut reference_stale = HashSet::new();
+        for (id, parent, slot) in blocks() {
+            let (pruned, _) = reference.receive_block(id, parent, slot, &[]).unwrap();
+            reference_stale.extend(pruned.stale_blocks);
+        }
+
+        let mut engine = Cryptarchia::from_genesis(0, config(), State::Online).hold_commit();
+        for (id, parent, slot) in blocks() {
+            let (pruned, _) = engine.receive_block(id, parent, slot, &[]).unwrap();
+            assert!(pruned.all().next().is_none());
+            assert_eq!(engine.lib(), 0);
+        }
+        let commit_point = commit_point_from(&engine, 20);
+        assert_ne!(commit_point, 0);
+
+        let (engine, pruned) = engine.release_commit();
+        assert!(!engine.commit_held());
+        assert_eq!(engine.lib(), commit_point);
+        assert_eq!(engine.lib(), reference.lib());
+        assert!(pruned.stale_blocks.contains(&100));
+        assert_eq!(pruned.stale_blocks, reference_stale);
+    }
+
+    #[test]
+    fn the_bootstrap_rule_ends_a_hold_of_commit_without_running_it() {
+        let config = single_era(config_with_finality(10, TEST_MAX_UNCLES, 10, 2));
+        let mut engine = Cryptarchia::from_genesis(0, config, State::Online).hold_commit();
+        for i in 1..=20u64 {
+            let (_pruned, _reorged) = engine.receive_block(i, i - 1, i.into(), &[]).unwrap();
+        }
+
+        let engine = engine.bootstrap();
+        assert!(!engine.commit_held());
+        assert_eq!(engine.lib(), 0);
+
+        // The switch back to the Online rule runs Commit.
+        let (engine, _) = engine.online();
+        assert_eq!(engine.lib(), commit_point_from(&engine, 20));
+        assert_ne!(engine.lib(), 0);
     }
 
     /// The block Commit makes the LIB from `tip`, with the LIB at genesis.

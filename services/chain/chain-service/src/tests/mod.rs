@@ -966,6 +966,106 @@ async fn restart_replays_the_blocks_from_the_base_to_the_lib() {
     }
 }
 
+/// A restart under the Online rule holds Commit while it replays the blocks of
+/// the tree: the LIB stays the stored one until IBD completes or is skipped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_under_the_online_rule_replays_the_tree_without_commit() {
+    type Tx = SignedOps<Preverified, StandardMode>;
+
+    // Room for every block this test broadcasts: nothing reads them.
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(100);
+    let (storage_tx, storage_rx) = mpsc::channel(10);
+    let _storage_svc = spawn_storage_service(storage_rx);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<Tx>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, _new_block_rx) = broadcast::channel(10);
+    let (lib_tx, _lib_rx) = broadcast::channel(10);
+
+    // `k = 1`. Under the Bootstrap rule, the blocks move no LIB: the record
+    // below is one stored during IBD after a start under the Online rule.
+    let era_schedule = single_era(ledger_config(NonZero::<u32>::MIN));
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
+    let mut chain = genesis_cryptarchia_on(note, Arc::clone(&era_schedule));
+    let mut tip = HeaderId::from(GENESIS_ID);
+    let mut next_slot = Slot::new(1);
+    for _ in 0..12 {
+        let (block, _) =
+            try_build_block(&chain, tip, &note, secret_key, next_slot, Uncles::empty()).unwrap();
+        let slot = block.header().slot();
+        (tip, next_slot) = (block.header().id(), slot.strict_add(1.into()));
+        verify_and_process_block(&mut chain, block, slot, &relays, &new_block_tx, &lib_tx)
+            .await
+            .expect("the block should be valid");
+    }
+    let tip_slot = chain.tip_branch().slot();
+    assert_eq!(chain.lib(), HeaderId::from(GENESIS_ID));
+
+    let recovery_state = CryptarchiaConsensusState {
+        tip,
+        tips: vec![tip],
+        broadcast: Vec::new(),
+        tip_era: TipEra {
+            slot: tip_slot,
+            fork_digest: ForkDigest::from([0; 32]),
+        },
+        lib: GENESIS_ID.into(),
+        lib_block_length: 0,
+        lib_block_slot: Slot::genesis(),
+        lib_block_uncles: Vec::new(),
+        genesis_id: GENESIS_ID.into(),
+        storage_blocks_to_remove: HashSet::new(),
+        immutable_blocks_to_index: BTreeMap::new(),
+        last_engine_state: Some(LastEngineState {
+            state: lb_cryptarchia_engine::State::Online,
+            switched_to_online_at: Some(Slot::genesis()),
+        }),
+    };
+    let restored = CryptarchiaConsensus::<
+        Tx,
+        SystemTimeBackend,
+        MemKv,
+        TestRuntimeServiceId,
+    >::initialize_cryptarchia(
+        &recovery_state,
+        chain.ledger.store(),
+        &genesis_block_with(&[note]).into(),
+        &BootstrapConfig {
+            prolonged_bootstrap_period: std::time::Duration::ZERO,
+            force_bootstrap: false,
+            offline_grace_period: OfflineGracePeriodConfig::default(),
+        },
+        // The clock at the tip: within `T_offline`, so the start sets the
+        // Online rule.
+        (tip_slot, &slot_timing(&era_schedule)),
+        era_schedule,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the chain should be recovered")
+    .cryptarchia;
+
+    assert_eq!(
+        *restored.consensus.state(),
+        lb_cryptarchia_engine::State::Online
+    );
+    assert!(restored.consensus.commit_held());
+    assert_eq!(
+        (restored.lib(), restored.tip()),
+        (HeaderId::from(GENESIS_ID), tip)
+    );
+    assert_ne!(
+        restored.consensus.release_commit().0.lib(),
+        HeaderId::from(GENESIS_ID),
+        "Commit on the local chain moves the LIB"
+    );
+}
+
 /// A start whose stored record cannot be decoded is a start without a record.
 /// With the ledger record readable, it starts from the base of the nullifier
 /// store as a checkpoint, under the Bootstrap rule, and replays no stored block

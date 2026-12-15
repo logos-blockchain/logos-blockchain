@@ -30,7 +30,7 @@ use lb_core::{
     },
     sdp::{Declaration, DeclarationId, ServiceType},
 };
-use lb_cryptarchia_engine::{Epoch, EraSchedule, PrunedBlocks, Slot};
+use lb_cryptarchia_engine::{Epoch, EraSchedule, PrunedBlocks, Slot, State};
 use lb_cryptarchia_sync::{BlocksUnavailableReason, ProviderResponse, TipResponseFailureReason};
 use lb_ledger::config::{config_for_slot, stake_distribution_snapshot};
 use lb_log_targets::diagnostic::BLEND_REACHABILITY;
@@ -1165,6 +1165,52 @@ where
             });
     }
 
+    /// Switches the chain to the Bootstrap rule, tells the subscribers, which
+    /// stops the leader, and stores the record.
+    fn take_bootstrap_rule(mut self) -> Self {
+        // The node continues as a restart that loaded the Online rule, with
+        // the tip and the clock of the switch. The operator's flag governs
+        // only the start it was given for.
+        self.bootstrap_entry = BootstrapEntry {
+            loaded_rule: Some(State::Online),
+            force_bootstrap: false,
+            tip_slot: self.cryptarchia.tip_branch().slot(),
+            clock: self.current_slot,
+            switched_to_online_at: self.cryptarchia.switched_to_online_at,
+        };
+        self.cryptarchia = self.cryptarchia.bootstrap();
+        info!(target: LOG_TARGET, slot = ?self.current_slot, "chain switched to bootstrapping");
+        self.chain_online_notifier.notify(false);
+        self.record_recovery_state();
+        self
+    }
+
+    /// Ends the hold of Commit that a start under the Online rule sets, and
+    /// runs Commit. Prunes the stale blocks from storage, and stores the
+    /// record. A no-op if Commit is not held.
+    async fn release_commit(mut self) -> Self {
+        if !self.cryptarchia.consensus.commit_held() {
+            return self;
+        }
+        let (cryptarchia, pruned_blocks, immutable_blocks_to_index) = release_commit(
+            self.cryptarchia,
+            &self.immutable_blocks_to_index,
+            self.relays.storage(),
+        )
+        .await;
+        self.cryptarchia = cryptarchia;
+        self.immutable_blocks_to_index = immutable_blocks_to_index;
+        info!(target: LOG_TARGET, lib = ?self.cryptarchia.lib(), "Commit released");
+        self.storage_blocks_to_remove = delete_stale_blocks_from_storage(
+            pruned_blocks.stale_blocks().copied(),
+            &self.storage_blocks_to_remove,
+            self.relays.storage(),
+        )
+        .await;
+        self.record_recovery_state();
+        self
+    }
+
     /// Record the current service state.
     fn record_recovery_state(&self) {
         persist_recovery_state(
@@ -2117,6 +2163,36 @@ pub async fn go_online<Tx>(
 ) {
     let (mut cryptarchia, pruned_blocks) = cryptarchia.online();
     cryptarchia.switched_to_online_at = Some(clock);
+    finalize_pruned_blocks(cryptarchia, pruned_blocks, failed_index, storage).await
+}
+
+/// Ends the hold of Commit on `cryptarchia`, runs Commit, and finalizes the
+/// blocks it prunes, as [`go_online`] does.
+pub async fn release_commit<Tx>(
+    cryptarchia: Cryptarchia,
+    failed_index: &BTreeMap<Slot, HeaderId>,
+    storage: &StorageApi<Tx>,
+) -> (
+    Cryptarchia,
+    PrunedBlocks<HeaderId>,
+    BTreeMap<Slot, HeaderId>,
+) {
+    let (cryptarchia, pruned_blocks) = cryptarchia.release_commit();
+    finalize_pruned_blocks(cryptarchia, pruned_blocks, failed_index, storage).await
+}
+
+/// Finalizes the blocks a move of the LIB outside a block prunes: their
+/// immutable index first, then the anchor of the new LIB.
+async fn finalize_pruned_blocks<Tx>(
+    cryptarchia: Cryptarchia,
+    pruned_blocks: PrunedBlocks<HeaderId>,
+    failed_index: &BTreeMap<Slot, HeaderId>,
+    storage: &StorageApi<Tx>,
+) -> (
+    Cryptarchia,
+    PrunedBlocks<HeaderId>,
+    BTreeMap<Slot, HeaderId>,
+) {
     let immutable_blocks = immutable_blocks_index(
         &pruned_blocks,
         None,
@@ -2248,7 +2324,7 @@ mod tests {
 
     use futures::channel::mpsc as slot_tick_channel;
     use lb_core::mantle::{Note, SignedOps};
-    use lb_cryptarchia_engine::{Era, State};
+    use lb_cryptarchia_engine::Era;
     use lb_cryptarchia_sync::AdditionalBlocks;
     use lb_groth16::Fr;
     use lb_storage_service::StorageMsg;
@@ -2262,7 +2338,7 @@ mod tests {
     };
 
     use super::{
-        phases::{Following, PhaseTag, ProlongedBootstrapPeriod},
+        phases::{Following, InitialBlockDownload, PhaseTag, ProlongedBootstrapPeriod},
         *,
     };
     use crate::{
@@ -2833,6 +2909,183 @@ mod tests {
     #[tokio::test]
     async fn a_drop_with_the_tip_more_than_k_behind_runs_the_period() {
         assert!(!online_soon_after_a_drop(1, false).await);
+    }
+
+    /// The chain at genesis under the Online rule with Commit held, as a start
+    /// under the Online rule sets it, at `k = 1`. Also returns `count` blocks
+    /// in a row on top of genesis, and the chain with them applied, which
+    /// still holds Commit.
+    fn held_online_chain(count: usize) -> (Cryptarchia, Vec<TestBlock>, Cryptarchia) {
+        let (secret_key, note) = note();
+        let (start, _) = genesis_cryptarchia_on(
+            note,
+            single_era(ledger_config(core::num::NonZero::<u32>::MIN)),
+        )
+        .online();
+        let start = Cryptarchia {
+            consensus: start.consensus.hold_commit(),
+            ..start
+        };
+        let mut built = start.clone();
+        let mut blocks = Vec::new();
+        let mut next_slot = Slot::new(1);
+        for _ in 0..count {
+            let (block, _) = try_build_block(
+                &built,
+                built.tip(),
+                &note,
+                secret_key,
+                next_slot,
+                Uncles::empty(),
+            )
+            .expect("should find a winning slot");
+            let slot = block.header().slot();
+            next_slot = slot.strict_add(1.into());
+            built.try_apply_block(block.clone(), slot).unwrap();
+            blocks.push(block);
+        }
+        assert_eq!(built.lib(), start.lib(), "Commit is held");
+        (start, blocks, built)
+    }
+
+    /// The LIB Commit sets on the local chain of `chain`.
+    fn commit_point(chain: &Cryptarchia) -> HeaderId {
+        chain.consensus.clone().release_commit().0.lib()
+    }
+
+    /// RFC-532's restart with no IBD peer, from a record stored during IBD:
+    /// the chain service takes the skip of IBD, and runs Commit before any
+    /// further block.
+    #[tokio::test]
+    async fn a_start_that_skipped_ibd_runs_commit_before_any_block() {
+        let (start, _, built) = held_online_chain(12);
+        let commit_point = commit_point(&built);
+        assert_ne!(commit_point, start.lib());
+        let (mut service, handle) = service_in(
+            InitialBlockDownload::new(true),
+            built,
+            Slot::new(100),
+            Duration::ZERO,
+        );
+        let (records, records_rx) = watch::channel(None);
+        service.state_updater = StateUpdater::new(Arc::new(records));
+        tokio::spawn(async move {
+            service
+                .process_initial_block_download()
+                .await
+                .process_prolonged_bootstrap_period()
+                .await
+                .process_following()
+                .await;
+        });
+
+        sleep(SETTLE_TIME).await;
+        assert_eq!(handle.info().await.lib, commit_point);
+        assert_eq!(
+            records_rx.borrow().as_ref().map(|record| record.lib),
+            Some(commit_point),
+            "the record holds the LIB of the release"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_under_the_online_rule_holds_commit_until_ibd_completes() {
+        let (start, blocks, built) = held_online_chain(12);
+        let (genesis, commit_point) = (start.lib(), commit_point(&built));
+        assert_ne!(commit_point, genesis);
+        let (service, handle) = service_in(
+            InitialBlockDownload::new(false),
+            start,
+            Slot::new(100),
+            Duration::ZERO,
+        );
+        tokio::spawn(async move {
+            service
+                .process_initial_block_download()
+                .await
+                .process_prolonged_bootstrap_period()
+                .await
+                .process_following()
+                .await;
+        });
+
+        for block in blocks {
+            assert!(replied(handle.apply(block).await).await.is_ok());
+        }
+        let info = handle.info().await;
+        assert_eq!((info.tip, info.lib), (built.tip(), genesis));
+
+        handle.send(ConsensusMsg::IbdCompleted).await;
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Online, PhaseTag::Following)
+        );
+        assert_eq!(handle.info().await.lib, commit_point);
+    }
+
+    /// A start under the Online rule whose tip lies more than `T_offline`
+    /// behind the clock during IBD takes the Bootstrap rule then, and IBD's
+    /// end runs no Commit. The later switch to the Online rule runs it.
+    #[tokio::test]
+    async fn an_online_start_offline_for_too_long_during_ibd_takes_the_bootstrap_rule() {
+        let (start, _, built) = held_online_chain(12);
+        let (genesis, commit_point) = (start.lib(), commit_point(&built));
+        let tip_slot = built.tip_branch().slot().into_inner();
+        let (mut service, mut handle) = service_in(
+            InitialBlockDownload::new(false),
+            built,
+            Slot::new(tip_slot),
+            Duration::ZERO,
+        );
+        service.timing = test_timing_at(0);
+        service.offline_limit = TEST_SLOT * 10;
+        let (records, records_rx) = watch::channel(None);
+        service.state_updater = StateUpdater::new(Arc::new(records));
+        let mut online = service.chain_online_notifier.subscribe();
+        let mut last_round = service.last_round.subscribe();
+        tokio::spawn(async move {
+            service
+                .process_initial_block_download()
+                .await
+                .process_prolonged_bootstrap_period()
+                .await
+                .process_following()
+                .await;
+        });
+
+        handle.tick(Slot::new(tip_slot + 10));
+        sleep(SETTLE_TIME).await;
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Online, PhaseTag::InitialBlockDownload),
+            "offline for exactly T_offline"
+        );
+
+        handle.tick(Slot::new(tip_slot + 11));
+        timeout(REPLY_TIMEOUT, online.wait_for(|online| !online))
+            .await
+            .expect("the chain switches to bootstrapping")
+            .unwrap();
+        assert_eq!(
+            handle.rule_and_phase().await,
+            (State::Bootstrapping, PhaseTag::InitialBlockDownload)
+        );
+        assert_eq!(last_record(&records_rx).state, State::Bootstrapping);
+
+        handle.send(ConsensusMsg::IbdCompleted).await;
+        timeout(REPLY_TIMEOUT, last_round.wait_for(Option::is_some))
+            .await
+            .expect("the period of no length ends, and the last round is requested")
+            .unwrap();
+        assert_eq!(handle.info().await.lib, genesis, "no Commit at IBD's end");
+
+        handle.send(ConsensusMsg::LastRoundDone).await;
+        timeout(REPLY_TIMEOUT, online.wait_for(|online| *online))
+            .await
+            .expect("the end of the round switches to the Online rule")
+            .unwrap();
+        assert_eq!(handle.info().await.lib, commit_point);
     }
 
     /// Switching to the Bootstrap rule changes the chain, and a block underway
