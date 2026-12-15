@@ -1,7 +1,7 @@
 pub mod config;
 pub mod time;
 
-use core::{fmt::Debug, hash::Hash};
+use core::{cmp::Reverse, fmt::Debug, hash::Hash};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     num::NonZero,
@@ -686,10 +686,27 @@ where
             .map(Branch::id)
     }
 
-    /// Returns the blocks from every tip down to its LIB candidate.
-    pub fn blocks_down_to_lib_candidates(&self) -> HashSet<Id> {
-        self.branches
-            .branches()
+    /// Returns the blocks from the local tip, and from at most `max_forks`
+    /// other tips, the highest ones, down to their LIB candidates.
+    pub fn blocks_down_to_lib_candidates(&self, max_forks: usize) -> HashSet<Id> {
+        let local_tip = self.tip_branch();
+
+        core::iter::once(local_tip)
+            .chain(
+                (max_forks > 0)
+                    .then(|| {
+                        let mut tips: Vec<_> = self
+                            .branches
+                            .branches()
+                            .filter(|tip| tip.id != local_tip.id)
+                            .collect();
+                        tips.sort_by_key(|tip| Reverse(tip.length));
+                        tips.truncate(max_forks);
+                        tips
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
             .flat_map(|tip| self.blocks_down_to_lib_candidate(tip))
             .collect()
     }
@@ -1467,7 +1484,32 @@ pub mod tests {
             .expect("test block to be applied successfully.");
 
         assert_eq!(
-            cryptarchia.blocks_down_to_lib_candidates(),
+            cryptarchia.blocks_down_to_lib_candidates(usize::MAX),
+            [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
+        );
+    }
+
+    #[test]
+    fn blocks_down_to_lib_candidates_of_the_local_tip_and_the_highest_other_tips() {
+        // k=2
+        // b0(LIB) - b1 - b2 - b3 - b4 - b5
+        //            |    \
+        //            |     b100
+        //            b200
+        let mut cryptarchia = create_canonical_chain(6.try_into().unwrap(), Some(config_with(2)));
+        cryptarchia
+            .receive_block(hash(&100u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .expect("test block to be applied successfully.");
+        cryptarchia
+            .receive_block(hash(&200u64), hash(&1u64), 2.into(), UncleSlots::default())
+            .expect("test block to be applied successfully.");
+
+        assert_eq!(
+            cryptarchia.blocks_down_to_lib_candidates(0),
+            [3u64, 4, 5].iter().map(hash).collect()
+        );
+        assert_eq!(
+            cryptarchia.blocks_down_to_lib_candidates(1),
             [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
         );
     }

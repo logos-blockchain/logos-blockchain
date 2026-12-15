@@ -7,7 +7,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     pin::Pin,
     sync::Arc,
-    time::Duration,
 };
 
 use bytes::Bytes;
@@ -50,9 +49,9 @@ use tracing::{debug, error, info, instrument, trace, warn};
 
 use crate::{
     AppliedBlock, BlendDeclarationStatus, BlendRewards, BlendStatus, BlockWithVerifiedHeader,
-    ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, EpochStateQueryResult,
-    Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo, Query,
-    TryApplyBlockOutcome, metrics,
+    BootstrapConfig, ChainServiceInfo, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState,
+    EpochStateQueryResult, Error, LOG_TARGET, LibUpdate, ProcessedBlockEvent, PrunedBlocksInfo,
+    Query, TryApplyBlockOutcome, metrics,
     notifier::ChainOnlineNotifier,
     relays::{BroadcastRelay, CryptarchiaConsensusRelays},
     sync::block_provider::BlockProvider,
@@ -321,7 +320,7 @@ where
     sync_blocks_provider: BlockProvider<Tx>,
     slot_timer: lb_time_service::EpochSlotTickStream,
     state_recording_timer: tokio::time::Interval,
-    prolonged_bootstrap_period: Duration,
+    bootstrap_config: BootstrapConfig,
     epoch_state_query_sources: EpochStateQuerySourceTracker,
     genesis_block: Box<GenesisBlock>,
     /// The chain job underway, if any, which the service loop polls along with
@@ -370,7 +369,7 @@ where
             sync_blocks_provider: self.sync_blocks_provider,
             slot_timer: self.slot_timer,
             state_recording_timer: self.state_recording_timer,
-            prolonged_bootstrap_period: self.prolonged_bootstrap_period,
+            bootstrap_config: self.bootstrap_config,
             epoch_state_query_sources: self.epoch_state_query_sources,
             genesis_block: self.genesis_block,
             job_underway: self.job_underway,
@@ -479,8 +478,9 @@ where
     ) -> Pin<Box<dyn Future<Output = ChainJobOutcome<Tx>> + Send>> {
         let blocks_to_remove = self.storage_blocks_to_remove.clone();
         let index_to_retry = self.immutable_blocks_to_index.clone();
+        let max_forks = self.bootstrap_config.max_forks_with_states_in_memory;
         Box::pin(async move {
-            let prepared = prepare_block(candidate, block, &storage).await;
+            let prepared = prepare_block(candidate, block, &storage, max_forks).await;
             // The commits that left these blocks stale are behind: nothing
             // served holds them anymore.
             let storage_blocks_to_remove =
@@ -556,7 +556,9 @@ where
                 log_process_block_error(&e);
                 // Drop ledger states that the preceding VerifyHeader rebuilt.
                 if self.cryptarchia.is_bootstrapping() {
-                    self.cryptarchia.keep_recent_ledger_states();
+                    self.cryptarchia.keep_recent_ledger_states(
+                        self.bootstrap_config.max_forks_with_states_in_memory,
+                    );
                 }
                 reply_channel.send(Err(e)).unwrap_or_else(|_| {
                     error!(target: LOG_TARGET, "Could not send process block error through channel");
@@ -1261,12 +1263,16 @@ fn log_canonical_blend_snapshots<Tx>(cryptarchia: &Cryptarchia, block: &Block<Tx
 ///
 /// A [`Block`] is only added if it's valid.
 /// Otherwise, the [`Cryptarchia`] is unchanged and an error is returned.
+///
+/// While bootstrapping, the ledger states are kept in memory only for the
+/// local chain and `max_forks_with_states_in_memory` other forks.
 pub async fn process_block<Tx, Block>(
     cryptarchia: &mut Cryptarchia,
     block: Block,
     relays: &CryptarchiaConsensusRelays<Tx>,
     new_block_subscription_sender: &broadcast::Sender<ProcessedBlockEvent>,
     lib_broadcaster: &broadcast::Sender<LibUpdate>,
+    max_forks_with_states_in_memory: usize,
 ) -> Result<ProcessBlockOutcome<Tx>, Error>
 where
     Tx: PreverifiedMantleTransaction
@@ -1285,7 +1291,13 @@ where
         + 'static,
     Block: BlockToApply<Tx> + Send + 'static,
 {
-    let prepared = prepare_block(cryptarchia.clone(), block, relays.storage()).await?;
+    let prepared = prepare_block(
+        cryptarchia.clone(),
+        block,
+        relays.storage(),
+        max_forks_with_states_in_memory,
+    )
+    .await?;
     Ok(commit_block(
         cryptarchia,
         prepared,
@@ -1346,6 +1358,7 @@ async fn prepare_block<Tx, Block>(
     candidate: Cryptarchia,
     block: Block,
     storage: &StorageApi<Tx>,
+    max_forks_with_states_in_memory: usize,
 ) -> Result<PreparedBlock<Tx>, Error>
 where
     Tx: PreverifiedMantleTransaction
@@ -1416,7 +1429,12 @@ where
     let newly_canonical =
         newly_canonical_blocks_by_id(block, &newly_canonical_blocks, storage).await;
     log_newly_canonical_blocks(&candidate, &newly_canonical_blocks, &newly_canonical);
-    let (candidate, pruned_blocks) = prune_ledger_states(candidate, pruned_blocks).await;
+    let (candidate, pruned_blocks) = prune_and_keep_recent_ledger_states(
+        candidate,
+        pruned_blocks,
+        max_forks_with_states_in_memory,
+    )
+    .await;
 
     // The block's own transactions were hashed along with its verification.
     let mut newly_canonical_txs = HashMap::new();
@@ -2051,8 +2069,23 @@ async fn prune_ledger_states(
 ) -> (Cryptarchia, PrunedBlocks<HeaderId>) {
     spawn_blocking("logos/chain/ledger-pruning-blocking", move || {
         cryptarchia.prune_ledger_states(&pruned_blocks);
+        (cryptarchia, pruned_blocks)
+    })
+    .await
+    .expect("Ledger pruning should not fail")
+}
+
+/// [`prune_ledger_states`], and while bootstrapping, keeps the ledger states of
+/// only the local chain and `max_forks` other forks in memory.
+async fn prune_and_keep_recent_ledger_states(
+    mut cryptarchia: Cryptarchia,
+    pruned_blocks: PrunedBlocks<HeaderId>,
+    max_forks: usize,
+) -> (Cryptarchia, PrunedBlocks<HeaderId>) {
+    spawn_blocking("logos/chain/ledger-pruning-blocking", move || {
+        cryptarchia.prune_ledger_states(&pruned_blocks);
         if cryptarchia.is_bootstrapping() {
-            cryptarchia.keep_recent_ledger_states();
+            cryptarchia.keep_recent_ledger_states(max_forks);
         }
         (cryptarchia, pruned_blocks)
     })
@@ -2153,7 +2186,7 @@ fn log_lib_advanced(
 
 #[cfg(test)]
 mod tests {
-    use std::{iter, sync::mpsc as std_mpsc};
+    use std::{iter, sync::mpsc as std_mpsc, time::Duration};
 
     use futures::channel::mpsc as slot_tick_channel;
     use lb_core::mantle::{Note, SignedOps};
@@ -2179,8 +2212,8 @@ mod tests {
         CryptarchiaInfo,
         sync::config::BlockProviderConfig,
         tests::{
-            genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on, ledger_config, note,
-            signed_header, single_era, spawn_storage_service, try_build_block,
+            bootstrap_config, genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on,
+            ledger_config, note, signed_header, single_era, spawn_storage_service, try_build_block,
         },
     };
 
@@ -2335,7 +2368,10 @@ mod tests {
             ),
             slot_timer: Box::pin(slot_timer),
             state_recording_timer: interval(Duration::from_hours(1)),
-            prolonged_bootstrap_period,
+            bootstrap_config: BootstrapConfig {
+                prolonged_bootstrap_period,
+                ..bootstrap_config(false)
+            },
             epoch_state_query_sources: EpochStateQuerySourceTracker::default(),
             genesis_block: Box::new(genesis_block_with(&[])),
             job_underway: None,
