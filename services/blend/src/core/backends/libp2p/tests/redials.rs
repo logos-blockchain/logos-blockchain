@@ -1,10 +1,11 @@
 use core::{
-    num::{NonZeroU64, NonZeroU128},
+    num::{NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 
 use lb_blend::{
     message::encap::{MessageLayout, encapsulated_message_encoded_size},
+    primitives::time::RoundCount,
     scheduling::membership::Membership,
 };
 use lb_libp2p::{DialOpts, Protocol, SwarmEvent};
@@ -953,7 +954,7 @@ async fn core_does_not_retry_a_blacklisted_peer() {
     // A message of the right length that decodes into nothing, which is an
     // offence its sender cannot blame on the network.
     let layout = MessageLayout {
-        num_blend_layers: NonZeroU64::new(3).unwrap(),
+        num_blend_layers: NonZeroUsize::new(3).unwrap(),
         payload_body_size: PAYLOAD_BODY_SIZE,
     };
     let undecodable_message = vec![0xAB; encapsulated_message_encoded_size(layout).get()];
@@ -1049,7 +1050,7 @@ async fn core_does_not_dial_a_peer_refused_for_not_being_live() {
         .with_peering_degree_check_interval(time::interval(Duration::from_millis(200)))
         .build(|id, membership| {
             BlendBehaviourBuilder::new(id, membership)
-                .with_liveness_window_in_rounds(NonZeroU128::new(3).unwrap())
+                .with_liveness_window_in_rounds(RoundCount::new(NonZeroU64::new(3).unwrap()))
                 .build()
         });
 

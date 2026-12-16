@@ -1,4 +1,6 @@
-use core::num::NonZeroU64;
+use core::num::{NonZeroU64, NonZeroUsize};
+
+use lb_blend::primitives::time::RoundCount;
 
 mod derived;
 pub use self::derived::RuntimeComponents;
@@ -18,18 +20,18 @@ pub use self::timing::EraTimingSettings;
 /// `T_M = ß · (∆max + η)`
 #[must_use]
 pub const fn max_data_message_delay_in_rounds(
-    num_blend_layers: NonZeroU64,
-    max_blend_delay_in_rounds: NonZeroU64,
-    network_absorption_in_rounds: NonZeroU64,
-) -> NonZeroU64 {
+    num_blend_layers: NonZeroUsize,
+    max_blend_delay_in_rounds: RoundCount,
+    network_absorption_in_rounds: RoundCount,
+) -> RoundCount {
     match NonZeroU64::new(
-        num_blend_layers.get().saturating_mul(
+        (num_blend_layers.get() as u64).saturating_mul(
             max_blend_delay_in_rounds
                 .get()
                 .saturating_add(network_absorption_in_rounds.get()),
         ),
     ) {
-        Some(delay) => delay,
+        Some(delay) => RoundCount::new(delay),
         // Not `expect`, to keep this a `const fn`.
         None => panic!("Both factors of the delivery deadline are non-zero."),
     }

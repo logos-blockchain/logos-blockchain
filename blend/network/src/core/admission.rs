@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 
 use lb_blend_primitives::time::Round;
 
@@ -13,14 +13,14 @@ use lb_blend_primitives::time::Round;
 /// connection may carry in a round in one direction, and `r_E`, the edge
 /// connections a node accepts in a round.
 pub struct RoundShare {
-    message_limit: NonZeroU64,
-    remaining_message_count: u64,
+    message_limit: NonZeroUsize,
+    remaining_message_count: usize,
     current: Round,
 }
 
 impl RoundShare {
     #[must_use]
-    pub const fn new(message_limit: NonZeroU64, current: Round) -> Self {
+    pub const fn new(message_limit: NonZeroUsize, current: Round) -> Self {
         Self {
             message_limit,
             remaining_message_count: message_limit.get(),

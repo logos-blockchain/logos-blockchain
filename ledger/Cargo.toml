@@ -17,6 +17,7 @@ educe                         = { features = ["Clone", "PartialEq"], workspace =
 lb-binary-codec               = { workspace = true }
 lb-blend-crypto               = { workspace = true }
 lb-blend-message              = { workspace = true }
+lb-blend-primitives           = { workspace = true }
 lb-blend-proofs               = { workspace = true }
 lb-core                       = { workspace = true }
 lb-cryptarchia-engine         = { workspace = true }

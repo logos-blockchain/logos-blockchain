@@ -558,8 +558,9 @@ pub struct ProviderInfo {
     pub zk_id: ZkPublicKey,
 }
 
-pub const SNAPSHOT_FINALIZATION_DELAY: Epoch = Epoch::new(2);
-pub const WITHDRAWAL_UNLOCK_DELAY: Epoch = SNAPSHOT_FINALIZATION_DELAY.strict_add(Epoch::new(1));
+pub const SNAPSHOT_FINALIZATION_DELAY: NumberOfEpochs = NumberOfEpochs::new(2);
+pub const WITHDRAWAL_UNLOCK_DELAY: NumberOfEpochs =
+    SNAPSHOT_FINALIZATION_DELAY.strict_add(NumberOfEpochs::new(1));
 
 impl Declaration {
     #[must_use]

@@ -910,7 +910,7 @@ fn activity_proof(
         blend.message_frequency_per_round,
         blend.num_blend_layers,
         blend.cover_replication_factor,
-        1,
+        NonZero::<usize>::MIN,
     )
     .expect("the fixture quota fits the circuit");
     let layers = blend.num_blend_layers.get();

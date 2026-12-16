@@ -800,10 +800,11 @@ pub struct HeaderEffect {
 #[cfg(test)]
 mod tests {
     use std::{
-        num::{NonZeroU32, NonZeroU64},
+        num::{NonZeroU32, NonZeroU64, NonZeroUsize},
         sync::Arc,
     };
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         mantle::{
             TxHash,
@@ -817,7 +818,7 @@ mod tests {
             },
             transactions::{hash::TxHashView, states::Unverified},
         },
-        sdp::{Locator, Nonce, SNAPSHOT_FINALIZATION_DELAY},
+        sdp::{Locator, Nonce, NumberOfEpochs, SNAPSHOT_FINALIZATION_DELAY},
     };
     use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Fr, fr_from_bytes_unchecked};
     use lb_key_management_system_keys::keys::{
@@ -839,11 +840,11 @@ mod tests {
             service_params: Arc::new(params),
             service_rewards_params: ServiceRewardsParameters {
                 blend: blend::RewardsParameters {
-                    rounds_per_epoch: NonZeroU64::new(10).unwrap(),
-                    message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
+                    rounds_per_epoch: RoundCount::new(NonZeroU64::new(10).unwrap()),
+                    message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
                     cover_replication_factor: 0,
-                    num_blend_layers: NonZeroU64::new(3).unwrap(),
-                    minimum_network_size: NonZeroU64::new(1).unwrap(),
+                    num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                    minimum_network_size: NonZeroUsize::new(1).unwrap(),
                     data_replication_factor: 0,
                     activity_threshold_sensitivity: 1,
                 },
@@ -1830,7 +1831,7 @@ mod tests {
         // Move forward to the `withdraw_at + 1` epoch. The declaration must
         // be removed and the note must be unlocked.
         let new_epoch_state = next_epoch_state(
-            withdraw_epoch.strict_add(Epoch::new(1)),
+            withdraw_epoch.strict_add(NumberOfEpochs::new(1)),
             &sdp_ledger,
             &config,
         );

@@ -5,7 +5,7 @@ use core::num::{NonZero, NonZeroU32, NonZeroU64};
 use lb_binary_codec::canonical::codec_fixtures;
 use lb_core::{
     mantle::gas::{Gas, GasProfile},
-    sdp::{InactivityPeriod, MinStake},
+    sdp::{InactivityPeriod, MinStake, NumberOfEpochs},
 };
 use lb_cryptarchia_engine::SlotActivationCoeff;
 use lb_groth16::ModulusShift;
@@ -96,7 +96,7 @@ fn fixture_sdp_config() -> SdpConfig {
 
 fn fixture_service_parameters() -> ServiceParameters {
     ServiceParameters {
-        inactivity_period: InactivityPeriod::new(Epoch::new(20)).unwrap(),
+        inactivity_period: InactivityPeriod::new(NumberOfEpochs::new(20)).unwrap(),
     }
 }
 

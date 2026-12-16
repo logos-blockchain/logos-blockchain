@@ -10,6 +10,7 @@ use lb_binary_codec::{
     bincode::{DeserializeOp as _, SerializeOp as _},
     canonical::BinaryEncode as _,
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_chain_service::{ConsensusMsg, CryptarchiaInfo, PhaseTag, Query, Slot, State};
 use lb_core::{
     block::{BlockTransactions, UncleHeaders},
@@ -1145,8 +1146,8 @@ fn ledger_config() -> lb_ledger::Config {
             service_params: Arc::new(service_params),
             service_rewards_params: ServiceRewardsParameters {
                 blend: rewards::blend::RewardsParameters {
-                    rounds_per_epoch: epoch_length.try_into().unwrap(),
-                    message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
+                    rounds_per_epoch: RoundCount::new(epoch_length),
+                    message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
                     cover_replication_factor: 0,
                     num_blend_layers: 3.try_into().unwrap(),
                     minimum_network_size: 1.try_into().unwrap(),

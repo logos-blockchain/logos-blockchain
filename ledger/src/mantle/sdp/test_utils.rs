@@ -1,6 +1,7 @@
 //! Test-only helpers shared between `mantle::sdp::tests` and the outer
 //! [`crate::LedgerState`] tests in `lib.rs`.
 
+use core::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 
 use lb_blend_crypto::merkle::MerkleTree;
@@ -22,7 +23,7 @@ use lb_key_management_system_keys::keys::{Ed25519Key, ZkKey, kdf_public_key};
 
 use crate::{EpochState, mantle::sdp::rewards::blend::RewardsParameters};
 
-const SINGLE_NODE_SNAPSHOT_SIZE: usize = 1;
+const SINGLE_NODE_SNAPSHOT_SIZE: NonZeroUsize = NonZeroUsize::MIN;
 
 /// The slots of `epoch` in the tests of the rewards, whose epochs hold 100
 /// slots.
@@ -85,7 +86,7 @@ pub fn generate_activity_proof(
     };
     let token_evaluation = BlendingTokenEvaluation::new(
         quota,
-        SINGLE_NODE_SNAPSHOT_SIZE as u64,
+        SINGLE_NODE_SNAPSHOT_SIZE,
         blend_params.activity_threshold_sensitivity,
     );
     // `current_epoch_state.nonce()` equals

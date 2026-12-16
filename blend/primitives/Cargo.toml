@@ -13,8 +13,10 @@ version     = { workspace = true }
 workspace = true
 
 [dependencies]
-futures = { workspace = true }
-tokio   = { workspace = true }
+futures         = { workspace = true }
+lb-binary-codec = { workspace = true }
+serde           = { features = ["derive"], workspace = true }
+tokio           = { workspace = true }
 
 # Fails the build on targets that are not 64-bit.
 [target.'cfg(not(target_pointer_width = "64"))'.dependencies]
