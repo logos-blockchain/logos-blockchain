@@ -452,13 +452,14 @@ where
             self.check_and_dial_new_peers();
             return;
         }
-        let delay = Duration::from_secs(
-            1u64.checked_shl((new_attempt_number.get() - 1) as u32)
-                .unwrap_or_else(|| {
-                    tracing::warn!(target: LOG_TARGET, "Shift overflow when calculating delay for peer {peer_id:?}. Using maximum delay.");
-                    u64::MAX
-                }),
-        );
+        let delay = {
+            // `2^(n - 1)` seconds before attempt `n`, the delay doubling with
+            // each retry. A delay of 2^63 seconds already means no
+            // retry, so it grows no further and the shift never
+            // overflows.
+            let doublings = (new_attempt_number.get() - 1).min(u64::BITS as usize - 1);
+            Duration::from_secs(1 << doublings)
+        };
         tracing::debug!(
             target: LOG_TARGET,
             "Scheduling retry {new_attempt_number} for peer {peer_id:?} in {} seconds.",

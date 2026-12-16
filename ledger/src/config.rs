@@ -1115,6 +1115,10 @@ const fn max_emission_per_block(
 }
 
 /// `value` as a `u64`, if there is one and it fits.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "The guard checks that the value fits."
+)]
 const fn to_u64(value: Option<u128>) -> Option<u64> {
     match value {
         Some(value) if value <= u64::MAX as u128 => Some(value as u64),

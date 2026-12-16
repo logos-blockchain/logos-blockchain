@@ -147,7 +147,7 @@ impl PowState {
         Ok(())
     }
 
-    pub(crate) fn update_difficulty(&mut self, claims_in_block: u64, config: &RewardPoWConfig) {
+    pub(crate) fn update_difficulty(&mut self, claims_in_block: usize, config: &RewardPoWConfig) {
         self.reward.reward_difficulty =
             compute_new_reward_difficulty(claims_in_block, self.reward.reward_difficulty, config);
     }

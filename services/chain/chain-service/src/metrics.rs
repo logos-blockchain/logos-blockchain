@@ -13,8 +13,8 @@ pub fn emit_consensus_metrics(consensus: &Cryptarchia<HeaderId>, ledger: &Ledger
     let current_epoch = ledger.era_schedule().epoch_for_slot(current_slot);
     let forks_count = consensus.branches().branches().count();
 
-    lb_tracing::metric_gauge_u64!(consensus_tip_height, height as usize);
-    lb_tracing::metric_gauge_u64!(consensus_finalized_height, finalized_height as usize);
+    lb_tracing::metric_gauge_u64!(consensus_tip_height, height);
+    lb_tracing::metric_gauge_u64!(consensus_finalized_height, finalized_height);
     lb_tracing::metric_gauge_u64!(consensus_current_epoch, u32::from(current_epoch));
     lb_tracing::metric_gauge_u64!(consensus_current_slot, u64::from(current_slot));
     lb_tracing::metric_gauge_u64!(consensus_forks_count, forks_count);

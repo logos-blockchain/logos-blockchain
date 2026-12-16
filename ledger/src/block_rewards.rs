@@ -22,7 +22,13 @@ pub const fn fraction_of_supply(fraction: ProperU32Fraction, max_supply: Value) 
     if share > Value::MAX as u128 {
         None
     } else {
-        Some(share as Value)
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "The share is at most `Value::MAX`."
+        )]
+        {
+            Some(share as Value)
+        }
     }
 }
 

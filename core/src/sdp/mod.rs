@@ -415,7 +415,7 @@ impl Nonce {
     const fn from_packed_u64(packed: u64) -> Self {
         Self {
             lifecycle_epoch: Epoch::new((packed >> 32) as u32),
-            sequence: packed as u32,
+            sequence: (packed & 0xFFFF_FFFF) as u32,
         }
     }
 }

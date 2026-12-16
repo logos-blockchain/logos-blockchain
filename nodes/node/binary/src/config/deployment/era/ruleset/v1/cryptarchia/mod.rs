@@ -182,12 +182,12 @@ impl Settings {
         })?;
         let claim_size = single_claim_tx_size();
         ensure!(
-            claim_size <= u64::from(payload_body_size),
+            claim_size <= usize::from(payload_body_size),
             "A Blend payload of {payload_body_size} bytes, the era's largest proposal, cannot \
              carry a PoW reward claim of {claim_size} bytes."
         );
         ensure!(
-            claim_size <= u64::from(self.max_transactions_size),
+            claim_size <= self.max_transactions_size as usize,
             "A block whose transactions take at most {} bytes cannot carry a PoW reward claim of \
              {claim_size} bytes.",
             self.max_transactions_size
@@ -257,7 +257,8 @@ impl Settings {
     /// may, leaving room for the rest of its transaction.
     #[must_use]
     pub const fn max_op_data_size(&self) -> u32 {
-        (self.max_transactions_size as u64 * 7 / 8) as u32
+        // `⌊7x/8⌋`, without the product overflowing.
+        self.max_transactions_size - self.max_transactions_size.div_ceil(8)
     }
 
     /// The size of the largest block of the era: one that references as many

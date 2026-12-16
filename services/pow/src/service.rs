@@ -56,7 +56,7 @@ use lb_time::era::EraSchedule;
 use lb_time_service::{
     EpochSlotTickStream, SlotTick, TimeService, TimeServiceMessage, backends::TimeBackend,
 };
-use lb_utils::bounded::BoundedError;
+use lb_utils::{bounded::BoundedError, num::LosslessFrom as _};
 use lb_wallet_service::api::{WalletApi, WalletApiError, WalletServiceData};
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
@@ -295,7 +295,7 @@ pub struct AutoClaimSettings {
 /// Default number of ticket-search attempts kept in flight concurrently per
 /// block.
 const fn default_max_tickets_per_block() -> NonZeroUsize {
-    NonZeroUsize::new(1).expect("1 is non-zero")
+    NonZeroUsize::MIN
 }
 
 /// Default size of the dedicated ticket-search pool: a single worker, so an
@@ -305,7 +305,7 @@ const fn default_max_tickets_per_block() -> NonZeroUsize {
     reason = "Serde default for an `Option` field."
 )]
 const fn default_max_threads() -> Option<NonZeroUsize> {
-    Some(NonZeroUsize::new(1).expect("1 is non-zero"))
+    Some(NonZeroUsize::MIN)
 }
 
 /// Tuning knobs for the Proof-of-Work ticket search.
@@ -1765,7 +1765,7 @@ const fn max_claims_by_ops() -> usize {
 /// describe a transaction that cannot be applied.
 ///
 /// [`claim_tx_size_matches_a_signed_transaction`] pins that equivalence.
-fn claim_tx_size(claims: usize) -> Result<u64, PoWError> {
+fn claim_tx_size(claims: usize) -> Result<usize, PoWError> {
     let proof = ZkTransferProof::new(lb_zktransfer::ZkTransferProof::from_bytes(
         &[0u8; COMPRESSED_PROOF_SIZE],
     ));
@@ -1803,14 +1803,14 @@ fn claim_tx_size(claims: usize) -> Result<u64, PoWError> {
     .build(ForkDigest::new([0; 32]))?;
     let ops_proofs = claim_ops_proofs(claims, std::iter::repeat_n(proof, groups))?;
 
-    Ok(SignedOps::<_, StandardMode>::from_parts(ops, ops_proofs)?.encoded_length() as u64)
+    Ok(SignedOps::<_, StandardMode>::from_parts(ops, ops_proofs)?.encoded_length())
 }
 
 /// Size, in bytes, of a transaction that claims a single reward: the smallest
 /// claim transaction, which a Blend payload must carry for any claim to be
 /// published.
 #[must_use]
-pub fn single_claim_tx_size() -> u64 {
+pub fn single_claim_tx_size() -> usize {
     claim_tx_size(1).expect("A transaction of a single claim builds.")
 }
 
@@ -1829,9 +1829,7 @@ pub fn single_claim_tx_size() -> u64 {
 fn max_claims_by_payload_size(max_payload_body_size: usize) -> usize {
     (1..=max_claims_by_ops())
         .rev()
-        .find(|&claims| {
-            claim_tx_size(claims).is_ok_and(|size| size <= max_payload_body_size as u64)
-        })
+        .find(|&claims| claim_tx_size(claims).is_ok_and(|size| size <= max_payload_body_size))
         .expect("the deployment checks that a single-claim tx fits a Blend payload and a block")
 }
 
@@ -1955,7 +1953,7 @@ fn reward_claim_count(
         return Err(PoWError::RewardsDisabled);
     }
     let claim_count = tickets
-        .min((reward_pool / reward_value) as usize)
+        .min(usize::lossless_from(reward_pool / reward_value))
         .min(max_claims_by_ops())
         .min(max_claims_by_payload_size);
     if claim_count == 0 {
@@ -3093,7 +3091,7 @@ mod tests {
             .unwrap();
             let tx = sign_locally(tx_builder, REWARD, &[]);
             assert_eq!(
-                tx.encoded_length() as u64,
+                tx.encoded_length(),
                 claim_tx_size(claims).unwrap(),
                 "probe disagrees with a signed tx at {claims} claim(s)"
             );
@@ -3103,8 +3101,8 @@ mod tests {
     #[test]
     fn the_payload_cap_is_the_largest_batch_a_payload_carries() {
         let claims = *MAX_CLAIMS_BY_PAYLOAD_SIZE;
-        assert!(claim_tx_size(claims).unwrap() <= PAYLOAD_BODY_SIZE as u64);
-        assert!(claim_tx_size(claims + 1).unwrap() > PAYLOAD_BODY_SIZE as u64);
+        assert!(claim_tx_size(claims).unwrap() <= PAYLOAD_BODY_SIZE);
+        assert!(claim_tx_size(claims + 1).unwrap() > PAYLOAD_BODY_SIZE);
     }
 
     /// A winning ticket anchored to a block at `block_slot`.

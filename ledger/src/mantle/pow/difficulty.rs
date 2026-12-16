@@ -14,7 +14,7 @@ use crate::config::RewardPoWConfig;
 /// target (`p / 2^minimum_difficulty`), so the genesis difficulty is also the
 /// minimum difficulty.
 pub fn compute_new_reward_difficulty(
-    claims_accepted_in_block: u64,
+    claims_accepted_in_block: usize,
     current_block_reward_target: PowTarget,
     config: &RewardPoWConfig,
 ) -> PowTarget {
@@ -216,7 +216,7 @@ mod tests {
         // An enormous claim count would drive the target to zero.
         // The floor prevents it: ceil(9 / (10-9)) = 9
         assert_eq!(
-            compute_new_reward_difficulty(u64::MAX, PowTarget::from(1_000u64), &test_config()),
+            compute_new_reward_difficulty(usize::MAX, PowTarget::from(1_000u64), &test_config()),
             PowTarget::from(9u64)
         );
     }
