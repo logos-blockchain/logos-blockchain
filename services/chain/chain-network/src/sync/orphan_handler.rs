@@ -317,21 +317,6 @@ where
         maybe_orphan_info
     }
 
-    // TODO: replaced by `reject_pending_block`, which falls back to the next
-    // response instead of ending the download.
-    // pub fn cancel_active_download(&mut self) {
-    //     if let DownloaderState::Downloading(download) = &mut self.state {
-    //         let orphan_id = download.orphan_block_id();
-    //         self.remove_orphan(&orphan_id);
-    //         self.state = DownloaderState::Idle;
-    //         metrics::orphan_blocks_pending(self.pending_orphans_queue.len());
-    //     }
-    //
-    //     if let Some(waker) = &self.waker {
-    //         waker.wake_by_ref();
-    //     }
-    // }
-
     // The block yielded last is invalid: drop the response it came from, so
     // the next poll falls back to the next response of the same request.
     pub fn reject_pending_block(&mut self) {
@@ -485,9 +470,6 @@ where
                     Poll::Ready(Some(Err(e))) => {
                         error!(target: LOG_TARGET, "Error while fetching blocks, falling back to the next response: {e}");
 
-                        // TODO: a failed response no longer ends the download.
-                        // self.state = DownloaderState::Idle;
-                        // metrics::orphan_blocks_fetch_failed_total();
                         download.block_stream = None;
 
                         cx.waker().wake_by_ref();

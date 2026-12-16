@@ -617,10 +617,6 @@ where
             })
             .collect::<stream::FuturesUnordered<_>>();
 
-        // TODO: the first peer with a validated first response no longer wins
-        // alone, the downloader falls back to the next responses.
-        // select_ok(requests).await.map(|(stream, _)| stream)
-
         // The responses whose first item is a block, in the order their first
         // blocks arrive.
         Ok(Box::new(requests.filter_map(Result::ok)))
