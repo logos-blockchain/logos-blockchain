@@ -542,6 +542,55 @@ mod tests {
     }
 
     #[test]
+    fn a_deployment_with_an_ema_smoothing_factor_at_its_precision_fails_to_load() {
+        let reason = refusal_with_genesis_field(
+            &[
+                "cryptarchia",
+                "pow_config",
+                "reward",
+                "ema_smoothing_factor",
+            ],
+            10u64,
+        );
+        assert!(
+            reason.contains("EMA smoothing factor (10) must be below EMA smoothing precision (10)"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_deployment_with_a_reward_target_cap_at_most_its_floor_fails_to_load() {
+        // A cap of p/2^251 = 6, below the floor of ⌈9/(10 − 9)⌉ = 9.
+        let reason = refusal_with_genesis_field(
+            &["cryptarchia", "pow_config", "reward", "minimum_difficulty"],
+            251u32,
+        );
+        assert!(
+            reason
+                .contains("reward target cap (p/2^251) must be above the reward target floor (9)"),
+            "{reason}"
+        );
+    }
+
+    /// `C · β_max > 0` of the Blend core quota: without cover messages, `C` is
+    /// 0.
+    #[test]
+    fn a_deployment_without_cover_messages_fails_to_load() {
+        let reason = refusal_with_genesis_field(
+            &[
+                "blend",
+                "core",
+                "scheduler",
+                "cover",
+                "message_frequency_per_round",
+                "numerator",
+            ],
+            0u32,
+        );
+        assert!(reason.contains("0/1 must lie above 0."), "{reason}");
+    }
+
+    #[test]
     fn a_later_era_with_a_blend_damping_denominator_above_4_is_refused() {
         let later = ruleset(|parameters| {
             let blend = &mut parameters.cryptarchia.pow_config.blend;

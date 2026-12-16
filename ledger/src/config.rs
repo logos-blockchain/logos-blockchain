@@ -581,8 +581,11 @@ pub struct BlendPoWConfig {
 impl BlendPoWConfig {
     /// The damping exponent `alpha = a / b <= 1`, as the pair `(a, b)`.
     ///
-    /// Both are exponents applied to big integers, so they must stay small —
-    /// `alpha` is a simple fraction such as `1/2`, not a high-precision ratio.
+    /// Both are exponents applied to big integers, so they must stay small:
+    /// the Proof of Work specification requires `1 <= a <= b <= 4`, so `alpha`
+    /// is one of 1, 3/4, 2/3, 1/2, 1/3 and 1/4. `a <= b` holds by the unsigned
+    /// offset, and the node refuses a deployment with an era whose `b` is
+    /// above 4.
     #[must_use]
     pub const fn damping_exponent(&self) -> (u32, NonZeroU32) {
         let numerator = self.damping_num.get();
