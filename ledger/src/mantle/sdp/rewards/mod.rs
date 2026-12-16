@@ -199,4 +199,31 @@ mod tests {
         };
         assert_eq!(paid, vec![note(10, 0, keys(10)), note(20, 1, keys(20))]);
     }
+
+    #[test]
+    fn reward_notes_follow_the_integer_order_of_zk_id_not_its_byte_order() {
+        // 256 encodes as [0, 1, ..] and 1 as [1, 0, ..]: byte order swaps them.
+        let one = ZkPublicKey::new(Fr::from(1u64));
+        let two_fifty_six = ZkPublicKey::new(Fr::from(256u64));
+        let keys = |n: u64| RewardKeys {
+            note_pk: ZkPublicKey::new(Fr::from(n)),
+            note_stake_pk: ZkPublicKey::new(Fr::from(n + 1)),
+        };
+        let epoch = Epoch::new(7);
+        let paid = distribute_rewards(
+            HashMap::from([(two_fifty_six, (20, keys(20))), (one, (10, keys(10)))]),
+            epoch,
+            ServiceType::BlendNetwork,
+        );
+        let op_id = create_reward_op_id(epoch, ServiceType::BlendNetwork);
+        let note = |value, output_number, keys: RewardKeys| Note {
+            stake_public_key: keys.note_stake_pk,
+            ..Note::new(
+                value,
+                derive_note_nonce(&op_id, output_number, value, &keys.note_pk),
+                keys.note_pk,
+            )
+        };
+        assert_eq!(paid, vec![note(10, 0, keys(10)), note(20, 1, keys(20))]);
+    }
 }
