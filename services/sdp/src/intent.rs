@@ -579,7 +579,10 @@ mod tests {
             epoch_period_nonce_buffer: 1.try_into().unwrap(),
             epoch_period_nonce_stabilization: 1.try_into().unwrap(),
         };
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
+        );
 
         LedgerState::from_notes(
             notes,

@@ -1903,7 +1903,10 @@ fn ledger_config_with_uncles(
         max_uncles,
     )
     .unwrap();
-    let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+    let epoch_length = epoch_config.epoch_length(
+        consensus_config.security_param(),
+        consensus_config.slot_activation_coeff(),
+    );
 
     lb_ledger::Config {
         epoch_config,

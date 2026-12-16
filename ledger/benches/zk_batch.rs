@@ -408,7 +408,10 @@ fn config() -> Config {
         4,
     )
     .unwrap();
-    let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+    let epoch_length = epoch_config.epoch_length(
+        consensus_config.security_param(),
+        consensus_config.slot_activation_coeff(),
+    );
 
     Config {
         epoch_config,

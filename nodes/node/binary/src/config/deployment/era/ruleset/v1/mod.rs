@@ -92,10 +92,15 @@ mod tests {
 
     use lb_blend::primitives::time::RoundCount;
     use lb_core::mantle::gas::Gas;
+    use lb_cryptarchia_engine::SlotActivationCoeff;
     use lb_pow_service::single_claim_tx_size;
     use lb_utils::math::NonNegativeU32Ratio;
 
-    use super::{Parameters, cryptarchia::SlotActivationCoeff};
+    use super::{
+        DerivedParameters, Parameters,
+        blend::{MinimumNetworkSize, TargetPeeringDegree},
+        cryptarchia::LearningRate,
+    };
     use crate::config::{DeploymentSettings, deployment::InvalidDeployment};
 
     fn parameters() -> Parameters {
@@ -136,6 +141,19 @@ mod tests {
         parameters
     }
 
+    /// The default parameters with `k`, `f = 1/f_inverse` and every epoch
+    /// phase replaced, and a `W` of 0.
+    fn parameters_with_epoch(security_param: u32, f_inverse: u32, phases: [u8; 3]) -> Parameters {
+        let mut parameters = parameters_with(security_param, f_inverse, 0);
+        let epoch_config = &mut parameters.cryptarchia.epoch_config;
+        let [stabilization, buffer, nonce_stabilization] =
+            phases.map(|phase| NonZero::new(phase).unwrap());
+        epoch_config.epoch_stake_distribution_stabilization = stabilization;
+        epoch_config.epoch_period_nonce_buffer = buffer;
+        epoch_config.epoch_period_nonce_stabilization = nonce_stabilization;
+        parameters
+    }
+
     #[test]
     fn the_slot_activation_coeff_is_above_0_and_below_1() {
         for (numerator, denominator) in [(0, 1), (1, 1), (3, 2)] {
@@ -143,6 +161,29 @@ mod tests {
         }
         for (numerator, denominator) in [(1, 1001), (999, 1000)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_learning_rate_is_above_0_and_at_most_2() {
+        for (numerator, denominator) in [(0, 1), (3, 1), (5, 2), (u32::MAX, u32::MAX / 2)] {
+            assert_eq!(
+                LearningRate::try_from(ratio(numerator, denominator)),
+                Err(format!(
+                    "The learning rate {numerator}/{denominator} must be above 0 and at most 2."
+                ))
+            );
+        }
+        // The last case holds the bound to a `u64`: `2 · 3_000_000_000` is past
+        // a `u32`, so comparing the parts as `u32`s refuses this valid rate.
+        for (numerator, denominator) in [
+            (1, 1_000_000),
+            (1, 2),
+            (2, 1),
+            (u32::MAX - 1, u32::MAX / 2),
+            (4_000_000_000, 3_000_000_000),
+        ] {
+            assert!(LearningRate::try_from(ratio(numerator, denominator)).is_ok());
         }
     }
 
@@ -157,6 +198,10 @@ mod tests {
             validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coefficient)
                 .unwrap();
         }
+        validate(|parameters| {
+            parameters.cryptarchia.learning_rate = ratio(2, 1).try_into().unwrap();
+        })
+        .unwrap();
         for degree in [3, 5] {
             validate(|parameters| {
                 parameters.blend.core.target_peering_degree =
@@ -228,6 +273,55 @@ mod tests {
             parameters.cryptarchia.slot_activation_coeff = coeff(1, 2);
         });
         assert!(reason.contains("s_gen"), "{reason}");
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_is_refused() {
+        // 4 · 2^31 · 2^31 = 2^64, whose finalization window, 3 · 2^62, still
+        // fits a `u64`.
+        let reason = parameters_with_epoch(1 << 31, 1 << 31, [1, 1, 2])
+            .validate(None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("The epoch length of 18446744073709551616 slots must be below 2^64.")
+                && reason.contains("at k = 2147483648 and f = 1/2147483648."),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_minus_1_is_accepted() {
+        // 255 · 1,722,007,169 · 42,009,217 = 2^64 − 1. Only the cryptarchia
+        // section is checked: Blend's core quota refuses an epoch this long.
+        parameters_with_epoch(1_722_007_169, 42_009_217, [85, 85, 85])
+            .cryptarchia
+            .validate(None)
+            .unwrap();
+    }
+
+    /// `⌊3k/5⌋`, up to the widest `k`, whose `3k` overflows a `u32`.
+    #[test]
+    fn the_widest_uncle_reference_window_is_three_fifths_of_k_rounded_down() {
+        for (security_param, widest) in [
+            (1, 0),
+            (2, 1),
+            (3, 1),
+            (4, 2),
+            (5, 3),
+            (10, 6),
+            (30, 18),
+            (120, 72),
+            (u32::MAX, 2_576_980_377),
+        ] {
+            let mut parameters = parameters();
+            parameters.cryptarchia.security_param = NonZero::new(security_param).unwrap();
+            assert_eq!(
+                parameters.cryptarchia.widest_uncle_reference_window(),
+                widest,
+                "k = {security_param}"
+            );
+        }
     }
 
     #[test]
