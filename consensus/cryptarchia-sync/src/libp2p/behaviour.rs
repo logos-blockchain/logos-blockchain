@@ -1193,9 +1193,7 @@ mod tests {
         let _stalled = request(&mut downloader_swarm);
         drop(
             tokio::time::timeout(Duration::from_secs(3), async {
-                loop {
-                    downloader_swarm.select_next_some().await;
-                }
+                while downloader_swarm.next().await.is_some() {}
             })
             .await,
         );
@@ -1441,8 +1439,9 @@ mod tests {
                     if i < success_count {
                         Ok(Bytes::from_static(&[0; 32]))
                     } else {
-                        Err(Box::new(std::io::Error::other("Simulated storage failure"))
-                            as DynError)
+                        Err(DynError::from(std::io::Error::other(
+                            "Simulated storage failure",
+                        )))
                     }
                 }))
                 .boxed(),

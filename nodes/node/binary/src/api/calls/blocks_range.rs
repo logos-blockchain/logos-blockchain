@@ -3,12 +3,12 @@ use std::num::NonZeroUsize;
 use futures::Stream;
 use lb_api_common::{
     DEFAULT_BLOCKS_STREAM_CHUNK_SIZE, DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM, MAX_BLOCKS_STREAM_BLOCKS,
+    MAX_BLOCKS_STREAM_CHUNK_SIZE,
     queries::{BlockFilter, BlockSortOrder, BlocksStreamQuery},
 };
 use lb_chain_service::{CryptarchiaInfo, Slot};
 use lb_log_targets::node;
 use tracing::debug;
-use validator::Validate as _;
 
 use super::{
     Error, Handle,
@@ -99,7 +99,18 @@ impl TryFrom<BlocksStreamQuery> for BlocksStreamRequest {
     // Parse and validate the query parameters for the blocks stream endpoint,
     // applying defaults where necessary.
     fn try_from(query: BlocksStreamQuery) -> Result<Self, Self::Error> {
-        query.validate()?;
+        if let Some(blocks_limit) = query.blocks_limit
+            && blocks_limit.get() > MAX_BLOCKS_STREAM_BLOCKS
+        {
+            return Err(BlocksStreamRequestError::BlocksLimitTooLarge(blocks_limit));
+        }
+        if let Some(server_batch_size) = query.server_batch_size
+            && server_batch_size.get() > MAX_BLOCKS_STREAM_CHUNK_SIZE
+        {
+            return Err(BlocksStreamRequestError::ServerBatchSizeTooLarge(
+                server_batch_size,
+            ));
+        }
 
         let blocks_limit = query.blocks_limit.unwrap_or_else(|| {
             if query.slot_from.is_some() && query.slot_to.is_some() {
@@ -136,8 +147,13 @@ impl TryFrom<BlocksStreamQuery> for BlocksStreamRequest {
 
 #[derive(Debug, thiserror::Error)]
 enum BlocksStreamRequestError {
-    #[error("invalid query: {0}")]
-    Validation(#[from] validator::ValidationErrors),
+    #[error("'blocks_limit' must be in [1, {max}], got {0}", max = MAX_BLOCKS_STREAM_BLOCKS)]
+    BlocksLimitTooLarge(NonZeroUsize),
+    #[error(
+        "'server_batch_size' must be in [1, {max}], got {0}",
+        max = MAX_BLOCKS_STREAM_CHUNK_SIZE
+    )]
+    ServerBatchSizeTooLarge(NonZeroUsize),
     #[error("'slot_from' must be <= 'slot_to', got slot_from={slot_from}, slot_to={slot_to}")]
     InvalidSlotRange { slot_from: u64, slot_to: u64 },
 }

@@ -58,7 +58,6 @@ use crate::{
         cryptarchia::{free_cryptarchia_info, get_cryptarchia_info, get_fork_digest},
         free_cstring,
         keys::{KeyType, add_key, generate_key, remove_key},
-        leader::leader_claim,
         lifecycle::{shutdown_node, start_lb_node},
         network::{get_network_info, get_peer_id},
         node::{
@@ -72,15 +71,14 @@ use crate::{
         },
         time::{free_time_info, get_time_info},
         types::{
-            claimable_vouchers::ClaimableVouchers, known_addresses::KnownAddresses,
-            leader_aged_notes::LeaderAgedNotes, wallet_notes::WalletNotes,
+            known_addresses::KnownAddresses, leader_aged_notes::LeaderAgedNotes,
+            wallet_notes::WalletNotes,
         },
         wallet::{
-            ChannelDepositArguments, ChannelDepositWithNotesArguments, TransferFundsArguments,
-            channel_deposit, channel_deposit_with_notes, free_claimable_vouchers,
-            free_known_addresses, free_leader_aged_notes, free_wallet_notes, get_balance,
-            get_claimable_vouchers, get_known_addresses, get_leader_aged_notes, get_wallet_notes,
-            submit_signed_transaction, transfer_funds, wallet_fund_tx,
+            ChannelDepositArguments, TransferFundsArguments, ZkChannelDepositArguments,
+            channel_deposit, free_known_addresses, free_leader_aged_notes, free_wallet_notes,
+            get_balance, get_known_addresses, get_leader_aged_notes, get_wallet_notes,
+            submit_signed_transaction, transfer_funds, wallet_fund_tx, zk_channel_deposit,
         },
     },
     errors::free_operation_status,
@@ -216,7 +214,6 @@ mod no_node {
         unsafe {
             assert_eq!(code(get_chain_id(node)), np);
             assert_eq!(code(get_fork_digest(node)), np);
-            assert_eq!(code(leader_claim(node)), np);
             assert_eq!(code(get_network_info(node)), np);
             assert_eq!(code(get_channel_state(node, id.as_ptr())), np);
             assert_eq!(code(get_time_info(node)), np);
@@ -236,13 +233,12 @@ mod no_node {
             assert_eq!(code(subscribe_to_processed_blocks(node, None)), np);
             assert_eq!(code(subscribe_to_lib_blocks(node, None)), np);
             assert_eq!(code(get_known_addresses(node)), np);
-            assert_eq!(code(get_claimable_vouchers(node, ptr::null())), np);
             assert_eq!(code(get_balance(node, id.as_ptr(), ptr::null())), np);
             assert_eq!(code(get_wallet_notes(node, id.as_ptr(), ptr::null())), np);
             assert_eq!(code(get_leader_aged_notes(node, ptr::null())), np);
             assert_eq!(code(transfer_funds(node, ptr::null())), np);
-            assert_eq!(code(channel_deposit_with_notes(node, ptr::null())), np);
             assert_eq!(code(channel_deposit(node, ptr::null())), np);
+            assert_eq!(code(zk_channel_deposit(node, ptr::null())), np);
             assert_eq!(code(wallet_fund_tx(node, s)), np);
             assert_eq!(code(submit_signed_transaction(node, s)), np);
             assert_eq!(code(pow_start_mining(node)), np);
@@ -252,7 +248,7 @@ mod no_node {
             assert_eq!(code(pow_claim(node, ptr::null())), np);
             assert_eq!(code(pow_claimable_rewards(node)), np);
             assert_eq!(code(pow_status(node)), np);
-            assert_eq!(code(blend_join_as_core_node(node, s, id.as_ptr())), np);
+            assert_eq!(code(blend_join_as_core_node(node, s, 1)), np);
             assert_eq!(code(blend_info(node)), np);
             assert_eq!(code(blend_requirements(node)), np);
             assert_eq!(code(blend_withdraw(node)), np);
@@ -290,7 +286,6 @@ mod no_node {
                 free_cryptarchia_info(ptr::null_mut()),
                 free_deployment_info(ptr::null_mut()),
                 free_known_addresses(KnownAddresses::default()),
-                free_claimable_vouchers(ClaimableVouchers::default()),
                 free_pow_claimable_rewards(PoWClaimableRewards::default()),
                 free_wallet_notes(WalletNotes::default()),
                 free_leader_aged_notes(LeaderAgedNotes::default()),
@@ -893,12 +888,6 @@ mod with_node {
                     let _ = (*value.notes.add(note)).value;
                 }
                 freed(free_leader_aged_notes(value));
-
-                let FfiResult { value, error } = get_claimable_vouchers(node, tip_pointer);
-                let status = log("get_claimable_vouchers", error);
-                if status == OperationStatusCode::Ok {
-                    assert!(free_claimable_vouchers(value).is_ok());
-                }
             }
 
             // ---- transactions: argument validation, then a real attempt ----
@@ -948,11 +937,16 @@ mod with_node {
             transfer(key.as_ptr(), funding.as_ptr(), 1, key.as_ptr(), u64::MAX);
 
             let metadata = [1u8, 2, 3];
-            let deposit = |channel: *const u8, funding_key: *const u8, amount: u64, len: usize| {
+            let deposit = |channel: *const u8,
+                           funding_key: *const u8,
+                           holder_key: *const u8,
+                           amount: u64,
+                           len: usize| {
                 let arguments = ChannelDepositArguments {
                     optional_tip: ptr::null(),
                     channel_id: channel,
                     funding_public_key: funding_key,
+                    holder_public_key: holder_key,
                     amount,
                     metadata: if len == usize::MAX {
                         ptr::null()
@@ -966,49 +960,83 @@ mod with_node {
                     channel_deposit(node, &raw const arguments),
                 )
             };
-            assert_eq!(deposit(ptr::null(), key.as_ptr(), 1, 0), np);
-            assert_eq!(deposit(zero.as_ptr(), ptr::null(), 1, 0), np);
-            assert_eq!(deposit(zero.as_ptr(), key.as_ptr(), 1, usize::MAX), np);
-            assert_ne!(
-                deposit(zero.as_ptr(), key.as_ptr(), 0, 0),
-                OperationStatusCode::Ok
+            assert_eq!(deposit(ptr::null(), key.as_ptr(), key.as_ptr(), 1, 0), np);
+            assert_eq!(deposit(zero.as_ptr(), ptr::null(), key.as_ptr(), 1, 0), np);
+            assert_eq!(deposit(zero.as_ptr(), key.as_ptr(), ptr::null(), 1, 0), np);
+            assert_eq!(
+                deposit(zero.as_ptr(), key.as_ptr(), key.as_ptr(), 1, usize::MAX),
+                np
             );
-            assert_ne!(
-                deposit(zero.as_ptr(), invalid_key.as_ptr(), 1, 3),
-                OperationStatusCode::Ok
+            assert_eq!(
+                deposit(zero.as_ptr(), key.as_ptr(), key.as_ptr(), 0, 0),
+                OperationStatusCode::RuntimeError
             );
-            deposit(zero.as_ptr(), key.as_ptr(), 1, 3);
-            deposit(zero.as_ptr(), key.as_ptr(), u64::MAX, 3);
+            assert_eq!(
+                deposit(zero.as_ptr(), invalid_key.as_ptr(), key.as_ptr(), 1, 3),
+                OperationStatusCode::DynError
+            );
+            assert_eq!(
+                deposit(zero.as_ptr(), key.as_ptr(), invalid_key.as_ptr(), 1, 3),
+                OperationStatusCode::DynError
+            );
+            deposit(zero.as_ptr(), key.as_ptr(), key.as_ptr(), 1, 3);
+            deposit(zero.as_ptr(), key.as_ptr(), key.as_ptr(), u64::MAX, 3);
 
-            let note_ids = [zero, invalid_key];
-            let deposit_with_notes = |notes: *const [u8; 32], notes_len: usize| {
-                let arguments = ChannelDepositWithNotesArguments {
-                    optional_tip: &raw const tip,
-                    channel_id: zero.as_ptr(),
-                    input_note_ids: notes,
-                    input_note_ids_len: notes_len,
-                    metadata: ptr::null(),
-                    metadata_len: 0,
-                    change_public_key: key.as_ptr(),
-                    funding_public_keys: funding.as_ptr(),
-                    funding_public_keys_len: 1,
-                    max_tx_fee: 0,
+            let inscription = [4u8, 5, 6];
+            let zk_channel_deposit = |zk_channel: *const u8,
+                                      funding_key: *const u8,
+                                      intent: *const u8,
+                                      amount: u64,
+                                      len: usize| {
+                let arguments = ZkChannelDepositArguments {
+                    optional_tip: ptr::null(),
+                    zk_channel_id: zk_channel,
+                    funding_public_key: funding_key,
+                    amount,
+                    intent,
+                    inscription: if len == usize::MAX {
+                        ptr::null()
+                    } else {
+                        inscription.as_ptr()
+                    },
+                    inscription_len: if len == usize::MAX { 3 } else { len },
                 };
                 log(
-                    "channel_deposit_with_notes",
-                    channel_deposit_with_notes(node, &raw const arguments),
+                    "zk_channel_deposit",
+                    zk_channel_deposit(node, &raw const arguments),
                 )
             };
-            assert_eq!(deposit_with_notes(ptr::null(), 1), np);
-            assert_ne!(
-                deposit_with_notes(note_ids.as_ptr(), 0),
-                OperationStatusCode::Ok
+            assert_eq!(
+                zk_channel_deposit(ptr::null(), key.as_ptr(), zero.as_ptr(), 1, 0),
+                np
             );
-            assert_ne!(
-                deposit_with_notes(note_ids.as_ptr(), 2),
-                OperationStatusCode::Ok
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), ptr::null(), zero.as_ptr(), 1, 0),
+                np
             );
-            deposit_with_notes(note_ids.as_ptr(), 1);
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), ptr::null(), 1, 0),
+                np
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), zero.as_ptr(), 1, usize::MAX),
+                np
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), zero.as_ptr(), 0, 0),
+                OperationStatusCode::RuntimeError
+            );
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), invalid_key.as_ptr(), zero.as_ptr(), 1, 3),
+                OperationStatusCode::DynError
+            );
+            // An intent outside the field.
+            assert_eq!(
+                zk_channel_deposit(zero.as_ptr(), key.as_ptr(), invalid_key.as_ptr(), 1, 3),
+                OperationStatusCode::DynError
+            );
+            // No ZK channel `0`: the deposit is built, then fails to apply.
+            zk_channel_deposit(zero.as_ptr(), key.as_ptr(), zero.as_ptr(), 1, 3);
 
             let not_utf8 = CString::new(vec![0xFF, 0xFE]).unwrap();
             for json in [c"{", c"{}", c"null", not_utf8.as_c_str()] {
@@ -1026,7 +1054,6 @@ mod with_node {
             }
 
             // ---- leader / blend / pow ----
-            log("leader_claim", leader_claim(node));
             for locator in [
                 c"not a locator",
                 c"/ip4/127.0.0.1/udp/3400/quic-v1",
@@ -1034,28 +1061,9 @@ mod with_node {
             ] {
                 log(
                     "blend_join_as_core_node",
-                    blend_join_as_core_node(node, locator.as_ptr(), zero.as_ptr()),
+                    blend_join_as_core_node(node, locator.as_ptr(), 1),
                 );
             }
-            log(
-                "blend_join_as_core_node(auto note)",
-                blend_join_as_core_node(
-                    node,
-                    c"/ip4/127.0.0.1/udp/3400/quic-v1".as_ptr(),
-                    ptr::null(),
-                ),
-            );
-            assert_ne!(
-                log(
-                    "blend_join_as_core_node(invalid note)",
-                    blend_join_as_core_node(
-                        node,
-                        c"/ip4/127.0.0.1/udp/3400/quic-v1".as_ptr(),
-                        invalid_key.as_ptr()
-                    )
-                ),
-                OperationStatusCode::Ok
-            );
 
             let FfiResult { value, error } = pow_status(node);
             log("pow_status", error);

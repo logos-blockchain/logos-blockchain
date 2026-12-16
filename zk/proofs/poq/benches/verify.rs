@@ -47,7 +47,12 @@ fn bench_single(bencher: divan::Bencher<'_, '_>, (proof, inputs): &(PoQProof, Po
         .with_inputs(|| inputs.clone())
         // The invalid path short circuits, so assert we are timing a successful
         // verification and not a rejection.
-        .bench_values(|inputs| assert!(divan::black_box(verify(proof, inputs)).unwrap()));
+        .bench_values(|inputs| {
+            assert!(
+                divan::black_box(verify(proof, inputs)).unwrap(),
+                "proof should be valid"
+            );
+        });
 }
 
 #[divan::bench]
@@ -64,9 +69,12 @@ fn bench_verify_leader(bencher: divan::Bencher<'_, '_>) {
 #[divan::bench(args = BATCH_SIZES)]
 fn bench_batch_verify_core_node(bencher: divan::Bencher<'_, '_>, batch_size: usize) {
     let batch = &CORE_PROOFS[..batch_size];
-    bencher
-        .counter(ItemsCount::new(batch_size))
-        .bench(|| assert!(divan::black_box(batch_verify(batch)).unwrap()));
+    bencher.counter(ItemsCount::new(batch_size)).bench(|| {
+        assert!(
+            divan::black_box(batch_verify(batch)).unwrap(),
+            "every proof in the batch should be valid"
+        );
+    });
 }
 
 /// Verifies the same batch one proof at a time, as the baseline
@@ -84,7 +92,10 @@ fn bench_sequential_verify_core_node(bencher: divan::Bencher<'_, '_>, batch_size
         })
         .bench_values(|all_inputs| {
             for ((proof, _), inputs) in batch.iter().zip(all_inputs) {
-                assert!(divan::black_box(verify(proof, inputs)).unwrap());
+                assert!(
+                    divan::black_box(verify(proof, inputs)).unwrap(),
+                    "proof should be valid"
+                );
             }
         });
 }

@@ -14,8 +14,11 @@ use rand::{
     rngs::StdRng,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast::{self, Sender};
-use tokio_stream::wrappers::BroadcastStream;
+use tokio::sync::{
+    broadcast::{self, Sender},
+    mpsc,
+};
+use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
 use super::{Debug, NetworkBackend, OverwatchHandle};
 
@@ -105,7 +108,6 @@ impl MockMessage {
 pub struct Mock {
     messages: Arc<Mutex<HashMap<String, Vec<MockMessage>>>>,
     pubsub_events_tx: Sender<NetworkEvent>,
-    chainsync_events_tx: Sender<()>,
     subscribed_topics: Arc<Mutex<HashSet<String>>>,
     config: MockConfig,
 }
@@ -174,15 +176,17 @@ impl Mock {
         match &self.config.weights {
             // if user provides weights, then we send the predefined messages according to the
             // weights endlessly
-            Some(weights) => self.run_endless_producer(weights).await,
+            Some(weights) => {
+                let dist = WeightedIndex::new(weights.iter())?;
+                self.run_endless_producer(&dist).await
+            }
             // if user do not provide weights, then we just send the predefined messages one by one
             // in order
             None => self.run_in_order_producer().await,
         }
     }
 
-    async fn run_endless_producer(&self, weights: &[usize]) -> Result<(), overwatch::DynError> {
-        let dist = WeightedIndex::new(weights.iter())?;
+    async fn run_endless_producer(&self, dist: &WeightedIndex<usize>) -> ! {
         let mut rng = StdRng::seed_from_u64(self.config.seed);
         loop {
             let idx = dist.sample(&mut rng);
@@ -239,7 +243,6 @@ impl<RuntimeServiceId> NetworkBackend<RuntimeServiceId> for Mock {
     type ChainSyncEvent = ();
     fn new(config: Self::Settings, _: Era, _: OverwatchHandle<RuntimeServiceId>) -> Self {
         let (pubsub_events_tx, _) = broadcast::channel(BROADCAST_CHANNEL_BUF);
-        let (chainsync_events_tx, _) = broadcast::channel(BROADCAST_CHANNEL_BUF);
 
         Self {
             subscribed_topics: Arc::new(Mutex::new(HashSet::new())),
@@ -252,7 +255,6 @@ impl<RuntimeServiceId> NetworkBackend<RuntimeServiceId> for Mock {
             )),
             pubsub_events_tx,
             config,
-            chainsync_events_tx,
         }
     }
 
@@ -310,19 +312,21 @@ impl<RuntimeServiceId> NetworkBackend<RuntimeServiceId> for Mock {
 
     async fn complete_era_transition(&mut self, _ended_era: Era) {}
 
-    async fn subscribe_to_pubsub(&mut self) -> BroadcastStream<Self::PubSubEvent> {
+    async fn subscribe_to_pubsub(
+        &mut self,
+        _topics: HashSet<String>,
+    ) -> BroadcastStream<Self::PubSubEvent> {
         BroadcastStream::new(self.pubsub_events_tx.subscribe())
     }
 
-    async fn subscribe_to_chainsync(&mut self) -> BroadcastStream<Self::ChainSyncEvent> {
-        BroadcastStream::new(self.chainsync_events_tx.subscribe())
+    /// No chain sync requests ever come.
+    async fn subscribe_to_chainsync(&mut self) -> ReceiverStream<Self::ChainSyncEvent> {
+        ReceiverStream::new(mpsc::channel(1).1)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use tokio::sync::mpsc;
-
     use super::*;
 
     static FOO_BROADCAST_MESSAGES: &[&str] = &["foo1", "foo2"];

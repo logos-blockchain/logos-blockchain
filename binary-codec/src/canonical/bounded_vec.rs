@@ -242,6 +242,17 @@ mod tests {
     }
 
     #[test]
+    fn two_byte_length_prefix_accepts_its_full_range() {
+        type TwoByteBounded = BoundedVec<u8, 1, { u16::MAX as usize }>;
+        let count = usize::from(u16::MAX);
+        let mut bytes = vec![0xFF, 0xFF];
+        bytes.resize(2 + count, 0xAB);
+        let decoded = TwoByteBounded::decode_all(&bytes).unwrap();
+        assert_eq!(decoded.as_slice(), vec![0xAB; count]);
+        assert_eq!(decoded.encode_to_vec(), bytes);
+    }
+
+    #[test]
     fn four_byte_length_prefix() {
         type FourByteBounded = BoundedVec<u8, 1, { u32::MAX as usize }>;
         let original: FourByteBounded = FourByteBounded::new_unchecked(vec![10]);

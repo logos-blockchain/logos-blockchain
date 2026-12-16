@@ -1,6 +1,6 @@
 /// The size the test eras pad payload bodies to: the largest block proposal of
 /// an era that allows four uncles.
-pub const PAYLOAD_BODY_SIZE: u16 = 18_187;
+pub const PAYLOAD_BODY_SIZE: u16 = 18_197;
 
 pub mod crypto;
 pub mod dispatcher;

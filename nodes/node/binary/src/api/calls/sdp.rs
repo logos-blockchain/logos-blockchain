@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use lb_core::sdp::{ActivityMetadata, Declaration, DeclarationId, DeclarationMessage, ServiceType};
-use lb_sdp_service::{SdpMessage, SdpStatus, SdpSubmission};
+use lb_core::sdp::{ActivityMetadata, Declaration, DeclarationId, ServiceType};
+use lb_sdp_service::{DeclarationRequest, SdpMessage, SdpStatus, SdpSubmission};
 
 use super::{Error, Handle, cryptarchia::chain_api, ensure_ready, request};
 use crate::{RuntimeServiceId, generic_services};
@@ -18,7 +18,7 @@ pub(super) async fn status(handle: &Handle) -> Result<SdpStatus, Error> {
 
 pub async fn submit_declaration(
     handle: &Handle,
-    declaration: DeclarationMessage,
+    declaration: DeclarationRequest,
 ) -> Result<SdpSubmission, Error> {
     Ok(
         request::<SdpService, _>(handle, |reply_channel| SdpMessage::PostDeclaration {

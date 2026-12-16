@@ -9,8 +9,7 @@ use bytes::Bytes;
 use futures::{stream, stream::BoxStream};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_core::{
-    block::Block,
-    header::HeaderId,
+    header::{Header, HeaderId},
     mantle::{
         TxHash,
         traits::{Hashable, StorageSize},
@@ -60,6 +59,15 @@ enum BlockLocation {
 pub struct BlockProvider<Tx> {
     storage: StorageApi<Tx>,
     config: BlockProviderConfig,
+}
+
+impl<Tx> Clone for BlockProvider<Tx> {
+    fn clone(&self) -> Self {
+        Self {
+            storage: self.storage.clone(),
+            config: self.config.clone(),
+        }
+    }
 }
 
 impl<Tx> BlockProvider<Tx> {
@@ -231,10 +239,10 @@ where
             });
         }
 
-        if let Some(target_storage_block) = self.load_immutable_block(target_block).await? {
+        if let Some(target_header) = self.load_immutable_header(target_block).await? {
             return Ok(BlockInfo {
                 id: target_block,
-                slot: target_storage_block.header().slot(),
+                slot: target_header.slot(),
                 location: BlockLocation::Storage,
             });
         }
@@ -300,13 +308,13 @@ where
         &self,
         known_blocks: &HashSet<HeaderId>,
     ) -> Result<Option<BlockInfo>, GetBlocksError> {
-        if let Some(immutable_block) = self
-            .find_max_slot_immutable_block(known_blocks.iter().copied())
+        if let Some(immutable_header) = self
+            .find_max_slot_immutable_header(known_blocks.iter().copied())
             .await?
         {
             return Ok(Some(BlockInfo {
-                id: immutable_block.header().id(),
-                slot: immutable_block.header().slot(),
+                id: immutable_header.id(),
+                slot: immutable_header.slot(),
                 location: BlockLocation::Storage,
             }));
         }
@@ -347,8 +355,9 @@ where
         start_info: BlockInfo,
         target_info: BlockInfo,
     ) -> Result<Vec<HeaderId>, GetBlocksError> {
-        // A later immutable known block has the immutable target as an ancestor.
-        // The target is the common starting block and will be skipped in the stream.
+        // A later immutable known block has the immutable target as an
+        // ancestor. The target is the common starting block and will be
+        // skipped in the stream.
         if start_info.location == BlockLocation::Storage
             && target_info.location == BlockLocation::Storage
             && start_info.slot > target_info.slot
@@ -473,62 +482,54 @@ where
             .cloned()
     }
 
-    async fn find_max_slot_immutable_block(
+    async fn find_max_slot_immutable_header(
         &self,
         ids: impl Iterator<Item = HeaderId>,
-    ) -> Result<Option<Block<Tx>>, GetBlocksError> {
+    ) -> Result<Option<Header>, GetBlocksError> {
         Ok(self
-            .load_immutable_blocks(ids)
+            .load_immutable_headers(ids)
             .await?
-            .iter()
-            .max_by_key(|block| block.header().slot())
-            .cloned())
+            .into_iter()
+            .max_by_key(Header::slot))
     }
 
-    async fn load_immutable_blocks(
+    async fn load_immutable_headers(
         &self,
         ids: impl Iterator<Item = HeaderId>,
-    ) -> Result<Vec<Block<Tx>>, GetBlocksError> {
-        let mut blocks = Vec::new();
+    ) -> Result<Vec<Header>, GetBlocksError> {
+        let mut headers = Vec::new();
         for id in ids {
-            if let Some(block) = self.load_immutable_block(id).await? {
-                blocks.push(block);
+            if let Some(header) = self.load_immutable_header(id).await? {
+                headers.push(header);
             }
         }
 
-        Ok(blocks)
+        Ok(headers)
     }
 
-    /// Loads an immutable block by its ID from the storage.
+    /// Loads the header of an immutable block by its ID from the storage,
+    /// only the header being needed to find the path of a sync request.
     /// If the block is not found, or if it is not stored as immutable,
     /// returns [`None`].
-    async fn load_immutable_block(
-        &self,
-        id: HeaderId,
-    ) -> Result<Option<Block<Tx>>, GetBlocksError> {
-        let Some(block) = Self::load_block(id, &self.storage).await? else {
+    async fn load_immutable_header(&self, id: HeaderId) -> Result<Option<Header>, GetBlocksError> {
+        let Some(header) = self
+            .storage
+            .try_get_block_header(&id)
+            .await
+            .map_err(|error| GetBlocksError::Storage(error.to_string()))?
+        else {
             return Ok(None);
         };
 
         match self
             .storage
-            .get_immutable_block_id(block.header().slot())
+            .get_immutable_block_id(header.slot())
             .await
             .map_err(|error| GetBlocksError::Storage(error.to_string()))?
         {
-            Some(immutable_id) if immutable_id == id => Ok(Some(block)),
+            Some(immutable_id) if immutable_id == id => Ok(Some(header)),
             Some(_) | None => Ok(None),
         }
-    }
-
-    async fn load_block(
-        id: HeaderId,
-        storage: &StorageApi<Tx>,
-    ) -> Result<Option<Block<Tx>>, GetBlocksError> {
-        storage
-            .try_get_block(&id)
-            .await
-            .map_err(|error| GetBlocksError::Storage(error.to_string()))
     }
 
     async fn load_block_bytes(
@@ -582,23 +583,20 @@ mod tests {
 
     use futures::StreamExt as _;
     use lb_core::{
-        block::{BlockTransactions, UncleHeaders},
-        crypto::ZkHasher,
+        block::{Block, BlockTransactions, UncleHeaders},
+        era::ForkFingerprint,
         events::Events,
         mantle::{
-            Note,
-            ledger::{Utxo, verification_mode::StandardMode},
-            ops::leader_claim::VoucherCm,
+            ledger::verification_mode::StandardMode,
             transactions::{Ops, SignedOps, states::Unverified},
         },
-        proofs::leader_proof::{LeaderPrivate, LeaderPublic},
+        proofs::leader_proof::test_utils::note_set_leader_inputs,
     };
     use lb_cryptarchia_engine::{Config, UncleSlots};
-    use lb_groth16::Fr;
-    use lb_key_management_system_keys::keys::{Ed25519Key, UnsecuredZkKey};
+    use lb_groth16::{AdditiveGroup as _, Fr};
+    use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
     use lb_utils::math::ProperFraction;
-    use lb_utxotree::UtxoTree;
     use overwatch::{
         derive_services,
         overwatch::{OverwatchRunner, Shutdown},
@@ -695,10 +693,9 @@ mod tests {
 
         env.provider
             .storage
-            .remove_block(ids[2])
+            .remove_blocks([ids[2]])
             .await
-            .expect("Removing the block should succeed")
-            .expect("The block should exist before removal");
+            .expect("Removing the block should succeed");
 
         assert!(matches!(stream.next().await, Some(Ok(_))));
         let error = stream
@@ -855,7 +852,7 @@ mod tests {
                 HeaderId::from([0; 32]),
                 ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             );
-            let proof = Self::make_test_proof(&cryptarchia);
+            let proof = Self::make_test_proof();
             let provider = BlockProvider::new(
                 StorageApi::new(storage_relay.clone()),
                 BlockProviderConfig {
@@ -983,15 +980,14 @@ mod tests {
             prev_header: HeaderId,
             slot: Slot,
         ) -> Option<Block<SignedOps<Unverified, StandardMode>>> {
-            let dummy_signing_key = Ed25519Key::from_bytes(&[1u8; 32]);
             Block::create(
                 prev_header,
                 slot,
+                ForkFingerprint::new([0; 2]),
                 UncleHeaders::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),
                 u32::MAX,
-                &dummy_signing_key,
             )
             .ok()
         }
@@ -1019,13 +1015,12 @@ mod tests {
             let (sender, receiver) = oneshot::channel();
 
             self.storage_relay
-                .send(StorageMsg::StoreBlockDataAndRecovery {
+                .send(StorageMsg::StoreBlockData {
                     header_id,
                     parent_id,
                     block: Bytes::from(block.encode_to_vec()),
                     events: Events::new().try_into().unwrap(),
                     immutable_ids: BTreeMap::new(),
-                    recovery_writes: Vec::new(),
                     response_tx: sender,
                 })
                 .await
@@ -1049,9 +1044,8 @@ mod tests {
 
             // Mark as immutable
             self.storage_relay
-                .send(StorageMsg::StoreImmutableBlockIdsAndRecovery {
+                .send(StorageMsg::StoreImmutableBlockIds {
                     ids: BTreeMap::from([(slot, header_id)]),
-                    recovery_writes: Vec::new(),
                     response_tx: sender,
                 })
                 .await
@@ -1148,69 +1142,16 @@ mod tests {
             );
         }
 
-        fn make_test_proof(
-            cryptarchia: &lb_cryptarchia_engine::Cryptarchia<HeaderId>,
-        ) -> lb_core::proofs::leader_proof::Groth16LeaderProof {
-            let leader_sk = UnsecuredZkKey::zero();
-            let utxo = Utxo {
-                op_id: [1u8; 32],
-                output_index: 0,
-                note: Note::new(1000, leader_sk.to_public_key()),
-            };
-            let utxo_tree = UtxoTree::<_, _, ZkHasher>::new().insert(utxo.id(), utxo).0;
-            let utxo_tree_root = utxo_tree.root();
-            let utxo_merkle_path = utxo_tree.path(&utxo.id()).expect("note must exist in tree");
-            let (lottery_0, lottery_1) = cryptarchia
-                .era_schedule()
-                .genesis()
-                .parameters
-                .lottery_constants()
-                .compute_lottery_values(1000);
-
-            // We grind the nonce here to find a winning PoL
-            let public_inputs = {
-                let mut nonce = 0;
-                while nonce < 1000 {
-                    let inputs = LeaderPublic::new(
-                        utxo_tree_root,
-                        utxo_tree_root,
-                        Fr::from(nonce),
-                        0,
-                        lottery_0,
-                        lottery_1,
-                    );
-
-                    if inputs.check_winning(utxo.note.value, *utxo.id().as_fr(), *leader_sk.as_fr())
-                    {
-                        break;
-                    }
-
-                    nonce += 1;
-                }
-                LeaderPublic::new(
-                    utxo_tree_root,
-                    utxo_tree_root,
-                    Fr::from(nonce),
-                    0,
-                    lottery_0,
-                    lottery_1,
-                )
-            };
-
-            let private_inputs = LeaderPrivate::new(
-                public_inputs,
-                utxo,
-                &utxo_merkle_path, // aged path
-                &utxo_merkle_path, // latest path
-                *leader_sk.as_fr(),
-                &Ed25519Key::from_bytes(&[1u8; 32]).public_key(),
+        fn make_test_proof() -> lb_core::proofs::leader_proof::Groth16LeaderProof {
+            let (_, private_inputs) = note_set_leader_inputs(
+                Fr::ZERO,
+                1000,
+                Fr::from(1u64),
+                Fr::ZERO,
+                &lb_core::mantle::Note::new(0, Fr::ZERO, ZkPublicKey::zero()),
             );
-
-            lb_core::proofs::leader_proof::Groth16LeaderProof::prove(
-                private_inputs,
-                VoucherCm::default(),
-            )
-            .expect("Proof generation should succeed")
+            lb_core::proofs::leader_proof::Groth16LeaderProof::prove(private_inputs)
+                .expect("Proof generation should succeed")
         }
 
         fn new_cryptarchia(

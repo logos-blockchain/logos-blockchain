@@ -7,10 +7,10 @@ use lb_blend_service::message::NetworkInfo;
 use lb_c_macros::panic_to_error;
 use lb_chain_service::Epoch;
 use lb_core::{
-    mantle::{NoteId, gas::GasCost},
+    mantle::gas::GasCost,
     sdp::{self, Locator, SNAPSHOT_FINALIZATION_DELAY, ServiceType, WITHDRAWAL_UNLOCK_DELAY},
 };
-use lb_groth16::{fr_from_bytes, fr_to_bytes};
+use lb_groth16::fr_to_bytes;
 use lb_ledger::mantle::sdp::rewards::blend as ledger_blend;
 use lb_node::{
     api::calls::blend::{self, join_network},
@@ -44,16 +44,6 @@ impl From<sdp::DeclarationId> for DeclarationId {
     }
 }
 
-unsafe fn parse_service_note_id(ptr: *const u8) -> Result<NoteId, OperationStatus> {
-    let bytes = unsafe { std::slice::from_raw_parts(ptr, KEY_SIZE) };
-    fr_from_bytes(bytes).map(NoteId).map_err(|_| {
-        OperationStatus::error(
-            OperationStatusCode::ValidationError,
-            "Invalid `service_note_id` bytes.",
-        )
-    })
-}
-
 unsafe fn parse_locator(ptr: *const c_char) -> Result<Locator, OperationStatus> {
     let c_str = unsafe { std::ffi::CStr::from_ptr(ptr) };
     let Ok(s) = c_str.to_str() else {
@@ -80,9 +70,7 @@ unsafe fn parse_locator(ptr: *const c_char) -> Result<Locator, OperationStatus> 
 ///
 /// - `node`: A non-null pointer to a running [`LogosBlockchainNode`] instance.
 /// - `locator`: A non-null pointer to a locator C string.
-/// - `service_note_id`: A pointer to 32 bytes representing the service note ID,
-///   or null to let the node pick the smallest unlocked note held by its blend
-///   ZK key that meets the minimum stake.
+/// - `amount`: The stake of the declaration, funded by the node's wallet.
 ///
 /// # Returns
 ///
@@ -92,31 +80,23 @@ unsafe fn parse_locator(ptr: *const c_char) -> Result<Locator, OperationStatus> 
 /// # Safety
 ///
 /// This function is unsafe because it dereferences raw pointers.
-/// `service_note_id` must be null or point to 32 readable bytes.
 #[panic_to_error]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn blend_join_as_core_node(
     node: *const LogosBlockchainNode,
     locator: *const c_char,
-    service_note_id: *const u8,
+    amount: u64,
 ) -> FfiStatusResult<DeclarationId> {
     return_error_if_null_pointer!(node);
     return_error_if_null_pointer!(locator);
 
     let locator = unwrap_or_return_error!(unsafe { parse_locator(locator) });
-    let service_note_id = if service_note_id.is_null() {
-        None
-    } else {
-        Some(unwrap_or_return_error!(unsafe {
-            parse_service_note_id(service_note_id)
-        }))
-    };
 
     let node = unsafe { &*node };
 
     node.call(
         "Failed to join blend network",
-        join_network(node.get_overwatch_handle(), locator, service_note_id),
+        join_network(node.get_overwatch_handle(), locator, Some(amount)),
     )
     .map(|submission| DeclarationId::from(submission.declaration_id))
     .into()
@@ -382,9 +362,9 @@ impl From<ledger_blend::RewardEstimate> for BlendRewardEstimate {
 #[repr(C)]
 #[derive(Default)]
 pub struct BlendRewards {
-    /// The declaration's `zk_id`, as 32 little-endian bytes. Rewards are minted
-    /// to it.
-    pub zk_id: [u8; KEY_SIZE],
+    /// The public key of the declaration's service note, as 32 little-endian
+    /// bytes. Rewards are created under it.
+    pub note_pk: [u8; KEY_SIZE],
     /// `None` while no epoch is being paid out.
     pub estimate: FfiOption<BlendRewardEstimate>,
 }
@@ -392,7 +372,7 @@ pub struct BlendRewards {
 impl From<lb_chain_service::BlendRewards> for BlendRewards {
     fn from(rewards: lb_chain_service::BlendRewards) -> Self {
         Self {
-            zk_id: fr_to_bytes(rewards.zk_id.as_fr()),
+            note_pk: fr_to_bytes(rewards.note_pk.as_fr()),
             estimate: rewards.estimate.map(Into::into).into(),
         }
     }
@@ -421,9 +401,9 @@ pub type FfiBlendRewardsResult = FfiStatusResult<BlendRewards>;
 
 /// Estimates this node's Blend reward for the epoch being paid out.
 ///
-/// Blend rewards are minted to the declaration's `zk_id` one epoch later, with
-/// no claim needed. This is the estimate before that happens, based on the
-/// proofs submitted so far. The settled amount is in the
+/// Blend rewards are created under the `note_pk` of the declaration's service
+/// note one epoch later, with no claim needed. This is the estimate before that
+/// happens, based on the proofs submitted so far. The settled amount is in the
 /// `SdpRewardDistributed` block event.
 ///
 /// # Arguments
@@ -628,11 +608,17 @@ impl Locators {
 pub struct Declaration {
     /// As 32 bytes.
     pub provider_id: [u8; KEY_SIZE],
-    /// The note locked by the declaration, as 32 little-endian bytes.
-    pub locked_note_id: [u8; KEY_SIZE],
+    /// The commitment of the declaration's service note, as 32 little-endian
+    /// bytes.
+    pub service_note: [u8; KEY_SIZE],
     pub locators: Locators,
     /// As 32 little-endian bytes.
     pub zk_id: [u8; KEY_SIZE],
+    /// The public key of the service note, which rewards are created under, as
+    /// 32 little-endian bytes.
+    pub note_pk: [u8; KEY_SIZE],
+    /// The staking key of the service note, as 32 little-endian bytes.
+    pub note_stake_pk: [u8; KEY_SIZE],
     /// The epoch of the block that contained the declaration.
     pub created_epoch: u32,
     /// The epoch at which the declaration is scheduled to be withdrawn. `None`
@@ -644,9 +630,11 @@ impl From<sdp::Declaration> for Declaration {
     fn from(declaration: sdp::Declaration) -> Self {
         Self {
             provider_id: *declaration.provider_id.as_ref(),
-            locked_note_id: fr_to_bytes(declaration.service_note_id.as_fr()),
+            service_note: fr_to_bytes(&declaration.service_note.0),
             locators: (&declaration.locators).into(),
             zk_id: fr_to_bytes(declaration.zk_id.as_fr()),
+            note_pk: fr_to_bytes(declaration.note_pk.as_fr()),
+            note_stake_pk: fr_to_bytes(declaration.note_stake_pk.as_fr()),
             created_epoch: declaration.created.into(),
             withdraw_at: declaration.withdraw_at.map(Into::into).into(),
         }

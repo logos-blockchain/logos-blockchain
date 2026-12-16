@@ -1,163 +1,303 @@
-use lb_api_common::bodies::channel::{ChannelDepositRequestBody, ChannelDepositResponseBody};
+use lb_api_common::bodies::channel::{
+    ChannelDepositRequestBody, ChannelPrepareDepositResponseBody, ChannelStepRequestBody,
+    ChannelStepResponseBody, ChannelWithdrawRequestBody, ChannelWithdrawResponseBody,
+};
 use lb_core::{
     header::HeaderId,
     mantle::{
-        Note, NoteId, Op, OpProof, SignedOps, Value,
+        Note, Op, Value,
         channel::ChannelState,
-        ledger::{BoundedInputs, Inputs, Outputs},
-        ops::{
-            channel::{
-                ChannelId,
-                deposit::{DepositOp, Metadata},
-            },
-            transfer::TransferOp,
+        gas::GasCost,
+        ops::channel::{
+            ChannelId,
+            deposit::{DepositOp, Metadata},
         },
         traits::Hashable as _,
-        transactions::{MantleTxBuilder, OpProofs, Ops},
+        transactions::{MantleTxBuilder, builder::ZkTransferOpening},
     },
 };
+use lb_groth16::{Fr, fr_from_mod_bytes};
 use lb_key_management_system_service::keys::ZkPublicKey;
-use lb_wallet_service::TipResponse;
+use lb_wallet::KnownNote;
+use lb_wallet_service::{
+    ChannelStepRequest, TipResponse,
+    api::{WalletApi, added_nullifiers},
+};
 
 use super::{
     Error, Handle,
     cryptarchia::ledger_state,
     mempool,
-    time::fork_digest_in_force,
-    wallet::{check_max_tx_fee, wallet_api},
+    wallet::{check_funded_tx_fee, wallet_api},
+};
+use crate::{
+    RuntimeServiceId, ValidatedTx, WalletService, generic_services::sdp::wallet::split_root,
 };
 
-pub async fn state(handle: &Handle, id: ChannelId) -> Result<ChannelState, Error> {
-    ledger_state(handle)
+async fn find_state(handle: &Handle, id: ChannelId) -> Result<Option<ChannelState>, Error> {
+    Ok(ledger_state(handle)
         .await?
         .mantle_ledger()
         .channels()
         .channel_state(&id)
-        .cloned()
+        .cloned())
+}
+
+pub async fn state(handle: &Handle, id: ChannelId) -> Result<ChannelState, Error> {
+    find_state(handle, id)
+        .await?
         .ok_or_else(|| Error::NotFound("Channel not found".into()))
 }
 
-/// Funds, signs and submits the deposit in `request`, whose notes the caller
-/// picked.
-pub async fn deposit(
+/// Builds a channel step and proves it.
+pub async fn step(
     handle: &Handle,
-    request: ChannelDepositRequestBody,
-) -> Result<ChannelDepositResponseBody, Error> {
+    request: ChannelStepRequestBody,
+) -> Result<ChannelStepResponseBody, Error> {
+    // A step spends at least one note, so it has to move some value.
+    if request.payments.iter().all(|payment| payment.value == 0) {
+        return Err(Error::InvalidInput("A channel step must pay a note".into()));
+    }
+    let step = ChannelStepRequest {
+        channel_id: request.channel_id,
+        appended: request.appended,
+        payments: request
+            .payments
+            .into_iter()
+            .map(|payment| (payment.public_key, payment.value))
+            .collect(),
+        inscription: request.inscription,
+        change_pk: request.change_public_key,
+        holder_pks: request.holder_public_keys,
+    };
+    let TipResponse { tip, response } = wallet_api(handle)
+        .await?
+        .prove_channel_step(request.tip, step)
+        .await?;
+    Ok(ChannelStepResponseBody {
+        tip,
+        step: response.step,
+        proof: response.proof,
+        outputs: response.outputs,
+    })
+}
+
+/// How a deposit is funded from this node's wallet.
+pub struct DepositFunding {
+    pub tip: Option<HeaderId>,
+    pub change_public_key: ZkPublicKey,
+    /// The first key owns the note the deposit spends.
+    pub funding_public_keys: Vec<ZkPublicKey>,
+    /// `None` funds the fee without a cap.
+    pub max_tx_fee: Option<GasCost>,
+}
+
+/// Builds and signs a transaction that spends a note of exactly `amount` in
+/// the op `spend` makes, without submitting it.
+///
+/// The wallet splits the note off the funding notes, `spend` builds the op
+/// from the root the split proves against and the split note, then the wallet
+/// funds the fee and signs. The notes a failing request reserved are released.
+pub(super) async fn prepare_exact_spend<Spent>(
+    handle: &Handle,
+    funding: DepositFunding,
+    amount: Value,
+    spend: impl AsyncFnOnce(
+        &WalletApi<WalletService, RuntimeServiceId>,
+        Fr,
+        KnownNote,
+    ) -> Result<(Spent, Op, ZkTransferOpening), Error>,
+) -> Result<(Spent, ValidatedTx), Error> {
     let wallet = wallet_api(handle).await?;
 
-    let tx_builder = MantleTxBuilder::new()
-        .push_op(Op::ChannelDeposit(request.deposit))
-        .map_err(|error| Error::InvalidInput(error.to_string()))?;
+    let owner = *funding
+        .funding_public_keys
+        .first()
+        .ok_or_else(|| Error::InvalidInput("no funding public key".into()))?;
+    let TipResponse {
+        tip: split_tip,
+        response: (split_builder, exact),
+    } = wallet
+        .prepare_exact_note(
+            funding.tip,
+            MantleTxBuilder::new(),
+            amount,
+            owner,
+            funding.funding_public_keys.clone(),
+        )
+        .await?;
+    // The wallet holds the notes of the split until the transaction spends
+    // them, so a request that fails before funding releases them.
+    let spent = async {
+        let commitment_merkle_root = split_root(&split_builder).map_err(Error::Internal)?;
+        let (spent, op, opening) = spend(&wallet, commitment_merkle_root, exact).await?;
+        let tx_builder = split_builder
+            .clone()
+            .push_op_with_opening(op, opening)
+            .map_err(|error| Error::InvalidInput(error.to_string()))?;
+        Ok::<_, Error>((spent, tx_builder))
+    }
+    .await;
+    let (spent, tx_builder) = match spent {
+        Ok(spent) => spent,
+        Err(error) => {
+            let split_notes = split_builder.nullifiers_consumed().collect();
+            wallet.release_pending_notes(split_notes).await;
+            return Err(error);
+        }
+    };
+    // A funding that fails releases the notes of `tx_builder` in the wallet.
     let TipResponse {
         tip,
         response: funded_tx_builder,
     } = wallet
         .fund_tx(
-            request.tip,
-            tx_builder,
-            request.change_public_key,
-            request.funding_public_keys,
-            0,
+            // The split names the spend root of this tip.
+            Some(split_tip),
+            tx_builder.clone(),
+            funding.change_public_key,
+            funding.funding_public_keys,
+            None,
+            funding.max_tx_fee,
         )
         .await?;
 
-    let tx_fee = funded_tx_builder.tx_fee().map_err(Error::internal)?;
-    check_max_tx_fee(tx_fee, request.max_tx_fee)?;
+    if let Some(max_tx_fee) = funding.max_tx_fee {
+        let reserved = added_nullifiers(&tx_builder, &funded_tx_builder)
+            .into_iter()
+            .chain(split_builder.nullifiers_consumed())
+            .collect();
+        check_funded_tx_fee(&wallet, &funded_tx_builder, max_tx_fee, reserved).await?;
+    }
+
+    let transaction = wallet.sign_tx(Some(tip), funded_tx_builder).await?.response;
+    Ok((spent, transaction))
+}
+
+/// A deposit of `amount` into a channel, paid to a fresh note of
+/// `holder_public_key`.
+pub struct Deposit {
+    pub channel_id: ChannelId,
+    pub amount: Value,
+    pub holder_public_key: ZkPublicKey,
+    pub metadata: Metadata,
+    pub funding: DepositFunding,
+}
+
+impl From<ChannelDepositRequestBody> for Deposit {
+    fn from(request: ChannelDepositRequestBody) -> Self {
+        Self {
+            channel_id: request.channel_id,
+            amount: request.amount,
+            holder_public_key: request.holder_public_key,
+            metadata: request.metadata,
+            funding: DepositFunding {
+                tip: request.tip,
+                change_public_key: request.change_public_key,
+                funding_public_keys: request.funding_public_keys,
+                max_tx_fee: Some(request.max_tx_fee),
+            },
+        }
+    }
+}
+
+/// Builds and signs a deposit without submitting it. The caller saves the
+/// holder note before publishing the transaction.
+pub async fn prepare_deposit(
+    handle: &Handle,
+    request: Deposit,
+) -> Result<ChannelPrepareDepositResponseBody<ValidatedTx>, Error> {
+    let Deposit {
+        channel_id,
+        amount,
+        holder_public_key,
+        metadata,
+        funding,
+    } = request;
+    let (holder_note, transaction) = prepare_exact_spend(
+        handle,
+        funding,
+        amount,
+        async |wallet, commitment_merkle_root, exact| {
+            let holder_note = Note::new(
+                amount,
+                fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
+                holder_public_key,
+            );
+            // The wallet adopts the holder note when it owns the holder key.
+            if wallet
+                .get_known_addresses()
+                .await?
+                .contains(&holder_public_key)
+                && let Ok(note_set) = ledger_state(handle)
+                    .await?
+                    .mantle_ledger()
+                    .channels()
+                    .note_set_index(channel_id)
+            {
+                wallet.import_note(holder_note, note_set).await?;
+            }
+            let deposit = DepositOp {
+                channel_id,
+                inputs: [exact.nullifier].into(),
+                commitment_merkle_root,
+                outputs: [holder_note.commitment()].into(),
+                excess_value: 0,
+                metadata,
+            };
+            let opening = ZkTransferOpening {
+                inputs: vec![exact.note],
+                outputs: vec![holder_note],
+            };
+            Ok((holder_note, Op::ChannelDeposit(deposit), opening))
+        },
+    )
+    .await?;
+    Ok(ChannelPrepareDepositResponseBody {
+        hash: transaction.hash(),
+        transaction,
+        holder_note,
+    })
+}
+
+/// Funds, signs and submits the withdrawal of `request.notes` from a channel.
+pub async fn withdraw(
+    handle: &Handle,
+    request: ChannelWithdrawRequestBody,
+) -> Result<ChannelWithdrawResponseBody, Error> {
+    let wallet = wallet_api(handle).await?;
+
+    let TipResponse {
+        tip: spend_tip,
+        response: withdrawal,
+    } = wallet
+        .channel_withdrawal(request.tip, request.channel_id, request.notes)
+        .await?;
+    let outputs = withdrawal.opening.outputs.clone();
+    let tx_builder = MantleTxBuilder::new()
+        .push_op_with_opening(Op::ChannelWithdraw(withdrawal.op), withdrawal.opening)
+        .map_err(|error| Error::InvalidInput(error.to_string()))?;
+    // The withdrawal names the channel root of this tip. A funding that fails
+    // releases the notes of `tx_builder` in the wallet.
+    let TipResponse {
+        tip,
+        response: funded_tx_builder,
+    } = wallet
+        .fund_tx(
+            Some(spend_tip),
+            tx_builder.clone(),
+            request.change_public_key,
+            request.funding_public_keys,
+            None,
+            Some(request.max_tx_fee),
+        )
+        .await?;
+    let reserved = added_nullifiers(&tx_builder, &funded_tx_builder);
+    check_funded_tx_fee(&wallet, &funded_tx_builder, request.max_tx_fee, reserved).await?;
 
     let signed_tx = wallet.sign_tx(Some(tip), funded_tx_builder).await?.response;
     let hash = signed_tx.hash();
     mempool::add_tx(handle, signed_tx).await?;
 
-    Ok(ChannelDepositResponseBody { hash })
-}
-
-fn select_notes_covering(
-    mut notes: Vec<(NoteId, Value)>,
-    amount: Value,
-) -> Option<(Vec<NoteId>, Value)> {
-    notes.sort_by_key(|(_, value)| std::cmp::Reverse(*value));
-    let mut selected = Vec::new();
-    let mut total: Value = 0;
-    for (id, value) in notes {
-        if total >= amount {
-            break;
-        }
-        selected.push(id);
-        total = total.saturating_add(value);
-    }
-    (total >= amount).then_some((selected, total))
-}
-
-/// Deposits `amount` out of the notes `funding_public_key` holds, picking the
-/// notes itself: one transaction that transfers the exact amount into a fresh
-/// note and deposits that note.
-pub async fn deposit_amount(
-    handle: &Handle,
-    tip: Option<HeaderId>,
-    channel_id: ChannelId,
-    funding_public_key: ZkPublicKey,
-    amount: Value,
-    metadata: Metadata,
-) -> Result<ChannelDepositResponseBody, Error> {
-    let wallet = wallet_api(handle).await?;
-
-    let notes = wallet
-        .get_balance(tip, funding_public_key)
-        .await?
-        .response
-        .ok_or_else(|| Error::NotFound("Unknown funding address.".into()))?
-        .notes
-        .into_iter()
-        .collect();
-    let (selected_ids, selected_total) = select_notes_covering(notes, amount)
-        .ok_or_else(|| Error::internal("Insufficient funds to cover deposit amount."))?;
-    let change = selected_total - amount;
-
-    // Output 0 is the exact deposit note; any remainder goes back to the same
-    // key as change.
-    let mut outputs = vec![Note::new(amount, funding_public_key)];
-    if change > 0 {
-        outputs.push(Note::new(change, funding_public_key));
-    }
-    let transfer = TransferOp {
-        inputs: Inputs::try_new(selected_ids)
-            .map_err(|error| Error::internal(format!("Invalid transfer inputs: {error:?}")))?,
-        outputs: Outputs::try_new(outputs)
-            .map_err(|error| Error::internal(format!("Invalid transfer outputs: {error:?}")))?,
-    };
-
-    let deposit_note_id = transfer
-        .outputs
-        .utxo_by_index(0, &transfer)
-        .ok_or_else(|| Error::internal("Transfer did not produce a deposit note."))?
-        .id();
-    let deposit = DepositOp {
-        channel_id,
-        inputs: BoundedInputs::from(deposit_note_id).into(),
-        metadata,
-    };
-
-    // Signed with explicit keys rather than `WalletApi::sign_tx`, which
-    // resolves each op's input keys from the committed ledger state: the
-    // deposit consumes the note this same transaction's transfer creates, so
-    // it is not on-chain yet and `sign_tx` would fail with `MissingInputNote`.
-    // `funding_public_key` owns every input, so one signature over the
-    // transaction hash satisfies both op proofs.
-    let tx = Ops::new(
-        fork_digest_in_force(handle).await?,
-        [Op::Transfer(transfer), Op::ChannelDeposit(deposit)],
-    );
-    let signature = wallet
-        .sign_tx_with_zk(tx.hash(), vec![funding_public_key])
-        .await?;
-    let op_proofs = OpProofs::from([OpProof::ZkSig(signature.clone()), OpProof::ZkSig(signature)]);
-    let signed_tx = SignedOps::from_parts(tx, op_proofs)
-        .map_err(|error| Error::internal(format!("Failed to assemble signed tx: {error:?}")))?
-        .preverify()
-        .map_err(|error| Error::internal(format!("Failed to assemble signed tx: {error:?}")))?;
-
-    let hash = signed_tx.hash();
-    mempool::add_tx(handle, signed_tx).await?;
-
-    Ok(ChannelDepositResponseBody { hash })
+    Ok(ChannelWithdrawResponseBody { hash, outputs })
 }

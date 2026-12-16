@@ -10,9 +10,12 @@ use lb_common_http_client::ApiBlock;
 use lb_core::mantle::{
     Note, Op, OpProof, SignedOps, TxHash,
     gas::GasCost,
-    ops::channel::{
-        ChannelId, MsgId,
-        inscribe::{Inscription, InscriptionOp},
+    ops::{
+        ChannelInscribeProof,
+        channel::{
+            ChannelId, MsgId,
+            inscribe::{Inscription, InscriptionOp, MiniBlocks},
+        },
     },
     traits::Hashable as _,
     transactions::{OpProofs, builder::MantleTxBuilder},
@@ -22,10 +25,15 @@ use lb_testing_framework::NodeHttpClient;
 use tracing::info;
 
 use crate::{
-    common::chain::{scan_chain_until, wait_for_transactions_inclusion},
+    common::{
+        chain::{scan_chain_until, wait_for_transactions_inclusion},
+        mantle_channel::{channel_creation_op, channel_creation_proof},
+        wallet::{random_nonce, record_note_openings},
+    },
     cucumber::{
         error::{StepError, StepResult},
         steps::TARGET,
+        utils::logos_to_lepta,
         world::CucumberWorld,
     },
 };
@@ -34,7 +42,7 @@ use crate::{
 /// pull wallet inputs to cover the output, append the fee transfer and return
 /// a transfer proof that the ledger accepts.
 #[when(
-    expr = "I fund a transaction paying {int} LGO from node {string} wallet to wallet {string} as {string}"
+    expr = "I fund a transaction paying {int} LOGOS from node {string} wallet to wallet {string} as {string}"
 )]
 async fn step_fund_payment_transaction(
     world: &mut CucumberWorld,
@@ -69,8 +77,11 @@ async fn fund_and_submit_payment(
     let funding_pk = funding_wallet.public_key()?;
     let client = world.resolve_node_http_client(node_name)?;
 
+    // The receiving test wallet adopts the note from its recorded opening.
+    let receiver_note = Note::new(logos_to_lepta(amount), random_nonce(), receiver_pk);
+    record_note_openings([receiver_note]);
     let tx_builder = MantleTxBuilder::new()
-        .add_ledger_output(Note::new(amount, receiver_pk))
+        .add_ledger_output(receiver_note)
         .map_err(|source| StepError::LogicalError {
             message: format!(
                 "Step `{}` error: failed to add output: {source}",
@@ -112,7 +123,7 @@ async fn fund_and_submit_payment(
 
     info!(
         target: TARGET,
-        "Submitted funded payment `{transaction_alias}` of {amount} LGO from node `{node_name}` wallet"
+        "Submitted funded payment `{transaction_alias}` of {amount} LOGOS from node `{node_name}` wallet"
     );
 
     Ok(tx_hash)
@@ -127,7 +138,7 @@ async fn fund_and_submit_payment(
     reason = "argument count mirrors the step expression"
 )]
 #[when(
-    expr = "I fund {int} transactions paying {int} LGO from node {string} wallet to wallet {string} waiting {int} seconds each as prefix {string}"
+    expr = "I fund {int} transactions paying {int} LOGOS from node {string} wallet to wallet {string} waiting {int} seconds each as prefix {string}"
 )]
 async fn step_fund_payment_transactions_serially(
     world: &mut CucumberWorld,
@@ -182,7 +193,7 @@ async fn step_fund_payment_transactions_serially(
     reason = "argument count mirrors the step expression"
 )]
 #[when(
-    expr = "I fund {int} transactions paying {int} LGO from node {string} wallet to wallet {string} retrying every {int} seconds for {int} seconds each as prefix {string}"
+    expr = "I fund {int} transactions paying {int} LOGOS from node {string} wallet to wallet {string} retrying every {int} seconds for {int} seconds each as prefix {string}"
 )]
 async fn step_fund_payment_transactions_with_retry(
     world: &mut CucumberWorld,
@@ -422,8 +433,9 @@ async fn step_fund_inscription_transaction(
     let funding_pk = funding_wallet.public_key()?;
     let client = world.resolve_node_http_client(&node_name)?;
 
-    // Deterministic sequencer key claiming a fresh channel; every scenario
-    // runs on a fresh chain, so the channel cannot pre-exist.
+    // Deterministic sequencer key creating a fresh channel and inscribing its
+    // first message; every scenario runs on a fresh chain, so the channel
+    // cannot pre-exist.
     let signing_key = Ed25519Key::from_bytes(&[7u8; 32]);
     let channel_id = ChannelId::from(signing_key.public_key().to_bytes());
     let inscription = Inscription::new_unchecked(b"wallet fund endpoint".to_vec());
@@ -432,10 +444,12 @@ async fn step_fund_inscription_transaction(
         inscription,
         parent: MsgId::root(),
         signer: signing_key.public_key().into_unverified(),
+        mini_blocks: MiniBlocks::default(),
     };
 
     let tx_builder = MantleTxBuilder::new()
-        .push_op(Op::ChannelInscribe(inscription_op))
+        .push_op(channel_creation_op(channel_id, &signing_key))
+        .and_then(|tx_builder| tx_builder.push_op(Op::ChannelInscribe(inscription_op)))
         .map_err(|source| StepError::LogicalError {
             message: format!(
                 "Step `{}` error: failed to push inscription op: {source}",
@@ -455,13 +469,15 @@ async fn step_fund_inscription_transaction(
         });
     };
     let ops = response.funded_tx;
-    if ops.len() != 2
-        || !matches!(ops[0], Op::ChannelInscribe(_))
-        || !matches!(ops[1], Op::Transfer(_))
+    if ops.len() != 3
+        || !matches!(ops[0], Op::ChannelConfig(_))
+        || !matches!(ops[1], Op::ChannelInscribe(_))
+        || !matches!(ops[2], Op::Transfer(_))
     {
         return Err(StepError::LogicalError {
             message: format!(
-                "Step `{}` error: funded inscription must be [inscribe, fee transfer], got {} ops",
+                "Step `{}` error: funded inscription must be [config, inscribe, fee transfer], \
+                 got {} ops",
                 step.value,
                 ops.len()
             ),
@@ -470,7 +486,11 @@ async fn step_fund_inscription_transaction(
 
     let tx_hash = ops.hash();
     let signature = signing_key.sign_payload(tx_hash.as_signing_bytes());
-    let op_proofs = OpProofs::from([OpProof::Ed25519Sig(signature), transfer_proof]);
+    let op_proofs = OpProofs::from([
+        channel_creation_proof(),
+        OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(signature)),
+        transfer_proof,
+    ]);
     let signed_tx = SignedOps::from_parts(ops, op_proofs).expect("funded tx should be valid");
 
     world
