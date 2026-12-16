@@ -10,6 +10,8 @@ use lb_utils::bounded::{Bounded, NonEmptyBoundedVec, UpperBoundedVec, UpperRunti
 use serde::{Deserialize, Serialize};
 
 use super::{ChannelId, MsgId};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::mantle::notes::NoteCommitment;
 use crate::{
     block::BlockNumber,
     events::TxEvent,
@@ -22,7 +24,7 @@ use crate::{
             verification_mode::{StandardMode, VerificationMode},
         },
         note_set::{NoteSet, NoteSetIndex, NoteSets, TxBuffer, TxNoteState},
-        notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
+        notes::{InputNullifiers, NoteNullifier, OutputCommitments},
         ops::{
             ChannelInscribeProof, OpId, SignedOperation, ZkTransferProof,
             zk_transfer::{check_zk_transfer_bounds, defer_zk_transfer},
