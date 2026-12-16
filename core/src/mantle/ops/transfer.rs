@@ -229,9 +229,6 @@ pub fn transfer_witness(
                 builder.output(ZkTransferOutputNoteData {
                     public_key: *note.public_key.as_fr(),
                     stake_public_key: *note.stake_public_key.as_fr(),
-                    // TODO: the circuit derives the output nonces since
-                    // RFC-588.
-                    // nonce: note.nonce,
                     value: note.value,
                 })
             })

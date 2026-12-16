@@ -342,8 +342,6 @@ impl<'u> ServiceState<'u> {
         value: Value,
         owner: ZkPublicKey,
         nonce_randomness: Fr,
-        // TODO: the Transfer derives the nonce of its change since RFC-588.
-        // change_nonce: Fr,
         funding_pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
     ) -> Result<(TransferOp, ZkTransferOpening), WalletError> {
         let excluded = tx_builder

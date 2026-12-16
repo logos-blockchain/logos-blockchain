@@ -8,7 +8,6 @@ mod proposal;
 mod relays;
 mod schedule_fingerprint;
 mod tx_selection;
-mod wallet;
 
 use core::fmt::Debug;
 use std::{
@@ -77,6 +76,7 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tracing::{Instrument as _, Level, debug, error, info, instrument, span, trace};
 use tx_selection::{TransactionSelection, block_leader_reward, select_transactions};
 
+pub use crate::schedule_fingerprint::FingerprintSchedule;
 use crate::{
     blend::BlendAdapter,
     kms::{KmsAdapter as _, PreloadKmsService},
@@ -89,7 +89,6 @@ use crate::{
     relays::CryptarchiaConsensusRelays,
     schedule_fingerprint::ReportedScheduleFingerprint,
 };
-pub use crate::{schedule_fingerprint::FingerprintSchedule, wallet::LeaderWalletConfig};
 
 /// How many slots wait for the one underway before the next ones are skipped. A
 /// slot that doesn't win takes a fraction of a slot, so they only pile up
@@ -270,7 +269,6 @@ pub struct LeaderSettings {
     /// [Readiness](https://lip.logos.co/blockchain/raw/bedrock-eras.html#readiness)
     /// describes.
     pub fork_fingerprints: EraSchedule<ForkFingerprint>,
-    pub wallet_config: LeaderWalletConfig,
     /// Storage-recovery bookkeeping, populated by the runtime on startup: the
     /// [`LeaderState`] the leader kept before it stopped.
     pub recovery_data: RecoveryData,
@@ -551,9 +549,6 @@ where
         let LeaderSettings {
             era_schedule,
             fork_fingerprints,
-            // TODO: the reward is paid to the key of the leading note since
-            // RFC-588.
-            // wallet_config,
             ..
         } = self
             .service_resources_handle
@@ -636,9 +631,6 @@ where
                         &kms_api,
                         &mempool,
                         &era_schedule,
-                        // TODO: the reward is paid to the key of the leading
-                        // note since RFC-588.
-                        // wallet_config.funding_pk,
                     )
                 },
                 |(block, reward)| {
@@ -794,9 +786,6 @@ where
         kms_api: &KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>,
         mempool: &MempoolAdapter<Mempool::Item>,
         era_schedule: &EraScheduledConfig,
-        // TODO: the reward is paid to the key of the leading note since
-        // RFC-588.
-        // reward_public_key: ZkPublicKey,
     ) -> Option<(Block<Mempool::Item>, Note)> {
         if Self::tip_has_passed(slot, cryptarchia_api).await {
             return None;
@@ -839,15 +828,10 @@ where
             schedule_fingerprint,
             winning,
             cryptarchia_api,
-            // TODO: the wallet no longer draws the reward note since RFC-588.
-            // wallet_api,
             kms_api,
             mempool,
             tip_state,
             era_schedule,
-            // TODO: the reward is paid to the key of the leading note since
-            // RFC-588.
-            // reward_public_key,
         ))
         .await
         .map_err(|e| {
@@ -932,15 +916,10 @@ where
         schedule_fingerprint: ForkFingerprint,
         winning: WinningNote,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
-        // TODO: the wallet no longer draws the reward note since RFC-588.
-        // wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
         kms: &KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>,
         mempool: &MempoolAdapter<Mempool::Item>,
         ledger_state: LedgerState,
         era_schedule: &EraScheduledConfig,
-        // TODO: the reward is paid to the key of the leading note since
-        // RFC-588.
-        // reward_public_key: ZkPublicKey,
     ) -> Result<(Block<Mempool::Item>, Note), Error> {
         let view = mempool
             .get_mempool_view([0; 32].into())
@@ -1007,10 +986,6 @@ where
         // so that the seed recovers the note. The wallet keeps the note only
         // once the block is about to be published, so a build given up on
         // leaves nothing behind.
-        // TODO: the nonce of the reward derives from the slot since RFC-588.
-        // let reward = wallet_api
-        //     .new_leader_reward(reward_value, reward_public_key)
-        //     .await?;
         let wallet_inputs = lb_pol::PolWalletInputsData {
             reward_public_key: *winning.note.note.note.public_key.as_fr(),
             ..wallet_inputs

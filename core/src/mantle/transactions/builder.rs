@@ -16,7 +16,7 @@ use crate::{
         Note, Op, Value,
         gas::{GasCost, GasOverflow, TxGasCalculator as _},
         notes::{
-            InputNullifiers, NoteNullifier, OutputCommitments, derive_nonce_seed,
+            InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments, derive_nonce_seed,
             derive_output_nonce,
         },
         ops::transfer::TransferOp,
@@ -96,6 +96,11 @@ impl ZkTransferOpening {
             outputs,
             nonce_randomness,
         }
+    }
+
+    // The commitments of the outputs, in output order.
+    pub fn output_commitments(&self) -> impl Iterator<Item = NoteCommitment> + '_ {
+        self.outputs.iter().map(Note::commitment)
     }
 }
 
@@ -249,9 +254,6 @@ impl MantleTxBuilder {
         self,
         context: &OpsContext,
         change_pk: ZkPublicKey,
-        // TODO: the funding Transfer derives the nonce of its change since
-        // RFC-588.
-        // change_nonce: Fr,
         priority_fee: impl Into<PriorityFee>,
     ) -> Result<Option<Self>, TxBuilderError> {
         // Calculate the mandatory fee with a dummy change note so the reserve
@@ -480,10 +482,9 @@ impl MantleTxBuilder {
                 self.funding_inputs.iter().map(|funding| funding.nullifier),
             )
             .map_err(|err| TxBuilderError::from((err, BoundedTag::Inputs)))?;
-            let outputs = OutputCommitments::try_from_iter(
-                self.funding_opening().outputs.iter().map(Note::commitment),
-            )
-            .map_err(|err| TxBuilderError::from((err, BoundedTag::Outputs)))?;
+            let outputs =
+                OutputCommitments::try_from_iter(self.funding_opening().output_commitments())
+                    .map_err(|err| TxBuilderError::from((err, BoundedTag::Outputs)))?;
             ops.try_push(Op::Transfer(TransferOp::new(
                 inputs,
                 outputs,

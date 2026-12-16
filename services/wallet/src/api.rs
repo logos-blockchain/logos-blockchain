@@ -247,27 +247,6 @@ where
         Ok(rx.await??)
     }
 
-    // TODO: the leader derives the nonce of its reward note from the slot since
-    // RFC-588.
-    // // A leader reward note of `value` under `public_key`, with a private
-    // // random nonce, for a block about to be built. The wallet keeps it only
-    // // once it is passed to `track_leader_reward`.
-    // pub async fn new_leader_reward(
-    //     &self,
-    //     value: Value,
-    //     public_key: ZkPublicKey,
-    // ) -> Result<Note, WalletApiError> {
-    //     let (resp_tx, rx) = oneshot::channel();
-    //     self.relay
-    //         .send(WalletMsg::NewLeaderReward {
-    //             value,
-    //             public_key,
-    //             resp_tx,
-    //         })
-    //         .await?;
-    //     Ok(rx.await??)
-    // }
-
     // Keeps `note`, the leader reward note of a block about to be published,
     // returning once the persisted state of the wallet knows it.
     pub async fn track_leader_reward(&self, note: Note) -> Result<(), WalletApiError> {

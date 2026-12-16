@@ -141,9 +141,6 @@ impl ServiceConfig {
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
             era_schedule,
             fork_fingerprints: eras.map(|era| era.parameters.fork_digest.fingerprint()),
-            wallet_config: lb_chain_leader_service::LeaderWalletConfig {
-                funding_pk: user.leader.wallet.funding_pk,
-            },
             recovery_data: recovery_data.clone(),
         };
         (chain_service_settings, chain_leader_settings)

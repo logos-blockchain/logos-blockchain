@@ -94,7 +94,7 @@ pub fn build_step(
             holder_pks,
         },
     )?;
-    let outputs = OutputCommitments::try_from_iter(opening.outputs.iter().map(Note::commitment))
+    let outputs = OutputCommitments::try_from_iter(opening.output_commitments())
         .map_err(WalletError::from)?;
     let step = Step {
         inputs,
@@ -161,7 +161,7 @@ pub fn build_withdrawal(
     let op = ChannelWithdrawOp {
         channel_id,
         inputs: nullifiers,
-        outputs: OutputCommitments::try_from_iter(opening.outputs.iter().map(Note::commitment))
+        outputs: OutputCommitments::try_from_iter(opening.output_commitments())
             .map_err(WalletError::from)?,
         commitment_merkle_root: spend_state.root_of(note_set),
     };

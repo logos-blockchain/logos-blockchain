@@ -388,13 +388,13 @@ static REWARD_RANDOMNESS_V1: LazyLock<Fr> = LazyLock::new(|| {
 // The nonce of the leader reward note of `slot`, as the proof derives it.
 #[must_use]
 pub fn derive_reward_nonce(slot: u64, reward_randomness: Fr) -> Fr {
-    Poseidon2Bn254Hasher::digest(&[*REWARD_NONCE_V1, Fr::from(slot), reward_randomness])
+    ZkHasher::digest(&[*REWARD_NONCE_V1, Fr::from(slot), reward_randomness])
 }
 
 // The reward randomness the Wallet Technical Standard recommends for `slot`.
 #[must_use]
 pub fn derive_reward_randomness(staking_secret_key: Fr, slot: u64) -> Fr {
-    Poseidon2Bn254Hasher::digest(&[*REWARD_RANDOMNESS_V1, staking_secret_key, Fr::from(slot)])
+    ZkHasher::digest(&[*REWARD_RANDOMNESS_V1, staking_secret_key, Fr::from(slot)])
 }
 
 impl From<LeaderPrivate> for lb_pol::PolWitnessInputsData {

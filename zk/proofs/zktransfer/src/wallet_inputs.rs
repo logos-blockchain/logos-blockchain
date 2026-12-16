@@ -50,8 +50,6 @@ impl ZkTransferInputNoteData {
 pub struct ZkTransferOutputNoteData {
     pub public_key: Fr,
     pub stake_public_key: Fr,
-    // TODO: the circuit derives the output nonces since RFC-588.
-    // pub nonce: Fr,
     pub value: u64,
 }
 
@@ -61,8 +59,6 @@ impl ZkTransferOutputNoteData {
         Self {
             public_key: Fr::ZERO,
             stake_public_key: Fr::ZERO,
-            // TODO: the circuit derives the output nonces since RFC-588.
-            // nonce: Fr::ZERO,
             value: 0,
         }
     }

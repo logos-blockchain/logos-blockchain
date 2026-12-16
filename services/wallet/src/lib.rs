@@ -244,16 +244,6 @@ pub enum WalletMsg {
     GenerateRewardKey {
         resp_tx: Sender<Result<ZkPublicKey, WalletServiceError>>,
     },
-    // TODO: the leader derives the nonce of its reward note from the slot
-    // since RFC-588.
-    // // A leader reward note under a private random nonce, for a block about
-    // // to be built. The wallet keeps it only once told to with
-    // // `TrackLeaderReward`.
-    // NewLeaderReward {
-    //     value: Value,
-    //     public_key: ZkPublicKey,
-    //     resp_tx: Sender<Result<Note, WalletServiceError>>,
-    // },
     // Keeps a leader reward note, of a block about to be published, answering
     // once it is persisted.
     TrackLeaderReward {
@@ -446,8 +436,6 @@ impl WalletMsg {
             Self::GetTxContext { .. }
             | Self::SignTxWithEd25519 { .. }
             | Self::GenerateRewardKey { .. }
-            // TODO: removed since RFC-588.
-            // | Self::NewLeaderReward { .. }
             | Self::TrackLeaderReward { .. }
             | Self::ImportNote { .. }
             | Self::GetKnownAddresses { .. }
@@ -1083,18 +1071,6 @@ where
                     debug!(target: LOG_TARGET, "Failed to respond to GenerateRewardKey");
                 }
             }
-            // TODO: the leader derives the nonce of its reward note from the
-            // slot since RFC-588.
-            // WalletMsg::NewLeaderReward {
-            //     value,
-            //     public_key,
-            //     resp_tx,
-            // } => {
-            //     let note = Note::new(value, random_nonce(), public_key);
-            //     if resp_tx.send(Ok(note)).is_err() {
-            //         debug!(target: LOG_TARGET, "Failed to respond to NewLeaderReward");
-            //     }
-            // }
             WalletMsg::TrackLeaderReward { note, resp_tx } => {
                 let result = Self::track_leader_reward(note, state, storage, kms).await;
                 if resp_tx.send(result).is_err() {
@@ -1801,9 +1777,6 @@ where
         tx_builder: &MantleTxBuilder,
         funded: &MantleTxBuilder,
         change_pk: ZkPublicKey,
-        // TODO: the funding Transfer derives the nonce of its change since
-        // RFC-588.
-        // change_nonce: Fr,
         state: &mut ServiceState<'_>,
         storage: &StorageApi<Tx>,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,

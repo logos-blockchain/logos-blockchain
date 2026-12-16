@@ -77,8 +77,6 @@ pub struct NoteSetSpend {
     pub outputs: Vec<Note>,
     pub excess: Value,
     pub change_pk: ZkPublicKey,
-    // TODO: the ZkTransfer derives the nonce of its change since RFC-588.
-    // pub change_nonce: Fr,
     pub nonce_randomness: Fr,
     pub holder_pks: Vec<ZkPublicKey>,
 }
@@ -565,8 +563,6 @@ impl WalletState {
         owner: ZkPublicKey,
         nonce_randomness: Fr,
         change_pk: ZkPublicKey,
-        // TODO: the Transfer derives the nonce of its change since RFC-588.
-        // change_nonce: Fr,
         pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
         excluded: &HashSet<NoteNullifier>,
     ) -> Result<(TransferOp, ZkTransferOpening), WalletError> {
@@ -606,7 +602,7 @@ impl WalletState {
         );
         let op = TransferOp::new(
             nullifiers,
-            OutputCommitments::try_from_iter(opening.outputs.iter().map(Note::commitment))?,
+            OutputCommitments::try_from_iter(opening.output_commitments())?,
             self.ledger_root(),
             0,
         );
