@@ -1319,10 +1319,11 @@ mod tests {
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
             _additional_blocks: AdditionalBlocks,
-        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
-            Ok(Box::new(stream::iter(
-                self.download.clone().into_iter().map(Ok),
-            )))
+        ) -> Result<BoxedStream<BoxedStream<Result<(HeaderId, Self::Block), DynError>>>, DynError>
+        {
+            let response: BoxedStream<_> =
+                Box::new(stream::iter(self.download.clone().into_iter().map(Ok)));
+            Ok(Box::new(stream::iter([response])))
         }
     }
 

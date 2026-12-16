@@ -535,7 +535,7 @@ where
                 if !is_recoverable_apply_error(&e) {
                     self.orphan_downloader().insert_rejected_block(block_id);
                 }
-                self.orphan_downloader().cancel_active_download();
+                self.orphan_downloader().reject_pending_block();
             }
         }
     }
