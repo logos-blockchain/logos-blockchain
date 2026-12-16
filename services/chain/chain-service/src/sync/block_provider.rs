@@ -349,8 +349,14 @@ where
 
         match start_info.location {
             BlockLocation::Engine => {
-                Self::compute_path_from_engine(cryptarchia, start_info.id, target_info.id, limit)
+                Self::compute_path_from_engine(cryptarchia, start_info.id, target_info.id, limit)?
                     .map(Into::into)
+                    .ok_or_else(|| {
+                        GetBlocksError::InvalidState(format!(
+                            "Couldn't reach start_block: {:?}",
+                            start_info.id
+                        ))
+                    })
             }
 
             BlockLocation::Storage => {
@@ -366,12 +372,14 @@ where
         }
     }
 
+    /// Computes the path of `[start_block, target_block]`, walking the engine
+    /// back from `target_block`. Returns `None` if `start_block` is not found.
     fn compute_path_from_engine(
         cryptarchia: &lb_cryptarchia_engine::Cryptarchia<HeaderId>,
         start_block: HeaderId,
         target_block: HeaderId,
         limit: NonZeroUsize,
-    ) -> Result<VecDeque<HeaderId>, GetBlocksError> {
+    ) -> Result<Option<VecDeque<HeaderId>>, GetBlocksError> {
         let mut path = VecDeque::new();
         let branches = cryptarchia.branches();
 
@@ -384,7 +392,7 @@ where
             }
 
             if current == start_block {
-                return Ok(path);
+                return Ok(Some(path));
             }
 
             match branches.get(&current).map(Branch::parent) {
@@ -396,16 +404,17 @@ where
                     }
                     current = parent;
                 }
-                None => {
-                    return Err(GetBlocksError::InvalidState(format!(
-                        "Couldn't reach start_block: {start_block:?}"
-                    )));
-                }
+                None => return Ok(None),
             }
         }
     }
 
-    /// Builds a list of block IDs using storage scan + engine path when needed
+    /// Builds the path from `start_block_slot` to `target_block`: the blocks in
+    /// storage, continued with the blocks in the engine.
+    ///
+    /// Returns instead:
+    /// - an empty path if storage has no block from `start_block_slot`,
+    /// - only the stored blocks if the engine doesn't continue them.
     async fn compute_path_from_storage_and_engine(
         &self,
         cryptarchia: &lb_cryptarchia_engine::Cryptarchia<HeaderId>,
@@ -418,9 +427,10 @@ where
             .scan_immutable_block_ids(start_block_slot..=target_block_slot, limit)
             .await?;
 
-        if let Some(last_id) = storage_path.last()
-            && *last_id == target_block
-        {
+        let Some(&last_stored) = storage_path.last() else {
+            return Ok(storage_path);
+        };
+        if last_stored == target_block {
             return Ok(storage_path);
         }
 
@@ -429,17 +439,20 @@ where
             return Ok(storage_path);
         };
 
-        let lib = cryptarchia.lib();
-        // Both paths can include LIB.
-        let overlap = usize::from(storage_path.last() == Some(&lib));
-        let engine_path = Self::compute_path_from_engine(
+        // Scan engine from the `last_stored` block
+        let Some(engine_path) = Self::compute_path_from_engine(
             cryptarchia,
-            lib,
+            last_stored,
             target_block,
-            remaining_limit.saturating_add(overlap),
-        )?;
+            // Scan one more block due to overlap (`last_stored`)
+            remaining_limit.saturating_add(1),
+        )?
+        else {
+            return Ok(storage_path);
+        };
 
-        storage_path.extend(engine_path.into_iter().skip(overlap));
+        // Skip an overlapped block (`last_stored`) from `engine_path`
+        storage_path.extend(engine_path.into_iter().skip(1));
 
         Ok(storage_path)
     }
@@ -662,6 +675,43 @@ mod tests {
             .await;
     }
 
+    // LIB advanced in storage after the block tree was cloned.
+    #[tokio::test]
+    async fn test_storage_path_past_lib_continues_after_its_last_block() {
+        let mut env = TestEnv::new().await;
+        let ids = env.setup_hybrid_chain_indexed(3, 3, 5).await;
+
+        let known_blocks = HashSet::from([ids[0]]);
+        let expected = &ids[1..=5];
+        env.provider.config.batch_size = NonZeroUsize::new(expected.len()).unwrap();
+        env.retrieve_and_validate_blocks(ids[5], &known_blocks, expected)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn test_storage_path_ending_at_lib_parent_continues_from_lib() {
+        let mut env = TestEnv::new().await;
+        let ids = env.setup_hybrid_chain_indexed(3, 2, 2).await;
+
+        let known_blocks = HashSet::from([ids[0]]);
+        let expected = &ids[1..=4];
+        env.provider.config.batch_size = NonZeroUsize::new(expected.len()).unwrap();
+        env.retrieve_and_validate_blocks(ids[4], &known_blocks, expected)
+            .await;
+    }
+
+    // Blocks between the storage path and LIB are not indexed yet.
+    #[tokio::test]
+    async fn test_storage_path_before_lib_parent_stops_at_its_last_block() {
+        let mut env = TestEnv::new().await;
+        let ids = env.setup_hybrid_chain_indexed(4, 2, 2).await;
+
+        let known_blocks = HashSet::from([ids[0]]);
+        env.provider.config.batch_size = NonZeroUsize::new(5).unwrap();
+        env.retrieve_and_validate_blocks(ids[5], &known_blocks, &ids[1..=1])
+            .await;
+    }
+
     #[tokio::test]
     async fn test_error_target_not_found() {
         let mut env = TestEnv::new().await;
@@ -859,12 +909,29 @@ mod tests {
             immutable_count: usize,
             unfinalized_count: usize,
         ) -> Vec<HeaderId> {
+            self.setup_hybrid_chain_indexed(immutable_count, unfinalized_count, immutable_count)
+                .await
+        }
+
+        /// Builds a chain with LIB in the engine, and the first
+        /// `immutable_index_count` blocks indexed as immutable in storage,
+        /// which can stop before LIB or go past it.
+        async fn setup_hybrid_chain_indexed(
+            &mut self,
+            immutable_count: usize,
+            unfinalized_count: usize,
+            immutable_index_count: usize,
+        ) -> Vec<HeaderId> {
             let blocks = self.create_block_sequence(immutable_count + unfinalized_count);
-            let (immutable, unfinalized) = blocks.split_at(immutable_count);
-            for (block, id, _, slot) in immutable {
-                self.store_block_in_storage(block, *id, *slot).await;
+            for (index, (block, id, _, slot)) in blocks.iter().enumerate() {
+                if index < immutable_index_count {
+                    self.store_block_in_storage(block, *id, *slot).await;
+                } else {
+                    self.store_block_only(block, *id).await;
+                }
             }
 
+            let (immutable, unfinalized) = blocks.split_at(immutable_count);
             let (_, lib, parent, slot) = immutable.last().expect("hybrid chain has a LIB");
             self.cryptarchia = Cryptarchia::from_lib(
                 *lib,
@@ -875,11 +942,10 @@ mod tests {
                 immutable_count as u64,
                 UncleSlots::default(),
             );
-            for (block, id, parent, slot) in unfinalized {
+            for (_, id, parent, slot) in unfinalized {
                 self.cryptarchia
                     .receive_block(*id, *parent, *slot, UncleSlots::default())
                     .unwrap();
-                self.store_block_only(block, *id).await;
             }
 
             blocks.into_iter().map(|(_, id, ..)| id).collect()
