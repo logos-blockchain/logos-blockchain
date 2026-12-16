@@ -154,7 +154,7 @@ pub const fn genesis_density_window(
     security_param: NonZero<u32>,
     slot_activation_coeff: ProperFraction,
 ) -> u64 {
-    let NonNegativeRatio {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = slot_activation_coeff.get();
@@ -179,7 +179,7 @@ pub const fn average_slots_for_blocks(
     num_blocks: NonZero<u32>,
     slot_activation_coeff: ProperFraction,
 ) -> NonZero<u64> {
-    let NonNegativeRatio {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = slot_activation_coeff.get();

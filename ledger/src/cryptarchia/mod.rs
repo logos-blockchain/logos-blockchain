@@ -33,7 +33,7 @@ use lb_core::{
 use lb_cryptarchia_engine::{Epoch, Slot, UncleSlots};
 use lb_groth16::{Fr, fr_from_bytes};
 use lb_log_targets::ledger;
-use lb_utils::math::{NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
 /// The precision the total stake inference scales the slot activation
 /// coefficient and the learning rate by, truncating each: it cannot measure a
@@ -991,8 +991,8 @@ fn update_storage_market(
 
 /// The numerator and the denominator of `fraction`, as the integers the
 /// markets compute with.
-fn ratio_parts(fraction: ProperFraction) -> (u128, NonZeroU128) {
-    let NonNegativeRatio {
+fn ratio_parts(fraction: ProperU32Fraction) -> (u128, NonZeroU128) {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = fraction.get();
@@ -1035,7 +1035,7 @@ pub mod tests {
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Ed25519Signature, ZkKey, ZkPublicKey, kdf_public_key,
     };
-    use lb_utils::math::PositiveRatio;
+    use lb_utils::math::PositiveU32Ratio;
     use num_bigint::BigUint;
     use rand::Rng as _;
 
@@ -1319,27 +1319,27 @@ pub mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: BlockRewardsConfig::new(
                 BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: GAS_PROFILE,

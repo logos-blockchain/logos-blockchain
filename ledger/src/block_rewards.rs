@@ -5,7 +5,7 @@ use lb_core::mantle::Value;
 use lb_log_targets::ledger;
 use lb_utils::{
     bounded::{BoundedError, ResizableRuntimeBoundedVecDeque, RuntimeBounded},
-    math::{NonNegativeRatio, ProperFraction},
+    math::{NonNegativeU32Ratio, ProperU32Fraction},
 };
 
 use crate::config::{BlockRewardsConfig, EmissionRatio};
@@ -13,8 +13,8 @@ use crate::config::{BlockRewardsConfig, EmissionRatio};
 /// `fraction` of the supply cap `max_supply`, rounded down, if it fits in a
 /// [`Value`].
 #[must_use]
-pub const fn fraction_of_supply(fraction: ProperFraction, max_supply: Value) -> Option<Value> {
-    let NonNegativeRatio {
+pub const fn fraction_of_supply(fraction: ProperU32Fraction, max_supply: Value) -> Option<Value> {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = fraction.get();
@@ -298,7 +298,7 @@ pub fn block_reward(
 /// share leaves.
 #[must_use]
 pub fn leader_share(block_reward: Value, config: &BlockRewardsConfig) -> Value {
-    let NonNegativeRatio {
+    let NonNegativeU32Ratio {
         numerator: blend_numerator,
         denominator,
     } = config.blend_share().get();
@@ -330,19 +330,19 @@ mod tests {
 
     /// The slot activation coefficient of a block every 30 seconds, the time
     /// step of the specification.
-    const SLOT_ACTIVATION_COEFF: ProperFraction =
-        ProperFraction::new(1, NonZero::new(30).unwrap()).unwrap();
+    const SLOT_ACTIVATION_COEFF: ProperU32Fraction =
+        ProperU32Fraction::new(1, NonZero::new(30).unwrap()).unwrap();
 
     /// The parameters of the block rewards specification.
     const PARAMETERS: BlockRewardsParameters = BlockRewardsParameters {
-        max_emission_rate: ProperFraction::new(1, NonZero::new(100).unwrap()).unwrap(),
-        min_emission_rate: NonNegativeRatio::new(0, NonZero::new(1).unwrap()),
-        stake_target: ProperFraction::new(3, NonZero::new(10).unwrap()).unwrap(),
-        pooled_fees_target: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
-        stake_deviation_weight: NonNegativeRatio::new(1, NonZero::new(4).unwrap()),
-        pooled_fees_weight: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+        max_emission_rate: ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+        min_emission_rate: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
+        stake_target: ProperU32Fraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+        pooled_fees_target: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
+        stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZero::new(4).unwrap()),
+        pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
         pooled_fees_window: NonZero::new(120).unwrap(),
-        blend_share: ProperFraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+        blend_share: ProperU32Fraction::new(6, NonZero::new(10).unwrap()).unwrap(),
     };
 
     /// The block rewards of the specification, on its cap and time step.
@@ -379,7 +379,7 @@ mod tests {
             PARAMETERS,
             MAX_SUPPLY,
             SLOT_DURATION,
-            ProperFraction::new(1, NonZero::new(20).unwrap()).unwrap(),
+            ProperU32Fraction::new(1, NonZero::new(20).unwrap()).unwrap(),
         )
         .unwrap();
         assert_eq!(config.fee_average_numerator(), 15_768);
@@ -398,7 +398,7 @@ mod tests {
     fn the_minimum_emission_rate_offsets_the_weight() {
         let config = BlockRewardsConfig::new(
             BlockRewardsParameters {
-                min_emission_rate: NonNegativeRatio::new(1, NonZero::new(100).unwrap()),
+                min_emission_rate: NonNegativeU32Ratio::new(1, NonZero::new(100).unwrap()),
                 ..PARAMETERS
             },
             MAX_SUPPLY,
@@ -439,7 +439,7 @@ mod tests {
         assert_eq!(
             BlockRewardsConfig::new(
                 BlockRewardsParameters {
-                    stake_deviation_weight: NonNegativeRatio::new(0, NonZero::new(1).unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
                     ..PARAMETERS
                 },
                 MAX_SUPPLY,

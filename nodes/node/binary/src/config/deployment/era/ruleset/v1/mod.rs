@@ -55,7 +55,7 @@ mod tests {
 
     use lb_core::mantle::gas::Gas;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::NonNegativeRatio;
+    use lb_utils::math::NonNegativeU32Ratio;
 
     use super::{Parameters, cryptarchia::SlotActivationCoeff};
     use crate::config::{DeploymentSettings, deployment::InvalidDeployment};
@@ -78,8 +78,8 @@ mod tests {
         validate(change).unwrap_err().to_string()
     }
 
-    fn ratio(numerator: u32, denominator: u32) -> NonNegativeRatio {
-        NonNegativeRatio::new(numerator, NonZero::new(denominator).unwrap())
+    fn ratio(numerator: u32, denominator: u32) -> NonNegativeU32Ratio {
+        NonNegativeU32Ratio::new(numerator, NonZero::new(denominator).unwrap())
     }
 
     fn coeff(numerator: u32, denominator: u32) -> SlotActivationCoeff {

@@ -44,7 +44,7 @@ use lb_ledger::{
 };
 use lb_storage_service::api::requests::StorageMsg;
 use lb_time::era::{Era, EraEntriesAfterGenesis, EraTiming};
-use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 use overwatch::services::{
     relay::{InboundRelay, OutboundRelay, Relay},
     state::{NoOperator, NoState},
@@ -1162,27 +1162,27 @@ fn ledger_config() -> lb_ledger::Config {
         channel_withdraw_delay: 86_400.into(),
         execution_market: lb_ledger::config::ExecutionMarketConfig {
             max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-            fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-            ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+            fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+            ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
         },
         storage_market: lb_ledger::config::StorageMarketConfig {
-            max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-            ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+            max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+            ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
         },
         block_rewards: lb_ledger::config::BlockRewardsConfig::new(
             lb_ledger::config::BlockRewardsParameters {
-                max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                 pooled_fees_window: 120.try_into().unwrap(),
-                blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
             },
             10_000_000_000_000_000_000,
             1.try_into().unwrap(),
-            ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+            ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
         )
         .unwrap(),
         gas_profile: GAS_PROFILE,

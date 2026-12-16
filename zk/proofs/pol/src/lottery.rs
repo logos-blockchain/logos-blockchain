@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use astro_float::{BigFloat, Consts, Radix, RoundingMode, Sign};
 use lb_groth16::Fr;
-use lb_utils::math::ProperFraction;
+use lb_utils::math::ProperU32Fraction;
 use num_bigint::BigUint;
 use num_traits::{CheckedSub as _, Num as _};
 

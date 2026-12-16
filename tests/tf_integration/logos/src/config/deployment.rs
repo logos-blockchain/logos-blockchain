@@ -15,7 +15,7 @@ use lb_node::config::{
     RunConfig,
     deployment::{DeploymentSettings, EraDeclarations, era::ruleset::EraRuleset},
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use rand::{Rng, RngExt as _, SeedableRng as _};
 use testing_framework_core::topology::{DeploymentProvider, DeploymentSeed, DynTopologyError};
 use thiserror::Error;
@@ -28,8 +28,8 @@ use crate::{DeploymentPlan, config::PreparedDeployment, get_reserved_available_u
 
 pub type DynError = Box<dyn Error + Send + Sync + 'static>;
 const DEFAULT_SLOT_TIME_IN_SECS: u64 = 1;
-const DEFAULT_ACTIVE_SLOT_COEFF: NonNegativeRatio =
-    NonNegativeRatio::new(1, NonZeroU32::new(10).unwrap());
+const DEFAULT_ACTIVE_SLOT_COEFF: NonNegativeU32Ratio =
+    NonNegativeU32Ratio::new(1, NonZeroU32::new(10).unwrap());
 const DEFAULT_SECURITY_PARAM: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
 fn constrain_default_uncle_reference_window(
@@ -169,8 +169,8 @@ impl CucumberParameterSet {
     }
 
     #[must_use]
-    pub const fn slot_activation_coeff(self) -> NonNegativeRatio {
-        NonNegativeRatio::new(
+    pub const fn slot_activation_coeff(self) -> NonNegativeU32Ratio {
+        NonNegativeU32Ratio::new(
             self.slot_activation_coeff_numerator,
             NonZeroU32::new(self.slot_activation_coeff_denominator)
                 .expect("named Cucumber coefficient denominator must be non-zero"),
@@ -311,7 +311,7 @@ pub struct TopologyConfig {
     requested_genesis_time: Option<GenesisTime>,
     genesis_time: Option<GenesisTime>,
     pub slot_duration: Option<Duration>,
-    pub active_slot_coeff: NonNegativeRatio,
+    pub active_slot_coeff: NonNegativeU32Ratio,
     pub security_param: NonZeroU32,
     cucumber_parameter_set: Option<CucumberParameterSet>,
     era_boundary_schedule: Option<EraBoundarySchedule>,
@@ -565,7 +565,7 @@ impl DeploymentBuilder {
         numerator: u32,
         denominator: NonZeroU32,
     ) -> Self {
-        self.config.active_slot_coeff = NonNegativeRatio::new(numerator, denominator);
+        self.config.active_slot_coeff = NonNegativeU32Ratio::new(numerator, denominator);
         self
     }
 

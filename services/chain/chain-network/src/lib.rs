@@ -40,7 +40,7 @@ use lb_tx_service::{
     TxMempoolService, backend::RecoverableMempool,
     network::NetworkAdapter as MempoolNetworkAdapter, storage::MempoolStorageAdapter,
 };
-use lb_utils::{bounded::BoundedError, math::ProperFraction, tokio::task::spawn};
+use lb_utils::{bounded::BoundedError, math::ProperU32Fraction, tokio::task::spawn};
 use network::NetworkAdapter;
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
@@ -148,7 +148,7 @@ pub struct ChainNetworkEraSettings {
     /// The era's active slot coefficient `f`: blocks are expected `1/f` slots
     /// apart, which sets how often the tip poll runs and how far the local tip
     /// may lag before it polls.
-    pub slot_activation_coeff: ProperFraction,
+    pub slot_activation_coeff: ProperU32Fraction,
     /// The most uncles, transactions and transaction bytes a block of the era
     /// may hold: what a block rebuilt from a proposal of the era is held to.
     pub block_limits: BlockLimits,

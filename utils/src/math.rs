@@ -240,38 +240,38 @@ impl NonNegativeRatio {
 
 /// A fraction strictly between 0 and 1: a proper fraction other than zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
-#[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
-pub struct ProperFraction(NonNegativeRatio);
+#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
+pub struct ProperU32Fraction(NonNegativeU32Ratio);
 
-impl ProperFraction {
+impl ProperU32Fraction {
     /// `numerator / denominator`, if it lies strictly between 0 and 1.
     #[must_use]
     pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
         if numerator == 0 || numerator >= denominator.get() {
             return None;
         }
-        Some(Self(NonNegativeRatio::new(numerator, denominator)))
+        Some(Self(NonNegativeU32Ratio::new(numerator, denominator)))
     }
 
     #[must_use]
-    pub const fn get(self) -> NonNegativeRatio {
+    pub const fn get(self) -> NonNegativeU32Ratio {
         self.0
     }
 }
 
-impl Deref for ProperFraction {
-    type Target = NonNegativeRatio;
+impl Deref for ProperU32Fraction {
+    type Target = NonNegativeU32Ratio;
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl TryFrom<NonNegativeRatio> for ProperFraction {
+impl TryFrom<NonNegativeU32Ratio> for ProperU32Fraction {
     type Error = String;
 
-    fn try_from(ratio: NonNegativeRatio) -> Result<Self, Self::Error> {
-        let NonNegativeRatio {
+    fn try_from(ratio: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU32Ratio {
             numerator,
             denominator,
         } = ratio;
@@ -280,8 +280,8 @@ impl TryFrom<NonNegativeRatio> for ProperFraction {
     }
 }
 
-impl From<ProperFraction> for NonNegativeRatio {
-    fn from(fraction: ProperFraction) -> Self {
+impl From<ProperU32Fraction> for NonNegativeU32Ratio {
+    fn from(fraction: ProperU32Fraction) -> Self {
         fraction.0
     }
 }
@@ -298,20 +298,20 @@ impl PositiveRatio {
         if numerator == 0 {
             return None;
         }
-        Some(Self(NonNegativeRatio::new(numerator, denominator)))
+        Some(Self(NonNegativeU32Ratio::new(numerator, denominator)))
     }
 
     #[must_use]
-    pub const fn get(self) -> NonNegativeRatio {
+    pub const fn get(self) -> NonNegativeU32Ratio {
         self.0
     }
 }
 
-impl TryFrom<NonNegativeRatio> for PositiveRatio {
+impl TryFrom<NonNegativeU32Ratio> for PositiveU32Ratio {
     type Error = String;
 
-    fn try_from(ratio: NonNegativeRatio) -> Result<Self, Self::Error> {
-        let NonNegativeRatio {
+    fn try_from(ratio: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU32Ratio {
             numerator,
             denominator,
         } = ratio;
@@ -320,8 +320,8 @@ impl TryFrom<NonNegativeRatio> for PositiveRatio {
     }
 }
 
-impl From<PositiveRatio> for NonNegativeRatio {
-    fn from(ratio: PositiveRatio) -> Self {
+impl From<PositiveU32Ratio> for NonNegativeU32Ratio {
+    fn from(ratio: PositiveU32Ratio) -> Self {
         ratio.0
     }
 }
@@ -436,10 +436,10 @@ mod tests {
 
     #[test]
     fn proper_fraction_basic() {
-        assert!(ProperFraction::new(1, 2.try_into().unwrap()).is_some());
-        assert!(ProperFraction::new(0, 2.try_into().unwrap()).is_none());
-        assert!(ProperFraction::new(2, 2.try_into().unwrap()).is_none());
-        assert!(ProperFraction::new(3, 2.try_into().unwrap()).is_none());
+        assert!(ProperU32Fraction::new(1, 2.try_into().unwrap()).is_some());
+        assert!(ProperU32Fraction::new(0, 2.try_into().unwrap()).is_none());
+        assert!(ProperU32Fraction::new(2, 2.try_into().unwrap()).is_none());
+        assert!(ProperU32Fraction::new(3, 2.try_into().unwrap()).is_none());
     }
 
     mod serde_tests {
@@ -465,7 +465,7 @@ mod tests {
         }
         #[derive(Debug, Deserialize)]
         struct Fraction {
-            value: ProperFraction,
+            value: ProperU32Fraction,
         }
 
         #[test]
@@ -510,7 +510,7 @@ mod tests {
                 serde_json::from_str(r#"{"value": {"numerator": 1, "denominator": 8}}"#).unwrap();
             assert_eq!(
                 ok.value,
-                ProperFraction::new(1, 8.try_into().unwrap()).unwrap()
+                ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap()
             );
 
             for (numerator, denominator) in [(0, 8), (8, 8)] {

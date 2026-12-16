@@ -17,7 +17,7 @@ pub fn core_quota(
     cover_replication_factor: u64,
     membership_size: usize,
 ) -> Result<Quota, CircuitIntegerOutOfRange> {
-    let NonNegativeRatio {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = message_frequency_per_round.get();
@@ -48,7 +48,7 @@ mod tests {
     use std::num::{NonZeroU32, NonZeroU64};
 
     use lb_blend_proofs::quota::Quota;
-    use lb_utils::math::PositiveRatio;
+    use lb_utils::math::PositiveU32Ratio;
 
     use super::core_quota;
 

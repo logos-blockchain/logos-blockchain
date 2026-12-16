@@ -101,7 +101,7 @@ impl Settings {
     pub const fn rounds_per_observation_window(&self) -> NonZeroU128 {
         let peering_degree = self.core.target_peering_degree.get() as u128;
         let cover = &self.core.scheduler.cover;
-        let NonNegativeRatio {
+        let NonNegativeU32Ratio {
             numerator,
             denominator,
         } = cover.message_frequency_per_round.get();
@@ -341,7 +341,7 @@ pub struct SchedulerSettings {
 #[derive(Serialize, Deserialize, Clone, Debug, BinaryEncode)]
 pub struct CoverTrafficSettings {
     /// `F_c`: frequency at which cover messages are generated per round.
-    pub message_frequency_per_round: PositiveRatio,
+    pub message_frequency_per_round: PositiveU32Ratio,
     /// `R_c`: the redundancy of cover messages. A core node's quota, and so the
     /// cover messages it sends, grow to `1 + R_c` times what `F_c` gives.
     pub replication_factor: CoverReplicationFactor,

@@ -17,7 +17,7 @@ use lb_core::{
 };
 use lb_cryptarchia_engine::Slot;
 use lb_log_targets::ledger;
-use lb_utils::math::PositiveRatio;
+use lb_utils::math::PositiveU32Ratio;
 pub use target_epoch::{Network, RewardEstimate};
 use tracing::debug;
 
@@ -269,7 +269,7 @@ where
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardsParameters {
     pub rounds_per_epoch: NonZeroU64,
-    pub message_frequency_per_round: PositiveRatio,
+    pub message_frequency_per_round: PositiveU32Ratio,
     pub cover_replication_factor: u64,
     pub num_blend_layers: NonZeroU64,
     pub data_replication_factor: u64,

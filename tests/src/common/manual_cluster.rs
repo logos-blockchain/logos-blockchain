@@ -14,7 +14,7 @@ use lb_testing_framework::{
     record_system_monitor_event, register_system_monitor_output_file,
     unregister_system_monitor_output_file,
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use lb_wallet::SPEND_ROOT_DEPTH;
 use reqwest::Url;
 use tempfile::TempDir;
@@ -196,7 +196,7 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
             parameters.time.slot_duration_in_seconds = NonZero::new(2).expect("nonzero");
             parameters.cryptarchia.security_param = NonZero::new(3).expect("nonzero");
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().expect("nonzero"))
+                NonNegativeU32Ratio::new(1, 2.try_into().expect("nonzero"))
                     .try_into()
                     .expect("1/2 is a valid slot activation coefficient");
             // The widest uncle reference window k allows, ⌊0.6k⌋.
