@@ -150,7 +150,7 @@ jobs:
         run: nix build .#logos-blockchain-node-windows-x86_64
 
       - name: Tar node binary
-        run: tar -czf ${{ env.BINARY_NAME }}.tar.gz -C result/bin logos-blockchain-node.exe
+        run: tar -czf "${BINARY_NAME}.tar.gz" -C result/bin logos-blockchain-node.exe
 
       - name: Upload binary tar (x86_64)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
