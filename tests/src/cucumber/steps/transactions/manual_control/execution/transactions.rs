@@ -299,7 +299,7 @@ fn approximate_equal_split_value(
     }
     let output_and_change_count = outputs_per_wallet
         .checked_add(1)
-        .and_then(|count| u64::try_from(count).ok())
+        .map(|count| count as u64)
         .ok_or_else(|| StepError::InvalidArgument {
             message: "mempool diagnostic split output count is too large".to_owned(),
         })?;

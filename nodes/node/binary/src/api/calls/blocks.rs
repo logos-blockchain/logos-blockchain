@@ -14,6 +14,7 @@ use lb_core::{
 };
 use lb_log_targets::api;
 use lb_storage_service::api::StorageApi;
+use lb_utils::num::LosslessFrom as _;
 use serde::Serialize;
 use tokio_stream::wrappers::BroadcastStream;
 use tracing::warn;
@@ -408,7 +409,7 @@ fn slot_range_limit(slot_from: Slot, slot_to: Slot) -> Option<NonZeroUsize> {
         .into_inner()
         .checked_sub(slot_from.into_inner())
         .and_then(|diff| diff.checked_add(1))
-        .and_then(|diff| usize::try_from(diff).ok())
+        .map(usize::lossless_from)
         .and_then(NonZeroUsize::new)
 }
 

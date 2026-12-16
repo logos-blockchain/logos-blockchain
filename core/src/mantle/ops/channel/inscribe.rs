@@ -141,7 +141,7 @@ impl BinaryDecode for InscriptionOp {
             signer,
             mini_blocks,
         };
-        if operation.inscriptions_len() > usize::try_from(*max_op_data_size).unwrap_or(usize::MAX) {
+        if operation.inscriptions_len() > *max_op_data_size as usize {
             return Err(DecodeError::invalid_value::<Self>(
                 "the inscriptions of an inscribe total more than the era's max_op_data_size bytes",
             ));
