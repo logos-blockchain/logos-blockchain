@@ -55,6 +55,16 @@ impl From<SlotTimeout> for u32 {
     }
 }
 
+// When both are non-zero, the timeout must not exceed the timeframe, otherwise
+// the round-robin would move the turn back to an earlier key. A timeout of 0
+// passes since it is at most any timeframe.
+pub(crate) const fn posting_timeout_within_timeframe(
+    posting_timeframe: &SlotTimeframe,
+    posting_timeout: &SlotTimeout,
+) -> bool {
+    posting_timeframe.0 == 0 || posting_timeout.0 <= posting_timeframe.0
+}
+
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum Error {
     #[error("Invalid parent {parent:?} for channel {channel_id:?}, expected {actual:?}")]
