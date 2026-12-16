@@ -37,9 +37,9 @@ use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 use logos_blockchain_ledger::{
     Config, LedgerState,
     config::{
-        BlendPoWConfig, BlockRewardsConfig, BlockRewardsParameters, EraScheduledConfig,
-        ExecutionMarketConfig, MaxGasPerBlock, ModulusShift, PoWConfig, RewardPoWConfig,
-        StorageMarketConfig, config_for_slot,
+        BlendPoWConfig, BlockRewardsConfig, BlockRewardsParameters, EmaSmoothing,
+        EraScheduledConfig, ExecutionMarketConfig, MaxGasPerBlock, ModulusShift, PoWConfig,
+        PowFeeShare, RewardPoWConfig, StorageMarketConfig, config_for_slot,
     },
     mantle::sdp::{ServiceRewardsParameters, rewards},
 };
@@ -263,6 +263,21 @@ pub fn single_era(config: Config) -> EraScheduledConfig {
     .map(move |_| config.clone())
 }
 
+/// The reward config of the fixture's era, whose genesis reward difficulty,
+/// its minimum, is `2^-minimum_difficulty`.
+pub fn reward_config(minimum_difficulty: ModulusShift) -> RewardPoWConfig {
+    RewardPoWConfig::new(
+        minimum_difficulty,
+        EmaSmoothing::new(9, NonZero::new(10).unwrap()).unwrap(),
+        NonZero::new(100).unwrap(),
+        1,
+        NonZero::<u64>::MIN,
+        PowFeeShare::new(0, NonZero::<u64>::MIN).unwrap(),
+        NonZero::new(100).unwrap(),
+    )
+    .unwrap()
+}
+
 /// The costs of the deployments' current gas profile.
 const GAS_PROFILE: GasProfile = GasProfile {
     transfer: Gas::new(10),
@@ -363,17 +378,7 @@ fn era_parameters() -> Config {
                 damping_num: NonZero::new(1).unwrap(),
                 damping_den_offset: 1,
             },
-            reward: RewardPoWConfig {
-                minimum_difficulty: ModulusShift::new::<26>(),
-                ema_smoothing_factor: 9,
-                ema_smoothing_precision: NonZero::new(10).unwrap(),
-                target_claims_per_block: NonZero::new(100).unwrap(),
-                rate_num: 1,
-                rate_den: NonZero::<u64>::MIN,
-                pow_share: 0,
-                share_den: NonZero::<u64>::MIN,
-                slot_window: NonZero::new(100).unwrap(),
-            },
+            reward: reward_config(ModulusShift::new::<26>()),
         },
         accepted_fork_digests: AcceptedForkDigests::new(vec![FORK_DIGEST]),
     }

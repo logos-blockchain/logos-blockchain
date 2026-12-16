@@ -100,20 +100,19 @@ fn fixture_service_parameters() -> ServiceParameters {
     }
 }
 
-const fn fixture_pow_config() -> PoWConfig {
+fn fixture_pow_config() -> PoWConfig {
     PoWConfig {
         blend: fixture_blend_pow_config(),
-        reward: RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<32>(),
-            ema_smoothing_factor: 33,
-            ema_smoothing_precision: NonZeroU64::new(34).unwrap(),
-            target_claims_per_block: NonZeroU64::new(35).unwrap(),
-            rate_num: 36,
-            rate_den: NonZeroU64::new(37).unwrap(),
-            pow_share: 39,
-            share_den: NonZeroU64::new(40).unwrap(),
-            slot_window: NonZeroU64::new(41).unwrap(),
-        },
+        reward: RewardPoWConfig::new(
+            ModulusShift::new::<32>(),
+            EmaSmoothing::new(33, NonZeroU64::new(34).unwrap()).unwrap(),
+            NonZeroU64::new(35).unwrap(),
+            36,
+            NonZeroU64::new(37).unwrap(),
+            PowFeeShare::new(39, NonZeroU64::new(40).unwrap()).unwrap(),
+            NonZeroU64::new(41).unwrap(),
+        )
+        .unwrap(),
     }
 }
 

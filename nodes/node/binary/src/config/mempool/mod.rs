@@ -62,7 +62,7 @@ impl ServiceConfig {
                 pow_claim: Some(eras.map(|era| {
                     let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                     PowClaimEvictionSettings {
-                        slot_window: parameters.cryptarchia.pow_config.reward.slot_window,
+                        slot_window: parameters.cryptarchia.pow_config.reward.slot_window(),
                     }
                 })),
                 accepted_fork_digests: eras.map(|era| era.parameters.accepted_fork_digests.clone()),

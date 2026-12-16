@@ -84,7 +84,7 @@ impl PowState {
             reward: RewardPowState {
                 reward_pool: pow_reward_pool,
                 epoch_reward: compute_epoch_pow_reward(pow_reward_pool, config),
-                reward_difficulty: PowTarget::from(config.pow_config.reward.minimum_difficulty),
+                reward_difficulty: PowTarget::from(config.pow_config.reward.minimum_difficulty()),
                 nullifiers: HashTrieMapSync::new_sync(),
                 block_slots: HashTrieMapSync::new_sync(),
             },
@@ -241,7 +241,7 @@ impl PowState {
 /// saturates.
 #[must_use]
 pub fn compute_epoch_pow_reward(pow_reward_pool: PowReward, config: &Config) -> PowReward {
-    let reward = u128::from(pow_reward_pool) * u128::from(config.pow_config.reward.rate_num)
+    let reward = u128::from(pow_reward_pool) * u128::from(config.pow_config.reward.rate_num())
         / config.claim_rate_denominator();
     PowReward::try_from(reward).unwrap_or(PowReward::MAX)
 }
@@ -297,10 +297,12 @@ mod tests {
     use super::*;
     use crate::{
         config::{ModulusShift, pow_slot_windows},
+        cryptarchia::tests::{
+            NO_POW_FEE_SHARE, REWARD_SLOT_WINDOW as SLOT_WINDOW, disabled_reward_config,
+            reward_config,
+        },
         test_utils::schedule,
     };
-
-    const SLOT_WINDOW: NonZeroU64 = NonZeroU64::new(100).expect("100 is not 0");
 
     /// The windows of a single era, of [`SLOT_WINDOW`].
     fn single_era_slot_windows() -> PowSlotWindows {
@@ -312,7 +314,8 @@ mod tests {
     fn two_era_slot_windows(genesis_window: u64, later_window: u64) -> (PowSlotWindows, u64) {
         let with_window = |slot_window| {
             let mut config = ledger_config();
-            config.pow_config.reward.slot_window = NonZeroU64::new(slot_window).unwrap();
+            config.pow_config.reward =
+                reward_config(0, NO_POW_FEE_SHARE, NonZeroU64::new(slot_window).unwrap());
             config
         };
         let eras = schedule(
@@ -336,37 +339,21 @@ mod tests {
         }
     }
 
-    /// Genesis endowment values used by [`reward_config`], pinned here so the
-    /// assertions read against a fixed number.
+    /// Genesis endowment values used by [`disabled_reward_config`], pinned
+    /// here so the assertions read against a fixed number.
     const POW_REWARD_POOL_GENESIS: PowReward = 1_000_000_000;
-
-    /// A reward config with claiming disabled (`rate_num = 0`), standing in for
-    /// a real deployment config in tests that don't exercise the payout rate.
-    fn reward_config() -> RewardPoWConfig {
-        RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: 9,
-            ema_smoothing_precision: NonZeroU64::new(10).expect("10 is non-zero"),
-            target_claims_per_block: NonZeroU64::new(100).expect("100 is non-zero"),
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(SLOT_WINDOW.get()).expect("SLOT_WINDOW is non-zero"),
-        }
-    }
 
     /// Genesis `PoW` state built from [`ledger_config`].
     fn pow_state() -> PowState {
         PowState::from_reward_pool_and_config(POW_REWARD_POOL_GENESIS, &ledger_config())
     }
 
-    /// A ledger config carrying [`reward_config`]. Its consensus schedule
-    /// (`k = 1`, `f = 1/10`) works out to ten expected blocks per epoch — the
-    /// derived factor of the payout denominator.
+    /// A ledger config carrying [`disabled_reward_config`]. Its consensus
+    /// schedule (`k = 1`, `f = 1/10`) works out to ten expected blocks per
+    /// epoch — the derived factor of the payout denominator.
     fn ledger_config() -> Config {
         let mut config = crate::cryptarchia::tests::config();
-        config.pow_config.reward = reward_config();
+        config.pow_config.reward = disabled_reward_config();
         config
     }
 
@@ -374,11 +361,7 @@ mod tests {
     /// `1 * 100 * 10`, the last factor derived from the consensus schedule).
     fn test_pool_config() -> Config {
         let mut config = ledger_config();
-        config.pow_config.reward = RewardPoWConfig {
-            rate_num: 10,
-            rate_den: NonZeroU64::MIN,
-            ..reward_config()
-        };
+        config.pow_config.reward = reward_config(10, NO_POW_FEE_SHARE, SLOT_WINDOW);
         config
     }
 
@@ -415,7 +398,7 @@ mod tests {
         let field = BigUint::from_bytes_le(&fr_to_bytes(&-PowTarget::ONE));
 
         // Within a factor of 2^27 of the whole field, and nowhere near the
-        // token amounts in `reward_config`.
+        // token amounts in `disabled_reward_config`.
         assert!(difficulty > &field >> 27u32);
         assert!(difficulty < field);
         assert!(difficulty > BigUint::from(u64::MAX));
@@ -443,7 +426,7 @@ mod tests {
         // denominator being 100 target claims in each of the ten expected
         // blocks per epoch.
         let mut high_rate = ledger_config();
-        high_rate.pow_config.reward.rate_num = 200;
+        high_rate.pow_config.reward = reward_config(200, NO_POW_FEE_SHARE, SLOT_WINDOW);
 
         // The pool can reach u64::MAX, so `pool * rate_num` must be widened
         // past u64 or it overflows for any rate_num > 1.

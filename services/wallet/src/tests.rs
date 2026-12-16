@@ -40,7 +40,7 @@ use lb_key_management_system_service::{
     KMSService, keys::UnverifiedEd25519PublicKey, message::KMSMessage,
 };
 use lb_ledger::{
-    config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+    config::{BlendPoWConfig, EmaSmoothing, ModulusShift, PoWConfig, PowFeeShare, RewardPoWConfig},
     mantle::sdp::{ServiceRewardsParameters, rewards},
 };
 use lb_storage_service::api::requests::StorageMsg;
@@ -1196,17 +1196,16 @@ fn ledger_config() -> lb_ledger::Config {
                 max_step: 1.try_into().unwrap(),
                 target_transactions_per_block: 1.try_into().unwrap(),
             },
-            reward: RewardPoWConfig {
-                minimum_difficulty: ModulusShift::new::<26>(),
-                ema_smoothing_factor: 9,
-                ema_smoothing_precision: 10.try_into().unwrap(),
-                target_claims_per_block: 100.try_into().unwrap(),
-                rate_num: 0,
-                rate_den: NonZero::<u64>::MIN,
-                pow_share: 0,
-                share_den: NonZero::<u64>::MIN,
-                slot_window: 100.try_into().unwrap(),
-            },
+            reward: RewardPoWConfig::new(
+                ModulusShift::new::<26>(),
+                EmaSmoothing::new(9, 10.try_into().unwrap()).unwrap(),
+                100.try_into().unwrap(),
+                0,
+                NonZero::<u64>::MIN,
+                PowFeeShare::new(0, NonZero::<u64>::MIN).unwrap(),
+                100.try_into().unwrap(),
+            )
+            .unwrap(),
         },
         accepted_fork_digests: AcceptedForkDigests::new(vec![fork_digest()]),
     }

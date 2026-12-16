@@ -181,7 +181,9 @@ mod tests {
     };
     use lb_cryptarchia_engine::{State::Bootstrapping, UncleSlots};
     use lb_ledger::{
-        config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+        config::{
+            BlendPoWConfig, EmaSmoothing, ModulusShift, PoWConfig, PowFeeShare, RewardPoWConfig,
+        },
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
     use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
@@ -202,17 +204,16 @@ mod tests {
     /// A reward config with claiming disabled, standing in for a real
     /// deployment config in tests.
     fn disabled_reward_config() -> RewardPoWConfig {
-        RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: 9,
-            ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
-            target_claims_per_block: NonZeroU64::new(100).unwrap(),
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).unwrap(),
-        }
+        RewardPoWConfig::new(
+            ModulusShift::new::<26>(),
+            EmaSmoothing::new(9, NonZeroU64::new(10).unwrap()).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+            0,
+            NonZeroU64::MIN,
+            PowFeeShare::new(0, NonZeroU64::MIN).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+        )
+        .unwrap()
     }
 
     #[test]

@@ -1043,7 +1043,7 @@ pub mod tests {
     use super::*;
     use crate::{
         Ledger,
-        config::BlockRewardsParameters,
+        config::{BlockRewardsParameters, EmaSmoothing, PowFeeShare, RewardPoWConfig},
         mantle::{
             pow::tx_density::ClosedEpochLoad,
             sdp::{ServiceRewardsParameters, rewards},
@@ -1422,18 +1422,38 @@ pub mod tests {
     /// A reward config with claiming disabled, standing in for a real
     /// deployment config in tests that don't exercise the reward parameters.
     #[must_use]
-    pub fn disabled_reward_config() -> crate::config::RewardPoWConfig {
-        crate::config::RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: 9,
-            ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
-            target_claims_per_block: NonZeroU64::new(100).unwrap(),
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).expect("100 is non-zero"),
-        }
+    pub fn disabled_reward_config() -> RewardPoWConfig {
+        reward_config(0, NO_POW_FEE_SHARE, REWARD_SLOT_WINDOW)
+    }
+
+    /// No collected fee diverted to the `PoW` reward pool.
+    pub const NO_POW_FEE_SHARE: PowFeeShare = PowFeeShare::new(0, NonZeroU64::MIN).unwrap();
+
+    /// The claim acceptance window of [`disabled_reward_config`].
+    pub const REWARD_SLOT_WINDOW: NonZeroU64 = NonZeroU64::new(100).unwrap();
+
+    /// [`disabled_reward_config`] with the values of a test.
+    ///
+    /// It pays `rate_num` per epoch over the denominator of
+    /// [`crate::config::Config::claim_rate_denominator`], diverts
+    /// `pow_fee_share` of the collected fees to the `PoW` reward pool and
+    /// accepts claims within `slot_window` slots.
+    #[must_use]
+    pub fn reward_config(
+        rate_num: u64,
+        pow_fee_share: PowFeeShare,
+        slot_window: NonZeroU64,
+    ) -> RewardPoWConfig {
+        RewardPoWConfig::new(
+            ModulusShift::new::<26>(),
+            EmaSmoothing::new(9, NonZeroU64::new(10).unwrap()).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+            rate_num,
+            NonZeroU64::MIN,
+            pow_fee_share,
+            slot_window,
+        )
+        .unwrap()
     }
 
     /// Genesis `PoW` state built from [`config`].

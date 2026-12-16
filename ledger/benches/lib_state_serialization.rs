@@ -33,9 +33,9 @@ use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 use logos_blockchain_ledger::{
     Config, Ledger, LedgerState, LibState,
     config::{
-        BlendPoWConfig, BlockRewardsConfig, BlockRewardsParameters, EraScheduledConfig,
-        ExecutionMarketConfig, MaxGasPerBlock, ModulusShift, PoWConfig, RewardPoWConfig,
-        StorageMarketConfig,
+        BlendPoWConfig, BlockRewardsConfig, BlockRewardsParameters, EmaSmoothing,
+        EraScheduledConfig, ExecutionMarketConfig, MaxGasPerBlock, ModulusShift, PoWConfig,
+        PowFeeShare, RewardPoWConfig, StorageMarketConfig,
     },
     mantle::sdp::{Config as SdpConfig, ServiceRewardsParameters, rewards},
 };
@@ -241,17 +241,16 @@ fn config() -> Config {
                 damping_num: NonZero::new(1).unwrap(),
                 damping_den_offset: 1,
             },
-            reward: RewardPoWConfig {
-                minimum_difficulty: ModulusShift::new::<26>(),
-                ema_smoothing_factor: 9,
-                ema_smoothing_precision: NonZero::new(10).unwrap(),
-                target_claims_per_block: NonZero::<u64>::new(100).unwrap(),
-                rate_num: 0,
-                rate_den: NonZero::<u64>::MIN,
-                pow_share: 0,
-                share_den: NonZero::<u64>::MIN,
-                slot_window: NonZero::new(100).unwrap(),
-            },
+            reward: RewardPoWConfig::new(
+                ModulusShift::new::<26>(),
+                EmaSmoothing::new(9, NonZero::new(10).unwrap()).unwrap(),
+                NonZero::<u64>::new(100).unwrap(),
+                0,
+                NonZero::<u64>::MIN,
+                PowFeeShare::new(0, NonZero::<u64>::MIN).unwrap(),
+                NonZero::new(100).unwrap(),
+            )
+            .unwrap(),
         },
         accepted_fork_digests: AcceptedForkDigests::new(vec![ForkDigest::new([0x11; 32])]),
     }

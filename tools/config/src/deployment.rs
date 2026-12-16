@@ -20,8 +20,8 @@ use lb_node::config::deployment::{
                 TargetPeeringDegree,
             },
             cryptarchia::{
-                BlockRewardsParameters, EpochConfig, MaxGasPerBlock, ServiceParameters,
-                Settings as CryptarchiaDeploymentSettings,
+                BlockRewardsParameters, EmaSmoothing, EpochConfig, LearningRate, MaxGasPerBlock,
+                PowFeeShare, ServiceParameters, Settings as CryptarchiaDeploymentSettings,
             },
             mempool::Settings as MempoolDeploymentSettings,
             time::Settings as TimeDeploymentSettings,
@@ -81,14 +81,14 @@ const BLEND_POW_DAMPING_DEN_OFFSET: u32 = 1;
 
 // Token-reward PoW parameters. Payout is disabled (`rate_num = 0`).
 const REWARD_POW_MINIMUM_DIFFICULTY_EXPONENT: u32 = 19;
-const REWARD_POW_EMA_SMOOTHING_FACTOR: u64 = 9;
-const REWARD_POW_EMA_SMOOTHING_PRECISION: u64 = 10;
+const REWARD_POW_EMA_SMOOTHING: EmaSmoothing =
+    EmaSmoothing::new(9, NonZeroU64::new(10).unwrap()).unwrap();
 const REWARD_POW_TARGET_CLAIMS_PER_BLOCK: NonZeroU64 = NonZeroU64::new(100).unwrap();
 const REWARD_POW_RATE_NUM: u64 = 0;
-const REWARD_POW_RATE_DEN: u64 = 1;
-const REWARD_POW_SHARE: u64 = 10;
-const REWARD_POW_SHARE_DEN: u64 = 100;
-const REWARD_POW_SLOT_WINDOW: u64 = 100;
+const REWARD_POW_RATE_DEN: NonZeroU64 = NonZeroU64::MIN;
+const REWARD_POW_FEE_SHARE: PowFeeShare =
+    PowFeeShare::new(10, NonZeroU64::new(100).unwrap()).unwrap();
+const REWARD_POW_SLOT_WINDOW: NonZeroU64 = NonZeroU64::new(100).unwrap();
 
 /// `G_max`: the most execution gas a block may consume, whose half is the
 /// target the execution base fee steers blocks towards.
@@ -225,20 +225,16 @@ pub fn e2e_deployment_settings_with_genesis_block(
                         damping_num: NonZero::new(BLEND_POW_DAMPING_NUM).unwrap(),
                         damping_den_offset: BLEND_POW_DAMPING_DEN_OFFSET,
                     },
-                    reward: v1::cryptarchia::RewardPoWConfig {
-                        minimum_difficulty: ModulusShift::new::<
-                            REWARD_POW_MINIMUM_DIFFICULTY_EXPONENT,
-                        >(),
-                        ema_smoothing_factor: REWARD_POW_EMA_SMOOTHING_FACTOR,
-                        ema_smoothing_precision: NonZero::new(REWARD_POW_EMA_SMOOTHING_PRECISION)
-                            .unwrap(),
-                        target_claims_per_block: REWARD_POW_TARGET_CLAIMS_PER_BLOCK,
-                        rate_num: REWARD_POW_RATE_NUM,
-                        rate_den: NonZero::new(REWARD_POW_RATE_DEN).unwrap(),
-                        pow_share: REWARD_POW_SHARE,
-                        share_den: NonZero::new(REWARD_POW_SHARE_DEN).unwrap(),
-                        slot_window: NonZero::new(REWARD_POW_SLOT_WINDOW).unwrap(),
-                    },
+                    reward: v1::cryptarchia::RewardPoWConfig::new(
+                        ModulusShift::new::<REWARD_POW_MINIMUM_DIFFICULTY_EXPONENT>(),
+                        REWARD_POW_EMA_SMOOTHING,
+                        REWARD_POW_TARGET_CLAIMS_PER_BLOCK,
+                        REWARD_POW_RATE_NUM,
+                        REWARD_POW_RATE_DEN,
+                        REWARD_POW_FEE_SHARE,
+                        REWARD_POW_SLOT_WINDOW,
+                    )
+                    .expect("The e2e reward PoW parameters are valid."),
                 },
                 execution_market: v1::cryptarchia::ExecutionMarketConfig {
                     max_gas_per_block: EXECUTION_MARKET_MAX_GAS_PER_BLOCK,
