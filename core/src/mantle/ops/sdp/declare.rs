@@ -50,6 +50,14 @@ impl SDPDeclareValidationExt for SDPDeclareOp {
         }
         validate_service_scoped_uniqueness(self, provider_index)?;
 
+        let max_declarations = self.service_type.max_declarations();
+        if declarations.size() >= max_declarations {
+            return Err(SdpError::RegistryFull {
+                service_type: self.service_type,
+                max_declarations,
+            });
+        }
+
         // Ensure the stake is sufficient for joining the service.
         if self.amount < min_stake.threshold {
             return Err(SdpError::AmountBelowMinStake {
@@ -346,6 +354,7 @@ mod tests {
         use lb_zktransfer::ZkTransferInputsError;
 
         use super::*;
+        use crate::sdp::DeclarationId;
 
         fn tx_hash_view() -> TxHashView {
             TxHashView::from(TxHash::from([11u8; 32]))
@@ -460,6 +469,40 @@ mod tests {
                 )
                 .unwrap_err(),
                 SdpError::DuplicateDeclaration(declaration_id)
+            );
+        }
+
+        #[test]
+        fn verify_rejects_a_declaration_into_a_full_registry() {
+            let operation = declare_op(1, 1, "/ip4/1.1.1.1/udp/3000");
+            let verify = |declarations: &Declarations| {
+                verify_against(
+                    operation.clone(),
+                    ZkTransferProof::sample(),
+                    declarations,
+                    0,
+                    &note_sets(),
+                )
+            };
+            let max_declarations = ServiceType::BlendNetwork.max_declarations();
+            let registered =
+                Declaration::new(Epoch::new(0), &declare_op(2, 2, "/ip4/2.2.2.2/udp/3000"));
+            let mut declarations = Declarations::new_sync();
+            for index in 1..max_declarations {
+                let mut id = [0; 32];
+                id[..size_of::<usize>()].copy_from_slice(&index.to_le_bytes());
+                declarations.insert_mut(DeclarationId(id), registered.clone());
+            }
+
+            verify(&declarations).expect("the registry has room for one more declaration");
+
+            declarations.insert_mut(DeclarationId([0xff; 32]), registered);
+            assert_eq!(
+                verify(&declarations).unwrap_err(),
+                SdpError::RegistryFull {
+                    service_type: ServiceType::BlendNetwork,
+                    max_declarations,
+                }
             );
         }
 

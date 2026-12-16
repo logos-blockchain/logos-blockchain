@@ -14,6 +14,7 @@ use lb_binary_codec::{
     bincode::{self, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _},
     canonical::{BinaryDecode, BinaryEncode, DecodeError},
 };
+use lb_blend_crypto::merkle::TOTAL_MERKLE_LEAVES;
 #[cfg(any(test, feature = "test-utils"))]
 use lb_blend_proofs::{
     quota::{PROOF_OF_QUOTA_SIZE, VerifiedProofOfQuota},
@@ -293,6 +294,18 @@ pub enum ServiceType {
     #[cfg(test)]
     #[serde(rename = "TEST")]
     Test,
+}
+
+impl ServiceType {
+    /// The most declarations the service registers.
+    #[must_use]
+    pub const fn max_declarations(self) -> usize {
+        match self {
+            Self::BlendNetwork => TOTAL_MERKLE_LEAVES,
+            #[cfg(test)]
+            Self::Test => usize::MAX,
+        }
+    }
 }
 
 impl AsRef<str> for ServiceType {

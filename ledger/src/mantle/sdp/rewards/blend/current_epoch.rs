@@ -227,7 +227,7 @@ impl CurrentEpochTracker {
 
         let zk_root =
             sort_nodes_and_build_merkle_tree(&mut providers, |(_, zk_id)| zk_id.into_inner())
-                .expect("Should not fail to build merkle tree of core nodes' zk public keys")
+                .expect("SDP registers no more Blend declarations than the tree has leaves, each with its own zk_id")
                 .root();
 
         let providers = providers

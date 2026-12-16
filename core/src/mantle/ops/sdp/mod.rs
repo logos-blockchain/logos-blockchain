@@ -37,6 +37,13 @@ pub enum SdpError {
         service_type: ServiceType,
         provider_id: Box<ProviderId>,
     },
+    #[error(
+        "Service {service_type:?} already registers its maximum of {max_declarations} declarations"
+    )]
+    RegistryFull {
+        service_type: ServiceType,
+        max_declarations: usize,
+    },
     #[error("Sdp declaration id could not be found: {0:?}")]
     DeclarationNotFound(DeclarationId),
     #[error(
@@ -94,6 +101,7 @@ impl SdpError {
             Self::InvalidEddsaSignature
             | Self::DuplicateDeclaration(_)
             | Self::DuplicateProviderId { .. }
+            | Self::RegistryFull { .. }
             | Self::DeclarationNotFound(_)
             | Self::DeclarationIdMismatch { .. }
             | Self::ServiceNotFound(_)

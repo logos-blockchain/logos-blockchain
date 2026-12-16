@@ -10,7 +10,8 @@ use thiserror::Error;
 use crate::{ZkHash, ZkHasher};
 
 type ZkPublicKey = ZkHash;
-const TOTAL_MERKLE_LEAVES: usize = 1 << CORE_MERKLE_TREE_HEIGHT;
+/// The most keys a [`MerkleTree`] holds.
+pub const TOTAL_MERKLE_LEAVES: usize = 1 << CORE_MERKLE_TREE_HEIGHT;
 
 #[derive(Debug, Error, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Error {
