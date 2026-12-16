@@ -113,7 +113,7 @@ impl ImtError {
 /// A committed state as its length and root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Snapshot {
-    pub len: u64,
+    pub len: usize,
     pub root: Child,
 }
 
@@ -144,7 +144,7 @@ pub struct Finalized<I> {
 struct BlockRecord {
     version: Version,
     // the length of the tree after the block
-    end_len: u64,
+    end_len: usize,
     nullifiers: VectorSync<NullifierKey>,
 }
 
@@ -242,7 +242,7 @@ struct ChildPair {
 pub struct Imt<S, H, const HEIGHT: usize> {
     store: S,
     root: Child,
-    len: u64,
+    len: usize,
     // the nullifiers inserted since the finalized base, the pending block's included
     index: RedBlackTreeMapSync<NullifierKey, IndexEntry>,
     unfinalized: QueueSync<BlockRecord>,
@@ -401,12 +401,12 @@ where
                 "the first imported leaf is not the sentinel".to_owned(),
             ));
         }
-        if leaves.len() as u64 > Self::CAPACITY {
+        if leaves.len() > Self::CAPACITY {
             return Err(ImtError::Full);
         }
         let mut staged = Self::unrooted(store);
         for (index, leaf) in leaves.iter().enumerate() {
-            staged = staged.stage(LeafIndex::new(index as u64), *leaf, None);
+            staged = staged.stage(LeafIndex::new(index), *leaf, None);
         }
         let Committed {
             imt,
@@ -432,7 +432,7 @@ where
     }
 
     #[must_use]
-    pub const fn len(&self) -> u64 {
+    pub const fn len(&self) -> usize {
         self.len
     }
 
@@ -496,7 +496,7 @@ where
         };
         let entry = IndexEntry::decode(&bytes)
             .map_err(|error| ImtError::corrupted("index entry", &error))?;
-        Ok(entry.leaf_index.as_u64() < self.len)
+        Ok(entry.leaf_index.as_usize() < self.len)
     }
 
     // Find the predecessor through the base index, skipping entries added
@@ -506,7 +506,7 @@ where
             return Ok(None);
         };
         // A usable first entry needs no base metadata read.
-        if first.entry.leaf_index.as_u64() < self.len {
+        if first.entry.leaf_index.as_usize() < self.len {
             return Ok(Some(first));
         }
         if self.should_scan_snapshot()? {
@@ -516,7 +516,7 @@ where
         let mut bound = first.key;
         loop {
             match self.find_bound(bound)? {
-                Some(newer) if newer.entry.leaf_index.as_u64() >= self.len => bound = newer.key,
+                Some(newer) if newer.entry.leaf_index.as_usize() >= self.len => bound = newer.key,
                 found => return Ok(found),
             }
         }
@@ -541,8 +541,8 @@ where
 
     fn should_scan_snapshot(&self) -> Result<bool, ImtError> {
         let base_len = Self::base_meta(&self.store)?.len;
-        let newer_entries = u128::from(base_len.saturating_sub(self.len));
-        let snapshot_len = u128::from(self.len);
+        let newer_entries = base_len.saturating_sub(self.len) as u128;
+        let snapshot_len = self.len as u128;
 
         // With uniform nullifiers, the gap from a random target to its
         // predecessor in the snapshot covers 1 / (snapshot_len + 1)
@@ -569,7 +569,7 @@ where
                     nullifier: leaf.nullifier,
                 },
                 entry: IndexEntry {
-                    leaf_index: LeafIndex::new(index as u64),
+                    leaf_index: LeafIndex::new(index),
                 },
             })
             .ok_or_else(|| {
@@ -686,7 +686,7 @@ where
 
     /// The leaf at `index`, or `None` past the last leaf.
     pub fn leaf(&self, index: LeafIndex) -> Result<Option<NullifierLeaf>, ImtError> {
-        if index.as_u64() >= self.len {
+        if index.as_usize() >= self.len {
             return Ok(None);
         }
         if let Some(leaf) = self
@@ -748,7 +748,7 @@ where
     /// the last leaf. While the pending block is not sealed, this hashes it
     /// without keeping the result.
     pub fn path(&self, index: LeafIndex) -> Result<Option<MerklePath<Fr, HEIGHT>>, ImtError> {
-        if index.as_u64() >= self.len {
+        if index.as_usize() >= self.len {
             return Ok(None);
         }
         let sealed = self.current_seal()?;
@@ -777,9 +777,7 @@ where
     /// Every leaf of the tree, in insertion order. It reads each committed
     /// node of the tree once.
     pub fn leaves(&self) -> Result<Vec<NullifierLeaf>, ImtError> {
-        let len = usize::try_from(self.len)
-            .map_err(|_| ImtError::Corrupted("the tree does not fit in memory".to_owned()))?;
-        let mut leaves: Vec<Option<NullifierLeaf>> = vec![None; len];
+        let mut leaves: Vec<Option<NullifierLeaf>> = vec![None; self.len];
         let mut stack = vec![(Self::root_position(), self.root)];
         while let Some((position, child)) = stack.pop() {
             let Some(version) = child.version else {
@@ -788,10 +786,7 @@ where
             let key = NodeKey { version, position };
             match self.read_node(key)? {
                 StoredNode::Leaf { leaf } => {
-                    if let Some(slot) = usize::try_from(position.index)
-                        .ok()
-                        .and_then(|index| leaves.get_mut(index))
-                    {
+                    if let Some(slot) = leaves.get_mut(position.index) {
                         *slot = Some(leaf);
                     }
                 }
@@ -808,10 +803,7 @@ where
         }
         if let Some(pending) = &self.pending {
             for (index, leaf) in &pending.leaves {
-                if let Some(slot) = usize::try_from(index.as_u64())
-                    .ok()
-                    .and_then(|index| leaves.get_mut(index))
-                {
+                if let Some(slot) = leaves.get_mut(index.as_usize()) {
                     *slot = Some(*leaf);
                 }
             }
@@ -894,8 +886,14 @@ where
 
     fn compute_seal(&self, pending: &Pending) -> Result<Sealed, ImtError> {
         // the positions the block writes, level by level from the leaves
-        let mut dirty: Vec<BTreeSet<u64>> = Vec::with_capacity(HEIGHT + 1);
-        dirty.push(pending.leaves.keys().map(|index| index.as_u64()).collect());
+        let mut dirty: Vec<BTreeSet<usize>> = Vec::with_capacity(HEIGHT + 1);
+        dirty.push(
+            pending
+                .leaves
+                .keys()
+                .map(|index| index.as_usize())
+                .collect(),
+        );
         for level in 1..=HEIGHT {
             let below = &dirty[level - 1];
             let parents = below.iter().map(|index| index >> 1).collect();
@@ -1070,7 +1068,7 @@ where
     /// every retained state has reached: those after which the tree had at
     /// most `floor_len` leaves, `floor_len` being the length of the oldest
     /// canonical state still read (the finalized base, or an older snapshot).
-    pub fn collect_garbage(store: &S, floor_len: u64) -> Result<WriteBatch, ImtError> {
+    pub fn collect_garbage(store: &S, floor_len: usize) -> Result<WriteBatch, ImtError> {
         let mut writes = WriteBatch::new();
         for entry in store
             .scan_prefix(&GcKey::prefix())
