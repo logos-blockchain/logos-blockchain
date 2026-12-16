@@ -163,11 +163,12 @@ mod tests {
             },
             consensus_config: lb_cryptarchia_engine::Config::new(
                 5.try_into().unwrap(),
-                ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-                1f64.try_into().unwrap(),
+                lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+                PositiveU32Ratio::ONE,
                 12.try_into().unwrap(),
                 4,
-            ),
+            )
+            .unwrap(),
             // not used in the tests
             sdp_config: crate::mantle::sdp::Config {
                 service_params: Arc::new(HashMap::new()),

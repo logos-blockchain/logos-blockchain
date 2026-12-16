@@ -519,7 +519,6 @@ pub fn reward_epoch_info(public_info: &CoreEpochPublicInfo<NodeId>) -> reward::E
         public_info.poq_core_public_inputs.quota,
         1,
     )
-    .expect("epoch info must be created successfully")
 }
 
 thread_local! {

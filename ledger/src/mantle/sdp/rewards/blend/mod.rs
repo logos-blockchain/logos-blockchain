@@ -280,8 +280,8 @@ pub struct RewardsParameters {
 impl RewardsParameters {
     fn core_quota_and_token_evaluation(
         &self,
-        num_core_nodes: u64,
-    ) -> Result<(Quota, BlendingTokenEvaluation), lb_blend_message::reward::Error> {
+        num_core_nodes: NonZeroUsize,
+    ) -> (Quota, BlendingTokenEvaluation) {
         let core_quota = core_quota(
             self.rounds_per_epoch,
             self.message_frequency_per_round,
@@ -290,14 +290,14 @@ impl RewardsParameters {
             num_core_nodes as usize,
         )
         .expect("The deployment checks that the Core Quota fits the `PoQ` circuit.");
-        Ok((
+        (
             core_quota,
             BlendingTokenEvaluation::new(
                 core_quota,
                 num_core_nodes,
                 self.activity_threshold_sensitivity,
-            )?,
-        ))
+            ),
+        )
     }
 
     fn encapsulations_per_message(&self) -> Quota {

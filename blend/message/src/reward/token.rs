@@ -40,14 +40,11 @@ impl BlendingToken {
     #[must_use]
     pub fn hamming_distance(
         &self,
-        token_count_byte_len: u64,
+        token_count_byte_len: usize,
         next_epoch_randomness: EpochRandomness,
     ) -> HammingDistance {
-        let token_hash = hash(&self.encode(), token_count_byte_len as usize);
-        let epoch_randomness_hash = hash(
-            &next_epoch_randomness.encode(),
-            token_count_byte_len as usize,
-        );
+        let token_hash = hash(&self.encode(), token_count_byte_len);
+        let epoch_randomness_hash = hash(&next_epoch_randomness.encode(), token_count_byte_len);
 
         HammingDistance::new(&token_hash, &epoch_randomness_hash)
     }

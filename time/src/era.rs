@@ -244,6 +244,26 @@ impl<Parameters> EraSchedule<Parameters> {
         }
     }
 
+    /// [`Self::map`] with a `map_fn` that may fail: the first error it returns,
+    /// in schedule order, if any.
+    pub fn try_map<MapFn, Mapped, Error>(
+        &self,
+        mut map_fn: MapFn,
+    ) -> Result<EraSchedule<Mapped>, Error>
+    where
+        MapFn: FnMut(EraEntryView<'_, Parameters>) -> Result<Mapped, Error>,
+    {
+        let genesis = map_era_values(self.genesis(), map_fn(self.genesis())?);
+        let after_genesis = self
+            .eras_after_genesis()
+            .map(|(first_epoch, era)| Ok((first_epoch, map_era_values(era, map_fn(era)?))))
+            .collect::<Result<_, _>>()?;
+        Ok(EraSchedule {
+            genesis,
+            after_genesis,
+        })
+    }
+
     /// The era `slot` belongs to.
     #[must_use]
     pub fn at_slot(&self, slot: Slot) -> EraEntryView<'_, Parameters> {

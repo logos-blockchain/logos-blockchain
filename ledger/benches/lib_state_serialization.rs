@@ -170,11 +170,12 @@ fn config() -> Config {
     };
     let consensus_config = CryptarchiaConfig::new(
         NonZero::new(1).unwrap(),
-        ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-        1f64.try_into().expect("1 > 0"),
+        lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+        PositiveU32Ratio::ONE,
         12,
         4,
-    );
+    )
+    .unwrap();
     let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
     Config {

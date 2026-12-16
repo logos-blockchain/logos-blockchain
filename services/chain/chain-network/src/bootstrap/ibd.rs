@@ -1063,11 +1063,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         lb_ledger::Config {

@@ -7,9 +7,9 @@ use lb_core::{
     mantle::gas::{Gas, GasProfile},
     sdp::{InactivityPeriod, MinStake},
 };
-use lb_cryptarchia_engine::Epoch;
+use lb_cryptarchia_engine::SlotActivationCoeff;
 use lb_groth16::ModulusShift;
-use lb_utils::math::{NonNegativeF64, NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
 use super::{
     BlendPoWConfig, BlockRewardsParameters, EpochConfig, ExecutionMarketConfig, MaxGasPerBlock,
@@ -21,7 +21,7 @@ pub fn fixture_settings() -> Settings {
     Settings {
         epoch_config: fixture_epoch_config(),
         security_param: NonZeroU32::new(15).unwrap(),
-        slot_activation_coeff: fixture_slot_activation_coeff(),
+        slot_activation_coeff: SlotActivationCoeff::new(16, NonZeroU32::new(17).unwrap()).unwrap(),
         learning_rate: NonNegativeF64::try_from(18.0).unwrap(),
         uncle_reference_window_in_block: 19,
         max_uncles: 24,

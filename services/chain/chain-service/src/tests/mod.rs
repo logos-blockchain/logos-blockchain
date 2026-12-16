@@ -1897,11 +1897,12 @@ fn ledger_config_with_uncles(
     };
     let consensus_config = lb_cryptarchia_engine::Config::new(
         security_param,
-        ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-        1.0.try_into().unwrap(),
+        lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+        PositiveU32Ratio::ONE,
         uncle_reference_window_in_block,
         max_uncles,
-    );
+    )
+    .unwrap();
     let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
     lb_ledger::Config {

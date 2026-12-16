@@ -25,7 +25,7 @@ use crate::block_rewards::fraction_of_supply;
 /// of its slot, and each epoch is settled under the config of its era.
 pub type EraScheduledConfig = EraSchedule<Config>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub epoch_config: lb_cryptarchia_engine::EpochConfig,
     pub consensus_config: lb_cryptarchia_engine::Config,
@@ -1226,11 +1226,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         let config = super::Config {
@@ -1327,11 +1328,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
         super::Config {
             epoch_config,
@@ -1442,11 +1444,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         let config = super::Config {

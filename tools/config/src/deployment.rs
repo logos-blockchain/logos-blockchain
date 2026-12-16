@@ -5,6 +5,7 @@ use lb_core::{
     mantle::gas::{Gas, GasProfile},
     sdp::NumberOfEpochs,
 };
+use lb_cryptarchia_engine::SlotActivationCoeff;
 use lb_groth16::ModulusShift;
 use lb_node::config::deployment::{
     DeploymentSettings, EraDeclarations,
@@ -58,8 +59,8 @@ const MAX_TRANSACTIONS: NonZeroU16 = NonZeroU16::new(1024).unwrap();
 const MAX_TRANSACTIONS_SIZE: u32 = 2 * 1024 * 1024;
 const ROOT_WINDOW: u64 = 1024;
 const CHANNEL_WITHDRAW_DELAY: NonZeroU64 = NonZeroU64::new(86_400).unwrap();
-const SLOT_ACTIVATION_COEFF_NUMERATOR: u32 = 1;
-const SLOT_ACTIVATION_COEFF_DENOMINATOR: u32 = 10;
+const SLOT_ACTIVATION_COEFF: SlotActivationCoeff =
+    SlotActivationCoeff::new(1, NonZeroU32::new(10).unwrap()).unwrap();
 const EPOCH_STAKE_DISTRIBUTION_STABILIZATION: u8 = 3;
 const EPOCH_PERIOD_NONCE_BUFFER: u8 = 3;
 const EPOCH_PERIOD_NONCE_STABILIZATION: u8 = 4;
@@ -208,12 +209,7 @@ pub fn e2e_deployment_settings_with_genesis_block(
                 max_transactions_size: MAX_TRANSACTIONS_SIZE,
                 root_window: ROOT_WINDOW,
                 channel_withdraw_delay: CHANNEL_WITHDRAW_DELAY,
-                slot_activation_coeff: NonNegativeRatio::new(
-                    SLOT_ACTIVATION_COEFF_NUMERATOR,
-                    NonZero::new(SLOT_ACTIVATION_COEFF_DENOMINATOR).unwrap(),
-                )
-                .try_into()
-                .expect("The e2e slot activation coefficient is valid."),
+                slot_activation_coeff: SLOT_ACTIVATION_COEFF,
                 epoch_config: EpochConfig {
                     epoch_stake_distribution_stabilization: NonZero::new(
                         EPOCH_STAKE_DISTRIBUTION_STABILIZATION,

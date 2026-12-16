@@ -875,7 +875,7 @@ mod tests {
                 "profile {name}"
             );
             assert_eq!(
-                cryptarchia.slots_per_epoch(),
+                cryptarchia.slots_per_epoch().get(),
                 slots_per_epoch,
                 "profile {name}"
             );
@@ -978,6 +978,6 @@ mod tests {
             ),
             (3, 3, 4)
         );
-        assert_eq!(cryptarchia.slots_per_epoch(), 160);
+        assert_eq!(cryptarchia.slots_per_epoch().get(), 160);
     }
 }

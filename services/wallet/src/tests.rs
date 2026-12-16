@@ -1130,11 +1130,12 @@ fn ledger_config() -> lb_ledger::Config {
     };
     let consensus_config = lb_cryptarchia_engine::Config::new(
         5.try_into().unwrap(),
-        ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-        1.0.try_into().unwrap(),
+        lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+        PositiveU32Ratio::ONE,
         12,
         4,
-    );
+    )
+    .unwrap();
     let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
     lb_ledger::Config {

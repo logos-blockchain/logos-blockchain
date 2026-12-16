@@ -192,7 +192,8 @@ mod tests {
                 LEARNING_RATE.try_into().unwrap(),
                 12.try_into().unwrap(),
                 4,
-            ),
+            )
+            .unwrap(),
             // Not used in the tests
             sdp_config: crate::mantle::sdp::Config {
                 service_params: Arc::new(HashMap::new()),

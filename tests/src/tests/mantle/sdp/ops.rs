@@ -341,7 +341,8 @@ async fn start_sdp_manual_cluster(
                                 .deployment
                                 .genesis_era_parameters()
                                 .cryptarchia
-                                .slots_per_epoch(),
+                                .slots_per_epoch()
+                                .get(),
                             Ordering::Relaxed,
                         );
                         min_stake.store(

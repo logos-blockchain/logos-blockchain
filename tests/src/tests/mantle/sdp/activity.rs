@@ -176,7 +176,8 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             .deployment
             .genesis_era_parameters()
             .cryptarchia
-            .slots_per_epoch(),
+            .slots_per_epoch()
+            .get(),
         Ordering::Relaxed,
     );
 

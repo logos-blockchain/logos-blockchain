@@ -720,7 +720,7 @@ where
                 current_epoch_public_info.membership.size() as u64,
                 current_epoch_public_info.poq_core_public_inputs.quota,
                 blend_config.activity_threshold_sensitivity,
-            ).expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
 
             // Everything else in a stale state belongs to the epoch it was
             // saved under, but a transaction still waiting for a `PoW` solution
@@ -1890,8 +1890,7 @@ where
                 new_epoch_info.membership.size() as u64,
                 new_epoch_info.poq_core_public_inputs.quota,
                 settings.activity_threshold_sensitivity,
-            )
-                .expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
             let (new_epoch_blending_token_collector, old_epoch_blending_token_collector) =
                 current_epoch_blending_token_collector.rotate_epoch(&new_reward_epoch_info);
 
@@ -1986,8 +1985,7 @@ where
                 0,
                 Quota::ZERO,
                 settings.activity_threshold_sensitivity,
-            )
-                .expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
             let (_, old_epoch_blending_token_collector) =
                 current_epoch_blending_token_collector.rotate_epoch(&new_reward_epoch_info);
             HandleEpochEventOutput::Retiring {
