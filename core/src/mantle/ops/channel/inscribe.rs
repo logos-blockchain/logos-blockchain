@@ -22,7 +22,7 @@ use crate::{
             verification_mode::{StandardMode, VerificationMode},
         },
         note_set::{NoteSet, NoteSetIndex, NoteSets, TxBuffer, TxNoteState},
-        notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
+        notes::{InputNullifiers, NoteNullifier, OutputCommitments},
         ops::{
             ChannelInscribeProof, OpId, SignedOperation, ZkTransferProof,
             zk_transfer::{check_zk_transfer_bounds, defer_zk_transfer},
@@ -243,7 +243,7 @@ impl InscriptionOp {
             // The steps of the spec vector.
             mini_blocks: [MiniBlock::from([Step {
                 inputs: [NoteNullifier(Fr::from(0x23u64))].into(),
-                outputs: [NoteCommitment(Fr::from(0x24u64))].into(),
+                outputs: [crate::mantle::notes::NoteCommitment(Fr::from(0x24u64))].into(),
                 commitment_merkle_root: Fr::from(0x25u64),
                 inscription: Inscription::new_unchecked(b"step-inscription".to_vec()),
             }])]
@@ -538,7 +538,7 @@ mod tests {
             TxHash,
             gas::test_utils::{FixedThresholds, GAS_PROFILE},
             note_set::{CommitmentMmr, NoteSetError},
-            notes::{self, derive_note_nullifier},
+            notes::{self, NoteCommitment, derive_note_nullifier},
             ops::{
                 channel::{GENESIS_CHANNEL_ID, UnverifiedChannelKeys},
                 op_proof::samples::SampleProof as _,
