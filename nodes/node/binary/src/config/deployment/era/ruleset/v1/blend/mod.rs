@@ -7,7 +7,7 @@ use core::{
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend::primitives::time::RoundCount;
 use lb_blend_service::settings::{EraTimingSettings, max_data_message_delay_in_rounds};
-use lb_core::blend::core_quota;
+use lb_core::blend::{DataMessageQuotas, core_quota};
 use lb_ledger::mantle::sdp::rewards::blend::RewardsParameters;
 use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio};
 use serde::{Deserialize, Serialize};
@@ -41,23 +41,66 @@ pub struct Settings {
 
 impl Settings {
     /// Checks the settings an era runs Blend with, in epochs of
-    /// `slots_per_epoch` slots of `slot_duration`, refusing the first value
-    /// found invalid.
+    /// `slots_per_epoch` slots of `slot_duration_in_seconds` each, a block
+    /// expected every `slots_per_block` of them, refusing the first value
+    /// found invalid, and gives the values derived from them that only valid
+    /// settings have.
     pub(super) fn validate(
         &self,
-        slots_per_epoch: u64,
-        slot_duration: &Duration,
-    ) -> Result<(), InvalidDeployment> {
+        slots_per_epoch: NonZeroU64,
+        slots_per_block: u64,
+        slot_duration_in_seconds: NonZeroU64,
+    ) -> Result<DerivedSettings, InvalidDeployment> {
         let rate = self.core.verification_rate_per_second.get();
         ensure!(
             rate <= MAXIMUM_VERIFICATION_RATE,
             "The Blend verification rate, {rate}, must be at most {MAXIMUM_VERIFICATION_RATE}."
         );
-        // Computed now rather than once the era runs. A share `r₁` of at least
-        // one message leaves room for an edge connection too:
-        // `r_E = 2V/3 − Φ_CC · r₁ ≥ r₁`.
-        self.try_connection_share_per_round()?;
-        self.try_edge_node_connection_timeout(slot_duration)?;
+        // `r₁ = ⌊(2V/3) / (Φ_CC + 1)⌋`: the messages a core connection may
+        // carry in one round, in each direction. Two thirds of the
+        // verification rate is what a node at its peering degree reads,
+        // divided evenly between the connections it may hold and the edge
+        // nodes it serves.
+        let readable_per_round = 2 * rate / 3;
+        let shares = self.core.target_peering_degree.get().get() + 1;
+        let connection_share_per_round = NonZeroUsize::new(readable_per_round / shares)
+            .ok_or_else(|| {
+                InvalidDeployment::new(
+                    "The verification rate must allow at least one message per connection per \
+                     round."
+                        .to_owned(),
+                )
+            })?;
+        // `r_E = 2V/3 − Φ_CC · r₁`: what the shares leave over, plus `r₁`, so a
+        // share of at least one message leaves room for an edge connection
+        // too.
+        let accepted_edge_connections_per_round = connection_share_per_round
+            .checked_add(readable_per_round % shares)
+            .expect("r_E is at most 2V/3, which fits a usize.");
+        let edge_deadline = self.core.edge_node_send_deadline_in_rounds.get();
+        let edge_node_connection_timeout =
+            duration_of_slots(slot_duration_in_seconds, edge_deadline).ok_or_else(|| {
+                InvalidDeployment::new(format!(
+                    "`T_E`, {edge_deadline} rounds of {slot_duration_in_seconds} seconds, \
+                     overflows a `u64` number of seconds."
+                ))
+            })?;
+        // Computed now rather than once the era runs.
+        let rounds_per_observation_window = self.try_rounds_per_observation_window()?;
+        let epoch_transition_period =
+            self.try_epoch_transition_period(slots_per_block, slot_duration_in_seconds)?;
+
+        let num_blend_layers = self.common.num_blend_layers;
+        let data_replication_factor = self.common.data_replication_factor;
+        let data_message_quotas = DataMessageQuotas::new(num_blend_layers, data_replication_factor)
+            .map_err(|error| {
+                InvalidDeployment::new(format!(
+                    "The leadership quota of {num_blend_layers} blending operations per message \
+                     and a data replication factor of {data_replication_factor} must fit the \
+                     `PoQ` circuit: {error}."
+                ))
+            })?;
+
         // Computed now rather than when an epoch starts, where it would stop
         // every node. The smallest network Blend runs on gives the largest
         // quota.
@@ -75,7 +118,14 @@ impl Settings {
                  circuit: {error}."
             ))
         })?;
-        Ok(())
+        Ok(DerivedSettings {
+            connection_share_per_round,
+            accepted_edge_connections_per_round,
+            edge_node_connection_timeout,
+            rounds_per_observation_window,
+            epoch_transition_period,
+            data_message_quotas,
+        })
     }
 
     #[must_use]
@@ -100,12 +150,12 @@ impl Settings {
     /// from that node, so one with the fewest connections, `Φ_CC − 1`, each as
     /// likely to bring a message first, delivers `(Φ_CC − 2) / (Φ_CC − 1)` of
     /// them. Only `W` is rounded, from an exact quotient: `F_C` is a ratio,
-    /// so both sides are whole numbers once multiplied by its denominator. The
-    /// deployment checks that `Φ_CC` is in 3 to 5 when it loads, so
-    /// `Φ_CC − 2` is never zero and neither side passes a `u128`.
-    #[must_use]
-    pub const fn rounds_per_observation_window(&self) -> NonZeroU128 {
-        let peering_degree = self.core.target_peering_degree.get() as u128;
+    /// so both sides are whole numbers once multiplied by its denominator.
+    /// `Φ_CC` is at least 3, so `Φ_CC − 2` is never zero, and at most 5, so
+    /// neither side passes a `u128`. Refused if `W` does not fit a `u64`
+    /// number of rounds.
+    fn try_rounds_per_observation_window(&self) -> Result<RoundCount, InvalidDeployment> {
+        let peering_degree = self.core.target_peering_degree.get().get() as u128;
         let cover = &self.core.scheduler.cover;
         let NonNegativeU32Ratio {
             numerator,
@@ -120,112 +170,78 @@ impl Settings {
             * u128::from(numerator)
             * (1 + cover.replication_factor.get() as u128)
             * self.common.num_blend_layers.get() as u128;
-        NonZeroU128::new(messages.div_ceil(cover_messages_per_round))
-            .expect("A window that carries messages spans at least one round.")
-    }
-
-    /// `r₁ = ⌊(2V/3) / (Φ_CC + 1)⌋`: the messages a core connection may carry
-    /// in one round, in each direction.
-    ///
-    /// Two thirds of the verification rate is what a node at its peering degree
-    /// reads, divided evenly between the connections it may hold and the edge
-    /// nodes it serves.
-    #[must_use]
-    pub fn connection_share_per_round(&self) -> NonZeroU64 {
-        self.try_connection_share_per_round()
-            .expect("Checked when the deployment loads.")
-    }
-
-    /// [`Self::connection_share_per_round`], or why the era cannot run with it.
-    fn try_connection_share_per_round(&self) -> Result<NonZeroU64, InvalidDeployment> {
-        let readable_per_round = 2 * u64::from(self.core.verification_rate_per_second.get()) / 3;
-        let shares = u64::from(self.core.target_peering_degree.get()) + 1;
-        NonZeroU64::new(readable_per_round / shares).ok_or_else(|| {
-            InvalidDeployment::new(
-                "The verification rate must allow at least one message per connection per round."
-                    .to_owned(),
-            )
-        })
-    }
-
-    /// `r_E = 2V/3 − Φ_CC · r₁`: the edge connections a node accepts in a
-    /// round.
-    #[must_use]
-    pub fn accepted_edge_connections_per_round(&self) -> NonZeroU64 {
-        let readable_per_round = 2 * u64::from(self.core.verification_rate_per_second.get()) / 3;
-        let taken_by_core_connections = u64::from(self.core.target_peering_degree.get())
-            * self.connection_share_per_round().get();
-        NonZeroU64::new(readable_per_round.saturating_sub(taken_by_core_connections)).expect(
-            "The verification rate must leave room for at least one edge connection per round.",
-        )
-    }
-
-    /// `Φ_CE^Max`: the value the spec puts on how many edge connections a
-    /// node holds at once, `2·r_E`.
-    #[must_use]
-    pub fn maximum_concurrent_edge_connections(&self) -> NonZeroU64 {
-        self.accepted_edge_connections_per_round()
-            .checked_mul(NonZeroU64::new(2).unwrap())
-            .expect("The maximum number of concurrent edge connections overflowed `u64`.")
-    }
-
-    #[must_use]
-    pub fn edge_node_connection_timeout(&self, slot_duration: &Duration) -> Duration {
-        self.try_edge_node_connection_timeout(slot_duration)
-            .expect("Checked when the deployment loads.")
-    }
-
-    /// [`Self::edge_node_connection_timeout`], or why the era cannot run with
-    /// it.
-    fn try_edge_node_connection_timeout(
-        &self,
-        slot_duration: &Duration,
-    ) -> Result<Duration, InvalidDeployment> {
-        let deadline_in_rounds = self.core.edge_node_send_deadline_in_rounds.get();
-        let rounds = u32::try_from(deadline_in_rounds).map_err(|_| {
-            InvalidDeployment::new(format!(
-                "`T_E` must fit in a `u32` number of rounds, not {deadline_in_rounds}."
-            ))
-        })?;
-        self.round_duration(slot_duration)
-            .checked_mul(rounds)
+        // Both sides are positive, so `W` is at least one round.
+        let rounds = messages.div_ceil(cover_messages_per_round);
+        u64::try_from(rounds)
+            .ok()
+            .and_then(NonZeroU64::new)
+            .map(RoundCount::new)
             .ok_or_else(|| {
                 InvalidDeployment::new(format!(
-                    "The edge connection timeout of {deadline_in_rounds} rounds overflows a \
-                     `Duration`."
+                    "`W` must fit in a `u64` number of rounds, not {rounds}."
                 ))
             })
     }
 
-    #[must_use]
-    pub fn timing_settings(
+    /// The epoch transition period, `T` slots of `slot_duration_in_seconds`
+    /// (see [`Self::epoch_transition_slots`]), or why the era cannot run with
+    /// it: refused if `T_M`, the rounds a message takes to cross the network,
+    /// does not fit a `u64` with a round to spare, or if `T` does not fit a
+    /// `u64` number of seconds. As `T` is longer than `T_M`, that bounds the
+    /// duration the services give `T_M` too.
+    fn try_epoch_transition_period(
         &self,
-        slots_per_epoch: u64,
         slots_per_block: u64,
-        slot_duration: &Duration,
+        slot_duration_in_seconds: NonZeroU64,
+    ) -> Result<Duration, InvalidDeployment> {
+        // `T_M = β_C · (∆max + η)`, computed exactly here, where the services
+        // saturate it.
+        let num_blend_layers = self.common.num_blend_layers.get() as u64;
+        let maximum_release_delay = self
+            .core
+            .scheduler
+            .delayer
+            .maximum_release_delay_in_rounds
+            .get();
+        let network_absorption = self.common.network_absorption_in_rounds.get();
+        ensure!(
+            maximum_release_delay
+                .checked_add(network_absorption)
+                .and_then(|hop| num_blend_layers.checked_mul(hop))
+                .and_then(|message_traversal| message_traversal.checked_add(1))
+                .is_some(),
+            "`T_M = β_C · (∆max + η)`, the rounds a message takes to cross the network, must be \
+             below `u64::MAX`, not {num_blend_layers} · ({maximum_release_delay} + \
+             {network_absorption})."
+        );
+        let transition_slots = self.epoch_transition_slots(slots_per_block);
+        duration_of_slots(slot_duration_in_seconds, transition_slots).ok_or_else(|| {
+            InvalidDeployment::new(format!(
+                "The epoch transition period, {transition_slots} slots of \
+                 {slot_duration_in_seconds} seconds, overflows a `u64` number of seconds."
+            ))
+        })
+    }
+
+    /// The timing of Blend in an era of `time_deployment` slots and epochs of
+    /// `slots_per_epoch` of them, with the values `derived` from these
+    /// settings.
+    #[must_use]
+    pub const fn timing_settings(
+        &self,
+        derived: &DerivedSettings,
+        slots_per_epoch: NonZeroU64,
+        time_deployment: &TimeDeploymentSettings,
     ) -> EraTimingSettings {
         EraTimingSettings {
-            epoch_transition_period: self.epoch_transition(slots_per_block, slot_duration),
-            round_duration_in_seconds: self
-                .round_duration(slot_duration)
-                .as_secs()
-                .try_into()
-                .expect("Round duration must be greater than `0` seconds."),
-            rounds_per_observation_window: self.rounds_per_observation_window(),
+            epoch_transition_period: derived.epoch_transition_period,
+            // A round lasts a slot (see [`Self::round_duration`]).
+            round_duration_in_seconds: time_deployment.slot_duration_in_seconds,
+            rounds_per_observation_window: derived.rounds_per_observation_window,
             network_absorption_in_rounds: self.common.network_absorption_in_rounds,
             core_handshake_deadline_in_rounds: self.core.core_handshake_deadline_in_rounds,
             rounds_per_epoch: self.rounds_per_epoch(slots_per_epoch),
         }
-    }
-
-    /// Duration of the epoch transition period.
-    #[must_use]
-    pub const fn epoch_transition(
-        &self,
-        slots_per_block: u64,
-        slot_duration: &Duration,
-    ) -> Duration {
-        Duration::from_secs(slot_duration.as_secs() * self.epoch_transition_slots(slots_per_block))
     }
 
     /// `T`: the length of the epoch transition period, in slots, a round
@@ -252,21 +268,95 @@ impl Settings {
         }
     }
 
+    /// The parameters Blend rewards are computed with, by the values `derived`
+    /// from these settings.
     #[must_use]
     pub fn rewards_params(
         &self,
         cryptarchia_deployment: &CryptarchiaDeploymentSettings,
-        time_deployment: &TimeDeploymentSettings,
+        derived: &DerivedSettings,
     ) -> RewardsParameters {
         RewardsParameters {
             activity_threshold_sensitivity: self.core.activity_threshold_sensitivity,
-            data_replication_factor: self.common.data_replication_factor,
+            data_message_quotas: derived.data_message_quotas,
             message_frequency_per_round: self.core.scheduler.cover.message_frequency_per_round,
             cover_replication_factor: self.core.scheduler.cover.replication_factor.get(),
             minimum_network_size: self.common.minimum_network_size.into(),
             num_blend_layers: self.common.num_blend_layers,
             rounds_per_epoch: self.rounds_per_epoch(cryptarchia_deployment.slots_per_epoch()),
         }
+    }
+}
+
+/// How long `slots` slots of `slot_duration_in_seconds` last, or as many
+/// rounds, a round lasting a slot: `None` past a `u64` number of seconds.
+fn duration_of_slots(slot_duration_in_seconds: NonZeroU64, slots: u64) -> Option<Duration> {
+    slot_duration_in_seconds
+        .get()
+        .checked_mul(slots)
+        .map(Duration::from_secs)
+}
+
+/// The values an era runs Blend with that its settings give only once checked:
+/// computed when the deployment loads, which refuses an era that cannot run
+/// with them.
+#[derive(Debug, Clone, Copy)]
+pub struct DerivedSettings {
+    connection_share_per_round: NonZeroUsize,
+    accepted_edge_connections_per_round: NonZeroUsize,
+    edge_node_connection_timeout: Duration,
+    rounds_per_observation_window: RoundCount,
+    epoch_transition_period: Duration,
+    data_message_quotas: DataMessageQuotas,
+}
+
+impl DerivedSettings {
+    /// `r₁ = ⌊(2V/3) / (Φ_CC + 1)⌋`: the messages a core connection may carry
+    /// in one round, in each direction.
+    #[must_use]
+    pub const fn connection_share_per_round(&self) -> NonZeroUsize {
+        self.connection_share_per_round
+    }
+
+    /// `r_E = 2V/3 − Φ_CC · r₁`: the edge connections a node accepts in a
+    /// round.
+    #[must_use]
+    pub const fn accepted_edge_connections_per_round(&self) -> NonZeroUsize {
+        self.accepted_edge_connections_per_round
+    }
+
+    /// `Φ_CE^Max`: the value the spec puts on how many edge connections a
+    /// node holds at once, `2·r_E`.
+    #[must_use]
+    pub const fn maximum_concurrent_edge_connections(&self) -> NonZeroUsize {
+        self.accepted_edge_connections_per_round
+            .checked_mul(NonZeroUsize::new(2).unwrap())
+            .expect("The maximum number of concurrent edge connections overflowed `usize`.")
+    }
+
+    /// `T_E` as a duration: how long an edge node is given to send its message.
+    #[must_use]
+    pub const fn edge_node_connection_timeout(&self) -> Duration {
+        self.edge_node_connection_timeout
+    }
+
+    /// `W`: the rounds of an observation window (see
+    /// [`Settings::try_rounds_per_observation_window`]).
+    #[must_use]
+    pub const fn rounds_per_observation_window(&self) -> RoundCount {
+        self.rounds_per_observation_window
+    }
+
+    /// How long the epoch transition period lasts (see
+    /// [`Settings::epoch_transition_slots`]).
+    #[must_use]
+    pub const fn epoch_transition_period(&self) -> Duration {
+        self.epoch_transition_period
+    }
+
+    #[must_use]
+    pub const fn data_message_quotas(&self) -> DataMessageQuotas {
+        self.data_message_quotas
     }
 }
 
@@ -345,7 +435,8 @@ pub struct CoreSettings {
     pub core_handshake_deadline_in_rounds: RoundCount,
     /// `λ`: the messages a neighbour is expected to deliver to a node in one
     /// observation window, which sizes the window with the peering degree and
-    /// the cover traffic (see [`Settings::rounds_per_observation_window`]).
+    /// the cover traffic (see
+    /// [`DerivedSettings::rounds_per_observation_window`]).
     pub expected_deliveries_per_observation_window: NonZeroUsize,
     pub activity_threshold_sensitivity: usize,
 }
@@ -502,7 +593,8 @@ mod tests {
     fn the_window_is_30_rounds_at_the_reference_parameters() {
         assert_eq!(
             with_window_inputs(60, 4, (1, 1), 3)
-                .rounds_per_observation_window()
+                .try_rounds_per_observation_window()
+                .unwrap()
                 .get(),
             30
         );
@@ -514,7 +606,8 @@ mod tests {
     fn the_window_is_90_rounds_at_the_testnet_parameters() {
         assert_eq!(
             with_window_inputs(60, 4, (1, 1), 1)
-                .rounds_per_observation_window()
+                .try_rounds_per_observation_window()
+                .unwrap()
                 .get(),
             90
         );
@@ -526,7 +619,8 @@ mod tests {
     fn the_window_is_40_rounds_at_a_peering_degree_of_3() {
         assert_eq!(
             with_window_inputs(60, 3, (1, 1), 3)
-                .rounds_per_observation_window()
+                .try_rounds_per_observation_window()
+                .unwrap()
                 .get(),
             40
         );
@@ -539,7 +633,8 @@ mod tests {
     fn a_window_between_two_rounds_rounds_up() {
         assert_eq!(
             with_window_inputs(60, 5, (1, 1), 3)
-                .rounds_per_observation_window()
+                .try_rounds_per_observation_window()
+                .unwrap()
                 .get(),
             27
         );
@@ -552,7 +647,8 @@ mod tests {
     fn the_window_is_counted_exactly() {
         assert_eq!(
             with_window_inputs(60, 4, (3, 10), 3)
-                .rounds_per_observation_window()
+                .try_rounds_per_observation_window()
+                .unwrap()
                 .get(),
             100
         );

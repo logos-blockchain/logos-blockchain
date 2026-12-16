@@ -6,7 +6,6 @@ pub mod settings;
 #[cfg(test)]
 mod tests;
 
-use core::num::NonZeroU64;
 use std::{
     fmt::{Debug, Display},
     hash::Hash,
@@ -454,8 +453,7 @@ where
                         pending_transactions.queue(transaction);
                     }
                     ServiceMessage::Blend(DataPayload::BlockProposal(proposal)) => {
-                        let proposal_copies = NonZeroU64::new(era.parameters.data_replication_factor.checked_add(1).expect("Data replication factor should not overflow when incremented.")).expect("Number of block proposal copies cannot be zero by definition.");
-                        current_epoch.queue_proposal(proposal, proposal_copies);
+                        current_epoch.queue_proposal(proposal, era.parameters.data_message_quotas.copies());
                     }
                     ServiceMessage::GetNetworkInfo { reply } => {
                         drop(reply.send(Some(NetworkInfo {

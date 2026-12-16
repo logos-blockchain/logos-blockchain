@@ -45,6 +45,59 @@ pub fn core_quota(
     quota.try_into()
 }
 
+/// The quotas of an era's data messages, checked to fit the width the `PoQ`
+/// circuit allows when built: `Q_L = ß_c · (1 + R_D)`, a leader's for an epoch,
+/// and `Q_W = ß_c`, the one a proof of work buys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataMessageQuotas {
+    replication_factor: usize,
+    leadership: Quota,
+    pow: Quota,
+}
+
+impl DataMessageQuotas {
+    /// The quotas of data messages blended `num_blend_layers` times and
+    /// replicated `replication_factor` times, unless the leadership quota,
+    /// the larger, does not fit the `PoQ` circuit.
+    pub fn new(
+        num_blend_layers: NonZeroUsize,
+        replication_factor: usize,
+    ) -> Result<Self, CircuitIntegerOutOfRange> {
+        // Operations past a `usize` leave a quota no circuit holds either.
+        let leadership = replication_factor
+            .checked_add(1)
+            .and_then(|copies| num_blend_layers.get().checked_mul(copies))
+            .map_or(u64::MAX, |operations| operations as u64);
+        Ok(Self {
+            replication_factor,
+            leadership: Quota::try_new(leadership)?,
+            pow: Quota::try_new(num_blend_layers.get() as u64)?,
+        })
+    }
+
+    /// `Q_L = ß_c · (1 + R_D)`: the blending operations of the data messages a
+    /// leader sends in an epoch, each copy of its proposal included.
+    #[must_use]
+    pub const fn leadership(&self) -> Quota {
+        self.leadership
+    }
+
+    /// `Q_W = ß_c`: the blending operations of one data message, which one
+    /// proof of work buys. Unlike `Q_L`, it counts no replication.
+    #[must_use]
+    pub const fn pow(&self) -> Quota {
+        self.pow
+    }
+
+    /// `1 + R_D`: the copies a data message is sent in.
+    #[must_use]
+    pub const fn copies(&self) -> NonZeroUsize {
+        NonZeroUsize::MIN
+            .checked_add(self.replication_factor)
+            .expect("The copies of a data message fit a `usize`, as `Q_L` does.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroUsize;
