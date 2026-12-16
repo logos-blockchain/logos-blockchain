@@ -113,7 +113,7 @@ impl LotteryConstants {
         assert_eq!(sign, Sign::Pos, "floored BigFloat should be positive");
 
         // Negative exponent means value < 1, which floors to 0
-        let exp = exp.max(0) as usize;
+        let exp = usize::try_from(exp).unwrap_or(0);
 
         // Build BigUint by processing each hex digit left-to-right.
         // Each hex digit represents 4 bits, so we shift left by 4
@@ -217,7 +217,7 @@ mod tests {
 
         assert_eq!(
             LotteryConstants::floor_bigfloat(
-                &BigFloat::from_u32(0, LotteryConstants::PRECISION),
+                &BigFloat::from_u64(0, LotteryConstants::PRECISION),
                 &mut cc
             ),
             BigUint::ZERO
