@@ -136,7 +136,8 @@ impl Outcome {
     /// How far the inferred stake sits from [`TOTAL_STAKE`], negative when it
     /// underestimates.
     fn error(&self) -> f64 {
-        (self.inferred_total_stake as f64 - TOTAL_STAKE as f64) / TOTAL_STAKE as f64
+        let total_stake = f64::rounding_from(TOTAL_STAKE);
+        (f64::rounding_from(self.inferred_total_stake) - total_stake) / total_stake
     }
 }
 
@@ -284,8 +285,9 @@ fn current_estimated_total_stake(
 /// - S: the estimated total stake
 fn slot_won(config: &Config, total_stake_estimate: Value, rng: &mut StdRng) -> bool {
     let slot_activation_coeff = config.consensus_config.slot_activation_coeff().as_f64();
-    let winning_prob =
-        1.0 - (1.0 - slot_activation_coeff).powf(TOTAL_STAKE as f64 / total_stake_estimate as f64);
+    let winning_prob = 1.0
+        - (1.0 - slot_activation_coeff)
+            .powf(f64::rounding_from(TOTAL_STAKE) / f64::rounding_from(total_stake_estimate));
     rng.random_bool(winning_prob)
 }
 

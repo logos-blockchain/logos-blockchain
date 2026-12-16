@@ -1,5 +1,6 @@
 use std::{ffi::OsStr, path::Path};
 
+use lb_utils::num::RoundingFrom as _;
 use serde::Serialize;
 use sysinfo::Process;
 use time::OffsetDateTime;
@@ -236,7 +237,7 @@ pub(super) fn collect_top_cpu_processes(processes: &[&Process]) -> Vec<ProcessSn
 }
 
 pub(super) fn collect_top_rss_processes(processes: &[&Process]) -> Vec<ProcessSnapshot> {
-    top_processes_by(processes, |process| process.memory() as f64)
+    top_processes_by(processes, |process| f64::rounding_from(process.memory()))
 }
 
 pub(super) fn collect_thread_count(processes: &[&Process]) -> Option<usize> {
