@@ -109,6 +109,7 @@ members = [
   "tracing/targets",
   "tracing/targets/macros",
   "utils",
+  "utils/target-guard",
   "wallet",
   "wallet-http-client",
   "zk/circuits/prover",
@@ -121,6 +122,10 @@ members = [
   "zk/proofs/zktransfer",
 ]
 resolver = "2"
+
+# `lb-target-guard` is a dependency only on targets that are not 64-bit, where it stops the build. No code uses it.
+[workspace.metadata.cargo-machete]
+ignored = ["lb-target-guard"]
 
 [workspace.dependencies]
 # Internal
@@ -182,6 +187,7 @@ lb-sdp-service                     = { default-features = false, package = "logo
 lb-services-utils                  = { default-features = false, package = "logos-blockchain-services-utils", path = "./services/utils" }
 lb-storage-service                 = { default-features = false, package = "logos-blockchain-storage-service", path = "./services/storage" }
 lb-system-sig-service              = { default-features = false, package = "logos-blockchain-system-sig-service", path = "./services/system-sig" }
+lb-target-guard                    = { default-features = false, package = "logos-blockchain-target-guard", path = "./utils/target-guard" }
 lb-testing-framework               = { default-features = false, package = "blockchain-test-logos", path = "./tests/tf_integration/logos" }
 lb-time                            = { default-features = false, package = "logos-blockchain-time", path = "./time" }
 lb-time-service                    = { default-features = false, package = "logos-blockchain-time-service", path = "./services/time" }

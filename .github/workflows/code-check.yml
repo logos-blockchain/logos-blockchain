@@ -75,6 +75,8 @@ jobs:
           persist-credentials: false
       - name: Run workspace dependency policies check
         run: scripts/check-workspace-dependency-policies.sh
+      - name: Check that no crate builds for targets that are not 64-bit
+        run: scripts/check-target-guard.sh
 
   zizmor:
     name: Check workflows with zizmor
