@@ -921,7 +921,7 @@ fn create_block(parent: HeaderId, slot: u64) -> Block<TestTx> {
         UncleHeaders::empty(),
         Groth16LeaderProof::genesis(),
         BlockTransactions::empty(),
-        u32::MAX,
+        usize::MAX,
     )
     .unwrap()
 }

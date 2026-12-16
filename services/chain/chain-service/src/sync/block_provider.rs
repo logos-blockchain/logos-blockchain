@@ -898,7 +898,7 @@ mod tests {
                 UncleHeaders::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),
-                u32::MAX,
+                usize::MAX,
             )
             .ok()
         }
@@ -984,7 +984,7 @@ mod tests {
                 while let Some(res) = &stream.next().await {
                     if let Ok(bytes) = &res {
                         let block: Block<SignedOps<Unverified, StandardMode>> =
-                            Block::decode_all(bytes, &(u8::MAX, u32::MAX, (u16::MAX, u32::MAX)))
+                            Block::decode_all(bytes, &(u8::MAX, usize::MAX, (u16::MAX, u32::MAX)))
                                 .unwrap();
                         blocks.push(block.header().id());
                     } else {
@@ -1031,7 +1031,7 @@ mod tests {
                         Some(Ok(bytes)) => {
                             let block = Block::<Ops>::decode_all(
                                 &bytes,
-                                &(u8::MAX, u32::MAX, (u16::MAX, u32::MAX)),
+                                &(u8::MAX, usize::MAX, (u16::MAX, u32::MAX)),
                             )
                             .unwrap();
                             (

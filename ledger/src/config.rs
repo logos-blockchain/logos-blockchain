@@ -33,7 +33,7 @@ pub struct Config {
     pub max_transactions: u16,
     /// The most bytes a block's transactions may take in their canonical
     /// encoding.
-    pub max_transactions_size: u32,
+    pub max_transactions_size: usize,
     /// The most bytes of data an Operation may carry: an inscription, or a
     /// deposit's metadata.
     pub max_op_data_size: u32,
