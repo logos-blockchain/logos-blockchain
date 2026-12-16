@@ -43,6 +43,7 @@ impl Parameters {
             self.cryptarchia.average_slots_per_block(),
             self.time.slot_duration_in_seconds,
         )?;
+        self.mempool.validate()?;
         Ok(DerivedParameters {
             blend,
             blend_payload_body_size,
@@ -415,5 +416,16 @@ mod tests {
                 .to_string();
             assert!(error.contains("must be at least 2"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_transaction_ttl_and_grace_beyond_a_u64_number_of_seconds_is_refused() {
+        let reason = rejection(|parameters| {
+            parameters.mempool.transaction_ttl_in_seconds = NonZero::<u64>::MAX;
+        });
+        assert!(
+            reason.contains("must add up to a `u64` number of seconds"),
+            "{reason}"
+        );
     }
 }
