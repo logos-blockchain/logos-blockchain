@@ -16,5 +16,4 @@ workspace = true
 async-trait    = { workspace = true }
 lb-log-targets = { workspace = true }
 overwatch      = { workspace = true }
-serde          = { features = ["derive"], workspace = true }
 tracing        = { workspace = true }
