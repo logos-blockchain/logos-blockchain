@@ -181,19 +181,24 @@ where
         );
 
         let mut attempts: HashMap<HeaderId, usize> = HashMap::new();
+        let mut given_up: HashSet<HeaderId> = HashSet::new();
         loop {
             let (synced, unsynced_tips) = self.collect_tips(&config).await?;
             attempts.retain(|tip, _| unsynced_tips.contains(tip));
+            given_up.retain(|tip| unsynced_tips.contains(tip));
             let retryable_tips: HashSet<HeaderId> = unsynced_tips
                 .iter()
                 .copied()
                 .filter(|tip| {
                     let attempt = attempts.entry(*tip).or_default();
-                    if *attempt == config.tip_download_max_attempts {
+                    if *attempt < config.tip_download_max_attempts {
+                        *attempt += 1;
+                        return true;
+                    }
+                    if given_up.insert(*tip) {
                         error!(target: LOG_TARGET, "giving up on tip {tip:?}: not downloaded after {attempt} rounds");
                     }
-                    *attempt = attempt.saturating_add(1);
-                    *attempt <= config.tip_download_max_attempts
+                    false
                 })
                 .collect();
             if retryable_tips.is_empty() {
