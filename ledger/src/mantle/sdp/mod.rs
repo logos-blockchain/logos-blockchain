@@ -471,9 +471,12 @@ impl SdpLedger {
         let mut all_reward_notes = Vec::new();
         let mut all_events = Vec::new();
 
-        let services = self
-            .services
-            .iter()
+        // Reward notes are appended in ascending ServiceType order.
+        let mut services_in_order: Vec<_> = self.services.iter().collect();
+        services_in_order.sort_by_key(|(service, _)| **service);
+
+        let services = services_in_order
+            .into_iter()
             .map(|(service, service_state)| {
                 let service_params = config
                     .service_params
