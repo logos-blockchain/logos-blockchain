@@ -189,7 +189,8 @@ where
         ))
     }
 
-    /// Finds the path from one of the known blocks to the target block
+    /// Finds the path from the highest LCA of the known blocks with the target
+    /// block, to the target block.
     async fn find_path(
         &self,
         cryptarchia: &lb_cryptarchia_engine::Cryptarchia<HeaderId>,
@@ -197,17 +198,6 @@ where
         known_blocks: &HashSet<HeaderId>,
     ) -> Result<Vec<HeaderId>, GetBlocksError> {
         let target_info = self.find_target_block(cryptarchia, target_block).await?;
-
-        // Every block in the engine descends from the LIB, so it also has
-        // every immutable block below the LIB as an ancestor.
-        if target_info.location == BlockLocation::Storage
-            && target_info.slot < cryptarchia.lib_branch().slot()
-            && known_blocks
-                .iter()
-                .any(|id| cryptarchia.branches().get(id).is_some())
-        {
-            return Ok(vec![target_info.id]);
-        }
 
         let start_info = self
             .find_optimal_start_block(cryptarchia, known_blocks, &target_info)
@@ -242,19 +232,12 @@ where
         Err(GetBlocksError::BlockNotFound(target_block))
     }
 
-    /// Finds the optimal starting block from the given [`known_blocks`]
-    /// for building a block stream that leads to the target block
-    /// indicated by [`target_info`].
+    /// Finds the highest LCA of the [`known_blocks`] with the target block
+    /// indicated by [`target_info`], the block the stream starts after.
     ///
-    /// This function first tries to find the optimal starting block
-    /// from the engine, if the target block and some of the
-    /// [`known_blocks`] are present in the engine.
-    /// If not, it returns the most recent block among the [`known_blocks`]
-    /// stored as immutable blocks in the storage.
+    /// The known blocks in the engine are looked at first, and the storage
+    /// only if they decide nothing.
     ///
-    /// In any error case, [`GetBlocksError`] is returned.
-    /// If the [`target_block`] is not found in the engine and the storage,
-    /// [`GetBlocksError::BlockNotFound`] is returned.
     /// If none of the [`known_blocks`] is found in the engine and the storage,
     /// [`GetBlocksError::StartBlockNotFound`] is returned.
     async fn find_optimal_start_block(
@@ -263,14 +246,30 @@ where
         known_blocks: &HashSet<HeaderId>,
         target_info: &BlockInfo,
     ) -> Result<BlockInfo, GetBlocksError> {
-        if target_info.location == BlockLocation::Engine
-            && let Some(start_info) =
-                Self::find_optimal_start_block_from_engine(cryptarchia, known_blocks, target_info)?
-        {
-            return Ok(start_info);
+        match target_info.location {
+            BlockLocation::Engine => {
+                if let Some(start_info) = Self::find_optimal_start_block_from_engine(
+                    cryptarchia,
+                    known_blocks,
+                    target_info,
+                )? {
+                    return Ok(start_info);
+                }
+            }
+            // Every block in the engine descends from the LIB, so its LCA with
+            // an immutable target below the LIB is the target itself.
+            BlockLocation::Storage => {
+                if target_info.slot < cryptarchia.lib_branch().slot()
+                    && known_blocks
+                        .iter()
+                        .any(|id| cryptarchia.branches().get(id).is_some())
+                {
+                    return Ok(target_info.clone());
+                }
+            }
         }
 
-        self.find_optimal_start_block_from_storage(known_blocks)
+        self.find_optimal_start_block_from_storage(known_blocks, target_info)
             .await?
             .ok_or(GetBlocksError::StartBlockNotFound)
     }
@@ -299,11 +298,19 @@ where
     async fn find_optimal_start_block_from_storage(
         &self,
         known_blocks: &HashSet<HeaderId>,
+        target_info: &BlockInfo,
     ) -> Result<Option<BlockInfo>, GetBlocksError> {
         if let Some(immutable_block) = self
             .find_max_slot_immutable_block(known_blocks.iter().copied())
             .await?
         {
+            // The immutable chain is linear, so the LCA of two immutable blocks
+            // is the lower one.
+            if target_info.location == BlockLocation::Storage
+                && immutable_block.header().slot() > target_info.slot
+            {
+                return Ok(Some(target_info.clone()));
+            }
             return Ok(Some(BlockInfo {
                 id: immutable_block.header().id(),
                 slot: immutable_block.header().slot(),
@@ -347,15 +354,6 @@ where
         start_info: BlockInfo,
         target_info: BlockInfo,
     ) -> Result<Vec<HeaderId>, GetBlocksError> {
-        // A later immutable known block has the immutable target as an ancestor.
-        // The target is the common starting block and will be skipped in the stream.
-        if start_info.location == BlockLocation::Storage
-            && target_info.location == BlockLocation::Storage
-            && start_info.slot > target_info.slot
-        {
-            return Ok(vec![target_info.id]);
-        }
-
         // Add 1 because we remove first(known block) from the path
         let limit = self
             .config
