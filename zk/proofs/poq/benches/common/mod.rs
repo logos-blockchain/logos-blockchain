@@ -21,6 +21,7 @@ const QUOTA: Quota = Quota::new::<64>();
 
 fn lottery() -> (lb_groth16::Fr, lb_groth16::Fr) {
     LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
+        .unwrap()
         .compute_lottery_values(5000)
 }
 
