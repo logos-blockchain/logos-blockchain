@@ -69,7 +69,6 @@ pub type Blake2bTree<Key, Item> = MerkleTree<Key, Item, Blake2bLeaf>;
 mod tests {
     use quickcheck::{Arbitrary, Gen};
     use quickcheck_macros::quickcheck;
-    use rand::thread_rng;
 
     use super::*;
     use crate::test_leaf::TestLeaf;
@@ -83,7 +82,7 @@ mod tests {
     #[test]
     fn test_single_insert() {
         let tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
-        let item = TestLeaf::from_rng(&mut thread_rng());
+        let item = TestLeaf::from_rng(&mut rand::rng());
         let key = item;
         let (tree_with_item, _pos) = tree.insert(key, item);
 
@@ -97,9 +96,9 @@ mod tests {
         let tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
 
         let items = [
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
         ];
         let mut current_tree = tree;
 
@@ -118,7 +117,7 @@ mod tests {
     fn test_remove_existing_item() {
         let tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
 
-        let item = TestLeaf::from_rng(&mut thread_rng());
+        let item = TestLeaf::from_rng(&mut rand::rng());
         let key = item;
         let (tree_with_item, _) = tree.insert(key, item);
 
@@ -134,11 +133,11 @@ mod tests {
     fn test_remove_non_existing_item() {
         let tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
 
-        let item = TestLeaf::from_rng(&mut thread_rng());
+        let item = TestLeaf::from_rng(&mut rand::rng());
         let key = item;
         let (tree_with_item, _) = tree.insert(key, item);
 
-        let non_existing_key = TestLeaf::from_rng(&mut thread_rng());
+        let non_existing_key = TestLeaf::from_rng(&mut rand::rng());
         let result = tree_with_item.remove(&non_existing_key);
         assert!(matches!(result, Err(Error::NotFound)));
     }
@@ -147,7 +146,7 @@ mod tests {
     fn test_remove_from_empty_tree() {
         let tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
 
-        let key = TestLeaf::from_rng(&mut thread_rng());
+        let key = TestLeaf::from_rng(&mut rand::rng());
         let result = tree.remove(&key);
         assert!(matches!(result, Err(Error::NotFound)));
     }
@@ -156,8 +155,8 @@ mod tests {
     fn test_structural_sharing() {
         let tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
 
-        let item1 = TestLeaf::from_rng(&mut thread_rng());
-        let item2 = TestLeaf::from_rng(&mut thread_rng());
+        let item1 = TestLeaf::from_rng(&mut rand::rng());
+        let item2 = TestLeaf::from_rng(&mut rand::rng());
         let key1 = item1;
         let key2 = item2;
 
@@ -175,7 +174,7 @@ mod tests {
 
         let empty_root = tree.root();
 
-        let item = TestLeaf::from_rng(&mut thread_rng());
+        let item = TestLeaf::from_rng(&mut rand::rng());
         let key = item;
         let (tree_with_item, _) = tree.insert(key, item);
         let root_with_item = tree_with_item.root();
@@ -194,9 +193,9 @@ mod tests {
         let tree2: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
 
         let items = vec![
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
         ];
 
         let mut current_tree1 = tree1;
@@ -219,10 +218,10 @@ mod tests {
 
         let mut current_tree = tree;
         let items = vec![
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
         ];
 
         for item in &items {
@@ -238,7 +237,7 @@ mod tests {
         let (tree_after_removal2, _) = tree_after_removal.remove(&items[3]).unwrap();
         assert_eq!(tree_after_removal2.size(), 2);
 
-        let new_item = TestLeaf::from_rng(&mut thread_rng());
+        let new_item = TestLeaf::from_rng(&mut rand::rng());
         let new_key = new_item;
         let (final_tree, _) = tree_after_removal2.insert(new_key, new_item);
         assert_eq!(final_tree.size(), 3);
@@ -257,9 +256,9 @@ mod tests {
         let tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
 
         let items = vec![
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
-            TestLeaf::from_rng(&mut thread_rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
+            TestLeaf::from_rng(&mut rand::rng()),
         ];
         let mut current_tree = tree;
         let mut positions = Vec::new();

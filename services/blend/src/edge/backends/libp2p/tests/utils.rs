@@ -2,7 +2,6 @@ use core::num::{NonZeroU64, NonZeroUsize};
 
 use lb_blend::scheduling::membership::Membership;
 use libp2p::{PeerId, identity::Keypair};
-use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use tokio::sync::mpsc;
 
@@ -50,7 +49,7 @@ impl SwarmBuilder {
             command_receiver,
             self.max_dial_attempts
                 .unwrap_or_else(|| 3u64.try_into().unwrap()),
-            ChaCha20Rng::from_entropy(),
+            rand::make_rng::<ChaCha20Rng>(),
             PROTOCOL_NAME,
             self.replication_factor
                 .unwrap_or_else(|| 1usize.try_into().unwrap()),

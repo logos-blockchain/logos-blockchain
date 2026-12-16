@@ -16,8 +16,8 @@ workspace = true
 async-trait    = { workspace = true }
 const-hex      = { features = ["alloc"], workspace = true }
 futures        = { optional = true, workspace = true }
-humantime      = { optional = true, workspace = true }
 indexmap       = { features = ["serde", "std"], workspace = true }
+jiff           = { features = ["alloc"], optional = true, workspace = true }
 lb-log-targets = { workspace = true }
 multiaddr      = { workspace = true }
 overwatch      = { workspace = true }
@@ -34,7 +34,7 @@ utoipa         = { features = ["macros"], optional = true, workspace = true }
 [features]
 openapi          = ["dep:utoipa"]
 serde            = ["const-hex/alloc", "serde/alloc"]
-time             = ["dep:humantime", "dep:serde_with", "dep:time"]
+time             = ["dep:jiff", "dep:serde_with", "dep:time"]
 tokio            = ["dep:futures", "dep:tokio"]
 tokio-task-names = ["tokio", "tokio/rt", "tokio/tracing"]
 

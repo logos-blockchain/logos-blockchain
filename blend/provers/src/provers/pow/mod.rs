@@ -25,7 +25,7 @@ use lb_utils::tokio::{
     stream::BufferedUnordered,
     task::{CancellableHandle, spawn, spawn_blocking},
 };
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use tokio::{sync::oneshot, time::Instant};
 
@@ -233,7 +233,7 @@ async fn mine_solution(
             let outcome = solve_puzzle(
                 epoch_nonce,
                 difficulty,
-                &mut OsRng,
+                &mut UnwrapErr(SysRng),
                 CANDIDATES_PER_SEARCH_ROUND,
             );
             drop(round_sender.send(outcome));

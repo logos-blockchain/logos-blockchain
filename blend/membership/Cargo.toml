@@ -20,6 +20,7 @@ serde                         = { workspace = true }
 
 [dev-dependencies]
 lb-key-management-system-keys = { workspace = true }
+rand                          = { features = ["sys_rng"], workspace = true }
 
 [features]
 unsafe-test-functions = []

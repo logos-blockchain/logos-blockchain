@@ -10,7 +10,6 @@ use lb_key_management_system_service::keys::UnsecuredEd25519Key;
 use lb_log_targets::blend;
 use libp2p::PeerId;
 use overwatch::overwatch::OverwatchHandle;
-use rand::RngCore;
 pub use settings::{Libp2pBlendBackendEraSettings, Libp2pBlendBackendSettings};
 use swarm::BlendSwarm;
 use tokio::sync::mpsc;
@@ -44,7 +43,7 @@ impl<RuntimeServiceId> BlendBackend<PeerId, RuntimeServiceId> for Libp2pBlendBac
         non_ephemeral_signing_key: UnsecuredEd25519Key,
     ) -> Self
     where
-        Rng: RngCore + Send + 'static,
+        Rng: rand::Rng + Send + 'static,
     {
         let Libp2pBlendBackendSettings {
             max_dial_attempts_per_peer_per_message,

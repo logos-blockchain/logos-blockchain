@@ -5,7 +5,7 @@ pub mod generic_services;
 pub mod global_allocators;
 pub mod panic;
 
-use color_eyre::eyre::{Result, eyre};
+use anyhow::{Result, anyhow};
 use lb_core::mantle::{
     ledger::verification_mode::StandardMode,
     transactions::states::{Preverified, Unverified},
@@ -23,7 +23,6 @@ pub use lb_storage_service::{
 pub use lb_system_sig_service::SystemSig;
 use lb_time_service::backends::NtpTimeBackend;
 pub use lb_tracing_service::Tracing;
-use lb_tx_service::storage::adapters::RocksStorageAdapter;
 pub use lb_tx_service::{
     network::adapters::libp2p::{
         Libp2pAdapter as MempoolNetworkAdapter, Settings as MempoolAdapterSettings,
@@ -47,7 +46,7 @@ use crate::{
         storage::ServiceConfig as StorageConfig, time::ServiceConfig as TimeConfig,
         wallet::ServiceConfig as WalletConfig,
     },
-    generic_services::{SdpMempoolAdapter, SdpRecoveryBackend, SdpService, SdpWalletAdapter},
+    generic_services::SdpService,
 };
 pub use crate::{
     cli::Command,
@@ -94,17 +93,7 @@ pub type TimeService = generic_services::TimeService<RuntimeServiceId>;
 
 pub type PoWService = generic_services::PoWService<RuntimeServiceId>;
 
-pub type ApiService = lb_api_service::ApiService<
-    AxumBackend<
-        NtpTimeBackend,
-        RocksStorageAdapter<ValidatedTx, TxHash>,
-        SdpMempoolAdapter<RuntimeServiceId>,
-        SdpWalletAdapter<RuntimeServiceId>,
-        SdpRecoveryBackend<RuntimeServiceId>,
-        CryptarchiaLeaderService,
-    >,
-    RuntimeServiceId,
->;
+pub type ApiService = lb_api_service::ApiService<AxumBackend, RuntimeServiceId>;
 
 pub type StorageService = lb_storage_service::StorageService<RuntimeServiceId>;
 
@@ -142,10 +131,13 @@ pub fn run_node_from_config(
     // chain ID is fixed by the deployment, so the API backend is handed it up
     // front rather than querying a service for a value that cannot change.
     let chain_id = config.deployment.chain_id();
+    let fork_digests = config.deployment.fork_digests();
 
     let eras = config.deployment.era_schedule();
 
     report_unused_state(&config.user);
+    // Read before the user settings are consumed piecewise below.
+    let provider_identity = config.user.blend_provider_identity()?;
     let storage_config = StorageConfig {
         user: config.user.storage,
     }
@@ -179,6 +171,7 @@ pub fn run_node_from_config(
             eras,
             config.deployment.genesis_block(),
             &recovery_data,
+            &config.user.state,
         );
 
     let mempool_service_config = MempoolConfig {
@@ -204,7 +197,7 @@ pub fn run_node_from_config(
     let sdp_config = SdpConfig {
         user: config.user.sdp,
     }
-    .into_sdp_service_settings(recovery_data.clone());
+    .into_sdp_service_settings(provider_identity, recovery_data.clone());
 
     let pow_config = PoWConfig {
         user: config.user.pow,
@@ -219,7 +212,7 @@ pub fn run_node_from_config(
     let api_config = ApiConfig {
         user: config.user.api,
         chain_id,
-        fork_digests: eras.iter().map(|era| era.parameters.fork_digest).collect(),
+        fork_digests,
     };
 
     let http_config = api_config.backend_settings();
@@ -249,7 +242,7 @@ pub fn run_node_from_config(
         },
         handle,
     )
-    .map_err(|e| eyre!("Error encountered: {}", e))?;
+    .map_err(|e| anyhow!("Error encountered: {e}"))?;
     Ok(app)
 }
 
@@ -269,6 +262,12 @@ fn report_unused_state(config: &UserConfig) {
                 earlier_db.display()
             );
         }
+    }
+    if config.sdp.declaration.is_some() {
+        eprintln!(
+            "`sdp.declaration` is not used: the node finds its declaration in the ledger by its \
+             keys. It can be removed."
+        );
     }
 }
 

@@ -138,9 +138,9 @@ logos-blockchain/
 │   ├── groth16/              Groth16 over BN254 (arkworks)
 │   ├── poseidon2/            Poseidon2 hash function
 │   ├── circuits/             Circuit prover, verifier, witness generator
-│   └── proofs/               PoC, PoL, PoQ, ZK signatures
+│   └── proofs/               PoL, PoQ, ZkTransfer
 ├── ledger/               UTXO-based ledger & state transitions
-├── utxotree/             Persistent UTXO commitment tree
+├── utxotree/             Poseidon2 Merkle node hasher
 ├── mmr/                  Merkle Mountain Range (header commitments)
 ├── kms/                  Key Management System (Ed25519, X25519, ZK keys)
 ├── libp2p/               Networking — QUIC, GossipSub, Kademlia, AutoNAT
@@ -165,11 +165,13 @@ Zone SDK and SQL are maintained in [logos-zone-sdk](https://github.com/logos-blo
 cargo test --workspace --exclude logos-blockchain-tests
 
 # Integration tests
-cargo build -p logos-blockchain-node --all-targets --features testing
+cargo build -p logos-blockchain-node --all-targets
 cargo test -p logos-blockchain-tests
 ```
 
-### Multi-Node Local Testnet
+### Standalone Node in Docker
+
+Builds the node from this checkout and runs the standalone one-node network above in a container:
 
 ```bash
 cd deployment

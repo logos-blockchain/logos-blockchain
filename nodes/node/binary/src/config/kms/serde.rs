@@ -46,7 +46,7 @@ pub struct PreloadKmsBackendSettings {
 mod tests {
     use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey};
     use num_bigint::BigUint;
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use crate::config::kms::serde::PreloadKmsBackendSettings;
 
@@ -56,7 +56,7 @@ mod tests {
             keys: [
                 (
                     "test1".into(),
-                    Key::Ed25519(Ed25519Key::generate(&mut OsRng)),
+                    Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng))),
                 ),
                 (
                     "test2".into(),

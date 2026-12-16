@@ -6,13 +6,13 @@ use std::{
 
 use futures::{Stream, TryStreamExt as _};
 use lb_core::{
-    block::UncleHeaders,
+    block::{UncleHeaders, genesis::GenesisBlock},
     events::Events,
     header::{Header, HeaderId},
     sdp::{Declaration, DeclarationId},
 };
 use lb_cryptarchia_engine::Slot;
-use lb_key_management_system_keys::keys::Ed25519Signature;
+use lb_ledger::LedgerError;
 use lb_network_service::message::ChainSyncEvent;
 use overwatch::{
     overwatch::OverwatchHandle,
@@ -60,14 +60,14 @@ pub enum ApiError {
     /// invalid.
     #[error("Block slot {block:?} is not after its parent's slot {parent:?}")]
     InvalidSlot { parent: Slot, block: Slot },
-    /// The proof of leadership in the header is invalid, so the block is
-    /// invalid.
+    /// The proof of leadership in the header is invalid. The block ID does not
+    /// cover the proof, so only the received copy is invalid, not the block.
     #[error("Invalid proof of leadership")]
     InvalidLeaderProof,
-    /// The signature over the header is invalid. The signature is not part of
-    /// the header, so only the received copy is invalid, not the block.
-    #[error("Invalid header signature")]
-    InvalidSignature,
+    /// An operation proof of block {0} is invalid. The block ID does not cover
+    /// the proofs, so only the received copy is invalid, not the block.
+    #[error("Invalid Operation proof in block {0}")]
+    InvalidOperationProof(HeaderId),
     /// The uncles carried with the header are invalid.
     #[error("Invalid uncles: {0}")]
     InvalidUncles(String),
@@ -77,13 +77,32 @@ pub enum ApiError {
     InvalidBody(String),
     #[error("Failed to establish connection to chain-service: {0}")]
     CommsFailure(String),
-    /// The block's deferred ZK signatures or leader claim proofs failed batch
-    /// verification. Tx hashes don't commit to their proofs, so only the
-    /// received copy of the transactions is invalid, not necessarily the block.
-    #[error("Deferred proof verification failed: {0}")]
-    DeferredProofVerification(lb_core::mantle::batch::Error),
+    /// The local storage failed while the block was applied, which says
+    /// nothing of the block: it can be applied again once the storage
+    /// recovers.
+    #[error("Local storage failed while applying block {id}: {reason}")]
+    Storage { id: HeaderId, reason: String },
     #[error("Unexpected Error: {0}")]
     Unexpected(String),
+}
+
+/// The [`ApiError`] of `err`, raised while applying block `id`.
+pub(crate) fn apply_block_api_error(err: crate::Error, id: HeaderId) -> ApiError {
+    match err {
+        crate::Error::BatchDeferredProofVerification(_) => ApiError::InvalidOperationProof(id),
+        crate::Error::Ledger(LedgerError::VerificationError(err))
+            if err.is_operation_proof_failure() =>
+        {
+            ApiError::InvalidOperationProof(id)
+        }
+        crate::Error::Storage(reason) => ApiError::Storage { id, reason },
+        // The nullifier tree reads the store while the block is applied.
+        crate::Error::Ledger(err) if err.is_store_failure() => ApiError::Storage {
+            id,
+            reason: err.to_string(),
+        },
+        err => err.into(),
+    }
 }
 
 pub struct CryptarchiaServiceApi<Cryptarchia>
@@ -148,6 +167,22 @@ where
 
         rx.await.map_err(|relay_error| {
             ApiError::CommsFailure(format!("{relay_error} while receiving GetInfo"))
+        })
+    }
+
+    /// Get the genesis block of the starting state
+    pub async fn get_genesis_block(&self) -> Result<GenesisBlock, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+
+        self.relay
+            .send(Query::GetGenesisBlock { reply_channel }.into())
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending GetGenesisBlock"))
+            })?;
+
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving GetGenesisBlock"))
         })
     }
 
@@ -234,7 +269,30 @@ where
         })))
     }
 
-    /// Get the ledger state at a specific block
+    /// Whether a block is in the block tree.
+    pub async fn has_block(&self, block_id: HeaderId) -> Result<bool, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+
+        self.relay
+            .send(
+                Query::HasBlock {
+                    block_id,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending HasBlock")))?;
+
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving HasBlock"))
+        })
+    }
+
+    /// Get the ledger state of a block, if it is in memory.
+    ///
+    /// While bootstrapping, only the states of the LIB and of the blocks that
+    /// are at most `k` blocks below any tip are in memory.
     pub async fn get_ledger_state(
         &self,
         block_id: HeaderId,
@@ -531,7 +589,6 @@ where
         &self,
         header: Header,
         uncle_headers: UncleHeaders,
-        signature: Ed25519Signature,
     ) -> Result<VerifiedBlockHeader, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
         self.relay
@@ -539,7 +596,6 @@ where
                 Query::VerifyHeader {
                     header: Box::new(header),
                     uncle_headers: Box::new(uncle_headers),
-                    signature: Box::new(signature),
                     reply_channel,
                 }
                 .into(),
@@ -564,6 +620,7 @@ where
     ) -> Result<AppliedBlock<Cryptarchia::Tx>, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
 
+        let id = block.header().id();
         let boxed_block = Box::new(block);
         self.relay
             .send(ConsensusMsg::ApplyBlock {
@@ -577,7 +634,7 @@ where
             .map_err(|relay_error| {
                 ApiError::CommsFailure(format!("{relay_error} while receiving ApplyBlock resp"))
             })?
-            .map_err(Into::into)
+            .map_err(|err| apply_block_api_error(err, id))
     }
 
     /// Forward a chain sync event to the chain service.
@@ -651,10 +708,6 @@ impl From<crate::Error> for ApiError {
             crate::Error::InvalidHeader(err) => Self::InvalidHeader(err.to_string()),
             crate::Error::InvalidSlot { parent, block } => Self::InvalidSlot { parent, block },
             crate::Error::InvalidLeaderProof => Self::InvalidLeaderProof,
-            crate::Error::InvalidSignature => Self::InvalidSignature,
-            crate::Error::BatchDeferredProofVerification(err) => {
-                Self::DeferredProofVerification(err)
-            }
             err @ (crate::Error::InvalidUncle { .. } | crate::Error::TooManyUncles { .. }) => {
                 Self::InvalidUncles(err.to_string())
             }

@@ -91,6 +91,6 @@ fn create_backoff(
 /// Generate a random 12-byte nonce for PCP requests
 pub fn generate_nonce() -> [u8; 12] {
     let mut nonce = [0u8; 12];
-    rand_010::fill(&mut nonce);
+    rand::fill(&mut nonce);
     nonce
 }

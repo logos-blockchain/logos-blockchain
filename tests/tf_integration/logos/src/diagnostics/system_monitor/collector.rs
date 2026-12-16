@@ -17,12 +17,14 @@ pub(super) struct SystemCollector {
 
 impl SystemCollector {
     pub(super) fn new() -> Self {
-        let mut system = System::new_with_specifics(RefreshKind::everything());
+        let mut system = System::new_with_specifics(RefreshKind::everything())
+            .expect("the system monitor needs sysinfo to support this platform");
         system.refresh_all();
 
         Self {
             system,
-            disks: Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything()),
+            disks: Disks::new_with_refreshed_list_specifics(DiskRefreshKind::everything())
+                .expect("the system monitor needs sysinfo to support this platform"),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }
@@ -36,8 +38,13 @@ impl SystemCollector {
 
         let processes = self.system.processes().values().collect::<Vec<_>>();
         let logical_cpus = self.system.cpus().len().max(1);
-        let load_average = System::load_average();
-        let load1 = finite_f64(load_average.one);
+        let (load1, load5, load15) = System::load_average().map_or((None, None, None), |load| {
+            (
+                finite_f64(load.one),
+                finite_f64(load.five),
+                finite_f64(load.fifteen),
+            )
+        });
 
         SystemSample {
             ts_unix: OffsetDateTime::now_utc().unix_timestamp(),
@@ -48,8 +55,8 @@ impl SystemCollector {
                 thread_count: collect_thread_count(&processes),
                 cpu_usage_percent: finite_f32(self.system.global_cpu_usage()).unwrap_or(0.0),
                 load1,
-                load5: finite_f64(load_average.five),
-                load15: finite_f64(load_average.fifteen),
+                load5,
+                load15,
                 norm_load1: load1.and_then(|value| finite_f64(value / logical_cpus as f64)),
                 memory_used_bytes: Some(self.system.used_memory()),
                 memory_total_bytes: Some(self.system.total_memory()),
@@ -65,7 +72,6 @@ impl SystemCollector {
 
 fn select_workspace_disk(disks: &Disks, cwd: &Path) -> Option<DiskSnapshot> {
     disks
-        .list()
         .iter()
         .filter(|disk| cwd.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().as_os_str().len())

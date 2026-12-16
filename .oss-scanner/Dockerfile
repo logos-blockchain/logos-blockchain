@@ -1,6 +1,7 @@
 # Image for Anthropic's OSS scanner (https://github.com/anthropics/oss-scanner).
 
-FROM rust:1.100.0-bookworm
+# Rust 1.100.0 on Debian 12 (debian:bookworm-20261123).
+FROM rust:1.100.0-bookworm@sha256:1b9dc70890ec494e466c87f5ad41ad544bfb30ea6acc99a3e068c47a4ae3f23e
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -38,6 +39,6 @@ RUN cargo build --locked --release -p logos-blockchain-circuits-signature-sys
 # Everything cargo needs is fetched. From here on it must not try to reach a registry.
 ENV CARGO_NET_OFFLINE=true
 
-# Build node in release mode with `testing` feature and set e2e env variable
-RUN cargo build --locked --release -p logos-blockchain-node --features testing
+# Build node in release mode and set e2e env variable
+RUN cargo build --locked --release -p logos-blockchain-node
 ENV LOGOS_BLOCKCHAIN_NODE_BIN=/src/target/release/logos-blockchain-node

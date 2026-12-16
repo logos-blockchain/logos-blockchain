@@ -5,7 +5,9 @@ use std::{
 };
 
 use bytes::Bytes;
-use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_core::sdp::{ProviderId, ServiceType};
+use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key};
+use lb_sdp_service::ProviderIdentity;
 use lb_services_utils::overwatch::RecoveryData;
 use lb_tracing::logging::local::TextKind;
 use lb_utils::yaml::{OnUnknownKeys, deserialize_from_value, deserialize_value_at_path};
@@ -13,13 +15,14 @@ use tracing::Level;
 
 use crate::{
     UserConfig,
-    cli::{CliArgs, InitArgs, build_run_config_from_env},
+    cli::{CliArgs, InitArgs, build_run_config, build_run_config_from_env},
     config::{
         DeploymentSettings, RequiredValues as ConfigRequiredValues,
         blend::{
             ServiceConfig as BlendServiceConfig,
             serde::{Config as BlendConfig, RequiredValues as BlendRequiredValues},
         },
+        check_leader_funding_key, check_pow_claim_targets,
         cryptarchia::serde::{
             Config as CryptarchiaConfig, RequiredValues as CryptarchiaRequiredValues,
         },
@@ -28,6 +31,7 @@ use crate::{
         migrations::ConfigVersion,
         network::serde::nat,
         parse_log_filter_layer,
+        pow::serde::ClaimTarget,
         sdp::{
             ServiceConfig as SdpServiceConfig,
             serde::{Config as SdpConfig, RequiredValues as SdpRequiredValues},
@@ -146,7 +150,7 @@ fn parse_config_path() {
 
 /// Builds a minimal, valid [`UserConfig`] for override tests.
 fn minimal_user_config() -> UserConfig {
-    UserConfig::with_required_values(ConfigRequiredValues {
+    let mut config = UserConfig::with_required_values(ConfigRequiredValues {
         blend: BlendConfig::with_required_values(BlendRequiredValues {
             non_ephemeral_signing_key_id: "non_ephemeral_signing_key_id".into(),
             secret_key_kms_id: "secret_key_kms_id".into(),
@@ -160,7 +164,58 @@ fn minimal_user_config() -> UserConfig {
         wallet: WalletConfig::with_required_values(WalletRequiredValues {
             voucher_master_key_id: "voucher_master_key_id".into(),
         }),
-    })
+    });
+    config
+        .wallet
+        .known_keys
+        .insert("funding_key_id".into(), ZkPublicKey::zero());
+    config
+}
+
+#[test]
+fn blend_provider_identity_uses_the_quota_public_key() {
+    let mut config = minimal_user_config();
+    let quota_key = ZkKey::new(7u64.into());
+    let quota_id = kdf_public_key(quota_key.as_fr());
+    assert_ne!(quota_id, quota_key.to_public_key());
+    config.kms.backend.keys.insert(
+        "non_ephemeral_signing_key_id".into(),
+        Key::Ed25519(Ed25519Key::from_bytes(&[1; 32])),
+    );
+    config
+        .kms
+        .backend
+        .keys
+        .insert("secret_key_kms_id".into(), Key::Zk(quota_key));
+
+    assert_eq!(config.blend_provider_identity().unwrap().zk_id, quota_id);
+}
+
+#[test]
+fn a_leader_funding_key_the_wallet_does_not_track_is_refused() {
+    let mut config = minimal_user_config();
+    assert!(check_leader_funding_key(&config).is_ok());
+
+    config.wallet.known_keys.clear();
+    let error = check_leader_funding_key(&config).unwrap_err().to_string();
+    assert!(error.contains("wallet.known_keys"), "{error}");
+    // in the hex encoding the config and the CLI use
+    assert!(error.contains(&"0".repeat(64)), "{error}");
+}
+
+#[test]
+fn a_pow_claim_target_the_wallet_does_not_track_is_refused() {
+    let mut config = minimal_user_config();
+    config.pow.auto_claim.targets = vec![ClaimTarget {
+        public_key: ZkPublicKey::zero(),
+        threshold: 1,
+    }];
+    assert!(check_pow_claim_targets(&config).is_ok());
+
+    config.wallet.known_keys.clear();
+    let error = check_pow_claim_targets(&config).unwrap_err().to_string();
+    assert!(error.contains("pow.auto_claim.targets"), "{error}");
+    assert!(error.contains(&"0".repeat(64)), "{error}");
 }
 
 /// Environment variables applied on top of the YAML config must reach the
@@ -168,6 +223,10 @@ fn minimal_user_config() -> UserConfig {
 /// c-bindings reuse via `build_run_config_from_env`).
 #[test]
 #[serial_test::serial]
+#[expect(
+    unsafe_code,
+    reason = "Setting environment variables is unsafe since Rust 2024."
+)]
 fn build_run_config_from_env_applies_environment_overrides() {
     let http_host = "127.0.0.1:8080";
     let state_path = "/tmp/env-override-test-state";
@@ -279,7 +338,14 @@ fn service_settings_receive_recovery_data() {
     let sdp_service_settings = SdpServiceConfig {
         user: user_config.sdp.clone(),
     }
-    .into_sdp_service_settings(recovery_data);
+    .into_sdp_service_settings(
+        ProviderIdentity {
+            service_type: ServiceType::BlendNetwork,
+            provider_id: ProviderId(Ed25519Key::from_bytes(&[0; 32]).public_key()),
+            zk_id: ZkPublicKey::zero(),
+        },
+        recovery_data,
+    );
     assert_eq!(
         sdp_service_settings
             .recovery_data
@@ -522,6 +588,37 @@ fn standalone_deployment_config_deserializes() {
         "standalone deployment config should deserialize via loader, got: {:?}",
         parsed.err()
     );
+}
+
+// Parsing the arguments also reads the override flags' environment variables,
+// which `build_run_config_from_env_applies_environment_overrides` sets while
+// it runs.
+#[test]
+#[serial_test::serial]
+fn standalone_configs_pass_check_config() {
+    use clap::Parser as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let user_config_path = dir.path().join("standalone-node-config.yaml");
+    // Copy the config so that in case of a migration run on load, the original
+    // is not modified.
+    std::fs::copy(
+        repo_file("../standalone-node-config.yaml"),
+        &user_config_path,
+    )
+    .unwrap();
+    let deployment_path = repo_file("../standalone-deployment-config.yaml");
+
+    let args = CliArgs::try_parse_from([
+        "logos-blockchain-node",
+        user_config_path.to_str().unwrap(),
+        "--check-config",
+        "--deployment",
+        deployment_path.to_str().unwrap(),
+    ])
+    .unwrap();
+    let user_config = UserConfig::load(args.user_config_path()).unwrap();
+    build_run_config(user_config, args).unwrap();
 }
 
 #[test]

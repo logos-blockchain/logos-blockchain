@@ -1,7 +1,7 @@
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Field, FieldMutability, Fields, FieldsUnnamed, Type,
+    Attribute, Data, DeriveInput, Error, Field, FieldModifiers, Fields, FieldsUnnamed, Type,
     Variant, Visibility, parse_quote,
     punctuated::{Pair, Punctuated},
     token::{Comma, Paren},
@@ -164,10 +164,11 @@ fn build_enum_variant_for_associated_type(
     let wrapped_type_field = Field {
         attrs: vec![],
         vis: Visibility::Inherited,
-        mutability: FieldMutability::None,
+        modifiers: FieldModifiers::default(),
         ident: None,
         colon_token: None,
         ty: wrapped_key_encoding_type,
+        default: None,
     };
     let unnamed = Punctuated::<Field, _>::from_iter(vec![Pair::End(wrapped_type_field)]);
     let field = Fields::Unnamed(FieldsUnnamed {

@@ -66,10 +66,6 @@ pub struct ConfigDef {
     gossip_retransimission: u32,
     #[serde(getter = "gossipsub::Config::max_publish_messages")]
     max_publish_messages: usize,
-    #[serde(getter = "gossipsub::Config::max_control_messages_sent")]
-    max_control_messages_sent: usize,
-    #[serde(getter = "gossipsub::Config::max_control_message_size")]
-    max_control_message_size: usize,
     #[serde(getter = "gossipsub::Config::max_ihave_messages_heartbeat")]
     max_ihave_messages_heartbeat: usize,
     #[serde(getter = "gossipsub::Config::iwant_followup_time")]
@@ -84,7 +80,6 @@ impl From<ConfigDef> for gossipsub::Config {
     fn from(def: ConfigDef) -> Self {
         let mut builder = gossipsub::ConfigBuilder::default();
         let mut builder = builder
-            .allow_self_origin(true)
             .history_length(def.history_length)
             .history_gossip(def.history_gossip)
             .mesh_n(def.mesh_n)
@@ -110,8 +105,6 @@ impl From<ConfigDef> for gossipsub::Config {
             .opportunistic_graft_peers(def.opportunistic_graft_peers)
             .gossip_retransimission(def.gossip_retransimission)
             .max_publish_messages(def.max_publish_messages)
-            .max_control_messages_sent(def.max_control_messages_sent)
-            .max_control_message_size(def.max_control_message_size)
             .max_ihave_messages_heartbeat(def.max_ihave_messages_heartbeat)
             .iwant_followup_time(def.iwant_followup_time);
 

@@ -12,22 +12,19 @@ const LOG_TARGET: &str =
 /// transitions to the `MappedPublic` state. If the address is not public, it
 /// transitions to the `Private` state.
 ///
-/// Any `ExternalAddressConfirmed` event — regardless of whether it matches the
-/// current `addr_to_test` — causes a direct transition to `MappedPublic`. The
-/// swarm confirms an external address only once, so there is no second
-/// confirmation to wait for. The `MappedPublic` state will verify reachability
-/// via periodic autonat probes and demote back if the address turns out to be
-/// unreachable.
+/// Any `AutonatClientTestOk` event — regardless of whether it matches the
+/// current `addr_to_test` — confirms its address and causes a direct transition
+/// to `MappedPublic`.
 impl OnEvent for State<TestIfMappedPublic> {
     fn on_event(self: Box<Self>, event: Event, command_tx: &CommandTx) -> Box<dyn OnEvent> {
         match event {
-            Event::ExternalAddressConfirmed(addr) => {
+            Event::AutonatClientTestOk(addr) => {
                 tracing::debug!(
                     target: LOG_TARGET,
-                    "State<TestIfMappedPublic>: External address {addr} confirmed (was testing {}), promoting to MappedPublic.",
+                    "State<TestIfMappedPublic>: AutoNAT reached {addr} (was testing {}), confirming it and promoting to MappedPublic.",
                     self.state.addr_to_test(),
                 );
-                command_tx.force_send(Command::ScheduleAutonatClientTest(addr.clone()));
+                command_tx.confirm_external_address(&addr);
                 self.boxed(|state| state.retarget(addr).into_mapped_public())
             }
             Event::AutonatClientTestFailed(addr) if self.state.addr_to_test() == &addr => {
@@ -55,21 +52,25 @@ mod tests {
         StateMachine,
         states::{MappedPublic, Private, TestIfMappedPublic, TryMapAddress},
         transitions::fixtures::{
-            ADDR, ADDR_1, all_events, autonat_failed, autonat_failed_address_mismatch,
-            default_gateway_changed, default_gateway_changed_no_local_address,
-            external_address_confirmed, external_address_confirmed_address_mismatch,
+            ADDR, ADDR_1, all_events, autonat_failed, autonat_failed_address_mismatch, autonat_ok,
+            autonat_ok_address_mismatch, default_gateway_changed,
+            default_gateway_changed_no_local_address,
         },
     };
 
     #[test]
-    fn external_address_confirmed_transitions_to_mapped_public() {
+    fn autonat_ok_confirms_address_and_transitions_to_mapped_public() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
         state_machine.inner = Some(TestIfMappedPublic::for_test(ADDR.clone(), ADDR.clone()));
-        state_machine.on_test_event(external_address_confirmed());
+        state_machine.on_test_event(autonat_ok());
         assert_eq!(
             state_machine.inner.as_ref().unwrap(),
             &MappedPublic::for_test(ADDR.clone())
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Command::ExternalAddrConfirmed(ADDR.clone()))
         );
         assert_eq!(
             rx.try_recv(),
@@ -78,16 +79,20 @@ mod tests {
     }
 
     #[test]
-    fn external_address_confirmed_mismatch_transitions_to_mapped_public_with_new_addr() {
+    fn autonat_ok_mismatch_confirms_address_and_transitions_to_mapped_public_with_new_addr() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
         state_machine.inner = Some(TestIfMappedPublic::for_test(ADDR.clone(), ADDR.clone()));
-        state_machine.on_test_event(external_address_confirmed_address_mismatch());
+        state_machine.on_test_event(autonat_ok_address_mismatch());
         // Transitions to MappedPublic with local_address=ADDR,
         // external_address=ADDR_1
         assert_eq!(
             state_machine.inner.as_ref().unwrap(),
             &MappedPublic::for_test_with_addrs(ADDR.clone(), ADDR_1.clone())
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Command::ExternalAddrConfirmed(ADDR_1.clone()))
         );
         assert_eq!(
             rx.try_recv(),
@@ -154,8 +159,8 @@ mod tests {
         state_machine.inner = Some(TestIfMappedPublic::for_test(ADDR.clone(), ADDR.clone()));
 
         let mut other_events = all_events();
-        other_events.remove(&external_address_confirmed());
-        other_events.remove(&external_address_confirmed_address_mismatch());
+        other_events.remove(&autonat_ok());
+        other_events.remove(&autonat_ok_address_mismatch());
         other_events.remove(&autonat_failed());
         other_events.remove(&autonat_failed_address_mismatch());
         other_events.remove(&default_gateway_changed());

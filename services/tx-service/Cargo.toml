@@ -39,15 +39,15 @@ overwatch             = { workspace = true }
 serde                 = { workspace = true }
 serde_json            = { optional = true, workspace = true }
 thiserror             = { workspace = true }
-tokio                 = { workspace = true }
-tokio-stream          = { workspace = true }
+tokio                 = { features = ["time"], workspace = true }
+tokio-stream          = { features = ["time"], workspace = true }
 tracing               = { workspace = true }
 utoipa                = { features = ["macros"], optional = true, workspace = true }
 
 [dev-dependencies]
 lb-core            = { features = ["test-utils"], workspace = true }
 lb-tracing-service = { workspace = true }
-overwatch-derive   = { workspace = true }
+overwatch          = { features = ["derive"], workspace = true }
 tempfile           = { workspace = true }
 time               = { workspace = true }
 

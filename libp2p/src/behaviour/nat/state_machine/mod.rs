@@ -1,6 +1,6 @@
-use std::fmt::Debug;
+use std::{fmt::Debug, net::Ipv4Addr};
 
-use libp2p::Multiaddr;
+use libp2p::{Multiaddr, multiaddr::Protocol};
 use tokio::sync::mpsc::UnboundedSender;
 
 mod event;
@@ -18,6 +18,7 @@ pub enum Command {
     ScheduleAutonatClientTest(Multiaddr),
     MapAddress(Multiaddr),
     NewExternalAddrCandidate(Multiaddr),
+    ExternalAddrConfirmed(Multiaddr),
     ExternalAddrExpired(Multiaddr),
 }
 
@@ -39,18 +40,46 @@ impl StateMachine {
     where
         E: TryInto<Event, Error = ()>,
     {
-        let current_state = self.inner.take().expect("State to be Some");
-
         match event.try_into() {
-            Err(()) => {
-                // Ignore unrecognized events
-                self.inner = Some(current_state);
+            // Ignore unrecognized events
+            Err(()) => {}
+            // Peers can only get the node's own local addresses tested, and
+            // reaching one says nothing about whether the node is public. So
+            // the state machine confirms it for local peers and goes on
+            // looking for a public address.
+            Ok(Event::AutonatClientTestOk(addr)) if is_local(&addr) => {
+                self.command_tx
+                    .force_send(Command::ExternalAddrConfirmed(addr));
             }
             Ok(event) => {
+                let current_state = self.inner.take().expect("State to be Some");
                 self.inner = Some(current_state.on_event(event, &self.command_tx));
             }
         }
     }
+}
+
+/// Whether `address` is at an IPv4 address that is not globally reachable.
+fn is_local(address: &Multiaddr) -> bool {
+    matches!(address.iter().next(), Some(Protocol::Ip4(ip)) if !is_global(ip))
+}
+
+/// `Ipv4Addr::is_global`, which is unstable, with multicast excluded too.
+pub(super) const fn is_global(ip: Ipv4Addr) -> bool {
+    let [a, b, c, d] = ip.octets();
+    !(a == 0
+        || ip.is_private()
+        // Shared address space, 100.64.0.0/10.
+        || (a == 100 && b & 0b1100_0000 == 0b0100_0000)
+        || ip.is_loopback()
+        || ip.is_link_local()
+        // IETF protocol assignments, 192.0.0.0/24, but for the two global ones.
+        || (a == 192 && b == 0 && c == 0 && d != 9 && d != 10)
+        || ip.is_documentation()
+        // Benchmarking, 198.18.0.0/15.
+        || (a == 198 && b & 0xfe == 18)
+        // Multicast, reserved and broadcast, 224.0.0.0/3.
+        || a >= 224)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +101,12 @@ impl From<UnboundedSender<Command>> for CommandTx {
 impl CommandTx {
     fn force_send(&self, command: Command) {
         self.tx.send(command).expect("Channel not to be closed");
+    }
+
+    /// Has the swarm advertise `address` and schedules its retest.
+    fn confirm_external_address(&self, address: &Multiaddr) {
+        self.force_send(Command::ExternalAddrConfirmed(address.clone()));
+        self.force_send(Command::ScheduleAutonatClientTest(address.clone()));
     }
 }
 

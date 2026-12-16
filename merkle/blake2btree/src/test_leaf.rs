@@ -1,12 +1,13 @@
-use rand::RngCore;
-
 use crate::{Hash, LeafHash};
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct TestLeaf([u8; 32]);
 
 impl TestLeaf {
-    pub fn from_rng<Rng: RngCore>(rng: &mut Rng) -> Self {
+    pub fn from_rng<Rng>(rng: &mut Rng) -> Self
+    where
+        Rng: rand::Rng,
+    {
         let mut bytes = [0u8; 32];
         rng.fill_bytes(&mut bytes);
         Self(bytes)

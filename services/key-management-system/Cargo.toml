@@ -29,7 +29,7 @@ tracing                            = { workspace = true }
 bytes                         = { workspace = true }
 lb-key-management-system-keys = { features = ["unsafe"], workspace = true }
 num-bigint                    = { workspace = true }
-rand                          = { features = ["getrandom"], workspace = true }
+rand                          = { features = ["sys_rng"], workspace = true }
 serde                         = { features = ["std"], workspace = true }
 serde_yaml                    = { workspace = true }
 

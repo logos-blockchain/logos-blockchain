@@ -1,16 +1,13 @@
 use std::io;
 
 use futures::{AsyncReadExt, AsyncWriteExt};
-use lb_binary_codec::bincode::{
-    self, BoundedBytes, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _,
-};
-use serde::{Serialize, de::DeserializeOwned};
+use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
 use thiserror::Error;
 
 type Result<T> = std::result::Result<T, PackingError>;
 
 type LenType = u32;
-// Chain Sync framing uses this little-endian transport prefix, not bincode.
+// Chain Sync frames each message with this little-endian length prefix.
 const LENGTH_PREFIX_BYTES: usize = size_of::<LenType>();
 
 #[derive(Debug, Error)]
@@ -21,21 +18,28 @@ pub enum PackingError {
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 
-    #[error("Serialization error")]
-    Serialization(#[from] bincode::Error),
+    #[error("Decoding error: {0}")]
+    Decode(Box<DecodeError>),
 }
 
-pub async fn pack_to_writer<Message, Writer>(message: &Message, writer: &mut Writer) -> Result<()>
+/// Packs a message of at most `max_bytes` bytes.
+pub async fn pack_to_writer<Message, Writer>(
+    message: &Message,
+    max_bytes: usize,
+    writer: &mut Writer,
+) -> Result<()>
 where
-    Message: BoundedSerializeOp + DeserializeOwned + Sync,
+    Message: BinaryEncode + Sync,
     Writer: AsyncWriteExt + Send + Unpin,
 {
-    const {
-        assert!(<Message::Bytes as BoundedBytes>::MAX <= LenType::MAX as usize);
+    let message_size = message.encoded_length();
+    if message_size > max_bytes {
+        return Err(PackingError::MessageTooLarge {
+            max: max_bytes,
+            actual: message_size,
+        });
     }
-
-    let packed_message = message.to_bounded_bytes()?;
-    write_frame(packed_message.as_ref(), writer).await
+    write_frame(&message.encode(), writer).await
 }
 
 async fn write_frame<Writer>(packed_message: &[u8], writer: &mut Writer) -> Result<()>
@@ -56,26 +60,6 @@ where
     writer.write_all(packed_message).await.map_err(Into::into)
 }
 
-/// Packs a message of at most `max` bytes.
-pub async fn pack_to_writer_up_to<Message, Writer>(
-    message: &Message,
-    max_bytes: usize,
-    writer: &mut Writer,
-) -> Result<()>
-where
-    Message: Serialize + Sync,
-    Writer: AsyncWriteExt + Send + Unpin,
-{
-    let packed_message = message.to_bytes()?;
-    if packed_message.len() > max_bytes {
-        return Err(PackingError::MessageTooLarge {
-            max: max_bytes,
-            actual: packed_message.len(),
-        });
-    }
-    write_frame(&packed_message, writer).await
-}
-
 async fn read_data_length<R>(reader: &mut R) -> Result<usize>
 where
     R: AsyncReadExt + Unpin,
@@ -85,21 +69,10 @@ where
     Ok(LenType::from_le_bytes(length_prefix) as usize)
 }
 
-pub async fn unpack_from_reader<Message, R>(reader: &mut R) -> Result<Message>
+/// Unpacks a message of at most `max_bytes` bytes.
+pub async fn unpack_from_reader<Message, R>(reader: &mut R, max_bytes: usize) -> Result<Message>
 where
-    Message: BoundedSerializeOp + DeserializeOwned,
-    R: AsyncReadExt + Unpin,
-{
-    unpack_from_reader_up_to(reader, <Message::Bytes as BoundedBytes>::MAX).await
-}
-
-/// Unpacks a message of at most `max` bytes.
-pub async fn unpack_from_reader_up_to<Message, R>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> Result<Message>
-where
-    Message: DeserializeOwned,
+    Message: BinaryDecode<Context = ()>,
     R: AsyncReadExt + Unpin,
 {
     let data_length = read_data_length(reader).await?;
@@ -114,7 +87,8 @@ where
     }
     let mut data = vec![0u8; data_length];
     reader.read_exact(&mut data).await?;
-    Ok(Message::from_bytes(&data)?)
+    <Message as BinaryDecode>::decode_all(&data, &())
+        .map_err(|error| PackingError::Decode(Box::new(error)))
 }
 
 #[cfg(test)]
@@ -125,13 +99,11 @@ mod tests {
     };
 
     use bytes::Bytes;
+    use lb_utils::bounded::UpperBoundedBTreeSet;
 
     use super::*;
     use crate::libp2p::{
-        messages::{
-            BlocksRequest, BlocksResponse, MAX_REQUEST_MESSAGE_BINCODE_SIZE, RequestMessage,
-            max_blocks_response_bincode_size,
-        },
+        messages::{BlocksRequest, BlocksResponse, RequestMessage, max_blocks_response_size},
         provider::MAX_ADDITIONAL_BLOCKS,
     };
 
@@ -172,11 +144,11 @@ mod tests {
     #[tokio::test]
     async fn sender_rejects_messages_above_message_limit() {
         const MAX_BLOCK_SIZE: usize = 1_024;
-        let max = max_blocks_response_bincode_size(MAX_BLOCK_SIZE);
+        let max = max_blocks_response_size(MAX_BLOCK_SIZE);
         let message = BlocksResponse::Block(Bytes::from(vec![0u8; MAX_BLOCK_SIZE + 1]));
         let mut writer = futures::io::Cursor::new(Vec::new());
 
-        let error = pack_to_writer_up_to(&message, max, &mut writer)
+        let error = pack_to_writer(&message, max, &mut writer)
             .await
             .unwrap_err();
 
@@ -189,17 +161,15 @@ mod tests {
 
     #[tokio::test]
     async fn receiver_rejects_message_oversize_before_reading_payload() {
-        let mut reader = PrefixOnlyReader::new(MAX_REQUEST_MESSAGE_BINCODE_SIZE + 1);
-        let error = unpack_from_reader::<RequestMessage, _>(&mut reader)
-            .await
-            .unwrap_err();
+        let mut reader = PrefixOnlyReader::new(RequestMessage::MAX_ENCODED_SIZE + 1);
+        let error =
+            unpack_from_reader::<RequestMessage, _>(&mut reader, RequestMessage::MAX_ENCODED_SIZE)
+                .await
+                .unwrap_err();
 
         assert!(matches!(
             error,
-            PackingError::MessageTooLarge {
-                max: MAX_REQUEST_MESSAGE_BINCODE_SIZE,
-                ..
-            }
+            PackingError::MessageTooLarge { max, .. } if max == RequestMessage::MAX_ENCODED_SIZE
         ));
         assert!(!reader.payload_requested);
     }
@@ -210,18 +180,22 @@ mod tests {
             [0; 32].into(),
             [1; 32].into(),
             [2; 32].into(),
-            (3..3 + MAX_ADDITIONAL_BLOCKS)
-                .map(|index| [index as u8; 32].into())
-                .collect(),
+            UpperBoundedBTreeSet::try_from_iter(
+                (3..3 + MAX_ADDITIONAL_BLOCKS).map(|index| [index as u8; 32].into()),
+            )
+            .unwrap(),
         ));
-        let bytes = request.to_bounded_bytes().unwrap();
+        let bytes = request.encode();
         let mut frame = Vec::with_capacity(LENGTH_PREFIX_BYTES + bytes.len());
         frame.extend_from_slice(&(bytes.len() as LenType).to_le_bytes());
         frame.extend_from_slice(bytes.as_ref());
 
-        let decoded = unpack_from_reader::<RequestMessage, _>(&mut futures::io::Cursor::new(frame))
-            .await
-            .unwrap();
+        let decoded = unpack_from_reader::<RequestMessage, _>(
+            &mut futures::io::Cursor::new(frame),
+            RequestMessage::MAX_ENCODED_SIZE,
+        )
+        .await
+        .unwrap();
         assert!(matches!(decoded, RequestMessage::Blocks(_)));
     }
 }

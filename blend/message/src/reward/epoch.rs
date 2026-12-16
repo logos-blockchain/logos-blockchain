@@ -1,10 +1,11 @@
 use core::fmt::{self, Debug, Formatter};
 use std::ops::Add as _;
 
+use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend_proofs::quota::Quota;
 use lb_core::crypto::ZkHash;
 use lb_cryptarchia_engine::Epoch;
-use lb_groth16::{Fr, FrBytes, fr_to_bytes};
+use lb_groth16::Fr;
 use lb_log_targets::{blend, diagnostic::BLEND_REACHABILITY};
 use lb_utils::math::{F64Ge1, NonNegativeF64};
 use serde::{Deserialize, Serialize};
@@ -139,25 +140,18 @@ pub(super) struct TokenEvaluation {
 }
 
 /// Deterministic unbiased randomness for an epoch.
-#[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, BinaryEncode)]
 pub struct EpochRandomness(#[serde(with = "lb_groth16::serde::serde_fr")] Fr);
 
 impl Debug for EpochRandomness {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "EpochRandomness({})", hex::encode(self.as_bytes()))
+        write!(f, "EpochRandomness({})", hex::encode(self.encode()))
     }
 }
 
 impl From<Fr> for EpochRandomness {
     fn from(value: Fr) -> Self {
         Self(value)
-    }
-}
-
-impl EpochRandomness {
-    #[must_use]
-    pub fn as_bytes(&self) -> FrBytes {
-        fr_to_bytes(&self.0)
     }
 }
 
@@ -264,7 +258,7 @@ mod tests {
             ),
             EpochRandomness::from(Fr::ZERO),
         );
-        assert_eq!(maybe_distance, Some(6.into()));
+        assert_eq!(maybe_distance, Some(9.into()));
 
         let maybe_distance = evaluation.evaluate(
             &BlendingToken::new(
@@ -272,7 +266,7 @@ mod tests {
                 VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
                 VerifiedProofOfSelection::from_bytes_unchecked([0; _]),
             ),
-            EpochRandomness::from(ZkHash::from(100)),
+            EpochRandomness::from(ZkHash::from(1)),
         );
         assert_eq!(maybe_distance, None);
     }

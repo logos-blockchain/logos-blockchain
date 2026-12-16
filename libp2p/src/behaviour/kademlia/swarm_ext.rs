@@ -4,11 +4,11 @@ use libp2p::{
     Multiaddr, PeerId, StreamProtocol,
     kad::{PeerInfo, QueryId},
 };
-use rand_010::SeedableRng;
+use rand::SeedableRng;
 
 use crate::Swarm;
 
-impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     pub fn get_closest_peers(&mut self, peer_id: PeerId) -> QueryId {
         self.swarm
             .behaviour_mut()

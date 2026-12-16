@@ -19,7 +19,6 @@ use libp2p::{
     identity::Keypair,
     swarm::{ConnectionId, dial_opts::PeerCondition},
 };
-use rand::RngCore;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, trace, warn};
 
@@ -84,7 +83,7 @@ enum SendOutcome {
 
 pub(super) struct BlendSwarm<Rng>
 where
-    Rng: RngCore + 'static,
+    Rng: rand::Rng + 'static,
 {
     swarm: Swarm<libp2p_stream::Behaviour>,
     stream_control: libp2p_stream::Control,
@@ -112,7 +111,7 @@ pub enum Command {
 
 impl<Rng> BlendSwarm<Rng>
 where
-    Rng: RngCore + 'static,
+    Rng: rand::Rng + 'static,
 {
     pub(super) fn new(
         max_dial_attempts_per_connection: NonZeroU64,

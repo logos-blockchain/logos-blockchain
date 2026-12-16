@@ -3,8 +3,8 @@
 //! Main entry points:
 //! - scenario/deployer entry points from this crate root (or `prelude`)
 //! - `preparation` for shared network material and wallet inputs
-//! - `config` for native configuration; `local`, Compose and Kubernetes
-//!   adapters deploy the resulting Logos nodes
+//! - `config` for native configuration; `local`, Compose and, with the `k8s`
+//!   feature, Kubernetes adapters deploy the resulting Logos nodes
 //! - `configs::*` retains the existing Logos configuration imports
 //! - `NodeHttpClient` for node API calls
 
@@ -21,6 +21,7 @@ mod diagnostics;
 pub mod env;
 mod http_client;
 mod image;
+#[cfg(feature = "k8s")]
 mod k8s;
 pub mod local;
 mod runtime_info;
@@ -54,18 +55,19 @@ pub use diagnostics::{
     unregister_system_monitor_output_file,
 };
 pub use http_client::NodeHttpClient;
+#[cfg(feature = "k8s")]
+pub use k8s::{K8sManualClusterError, LbcK8sManualCluster};
 pub use preparation::SharedDeployment;
 pub(crate) use scenario::apply_wallet_config_to_deployment;
 pub use scenario::{
-    DeploymentPlan, LbcClusterBackend, LbcEnv, LbcK8sManualCluster, LbcManualCluster,
-    LbcNodeConfig, LbcScenario, NodePlan, ScenarioBuilder, ScenarioBuilderExt,
+    DeploymentPlan, LbcClusterBackend, LbcEnv, LbcManualCluster, LbcNodeConfig, LbcScenario,
+    NodePlan, ScenarioBuilder, ScenarioBuilderExt,
 };
 pub use snapshot::{NodeStateSnapshotStore, node_db_subdir};
 pub use testing_framework_app::{
     AppHost, AppHostDeployError, AppHostDeployer, AppHostEnv, AppRunContextExt,
 };
 pub use testing_framework_runner_compose::ComposeRunnerError;
-pub use testing_framework_runner_k8s::ManualClusterError as K8sManualClusterError;
 pub use workloads::{ClusterForkMonitor, ConsensusLiveness, inscription, transaction};
 
 /// Internal helpers for sibling workspace crates.

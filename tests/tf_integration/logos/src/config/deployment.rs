@@ -16,7 +16,7 @@ use lb_node::config::{
     deployment::{DeploymentSettings, EraDeclarations, era::ruleset::EraRuleset},
 };
 use lb_utils::math::NonNegativeRatio;
-use rand::{Rng, SeedableRng as _};
+use rand::{Rng, RngExt as _, SeedableRng as _};
 use testing_framework_core::topology::{DeploymentProvider, DeploymentSeed, DynTopologyError};
 use thiserror::Error;
 
@@ -669,7 +669,7 @@ fn generate_node_ids(node_count: usize, seed: Option<&DeploymentSeed>) -> Vec<[u
         return ids;
     }
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     fill_node_ids(&mut ids, &mut rng);
 
     ids

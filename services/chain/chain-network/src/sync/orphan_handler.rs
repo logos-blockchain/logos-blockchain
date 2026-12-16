@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     num::NonZeroUsize,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -9,6 +9,7 @@ use std::{
 use futures::{Stream, StreamExt as _};
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Era;
+use lb_cryptarchia_sync::AdditionalBlocks;
 use overwatch::DynError;
 use tracing::{debug, error, warn};
 
@@ -264,7 +265,7 @@ where
     async fn request_blocks_stream(
         network: NetAdapter,
         orphan_info: OrphanInfo,
-        known_blocks: HashSet<HeaderId>,
+        known_blocks: AdditionalBlocks,
         download_started_at: Instant,
     ) -> Result<ActiveDownload<NetAdapter::Block>, DynError> {
         // `request_blocks_from_peers` fans out to multiple peers in parallel.
@@ -322,7 +323,7 @@ where
         !self.pending_orphans_queue.is_empty() || !matches!(self.state, DownloaderState::Idle)
     }
 
-    fn get_next_stream_input(&mut self) -> Option<(OrphanInfo, HashSet<HeaderId>)> {
+    fn get_next_stream_input(&mut self) -> Option<(OrphanInfo, AdditionalBlocks)> {
         if let DownloaderState::Downloading(ActiveDownload {
             orphan_info,
             last_block_id: Some(last_block_id),
@@ -331,11 +332,11 @@ where
         {
             let orphan_info = orphan_info.clone();
             let last_block_id = *last_block_id;
-            return Some((orphan_info, HashSet::from([last_block_id])));
+            return Some((orphan_info, AdditionalBlocks::from(last_block_id)));
         }
 
         self.dequeue_next_orphan()
-            .map(|orphan_info| (orphan_info, HashSet::new()))
+            .map(|orphan_info| (orphan_info, AdditionalBlocks::empty()))
     }
 }
 
@@ -441,7 +442,7 @@ where
 
                         if let Some(last_block_id) = download.last_block_id {
                             let orphan_info = download.orphan_info.clone();
-                            let known_blocks = HashSet::from([last_block_id]);
+                            let known_blocks = AdditionalBlocks::from(last_block_id);
                             let download_started_at = download.download_started_at;
 
                             debug!(
@@ -616,7 +617,7 @@ mod tests {
         target: HeaderId,
         local_tip: HeaderId,
         lib: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -698,7 +699,7 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             unimplemented!()
         }
@@ -708,7 +709,7 @@ mod tests {
             target_block: HeaderId,
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
-            additional_blocks: HashSet<HeaderId>,
+            additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             let request = Request {
                 target: target_block,

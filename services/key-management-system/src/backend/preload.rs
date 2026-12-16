@@ -125,7 +125,7 @@ mod tests {
         Ed25519Key, PayloadEncoding, ZkKey, secured_key::SecureKeyOperator,
     };
     use num_bigint::BigUint;
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use super::*;
 
@@ -169,7 +169,7 @@ mod tests {
     async fn preload_backend() {
         // Initialize a backend with a pre-generated key in the setting
         let key_id = "blend/1".to_owned();
-        let key = Key::Ed25519(Ed25519Key::generate(&mut OsRng));
+        let key = Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng)));
         let mut backend = PreloadKMSBackend::new(PreloadKMSBackendSettings {
             keys: HashMap::from_iter([(key_id.clone(), key.clone())]),
         });
@@ -206,7 +206,7 @@ mod tests {
         });
 
         let key_id = "blend/not_registered".to_owned();
-        let key = Key::Ed25519(Ed25519Key::generate(&mut OsRng));
+        let key = Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng)));
 
         // Fetching public key fails
         assert!(matches!(
@@ -241,7 +241,7 @@ mod tests {
             keys: [
                 (
                     "test1".into(),
-                    Key::Ed25519(Ed25519Key::generate(&mut OsRng)),
+                    Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng))),
                 ),
                 (
                     "test2".into(),

@@ -3,6 +3,8 @@ use lb_blend_proofs::{
     quota::{PROOF_OF_QUOTA_SIZE, VerifiedProofOfQuota},
     selection::{PROOF_OF_SELECTION_SIZE, VerifiedProofOfSelection},
 };
+use lb_core::block::{BlockLimits, Proposal};
+use lb_groth16::Fr;
 use lb_key_management_system_keys::keys::{
     ED25519_PUBLIC_KEY_SIZE, ED25519_SIGNATURE_SIZE, Ed25519PublicKey, Ed25519Signature,
     UnsecuredEd25519Key,
@@ -25,13 +27,27 @@ use crate::{
         payload::Payload,
         public_header::{PublicHeader, PublicHeaderWithVerifiedSignature, VerifiedPublicHeader},
     },
+    reward::{BlendingToken, EpochRandomness},
 };
 
 // -- Payload ---------------------------------------------------------------
 
 /// The payload body size of the fixtures: the largest block proposal of an era
-/// that allows four uncles.
-const FIXTURE_PAYLOAD_BODY_SIZE: u16 = 18_187;
+/// under the limits below, which match the deployment templates.
+/// It is currently `17_762` bytes.
+const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
+    let block_limits = BlockLimits {
+        max_uncles: 4,
+        max_transactions: 1024,
+        max_transactions_size: 2 * 1024 * 1024,
+    };
+    let size = Proposal::max_encoded_size(block_limits);
+    assert!(
+        size <= u16::MAX as usize,
+        "The largest proposal must fit a Blend payload."
+    );
+    size as u16
+};
 
 /// The layout of the fixture messages: one blending header, and bodies of
 /// [`FIXTURE_PAYLOAD_BODY_SIZE`].
@@ -238,4 +254,24 @@ codec_fixtures!(
     EncapsulatedMessageWithVerifiedPublicHeader,
     encode_only,
     wire_fixture_message() => include_str!("encapsulated_message.hex")
+);
+
+// -- Rewards ---------------------------------------------------------------
+
+// The reward lottery only hashes these encodings, so they have no decoder.
+codec_fixtures!(
+    BlendingToken,
+    encode_only,
+    Self::new(
+        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        VerifiedProofOfQuota::from_bytes_unchecked([2; PROOF_OF_QUOTA_SIZE]),
+        VerifiedProofOfSelection::from_bytes_unchecked([3; PROOF_OF_SELECTION_SIZE]),
+    ) => "0101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303"
+);
+
+codec_fixtures!(
+    EpochRandomness,
+    encode_only,
+    Self::from(Fr::from(0x0102_0304_0506_0708u64))
+        => "0807060504030201000000000000000000000000000000000000000000000000"
 );

@@ -108,9 +108,7 @@ impl Clone for ChainSyncErrorKind {
                     e.kind(),
                     e.to_string(),
                 ))),
-                PackingError::Serialization(e) => {
-                    Self::PackingError(PackingError::Serialization(e.clone()))
-                }
+                PackingError::Decode(e) => Self::PackingError(PackingError::Decode(e.clone())),
             },
             Self::RequestBlocksDownloadError(s) => Self::RequestBlocksDownloadError(s.clone()),
             Self::RequestTipError(s) => Self::RequestTipError(*s),

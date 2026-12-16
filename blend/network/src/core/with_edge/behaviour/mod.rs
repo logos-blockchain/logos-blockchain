@@ -374,7 +374,7 @@ where
         Ok(Either::Right(DummyConnectionHandler))
     }
 
-    fn on_swarm_event(&mut self, event: FromSwarm) {
+    fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
         if let FromSwarm::ConnectionClosed(ConnectionClosed {
             peer_id,
             connection_id,

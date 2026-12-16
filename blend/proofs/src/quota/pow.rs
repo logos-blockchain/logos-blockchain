@@ -23,7 +23,6 @@
 use core::num::NonZeroU64;
 
 use lb_groth16::{AdditiveGroup as _, Fr, fr_from_bytes};
-use rand::RngCore;
 
 use crate::{ZkHash, ZkHashExt as _, quota::inputs::prove::private::ProofOfWorkQuotaInputs};
 
@@ -67,7 +66,7 @@ pub fn solve_puzzle<Rng>(
     attempts: NonZeroU64,
 ) -> Option<ProofOfWorkQuotaInputs>
 where
-    Rng: RngCore + ?Sized,
+    Rng: rand::Rng + ?Sized,
 {
     if difficulty == PowTarget::ZERO {
         return None;
@@ -94,7 +93,7 @@ where
 /// mining candidate, so the difference is the search's throughput.
 fn random_nonce<Rng>(rng: &mut Rng) -> ZkHash
 where
-    Rng: RngCore + ?Sized,
+    Rng: rand::Rng + ?Sized,
 {
     /// Clears the two bits above the 254 the modulus fits in.
     const TOP_BYTE_MASK: u8 = 0b0011_1111;
@@ -117,7 +116,7 @@ where
 mod tests {
     use lb_groth16::Field as _;
     use num_bigint::BigUint;
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use crate::quota::{
         ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey, Quota,
@@ -159,7 +158,7 @@ mod tests {
         let ProofOfWorkQuotaInputs { pow_nonce } = solve_puzzle(
             epoch_nonce,
             difficulty,
-            &mut OsRng,
+            &mut UnwrapErr(SysRng),
             1_000_000.try_into().unwrap(),
         )
         .unwrap();
@@ -175,7 +174,7 @@ mod tests {
             solve_puzzle(
                 BigUint::from(42u64).into(),
                 BigUint::from(1u64).into(),
-                &mut OsRng,
+                &mut UnwrapErr(SysRng),
                 10.try_into().unwrap(),
             )
             .is_none()

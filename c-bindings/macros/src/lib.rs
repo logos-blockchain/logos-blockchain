@@ -37,9 +37,13 @@ pub fn panic_to_error(arguments: TokenStream, item: TokenStream) -> TokenStream 
     let ItemFn {
         attrs,
         vis,
+        modifiers,
         sig,
         block,
     } = parse_macro_input!(item as ItemFn);
+    if let Err(error) = modifiers.require_empty() {
+        return error.to_compile_error().into();
+    }
 
     let output = match &sig.output {
         ReturnType::Default => quote!(()),

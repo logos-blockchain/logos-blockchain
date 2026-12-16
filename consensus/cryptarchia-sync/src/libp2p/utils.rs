@@ -1,34 +1,21 @@
 use futures::AsyncWriteExt as _;
-use lb_binary_codec::bincode::BoundedSerializeOp;
+use lb_binary_codec::canonical::BinaryEncode;
 use libp2p::{PeerId, Stream, StreamProtocol};
 use libp2p_stream::Control;
-use serde::{Serialize, de::DeserializeOwned};
 
-use crate::libp2p::{
-    errors::ChainSyncError,
-    packing::{pack_to_writer, pack_to_writer_up_to},
-};
+use crate::libp2p::{errors::ChainSyncError, packing::pack_to_writer};
 
-pub async fn send_message<M: BoundedSerializeOp + DeserializeOwned + Sync>(
-    peer_id: PeerId,
-    stream: &mut Stream,
-    message: &M,
-) -> Result<(), ChainSyncError> {
-    pack_to_writer(message, stream)
-        .await
-        .map_err(|e| ChainSyncError::from((peer_id, e)))?;
-
-    flush(peer_id, stream).await
-}
-
-/// Sends a message of at most `max` bytes.
-pub async fn send_message_up_to<M: Serialize + Sync>(
+/// Sends a message of at most `max_bytes` bytes.
+pub async fn send_message<M>(
     peer_id: PeerId,
     stream: &mut Stream,
     message: &M,
     max_bytes: usize,
-) -> Result<(), ChainSyncError> {
-    pack_to_writer_up_to(message, max_bytes, stream)
+) -> Result<(), ChainSyncError>
+where
+    M: BinaryEncode + Sync,
+{
+    pack_to_writer(message, max_bytes, stream)
         .await
         .map_err(|e| ChainSyncError::from((peer_id, e)))?;
 

@@ -1,6 +1,5 @@
 use core::future::ready;
 use std::{
-    collections::HashSet,
     mem,
     task::{Context, Poll},
 };
@@ -29,8 +28,8 @@ use crate::{
         behaviour::old_era::OldEra,
         downloader::Downloader,
         errors::ChainSyncError,
-        messages::{RequestMessage, max_blocks_response_bincode_size},
-        provider::{MAX_ADDITIONAL_BLOCKS, Provider, ReceivedRequest},
+        messages::{AdditionalBlocks, RequestMessage, max_blocks_response_size},
+        provider::{Provider, ReceivedRequest},
     },
     messages::{SerialisedBlock, Tip},
 };
@@ -114,7 +113,7 @@ pub enum Event {
         /// The latest immutable block.
         latest_immutable_block: HeaderId,
         /// The list of additional blocks that the requester has.
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
         /// Channel to send blocks to the service.
         #[educe(Debug(ignore))]
         reply_sender: Sender<BlocksProviderResponse>,
@@ -202,7 +201,7 @@ impl Behaviour {
     /// the largest message the network carries.
     #[must_use]
     pub fn new(protocol_name: StreamProtocol, config: Config, max_block_size: usize) -> Self {
-        let max_blocks_response_size = max_blocks_response_bincode_size(max_block_size);
+        let max_blocks_response_size = max_blocks_response_size(max_block_size);
         assert!(
             max_blocks_response_size <= lb_utils::net::MAX_WIRE_MESSAGE_SIZE,
             "A response carrying a block of {max_block_size} bytes is larger than the largest network message."
@@ -269,9 +268,8 @@ impl Behaviour {
         &self,
         peer_id: PeerId,
         reply_sender: oneshot::Sender<Result<Tip, ChainSyncError>>,
-    ) -> Result<(), ChainSyncError> {
+    ) {
         self.sync_protocol_state.request_tip(peer_id, reply_sender);
-        Ok(())
     }
 
     pub fn request_blocks(
@@ -280,9 +278,9 @@ impl Behaviour {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
         reply_sender: oneshot::Sender<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
-    ) -> Result<(), ChainSyncError> {
+    ) {
         self.sync_protocol_state.request_blocks(
             peer_id,
             target_block,
@@ -291,7 +289,6 @@ impl Behaviour {
             additional_blocks,
             reply_sender,
         );
-        Ok(())
     }
 }
 
@@ -338,7 +335,7 @@ impl SyncProtocolState {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
         reply_sender: oneshot::Sender<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
     ) {
         let control = self.control.clone();
@@ -504,12 +501,9 @@ impl OngoingRequests {
     /// Decides whether a fully read inbound request should be served.
     fn admit_request(&self, request: &RequestMessage) -> Result<(), &'static str> {
         match request {
-            RequestMessage::Blocks(request) => {
+            RequestMessage::Blocks(_) => {
                 if self.sending_blocks_responses.len() >= self.config.max_inbound_requests.get() {
                     return Err("too many concurrent download requests");
-                }
-                if request.known_blocks.additional_blocks.len() > MAX_ADDITIONAL_BLOCKS {
-                    return Err("excessive number of additional blocks");
                 }
                 Ok(())
             }
@@ -679,7 +673,7 @@ impl NetworkBehaviour for Behaviour {
             )
     }
 
-    fn on_swarm_event(&mut self, event: FromSwarm) {
+    fn on_swarm_event(&mut self, event: FromSwarm<'_>) {
         self.stream_behaviour.on_swarm_event(event);
     }
 
@@ -719,7 +713,7 @@ impl NetworkBehaviour for Behaviour {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, iter, time::Duration};
+    use std::{iter, time::Duration};
 
     use futures::StreamExt as _;
     use lb_core::{
@@ -729,17 +723,16 @@ mod tests {
     use lb_cryptarchia_engine::Slot;
     use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, bytes::Bytes, swarm::SwarmEvent};
     use libp2p_swarm_test::SwarmExt as _;
-    use rand::{Rng as _, thread_rng};
+    use rand::RngExt as _;
     use tokio::sync::{mpsc, oneshot};
 
     use crate::{
-        BlocksProviderResponse, BlocksUnavailableReason, DynError, ProviderResponse, Tip,
-        TipProviderResponse, TipResponseFailureReason,
+        AdditionalBlocks, BlocksProviderResponse, BlocksUnavailableReason, DynError,
+        ProviderResponse, Tip, TipProviderResponse, TipResponseFailureReason,
         config::Config,
         libp2p::{
             behaviour::{Behaviour, BoxedStream, Event},
             errors::{ChainSyncError, ChainSyncErrorKind},
-            provider::MAX_ADDITIONAL_BLOCKS,
         },
         messages::SerialisedBlock,
     };
@@ -760,7 +753,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -788,7 +781,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -797,34 +790,6 @@ mod tests {
         let (blocks, errors) = wait_block_messages(reply_receivers).await;
 
         assert_eq!(blocks.len(), config.max_inbound_requests.get());
-        assert_eq!(errors.len(), 1);
-    }
-
-    #[tokio::test]
-    async fn test_reject_protocol_violation_too_many_additional_blocks() {
-        let config = Config {
-            peer_response_timeout: Duration::from_secs(1),
-            max_inbound_requests: 4.try_into().unwrap(),
-            inbound_download_stream_timeout: Duration::from_secs(120),
-        };
-        let (mut downloader_swarm, provider_peer_id) =
-            start_provider_and_downloader(1, config).await;
-
-        let reply_receivers = request_blocks(
-            &mut downloader_swarm,
-            1,
-            HeaderId::from([0; 32]),
-            HeaderId::from([0; 32]),
-            HeaderId::from([0; 32]),
-            &(0..=MAX_ADDITIONAL_BLOCKS)
-                .map(|i| HeaderId::from([i as u8; 32]))
-                .collect::<HashSet<HeaderId>>(),
-            provider_peer_id,
-        );
-
-        tokio::spawn(async move { downloader_swarm.loop_on_next().await });
-
-        let (_blocks, errors) = wait_block_messages(reply_receivers).await;
         assert_eq!(errors.len(), 1);
     }
 
@@ -894,7 +859,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
         let tip_receiver = request_tip(&mut downloader_swarm, provider_peer_id);
@@ -904,7 +869,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -942,7 +907,7 @@ mod tests {
 
         let provider_addr: Multiaddr = format!(
             "/ip4/127.0.0.1/udp/{}/quic-v1",
-            thread_rng().gen_range(10000..60000)
+            rand::rng().random_range(10000..60000)
         )
         .parse()
         .unwrap();
@@ -966,7 +931,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_swarm_peer_id,
         );
 
@@ -1010,7 +975,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -1038,7 +1003,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -1081,7 +1046,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -1130,7 +1095,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -1174,7 +1139,7 @@ mod tests {
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
             HeaderId::from([0; 32]),
-            &HashSet::new(),
+            &AdditionalBlocks::empty(),
             provider_peer_id,
         );
 
@@ -1213,7 +1178,7 @@ mod tests {
                 HeaderId::from([0; 32]),
                 HeaderId::from([0; 32]),
                 HeaderId::from([0; 32]),
-                &HashSet::new(),
+                &AdditionalBlocks::empty(),
                 provider_peer_id,
             )
         };
@@ -1265,7 +1230,7 @@ mod tests {
                 HeaderId::from([0; 32]),
                 HeaderId::from([0; 32]),
                 HeaderId::from([0; 32]),
-                &HashSet::new(),
+                &AdditionalBlocks::empty(),
                 provider_peer_id,
             )
         };
@@ -1330,7 +1295,7 @@ mod tests {
                 HeaderId::from([0; 32]),
                 HeaderId::from([0; 32]),
                 HeaderId::from([0; 32]),
-                &HashSet::new(),
+                &AdditionalBlocks::empty(),
                 provider_peer_id,
             )
         };
@@ -1546,7 +1511,7 @@ mod tests {
 
         let provider_addr: Multiaddr = format!(
             "/ip4/127.0.0.1/udp/{}/quic-v1",
-            thread_rng().gen_range(10000..60000)
+            rand::rng().random_range(10000..60000)
         )
         .parse()
         .unwrap();
@@ -1562,24 +1527,21 @@ mod tests {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: &HashSet<HeaderId>,
+        additional_blocks: &AdditionalBlocks,
         peer_id: PeerId,
     ) -> Vec<oneshot::Receiver<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>> {
         let mut reply_receivers = Vec::new();
         for _ in 0..syncs_count {
             let (reply_sender, reply_receiver) = oneshot::channel();
             reply_receivers.push(reply_receiver);
-            downloader_swarm
-                .behaviour_mut()
-                .request_blocks(
-                    peer_id,
-                    target_block,
-                    local_tip,
-                    latest_immutable_block,
-                    additional_blocks.clone(),
-                    reply_sender,
-                )
-                .unwrap();
+            downloader_swarm.behaviour_mut().request_blocks(
+                peer_id,
+                target_block,
+                local_tip,
+                latest_immutable_block,
+                additional_blocks.clone(),
+                reply_sender,
+            );
         }
 
         reply_receivers
@@ -1592,8 +1554,7 @@ mod tests {
         let (reply_sender, reply_receiver) = oneshot::channel();
         downloader_swarm
             .behaviour_mut()
-            .request_tip(peer_id, reply_sender)
-            .unwrap();
+            .request_tip(peer_id, reply_sender);
         reply_receiver
     }
 

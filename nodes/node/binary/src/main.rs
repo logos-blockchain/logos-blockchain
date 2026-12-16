@@ -1,5 +1,5 @@
+use anyhow::{Result, anyhow};
 use clap::Parser as _;
-use color_eyre::eyre::{Result, eyre};
 use lb_log_targets::node;
 use logos_blockchain_node::{
     UserConfig,
@@ -76,7 +76,7 @@ async fn main() -> Result<()> {
     std::panic::set_hook(Box::new(log_and_exit_hook));
 
     let app = run_node_from_config(run_config, None)
-        .map_err(|e| eyre!("{e}"))
+        .map_err(|e| anyhow!("{e}"))
         .inspect_err(|e| {
             eprintln!("\nExiting... {e}.\n");
         })?;
@@ -87,7 +87,7 @@ async fn main() -> Result<()> {
     app.handle()
         .start_service_sequence(services_to_start)
         .await
-        .map_err(|e| eyre!("start_service_sequence failed: {e}"))
+        .map_err(|e| anyhow!("start_service_sequence failed: {e}"))
         .inspect_err(|e| {
             eprintln!("\nExiting... {e}.\n");
         })?;
@@ -97,5 +97,7 @@ async fn main() -> Result<()> {
     );
 
     // An error here means Overwatch shut down because a service panicked.
-    app.wait_finished().await.map_err(|panic| eyre!("{panic}"))
+    app.wait_finished()
+        .await
+        .map_err(|panic| anyhow!("{panic}"))
 }

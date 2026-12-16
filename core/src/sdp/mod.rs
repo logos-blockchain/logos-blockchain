@@ -1,5 +1,4 @@
 pub mod blend;
-pub mod service_notes;
 
 use core::{
     cmp::Ordering,
@@ -8,8 +7,9 @@ use core::{
 };
 use std::{collections::HashMap, hash::Hash};
 
-use blake2::{Blake2b, Digest as _};
+use blake2::{Blake2b, Digest as _, digest::consts::U32};
 use bytes::Bytes;
+use enum_ordinalize::Ordinalize;
 use lb_binary_codec::{
     bincode::{self, BoundedSerializeOp, DeserializeOp as _, SerializeOp as _},
     canonical::{BinaryDecode, BinaryEncode, DecodeError},
@@ -20,19 +20,24 @@ use lb_blend_proofs::{
     selection::{PROOF_OF_SELECTION_SIZE, VerifiedProofOfSelection},
 };
 use lb_cryptarchia_engine::Epoch;
-#[cfg(any(test, feature = "test-utils"))]
-use lb_groth16::Fr;
-use lb_groth16::fr_to_bytes;
+use lb_groth16::{Fr, serde::serde_fr};
 #[cfg(any(test, feature = "test-utils"))]
 use lb_key_management_system_keys::keys::Ed25519Key;
 use lb_key_management_system_keys::keys::{Ed25519PublicKey, Ed25519Signature, ZkPublicKey};
 use lb_utils::bounded::{BoundedVec, NonEmptyBoundedOrderedSet};
 use multiaddr::{Multiaddr, Protocol};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use strum::{EnumCount, EnumIter, FromRepr};
 
 use crate::{
-    mantle::{NoteId, ops::sdp::SdpError, transactions::hash::TxHashView},
+    mantle::{
+        Value,
+        notes::{
+            InputNullifiers, Note, NoteCommitment, NoteNullifier, OutputCommitments,
+            derive_note_nonce,
+        },
+        ops::{OpId as _, sdp::SdpError},
+        transactions::hash::TxHashView,
+    },
     sdp::blend::ActivityProof,
     utils::{display_hex_bytes_newtype, serde_bytes_newtype},
 };
@@ -274,13 +279,14 @@ impl BinaryEncode for Locator {
     Hash,
     Serialize,
     Deserialize,
-    EnumIter,
-    EnumCount,
-    FromRepr,
+    Ordinalize,
     BinaryDecode,
 )]
 #[repr(u8)]
 #[decode(try_from = "u8")]
+#[ordinalize(impl_trait = false)]
+#[ordinalize(variants(pub const VARIANTS))]
+#[ordinalize(from_ordinal(const fn from_ordinal))]
 pub enum ServiceType {
     #[serde(rename = "BN")]
     BlendNetwork,
@@ -309,7 +315,7 @@ impl TryFrom<u8> for ServiceType {
     type Error = ();
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        Self::from_repr(value).ok_or(())
+        Self::from_ordinal(value).ok_or(())
     }
 }
 
@@ -428,6 +434,24 @@ impl AsRef<[u8; 32]> for ProviderId {
 #[derive(Debug)]
 pub struct InvalidKeyBytesError;
 
+/// The signature is not one of the provider over the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid signature of the provider")]
+pub struct InvalidProviderSignature;
+
+impl ProviderId {
+    /// Verifies that the provider signed `message`.
+    pub fn verify(
+        &self,
+        message: &[u8],
+        signature: &Ed25519Signature,
+    ) -> Result<(), InvalidProviderSignature> {
+        self.0
+            .verify(message, signature)
+            .map_err(|_| InvalidProviderSignature)
+    }
+}
+
 impl From<Ed25519PublicKey> for ProviderId {
     fn from(pk: Ed25519PublicKey) -> Self {
         Self(pk)
@@ -488,19 +512,15 @@ impl BoundedSerializeOp for DeclarationId {
     type Bytes = [u8; 32];
 }
 
-fn declaration_id_preimage(service_type: ServiceType, zk_id: ZkPublicKey) -> [u8; 33] {
-    let mut preimage = [0; 33];
-    preimage[0] = u8::from(service_type);
-    preimage[1..].copy_from_slice(&fr_to_bytes(zk_id.as_fr()));
-    preimage
-}
-
 impl DeclarationId {
+    /// `blake2b256(b"DECLARATION_ID_V1" || service_type || zk_id)`, over the
+    /// canonical encodings of the service type and of the ZK public key.
     #[must_use]
     pub fn derive(service_type: ServiceType, zk_id: ZkPublicKey) -> Self {
-        let mut hasher = Blake2b::new();
-        hasher.update(declaration_id_preimage(service_type, zk_id));
-
+        let mut hasher = Blake2b::<U32>::new();
+        hasher.update(b"DECLARATION_ID_V1");
+        hasher.update(service_type.encode());
+        hasher.update(zk_id.encode());
         Self(hasher.finalize().into())
     }
 }
@@ -509,9 +529,14 @@ impl DeclarationId {
 pub struct Declaration {
     pub service_type: ServiceType,
     pub provider_id: ProviderId,
-    pub service_note_id: NoteId,
+    pub service_note: NoteCommitment,
     pub locators: Locators,
+    /// The key the validator proves in the Proof of Quota. It holds no funds.
     pub zk_id: ZkPublicKey,
+    /// The public key and the staking key of the service note, which the
+    /// rewards of the validator are created under too.
+    pub note_pk: ZkPublicKey,
+    pub note_stake_pk: ZkPublicKey,
     /// The epoch of the block that contained the declaration
     pub created: Epoch,
     /// The latest epoch for which the active message was sent.
@@ -547,9 +572,11 @@ impl Declaration {
         Self {
             service_type: declaration_msg.service_type,
             provider_id: declaration_msg.provider_id,
-            service_note_id: declaration_msg.service_note_id,
+            service_note: declaration_msg.service_note().commitment(),
             locators: declaration_msg.locators.clone(),
             zk_id: declaration_msg.zk_id,
+            note_pk: declaration_msg.note_pk,
+            note_stake_pk: declaration_msg.note_stake_pk,
             created: epoch,
             active: epoch.strict_add(SNAPSHOT_FINALIZATION_DELAY),
             withdraw_at: None,
@@ -622,13 +649,37 @@ pub struct DeclarationMessage {
     pub locators: Locators,
     pub provider_id: ProviderId,
     pub zk_id: ZkPublicKey,
-    pub service_note_id: NoteId,
+    /// The public key and the staking key the service note and the rewards
+    /// of the validator are created under. They only build commitments: the
+    /// declaration does not prove knowledge of their secrets, so both can
+    /// belong to a cold wallet.
+    pub note_pk: ZkPublicKey,
+    pub note_stake_pk: ZkPublicKey,
+    pub inputs: InputNullifiers,
+    #[serde(with = "serde_fr")]
+    pub commitment_merkle_root: Fr,
+    pub amount: Value,
 }
 
 impl DeclarationMessage {
     #[must_use]
     pub fn id(&self) -> DeclarationId {
         DeclarationId::derive(self.service_type, self.zk_id)
+    }
+
+    // The service note of SDP_DECLARE Execution step 2, under the note_pk and
+    // the note_stake_pk.
+    #[must_use]
+    pub fn service_note(&self) -> Note {
+        let op_id = self.op_id();
+        Note {
+            stake_public_key: self.note_stake_pk,
+            ..Note::new(
+                self.amount,
+                derive_note_nonce(&op_id, 0, self.amount, &self.note_pk),
+                self.note_pk,
+            )
+        }
     }
 
     pub(crate) fn preverify(
@@ -656,17 +707,24 @@ impl DeclarationMessage {
                 .into(),
             provider_id: ProviderId(Ed25519Key::from_bytes(&[24; 32]).public_key()),
             zk_id: ZkPublicKey::from(Fr::from(25u64)),
-            service_note_id: NoteId(Fr::from(26u64)),
+            note_pk: ZkPublicKey::from(Fr::from(48u64)),
+            note_stake_pk: ZkPublicKey::from(Fr::from(62u64)),
+            inputs: [NoteNullifier(Fr::from(26u64))].into(),
+            commitment_merkle_root: Fr::from(44u64),
+            amount: 45,
         }
     }
 }
 
-#[derive(
-    Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode, BinaryDecode,
-)]
+// WithdrawMessage = DeclarationId NoteNullifier Outputs Value, encoded in field
+// order. It carries no nonce: it is valid only while its declaration has no
+// withdrawal scheduled, and its nullifier is consumed once.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode, BinaryDecode)]
 pub struct WithdrawMessage {
     pub declaration_id: DeclarationId,
-    pub nonce: Nonce,
+    pub service_note_nullifier: NoteNullifier,
+    pub outputs: OutputCommitments,
+    pub excess_value: Value,
 }
 
 // ActiveMessage = DeclarationId Nonce Metadata — plain field-order concat.
@@ -698,6 +756,30 @@ impl ActivityMetadata {
             Self::Blend(proof) => proof.epoch.strict_add(1.into()),
         }
     }
+}
+
+/// Why the rewards of a service refuse the activity an active message reports.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ActivityError {
+    #[error("Target epoch is not set")]
+    TargetEpochNotSet,
+    #[error("Invalid epoch: expected {expected}, got {got}")]
+    InvalidEpoch { expected: Epoch, got: Epoch },
+    #[error("Invalid opinion length: expected {expected}, got {got}")]
+    InvalidOpinionLength { expected: usize, got: usize },
+    #[error("Duplicate active message for epoch {epoch}, provider {provider_id:?}")]
+    DuplicateActiveMessage {
+        epoch: Epoch,
+        provider_id: Box<ProviderId>,
+    },
+    #[error("Invalid proof type")]
+    InvalidProofType,
+    #[error("Invalid proof")]
+    InvalidProof,
+    #[error("Hamming distance too large")]
+    HammingDistanceTooLarge,
+    #[error("Unknown provider: {0:?}")]
+    UnknownProvider(Box<ProviderId>),
 }
 
 const ACTIVE_METADATA_BLEND_TYPE: u8 = 1;
@@ -743,18 +825,73 @@ impl BinaryDecode for ActivityMetadata {
 mod tests {
     use lb_binary_codec::{
         bincode::{BoundedSerializeOp as _, SerializeOp as _},
-        canonical::BinaryEncode as _,
+        canonical::{BinaryDecodeExt as _, BinaryEncode as _, DecodeError, decode_fixture_hex},
     };
     use lb_cryptarchia_engine::Epoch;
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::{Ed25519Key, ZkPublicKey};
     use multiaddr::Multiaddr;
 
-    use super::declaration_id_preimage;
-    use crate::sdp::{
-        Declaration, DeclarationId, DeclarationMessage, Locator, Locators, Nonce, ProviderId,
-        ServiceType,
+    use crate::{
+        mantle::{
+            fixtures::ops::op_values::{SDP_DECLARE, SDP_DECLARE_PAYLOAD_HEX},
+            notes::InputNullifiers,
+        },
+        sdp::{
+            Declaration, DeclarationId, DeclarationMessage, Locator, Locators,
+            MAX_LOCATOR_BYTE_SIZE, Nonce, ProviderId, ServiceType,
+        },
     };
+
+    #[test]
+    fn declaration_decodes_a_locator_at_the_wire_limit() {
+        // Unix multiaddr protocol 400 and path length 325 are unsigned varints,
+        // followed by 325 UTF-8 bytes. The complete multiaddr is 329 bytes.
+        let path = format!("/tmp/{}", "a/".repeat(160));
+        let addr = Multiaddr::empty().with(multiaddr::Protocol::Unix(path.into()));
+        let locator = Locator::try_from(addr).unwrap();
+        assert_eq!(locator.len(), MAX_LOCATOR_BYTE_SIZE);
+
+        let mut locator_wire = vec![0x49, 0x01, 0x90, 0x03, 0xC5, 0x02];
+        locator_wire.extend_from_slice(b"/tmp/");
+        locator_wire.extend(b"a/".repeat(160));
+        assert_eq!(Locator::decode_all(&locator_wire).unwrap(), locator);
+
+        let mut wire = decode_fixture_hex(SDP_DECLARE_PAYLOAD_HEX);
+        // Replace the one locator after the service tag and locator count.
+        wire.splice(2..15, locator_wire);
+        let declaration = DeclarationMessage {
+            locators: locator.into(),
+            ..SDP_DECLARE.clone()
+        };
+        assert_eq!(DeclarationMessage::decode_all(&wire).unwrap(), declaration);
+        assert_eq!(declaration.encode_to_vec(), wire);
+    }
+
+    #[test]
+    fn declaration_rejects_an_oversized_locator_before_reading_its_bytes() {
+        let wire = [0x00, 0x01, 0x4A, 0x01]; // Blend, one locator, 330 bytes
+        assert!(matches!(
+            DeclarationMessage::decode_all(&wire),
+            Err(DecodeError::LengthOutOfBounds {
+                len: 330,
+                max: MAX_LOCATOR_BYTE_SIZE,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn declaration_decode_rejects_a_semantically_invalid_locator() {
+        let mut wire = decode_fixture_hex(SDP_DECLARE_PAYLOAD_HEX);
+        // Replace 127.0.0.1 with 0.0.0.0 in the first locator.
+        wire[5..9].fill(0);
+        assert!(matches!(
+            DeclarationMessage::decode_all(&wire),
+            Err(DecodeError::InvalidValue { type_name, .. })
+                if type_name == std::any::type_name::<Locator>()
+        ));
+    }
 
     #[test]
     fn locator_rejects_multiaddr_with_peer_id() {
@@ -843,15 +980,29 @@ mod tests {
                 .unwrap(),
             provider_id: Ed25519Key::from_bytes(&[0; _]).public_key().into(),
             zk_id: ZkPublicKey::zero(),
-            service_note_id: Fr::ZERO.into(),
+            note_pk: ZkPublicKey::new(Fr::from(1u64)),
+            note_stake_pk: ZkPublicKey::new(Fr::from(2u64)),
+            inputs: InputNullifiers::default(),
+            commitment_merkle_root: Fr::ZERO,
+            amount: 0,
         };
 
         let declaration = Declaration::new(Epoch::new(10), &msg);
         assert_eq!(declaration.service_type, msg.service_type);
         assert_eq!(declaration.provider_id, msg.provider_id);
-        assert_eq!(declaration.service_note_id, msg.service_note_id);
+        // The service note is under the note_pk and the note_stake_pk.
+        let service_note = msg.service_note();
+        assert_eq!(
+            (service_note.public_key, service_note.stake_public_key),
+            (msg.note_pk, msg.note_stake_pk)
+        );
+        assert_eq!(declaration.service_note, service_note.commitment());
         assert_eq!(declaration.locators, msg.locators);
         assert_eq!(declaration.zk_id, msg.zk_id);
+        assert_eq!(
+            (declaration.note_pk, declaration.note_stake_pk),
+            (msg.note_pk, msg.note_stake_pk)
+        );
         assert_eq!(declaration.created, Epoch::new(10));
         assert_eq!(declaration.active, Epoch::new(12)); // created + SNAPSHOT_FINALIZATION_DELAY
         assert_eq!(declaration.withdraw_at, None);
@@ -866,7 +1017,11 @@ mod tests {
             locators: locators.try_into().unwrap(),
             provider_id: Ed25519Key::from_bytes(&[1; _]).public_key().into(),
             zk_id: ZkPublicKey::new(Fr::from(3u64)),
-            service_note_id: Fr::from(2u64).into(),
+            note_pk: ZkPublicKey::new(Fr::from(3u64)),
+            note_stake_pk: ZkPublicKey::new(Fr::from(3u64)),
+            inputs: InputNullifiers::default(),
+            commitment_merkle_root: Fr::ZERO,
+            amount: 1,
         }
     }
 
@@ -878,16 +1033,10 @@ mod tests {
             ..declaration_message(vec!["/ip4/203.0.113.10/tcp/4001".parse().unwrap()])
         };
 
-        let preimage = declaration_id_preimage(message.service_type, message.zk_id);
-        let mut expected_preimage = [0; 33];
-        expected_preimage[1] = 0x19;
-        assert_eq!(preimage.len(), 33);
-        assert_eq!(preimage, expected_preimage);
-
         let expected_id = DeclarationId([
-            0x67, 0xfa, 0x7d, 0x1f, 0xe7, 0xf1, 0x39, 0x11, 0x95, 0xfd, 0xd4, 0x79, 0xbb, 0xa3,
-            0x0d, 0xd9, 0x7c, 0x9e, 0x6d, 0x2e, 0x15, 0x25, 0x43, 0x6a, 0xc2, 0x42, 0x7f, 0x2b,
-            0xf8, 0x56, 0x7a, 0x0d,
+            0x96, 0x4b, 0x84, 0xf6, 0x89, 0x3d, 0xed, 0x39, 0x41, 0x93, 0x7e, 0x62, 0xda, 0xe0,
+            0xc9, 0x01, 0xa7, 0x51, 0xac, 0x86, 0xaa, 0x92, 0x4c, 0xd6, 0x2c, 0x94, 0xac, 0x6b,
+            0xf5, 0xb5, 0x94, 0xce,
         ]);
         assert_eq!(
             DeclarationId::derive(message.service_type, message.zk_id),
@@ -899,7 +1048,7 @@ mod tests {
 
     /// Declaration identity depends only on its service and `zk_id`.
     #[test]
-    fn declaration_id_ignores_provider_locators_and_service_note() {
+    fn declaration_id_ignores_provider_locators_and_stake() {
         let original = declaration_message(vec!["/ip4/203.0.113.10/tcp/4001".parse().unwrap()]);
         let different_provider = DeclarationMessage {
             provider_id: Ed25519Key::from_bytes(&[2; 32]).public_key().into(),
@@ -907,14 +1056,14 @@ mod tests {
         };
         let different_locators =
             declaration_message(vec!["/ip4/203.0.113.11/tcp/4002".parse().unwrap()]);
-        let different_note = DeclarationMessage {
-            service_note_id: Fr::from(99u64).into(),
+        let different_stake = DeclarationMessage {
+            amount: original.amount + 1,
             ..original.clone()
         };
 
         assert_eq!(original.id(), different_provider.id());
         assert_eq!(original.id(), different_locators.id());
-        assert_eq!(original.id(), different_note.id());
+        assert_eq!(original.id(), different_stake.id());
     }
 
     /// Reusing a `zk_id` under another service produces a distinct identity.
@@ -1013,7 +1162,6 @@ mod tests {
 
 #[cfg(test)]
 mod nonce_tests {
-    use lb_binary_codec::canonical::{BinaryDecodeExt as _, BinaryEncode as _};
     use lb_cryptarchia_engine::Epoch;
 
     use crate::sdp::Nonce;
@@ -1025,26 +1173,6 @@ mod nonce_tests {
             assert_eq!(nonce.lifecycle_epoch(), Epoch::new(epoch));
             assert_eq!(nonce.sequence(), sequence);
         }
-    }
-
-    #[test]
-    fn canonical_encoding_is_the_same_little_endian_u64() {
-        let nonce = Nonce::new(Epoch::new(0x0102_0304), 0x0506_0708);
-        let original_packed_u64 = 0x0102_0304_0506_0708u64;
-        let original_bytes = original_packed_u64.to_le_bytes();
-
-        assert_eq!(nonce.encoded_length(), 8);
-        assert_eq!(nonce.encode_to_vec(), original_bytes);
-        let decoded = Nonce::decode_all(&original_bytes).unwrap();
-        assert_eq!(decoded, nonce);
-        assert_eq!(decoded.encode_to_vec(), original_bytes);
-
-        let maximum = Nonce::new(Epoch::new(u32::MAX), u32::MAX);
-        assert_eq!(maximum.encode_to_vec(), u64::MAX.to_le_bytes());
-        assert_eq!(
-            Nonce::decode_all(&maximum.encode_to_vec()).unwrap(),
-            maximum
-        );
     }
 
     #[test]
@@ -1079,10 +1207,12 @@ mod nonce_tests {
 #[cfg(any(test, feature = "test-utils"))]
 impl WithdrawMessage {
     #[must_use]
-    pub const fn sample() -> Self {
+    pub fn sample() -> Self {
         Self {
             declaration_id: DeclarationId([27u8; 32]),
-            nonce: Nonce::new(Epoch::new(0), 29),
+            service_note_nullifier: NoteNullifier(Fr::from(28u64)),
+            outputs: [NoteCommitment(Fr::from(46u64))].into(),
+            excess_value: 47,
         }
     }
 }

@@ -7,12 +7,13 @@ use crate::config::deployment::InvalidDeployment;
 
 pub mod blend;
 pub mod cryptarchia;
+pub mod mempool;
 pub mod time;
 
 use self::{
     blend::Settings as BlendDeploymentSettings,
     cryptarchia::Settings as CryptarchiaDeploymentSettings,
-    time::Settings as TimeDeploymentSettings,
+    mempool::Settings as MempoolDeploymentSettings, time::Settings as TimeDeploymentSettings,
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -20,6 +21,7 @@ pub struct Parameters {
     pub blend: BlendDeploymentSettings,
     pub cryptarchia: CryptarchiaDeploymentSettings,
     pub time: TimeDeploymentSettings,
+    pub mempool: MempoolDeploymentSettings,
 }
 
 impl Parameters {
@@ -127,17 +129,17 @@ mod tests {
             parameters.cryptarchia.gas_profile.sdp_active = Gas::from(max_gas_per_block);
         })
         .unwrap();
-        // 1,803 bytes with 4 uncles, then 16 per transaction: 65,531 bytes.
+        // 1,378 bytes with 4 uncles, then 16 per transaction: 65,522 bytes.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions = NonZero::new(3_983).unwrap();
+            parameters.cryptarchia.max_transactions = NonZero::new(4_009).unwrap();
         })
         .unwrap();
-        // 1,803 bytes with 4 uncles besides the transactions, in a response
-        // framed by 12 more: 16 MiB.
+        // 1,378 bytes with 4 uncles besides the transactions, in a response
+        // framed by 1 more: 16 MiB.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_401;
+            parameters.cryptarchia.max_transactions_size = 16_775_837;
         })
         .unwrap();
         // A block may hold a PoW reward claim and nothing more.
@@ -145,10 +147,10 @@ mod tests {
             parameters.cryptarchia.max_transactions_size = single_claim_tx_size() as u32;
         })
         .unwrap();
-        // 6,000 rounds shared by 2 nodes, 349 blending operations per message:
-        // 1,047,000 of the 1,048,575 a `Quota` holds.
+        // 9,000 rounds shared by 2 nodes, 233 blending operations per message:
+        // 1,048,500 of the 1,048,575 a `Quota` holds.
         validate(|parameters| {
-            parameters.blend.common.num_blend_layers = NonZero::new(349).unwrap();
+            parameters.blend.common.num_blend_layers = NonZero::new(233).unwrap();
         })
         .unwrap();
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
@@ -166,12 +168,12 @@ mod tests {
 
     #[test]
     fn a_core_quota_past_the_poq_circuit_is_refused() {
-        // 6,000 rounds shared by 2 nodes, 350 blending operations per message.
+        // 9,000 rounds shared by 2 nodes, 234 blending operations per message.
         let reason = rejection(|parameters| {
-            parameters.blend.common.num_blend_layers = NonZero::new(350).unwrap();
+            parameters.blend.common.num_blend_layers = NonZero::new(234).unwrap();
         });
         assert!(
-            reason.contains("value 1050000 does not fit in 20 bits"),
+            reason.contains("value 1053000 does not fit in 20 bits"),
             "{reason}"
         );
     }
@@ -245,27 +247,27 @@ mod tests {
 
     #[test]
     fn a_largest_proposal_beyond_a_blend_payload_is_refused() {
-        // 1,803 bytes with 4 uncles, then 16 per transaction: 65,547 bytes.
+        // 1,378 bytes with 4 uncles, then 16 per transaction: 65,538 bytes.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions = NonZero::new(3_984).unwrap();
+            parameters.cryptarchia.max_transactions = NonZero::new(4_010).unwrap();
         });
         assert!(
-            reason.contains("65547 bytes with 4 uncles and 3984 transactions"),
+            reason.contains("65538 bytes with 4 uncles and 4010 transactions"),
             "{reason}"
         );
     }
 
     #[test]
     fn a_largest_block_beyond_a_chain_sync_message_is_refused() {
-        // 1,803 bytes with 4 uncles besides the transactions, in a response
-        // framed by 12 more: 16 MiB and a byte.
+        // 1,378 bytes with 4 uncles besides the transactions, in a response
+        // framed by 1 more: 16 MiB and a byte.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_402;
+            parameters.cryptarchia.max_transactions_size = 16_775_838;
         });
         assert!(
-            reason.contains("16777205 bytes with 4 uncles and 16775402 bytes of transactions"),
+            reason.contains("16777216 bytes with 4 uncles and 16775838 bytes of transactions"),
             "{reason}"
         );
     }

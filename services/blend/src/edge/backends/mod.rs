@@ -4,7 +4,6 @@ use lb_blend::{
 };
 use lb_key_management_system_service::keys::UnsecuredEd25519Key;
 use overwatch::overwatch::handle::OverwatchHandle;
-use rand::RngCore;
 
 pub mod libp2p;
 
@@ -29,7 +28,7 @@ where
         non_ephemeral_signing_key: UnsecuredEd25519Key,
     ) -> Self
     where
-        Rng: RngCore + Send + 'static;
+        Rng: rand::Rng + Send + 'static;
     fn shutdown(self);
     /// Send a message to the blend network.
     async fn send(&self, msg: EncapsulatedMessageWithVerifiedPublicHeader);

@@ -22,11 +22,10 @@ use lb_blend::{
 use lb_chain_service::{Epoch, Slot};
 use lb_core::{crypto::ZkHash, header::HeaderId, sdp::ActivityMetadata};
 use lb_cryptarchia_engine::Era;
-use lb_groth16::{AdditiveGroup as _, Fr};
+use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
 use lb_key_management_system_service::keys::Ed25519Key;
 use lb_poq::{CORE_MERKLE_TREE_HEIGHT, Quota};
 use lb_utils::math::PositiveRatio;
-use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use rayon::ThreadPoolBuilder;
 use tokio::{
@@ -85,17 +84,19 @@ type RuntimeServiceId = ();
 #[test]
 fn pol_state_match_detects_fingerprint_mismatch() {
     let public = LeaderInputs {
-        pol_ledger_aged: ZkHash::ZERO,
+        pol_eligible_aged: ZkHash::ZERO,
         pol_epoch_nonce: ZkHash::ZERO,
         message_quota: Quota::ZERO,
         lottery_0: Fr::ZERO,
         lottery_1: Fr::ZERO,
+        pol_window_first_slot: 0,
+        pol_window_last_slot: 0,
     };
     let mut private = PolEpochInfo {
         epoch: Epoch::new(7),
         state: PolEpochState {
             nonce: public.pol_epoch_nonce,
-            aged_utxo_root: public.pol_ledger_aged,
+            eligible_aged: public.pol_eligible_aged,
             lottery_0: public.lottery_0,
             lottery_1: public.lottery_1,
             source: PolEpochStateSource {
@@ -122,6 +123,47 @@ fn pol_state_match_detects_fingerprint_mismatch() {
     ));
 }
 
+#[test]
+fn pol_info_matches_the_blend_leader_inputs_on_the_eligible_root() {
+    let state = PolEpochState {
+        nonce: ZkHash::ONE,
+        eligible_aged: ZkHash::from(7u64),
+        lottery_0: ZkHash::ZERO,
+        lottery_1: ZkHash::ZERO,
+        source: PolEpochStateSource {
+            tip_id: HeaderId::from([0; 32]),
+            tip_slot: Slot::from(0),
+            lib_id: HeaderId::from([0; 32]),
+            lib_slot: Slot::from(0),
+        },
+    };
+    let leader = LeaderInputs {
+        pol_epoch_nonce: ZkHash::ONE,
+        pol_eligible_aged: ZkHash::from(7u64),
+        message_quota: Quota::try_new(1).unwrap(),
+        lottery_0: ZkHash::ZERO,
+        lottery_1: ZkHash::ZERO,
+        pol_window_first_slot: 0,
+        pol_window_last_slot: 0,
+    };
+    let mut info = PolEpochInfo {
+        epoch: Epoch::new(7),
+        state,
+        winning_pol_info_stream: Box::pin(empty()),
+    };
+    assert!(super::diagnostics::pol_state_matches(
+        &info,
+        Epoch::new(7),
+        &leader
+    ));
+    info.state.eligible_aged = ZkHash::from(8u64);
+    assert!(!super::diagnostics::pol_state_matches(
+        &info,
+        Epoch::new(7),
+        &leader
+    ));
+}
+
 fn test_blend_epoch_state(
     epoch: u32,
     membership_info: MembershipInfo<NodeId>,
@@ -130,6 +172,8 @@ fn test_blend_epoch_state(
         BlendEpochState {
             pow_difficulty: ZkHash::ZERO,
             epoch: epoch.into(),
+            first_slot: Slot::from(0),
+            last_slot: Slot::from(0),
             nonce: ZkHash::ZERO,
             aged: ZkHash::ZERO,
             lottery_0: ZkHash::ZERO,
@@ -177,7 +221,7 @@ async fn test_handle_incoming_blend_message() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -430,7 +474,7 @@ async fn test_duplicate_decapsulated_replica_handled_gracefully() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -526,7 +570,7 @@ async fn test_handle_incoming_blend_message_with_invalid_poq() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_1),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -582,7 +626,7 @@ async fn test_handle_epoch_transition_expired() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -668,7 +712,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -677,7 +721,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
         Era::genesis(),
         overwatch_handle,
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     drop(backend);
@@ -695,7 +739,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
         .rotate_epoch(),
         EpochMessageScheduler::new(
             scheduler_epoch_info(&public_info),
-            ChaCha20Rng::from_entropy(),
+            rand::make_rng::<ChaCha20Rng>(),
             scheduler_settings(&settings.time, settings.num_blend_layers),
         )
         .rotate_epoch(
@@ -756,7 +800,7 @@ async fn test_handle_epoch_event() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -765,7 +809,7 @@ async fn test_handle_epoch_event() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -913,7 +957,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -922,7 +966,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -992,7 +1036,10 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     .await;
 }
 
-async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> {
+async fn transition_to_new_epoch_with_secret(
+    secret_epoch: Epoch,
+    secret_nonce: ZkHash,
+) -> Vec<Epoch> {
     let (overwatch_handle, _overwatch_cmd_receiver, state_updater, _state_receiver) =
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let epoch = 0.into();
@@ -1016,7 +1063,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1025,7 +1072,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1033,8 +1080,8 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
     let secret_info = PolEpochInfo {
         epoch: secret_epoch,
         state: PolEpochState {
-            nonce: ZkHash::ZERO,
-            aged_utxo_root: ZkHash::ZERO,
+            nonce: secret_nonce,
+            eligible_aged: ZkHash::ZERO,
             lottery_0: ZkHash::ZERO,
             lottery_1: ZkHash::ZERO,
             source: PolEpochStateSource {
@@ -1087,17 +1134,30 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
 async fn test_handle_epoch_event_applies_matching_secret_to_new_generator() {
     // Secret for the new epoch (1) is applied to the new generator.
     assert_eq!(
-        transition_to_new_epoch_with_secret(1.into()).await,
+        transition_to_new_epoch_with_secret(1.into(), ZkHash::ZERO).await,
         vec![Epoch::new(1)],
         "secret matching the new epoch must be applied to the new generator"
     );
 
     // Secret for a non-matching epoch (5) must not be applied.
     assert!(
-        transition_to_new_epoch_with_secret(5.into())
+        transition_to_new_epoch_with_secret(5.into(), ZkHash::ZERO)
             .await
             .is_empty(),
         "secret for a non-matching epoch must not be applied to the new generator"
+    );
+}
+
+/// Secret `PoL` info for the new epoch whose state differs from the epoch's
+/// public leadership inputs, as when the chain moved between the two being
+/// read, must not be applied: its winning slots cannot prove leadership quota.
+#[test_log::test(tokio::test)]
+async fn test_handle_epoch_event_skips_secret_of_another_state() {
+    assert!(
+        transition_to_new_epoch_with_secret(1.into(), ZkHash::ONE)
+            .await
+            .is_empty(),
+        "secret whose state differs from the public inputs must not be applied"
     );
 }
 
@@ -1130,7 +1190,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1139,7 +1199,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1208,7 +1268,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1217,7 +1277,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1755,7 +1815,7 @@ async fn test_proof_generator_epoch_binding() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler_0 = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_0),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -1786,7 +1846,7 @@ async fn test_proof_generator_epoch_binding() {
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let mut scheduler_0_only = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_0),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -1819,7 +1879,7 @@ async fn test_proof_generator_epoch_binding() {
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let mut scheduler_1 = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_1),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(

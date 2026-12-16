@@ -59,7 +59,7 @@ struct ConfigVisitor;
 impl<'de> Visitor<'de> for ConfigVisitor {
     type Value = Config;
 
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a NAT config mapping")
     }
 

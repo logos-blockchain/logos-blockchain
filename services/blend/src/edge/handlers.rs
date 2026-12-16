@@ -15,7 +15,7 @@ use lb_blend::{
 };
 use lb_chain_service::Epoch;
 use overwatch::overwatch::OverwatchHandle;
-use rand::SeedableRng as _;
+use rand::{SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng};
 use rand_chacha::ChaCha20Rng;
 
 use crate::{
@@ -76,7 +76,7 @@ where
             settings.backend.clone(),
             overwatch_handle,
             membership,
-            ChaCha20Rng::from_entropy(),
+            ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)),
             runtime_components.non_ephemeral_signing_key.clone(),
         );
         Self {

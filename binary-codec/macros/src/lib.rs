@@ -504,7 +504,7 @@ struct CodecFixtureInput {
 }
 
 impl Parse for CodecFixtureInput {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let ty: Type = input.parse()?;
         input.parse::<Token![,]>()?;
 

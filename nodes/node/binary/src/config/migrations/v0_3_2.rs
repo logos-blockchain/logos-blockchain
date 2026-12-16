@@ -2,11 +2,19 @@
 //!
 //! 0.3.2 wrote every duration as serde's `{secs, nanos}` or as a
 //! `"<secs>.<9 digit nanos>"` string, a few as bare integers, some under
-//! unit-suffixed keys; they are all humantime strings (`5s`, `250ms`) now.
-//! Kademlia's `caching` became `cache_size`, `enable_open_metrics` is gone and
-//! the built-in log filter 0.3.2 wrote into every config is no longer written.
+//! unit-suffixed keys; they are all duration strings (`5s`, `250ms`) now.
+//! Kademlia's `caching` became `cache_size`, `enable_open_metrics` and the
+//! leader wallet's `max_tx_fee` are gone and the built-in log filter 0.3.2
+//! wrote into every config is no longer written.
 //! libp2p renamed three gossipsub limits and dropped
-//! `published_message_ids_cache_time`.
+//! `published_message_ids_cache_time`. The IHAVE limits are no longer
+//! configurable: `max_ihave_length`, one of the three, is dropped, as are
+//! 0.4.0's `max_control_messages_sent` and `max_control_message_size`.
+//!
+//! The public key of a note was `zkhash(KDF, sk)` up to 0.3.6 and is derived
+//! from the nullifier key of `sk` now. Every public key a config names of a
+//! secret key of the config or of the keystore is derived again, as are the
+//! key ids made of one. A `zk_id` is still `zkhash(KDF, sk)` and is kept.
 //!
 //! 0.3.2 also wrote every default into the config. Those still the default are
 //! dropped when the upgraded config is written sparse; those that aren't,
@@ -17,15 +25,21 @@
 //! Every step also accepts the new form, so a config already in it comes out
 //! unchanged; everything the steps don't name passes through untouched.
 
-use core::time::Duration;
+use core::{mem, time::Duration};
+use std::collections::HashMap;
 
-use color_eyre::eyre::{Result, WrapErr as _, eyre};
+use anyhow::{Context as _, Result, anyhow};
+use jiff::fmt::friendly::SpanPrinter;
+use lb_key_management_system_service::{
+    backend::preload::KeyId,
+    keys::{Key, kdf_public_key},
+};
 use lb_tracing::filter::envfilter::default_envfilter_config;
 use serde::Deserialize;
-use serde_yaml::{Mapping, Value};
+use serde_yaml::{Mapping, Value, to_value};
 use tracing::Level;
 
-use crate::config::{TracingConfig, tracing::serde::filter::Layer};
+use crate::config::{TracingConfig, keystore::Keystore, tracing::serde::filter::Layer};
 
 const KADEMLIA: &[&str] = &["network", "backend", "swarm", "kademlia"];
 const CHAIN_SYNC: &[&str] = &["network", "backend", "swarm", "chain_sync"];
@@ -33,7 +47,6 @@ const GOSSIPSUB: &[&str] = &["network", "backend", "swarm", "gossipsub"];
 
 /// Keys libp2p renamed: their section, and their key then and now.
 const RENAMED_KEYS: &[(&[&str], &str, &str)] = &[
-    (GOSSIPSUB, "max_ihave_length", "max_control_messages_sent"),
     (
         GOSSIPSUB,
         "max_ihave_messages",
@@ -80,14 +93,11 @@ const INTEGER_DURATIONS: &[(&[&str], &str, &str, u64)] = &[
     ),
 ];
 
-/// 0.3.2 defaults that are not the current ones, as 0.3.2 wrote them: the
-/// mempool `tx_ttl` went from 9h to 1h, and a `null` kademlia `caching` was
-/// libp2p's default, which `cache_size` now defaults to. The upgrade test fails
-/// on any other 0.3.2 default left in the upgraded config.
-const STALE_DEFAULTS: &[(&[&str], &str, &str)] = &[
-    (&["mempool"], "tx_ttl", "'32400.000000000'"),
-    (KADEMLIA, "caching", "null"),
-];
+/// 0.3.2 defaults that are not the current ones, as 0.3.2 wrote them: a `null`
+/// kademlia `caching` was libp2p's default, which `cache_size` now defaults
+/// to. The upgrade test fails on any other 0.3.2 default left in the upgraded
+/// config.
+const STALE_DEFAULTS: &[(&[&str], &str, &str)] = &[(KADEMLIA, "caching", "null")];
 
 /// 0.3.2 `caching: {type: Disabled} | {type: Enabled, config: {max_peers}}`,
 /// now `cache_size: null | <max_peers>`.
@@ -106,7 +116,7 @@ struct StdDuration {
     nanos: u32,
 }
 
-pub fn migrate(config: &mut Value) -> Result<()> {
+pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
     let original = config.clone();
     for (section, key, default) in STALE_DEFAULTS {
         if let Some(section) = mapping_at(config, section)
@@ -115,10 +125,19 @@ pub fn migrate(config: &mut Value) -> Result<()> {
             section.remove(*key);
         }
     }
+    if let Some(mempool) = mapping_at(config, &["mempool"]) {
+        // Dropped rather than kept: the transaction TTL is an era parameter.
+        mempool.remove("tx_ttl");
+    }
     if let Some(metrics) = mapping_at(config, &["tracing", "metrics"]) {
         // Dropped rather than translated: 0.3.2 wrote its `false` default into
         // every config, and upgraded nodes get the new always-on default.
         metrics.remove("enable_open_metrics");
+    }
+    if let Some(wallet) = mapping_at(config, &["cryptarchia", "leader", "wallet"]) {
+        // The fee cap of the leader's reward claims, which a leader no longer
+        // makes: its reward is a note of the block it proposes.
+        wallet.remove("max_tx_fee");
     }
     humanize_std_durations(config);
     for (section, old, new, unit_ms) in INTEGER_DURATIONS {
@@ -132,8 +151,8 @@ pub fn migrate(config: &mut Value) -> Result<()> {
             Value::Number(units) => {
                 let units = units
                     .as_u64()
-                    .ok_or_else(|| eyre!("`{old}`: {units} is not a whole, positive duration"))?;
-                humantime(Duration::from_millis(units * unit_ms))
+                    .ok_or_else(|| anyhow!("`{old}`: {units} is not a whole, positive duration"))?;
+                duration_string(Duration::from_millis(units * unit_ms))
             }
             value => value,
         };
@@ -142,14 +161,21 @@ pub fn migrate(config: &mut Value) -> Result<()> {
     if let Some(kademlia) = mapping_at(config, KADEMLIA)
         && let Some(caching) = kademlia.remove("caching")
     {
-        let cache_size = match Caching::deserialize(caching).wrap_err("reading `caching`")? {
+        let cache_size = match Caching::deserialize(caching).context("reading `caching`")? {
             Caching::Disabled => Value::Null,
             Caching::Enabled { max_peers } => max_peers.into(),
         };
         kademlia.insert("cache_size".into(), cache_size);
     }
     if let Some(gossipsub) = mapping_at(config, GOSSIPSUB) {
-        gossipsub.remove("published_message_ids_cache_time");
+        for dropped in [
+            "published_message_ids_cache_time",
+            "max_ihave_length",
+            "max_control_messages_sent",
+            "max_control_message_size",
+        ] {
+            gossipsub.remove(dropped);
+        }
         // `null` was no limit, which libp2p no longer allows: the default
         // limit applies.
         if gossipsub.get("max_messages_per_rpc") == Some(&Value::Null) {
@@ -169,7 +195,58 @@ pub fn migrate(config: &mut Value) -> Result<()> {
         drop_built_in_log_filter(config);
         drop_generated_log_prefix(config);
     }
+    rederive_note_public_keys(config, keystore)
+}
+
+/// Replaces the public key every ZK secret key of the config and of `keystore`
+/// had up to 0.3.6 by its current one, wherever the config names it: as a
+/// public key or as the id of the key.
+fn rederive_note_public_keys(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
+    let config_keys: HashMap<KeyId, Key> = config
+        .get("kms")
+        .and_then(|kms| kms.get("backend"))
+        .and_then(|backend| backend.get("keys"))
+        .cloned()
+        .map(serde_yaml::from_value)
+        .transpose()
+        .context("reading `kms.backend.keys`")?
+        .unwrap_or_default();
+    let rederived = config_keys
+        .values()
+        .chain(keystore.into_iter().flat_map(Keystore::secret_keys))
+        .filter_map(|key| match key {
+            Key::Zk(key) => Some((kdf_public_key(key.as_fr()), key.to_public_key())),
+            Key::Ed25519(_) => None,
+        })
+        .map(|(old, new)| Ok((to_value(old)?, to_value(new)?)))
+        .collect::<Result<HashMap<_, _>>>()?;
+    replace_public_keys(config, &rederived);
     Ok(())
+}
+
+fn replace_public_keys(value: &mut Value, rederived: &HashMap<Value, Value>) {
+    match value {
+        Value::Mapping(mapping) => {
+            *mapping = mem::take(mapping)
+                .into_iter()
+                .map(|(key, mut value)| {
+                    if key.as_str() != Some("zk_id") {
+                        replace_public_keys(&mut value, rederived);
+                    }
+                    (rederived.get(&key).cloned().unwrap_or(key), value)
+                })
+                .collect();
+        }
+        Value::Sequence(values) => values
+            .iter_mut()
+            .for_each(|value| replace_public_keys(value, rederived)),
+        Value::Tagged(tagged) => replace_public_keys(&mut tagged.value, rederived),
+        public_key => {
+            if let Some(rederived) = rederived.get(public_key) {
+                *public_key = rederived.clone();
+            }
+        }
+    }
 }
 
 fn mapping_at<'a>(config: &'a mut Value, path: &[&str]) -> Option<&'a mut Mapping> {
@@ -195,7 +272,7 @@ fn humanize_std_durations(value: &mut Value) {
         _ => None,
     };
     if let Some(duration) = duration {
-        *value = humantime(duration);
+        *value = duration_string(duration);
         return;
     }
     match value {
@@ -206,8 +283,8 @@ fn humanize_std_durations(value: &mut Value) {
     }
 }
 
-fn humantime(duration: Duration) -> Value {
-    Value::String(humantime::format_duration(duration).to_string())
+fn duration_string(duration: Duration) -> Value {
+    Value::String(SpanPrinter::new().unsigned_duration_to_string(&duration))
 }
 
 /// 0.3.2 named the log files after the time `init-config` ran, in Unix
@@ -275,9 +352,9 @@ tracing:
 ");
         config["tracing"]["filter"] = Value::Tagged(Box::new(TaggedValue {
             tag: Tag::new("Env"),
-            value: serde_yaml::to_value(default_envfilter_config(Level::INFO).unwrap()).unwrap(),
+            value: to_value(default_envfilter_config(Level::INFO).unwrap()).unwrap(),
         }));
-        migrate(&mut config).unwrap();
+        migrate(&mut config, None).unwrap();
         assert_eq!(
             config,
             yaml(
@@ -286,7 +363,7 @@ api: {backend: {timeout: 45s, max_body_size: 10}}
 network:
   backend:
     swarm:
-      gossipsub: {heartbeat_interval: 1s, max_control_messages_sent: 4000, max_ihave_messages_heartbeat: 20}
+      gossipsub: {heartbeat_interval: 1s, max_ihave_messages_heartbeat: 20}
       kademlia: {query_timeout: 1m 30s, periodic_bootstrap_interval: null, cache_size: 7}
       identify: {interval: 5m}
       chain_sync: {peer_response_timeout: 1s 500ms}
@@ -301,7 +378,7 @@ tracing:
         );
         // Already upgraded, nothing changes.
         let upgraded = config.clone();
-        migrate(&mut config).unwrap();
+        migrate(&mut config, None).unwrap();
         assert_eq!(config, upgraded);
 
         // Disabled caching, a custom prefix and a customised filter are kept.
@@ -311,7 +388,7 @@ network: {backend: {swarm: {kademlia: {caching: {type: Disabled}}, gossipsub: {m
 tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}}
 ",
         );
-        migrate(&mut config).unwrap();
+        migrate(&mut config, None).unwrap();
         assert_eq!(
             config,
             yaml(
@@ -321,5 +398,12 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
 "
             )
         );
+
+        // 0.4.0's IHAVE limits are dropped too.
+        let mut config = yaml(
+            "network: {backend: {swarm: {gossipsub: {max_control_messages_sent: 5000, max_control_message_size: 16384}}}}",
+        );
+        migrate(&mut config, None).unwrap();
+        assert_eq!(config, yaml("network: {backend: {swarm: {gossipsub: {}}}}"));
     }
 }

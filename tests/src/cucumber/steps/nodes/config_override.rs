@@ -60,6 +60,7 @@
   And I have user config override "blend.core.backend.listening_address" as "/ip4/127.0.0.1/udp/20128/quic-v1"
 */
 ///
+use jiff::fmt::friendly::{SpanParser, SpanPrinter};
 use lb_node::config::RunConfig;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_yaml::{Mapping, Value as YamlValue};
@@ -390,8 +391,8 @@ fn parse_seconds_parts(raw: &str) -> Option<(i64, u32)> {
 
 fn duration_yaml(seconds: i64, nanos: u32) -> YamlValue {
     YamlValue::String(
-        humantime::format_duration(std::time::Duration::new(seconds.unsigned_abs(), nanos))
-            .to_string(),
+        SpanPrinter::new()
+            .unsigned_duration_to_string(&core::time::Duration::new(seconds.unsigned_abs(), nanos)),
     )
 }
 
@@ -400,7 +401,7 @@ fn is_duration_like_yaml(value: &YamlValue) -> bool {
 }
 
 fn is_duration_string(value: &str) -> bool {
-    humantime::parse_duration(value).is_ok()
+    SpanParser::new().parse_duration(value).is_ok()
 }
 
 // ============================================================
