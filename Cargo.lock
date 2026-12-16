@@ -4089,7 +4089,6 @@ dependencies = [
  "async-trait",
  "logos-blockchain-log-targets",
  "overwatch",
- "serde",
  "tracing",
 ]
 
