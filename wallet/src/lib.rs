@@ -17,7 +17,9 @@ use lb_core::{
         gas::GasOverflow,
         ledger::verification_mode::StandardMode,
         note_set::{CommitmentMmr, NoteSetIndex, NoteSetUpdate},
-        notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
+        notes::{
+            InputNullifiers, NonceRandomness, NoteCommitment, NoteNullifier, OutputCommitments,
+        },
         ops::{OpRef, transfer::TransferOp},
         traits::{MantleTx, SignedMantleTx},
         transactions::{
@@ -77,7 +79,7 @@ pub struct NoteSetSpend {
     pub outputs: Vec<Note>,
     pub excess: Value,
     pub change_pk: ZkPublicKey,
-    pub nonce_randomness: Fr,
+    pub nonce_randomness: NonceRandomness,
     pub holder_pks: Vec<ZkPublicKey>,
 }
 
@@ -427,7 +429,7 @@ impl WalletState {
         &self,
         tx_builder: &MantleTxBuilder,
         change_pk: ZkPublicKey,
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
         pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
         context: &OpsContext,
         excluded: &HashSet<NoteNullifier>,
@@ -454,7 +456,7 @@ impl WalletState {
         tx_builder: &MantleTxBuilder,
         created: &[FundingNote],
         change_pk: ZkPublicKey,
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
         pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
         context: &OpsContext,
         excluded: &HashSet<NoteNullifier>,
@@ -561,7 +563,7 @@ impl WalletState {
         &self,
         value: Value,
         owner: ZkPublicKey,
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
         change_pk: ZkPublicKey,
         pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
         excluded: &HashSet<NoteNullifier>,
@@ -981,7 +983,7 @@ impl<KeyId> Wallet<KeyId> {
         tip: HeaderId,
         tx_builder: &MantleTxBuilder,
         change_pk: ZkPublicKey,
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
         funding_pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
         context: &OpsContext,
         excluded: &HashSet<NoteNullifier>,
@@ -1579,7 +1581,7 @@ mod tests {
                         outputs: vec![Note::new(value, Fr::from(4u64), pk(2))],
                         excess: 0,
                         change_pk: pk(1),
-                        nonce_randomness: Fr::from(5u64),
+                        nonce_randomness: NonceRandomness(Fr::from(5u64)),
                         holder_pks: vec![pk(1)],
                     },
                     &known,
@@ -1664,7 +1666,14 @@ mod tests {
         ]);
         let state = WalletState::from_genesis(&known, &[small, large], &[], Epoch::new(0)).unwrap();
         let (_, opening) = state
-            .exact_note_split(1, pk(1), Fr::from(3u64), pk(1), [pk(1)], &HashSet::new())
+            .exact_note_split(
+                1,
+                pk(1),
+                NonceRandomness(Fr::from(3u64)),
+                pk(1),
+                [pk(1)],
+                &HashSet::new(),
+            )
             .unwrap();
         assert_eq!(opening.inputs, vec![small]);
     }
@@ -1686,7 +1695,14 @@ mod tests {
         let genesis: Vec<Note> = dust.iter().copied().chain([large]).collect();
         let state = WalletState::from_genesis(&known, &genesis, &[], Epoch::new(0)).unwrap();
         let (_, opening) = state
-            .exact_note_split(500, pk(1), Fr::from(6u64), pk(1), [pk(1)], &HashSet::new())
+            .exact_note_split(
+                500,
+                pk(1),
+                NonceRandomness(Fr::from(6u64)),
+                pk(1),
+                [pk(1)],
+                &HashSet::new(),
+            )
             .unwrap();
         assert_eq!(opening.inputs, vec![large]);
     }
@@ -1860,7 +1876,14 @@ mod tests {
             Wallet::from_genesis([(alice, 1)], known.clone(), block_id(0), &[note], &[]).unwrap();
         let state = wallet.spend_state(block_id(0)).unwrap();
         let (split, opening) = state
-            .exact_note_split(100, alice, Fr::from(2u64), alice, [alice], &HashSet::new())
+            .exact_note_split(
+                100,
+                alice,
+                NonceRandomness(Fr::from(2u64)),
+                alice,
+                [alice],
+                &HashSet::new(),
+            )
             .unwrap();
         let [exact, change] = opening.outputs[..] else {
             panic!("the split creates the exact note and its change");
@@ -1896,7 +1919,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![exact],
                     outputs: vec![paid],
-                    nonce_randomness: Fr::ZERO,
+                    nonce_randomness: NonceRandomness::default(),
                 },
             )
             .unwrap();
@@ -1907,7 +1930,7 @@ mod tests {
                 block_id(0),
                 &builder,
                 alice,
-                Fr::from(5u64),
+                NonceRandomness(Fr::from(5u64)),
                 [alice],
                 &context,
                 &HashSet::new(),
@@ -1928,7 +1951,10 @@ mod tests {
         let returned = funding_transfer(funded.clone()).outputs;
         let fee_change = Note::new(
             change.value - fee,
-            derive_output_nonce(derive_nonce_seed(&[nullifier(3)], Fr::from(5u64)), 0),
+            derive_output_nonce(
+                derive_nonce_seed(&[nullifier(3)], NonceRandomness(Fr::from(5u64))),
+                0,
+            ),
             alice,
         );
         assert_eq!(returned, [fee_change.commitment()].into());
@@ -1983,7 +2009,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![withdrawn],
                     outputs: vec![output],
-                    nonce_randomness: Fr::ZERO,
+                    nonce_randomness: NonceRandomness::default(),
                 },
             )
             .unwrap();
@@ -1993,7 +2019,7 @@ mod tests {
                 block_id(0),
                 &builder,
                 alice,
-                Fr::from(4u64),
+                NonceRandomness(Fr::from(4u64)),
                 [alice],
                 &context(GasPrices::new(1, 1)),
                 &HashSet::new(),
@@ -2024,7 +2050,7 @@ mod tests {
                     block_id(tip),
                     &MantleTxBuilder::new(),
                     alice,
-                    Fr::from(3u64),
+                    NonceRandomness(Fr::from(3u64)),
                     [alice],
                     &context,
                     &HashSet::new(),
@@ -2124,7 +2150,7 @@ mod tests {
                     block_id(41),
                     &MantleTxBuilder::new(),
                     alice,
-                    Fr::from(3u64),
+                    NonceRandomness(Fr::from(3u64)),
                     [alice],
                     &context(GasPrices::new(1, 1)),
                     &HashSet::new(),
@@ -2148,7 +2174,7 @@ mod tests {
                 block_id(tip),
                 &MantleTxBuilder::new(),
                 alice,
-                Fr::from(3u64),
+                NonceRandomness(Fr::from(3u64)),
                 [alice],
                 &context,
                 &HashSet::new(),
@@ -2200,7 +2226,7 @@ mod tests {
         .unwrap();
         let payment = Note::new(40, Fr::from(2u64), recipient_key);
         let builder = MantleTxBuilder::new().add_ledger_output(payment).unwrap();
-        let nonce_randomness = Fr::from(3u64);
+        let nonce_randomness = NonceRandomness(Fr::from(3u64));
         let context = context(GasPrices::new(0, 0));
 
         let fund = |change_key, funding_keys: &[ZkPublicKey]| {
@@ -2251,7 +2277,7 @@ mod tests {
             (service_note, NoteSetIndex::Sdp, nullifier(2)),
         ]);
         let context = context(GasPrices::new(1, 1));
-        let nonce_randomness = Fr::from(3u64);
+        let nonce_randomness = NonceRandomness(Fr::from(3u64));
 
         // Fund the transaction
         let funded_tx_builder = wallet_state
@@ -2300,7 +2326,7 @@ mod tests {
         let note = Note::new(10000, Fr::from(1u64), alice);
         let wallet_state = wallet_state_of(&[(note, NoteSetIndex::Ledger, nullifier(1))]);
         let context = context(GasPrices::new(1, 1));
-        let nonce_randomness = Fr::from(3u64);
+        let nonce_randomness = NonceRandomness(Fr::from(3u64));
         let change_nonce =
             derive_output_nonce(derive_nonce_seed(&[nullifier(1)], nonce_randomness), 0);
         let tx_builder = MantleTxBuilder::new();
@@ -2366,7 +2392,7 @@ mod tests {
             .fund_tx(
                 &MantleTxBuilder::new(),
                 alice,
-                Fr::from(3u64),
+                NonceRandomness(Fr::from(3u64)),
                 [alice],
                 &context,
                 &HashSet::new(),
@@ -2382,7 +2408,7 @@ mod tests {
                 .fund_tx(
                     &MantleTxBuilder::new(),
                     alice,
-                    Fr::from(3u64),
+                    NonceRandomness(Fr::from(3u64)),
                     [alice],
                     &context,
                     &HashSet::new(),
@@ -2424,7 +2450,7 @@ mod tests {
             .fund_tx(
                 &tx_builder,
                 alice,
-                Fr::from(3u64),
+                NonceRandomness(Fr::from(3u64)),
                 [alice],
                 &context,
                 &HashSet::new(),
@@ -2473,7 +2499,7 @@ mod tests {
         let fund_attempt = wallet_state.fund_tx(
             &tx_builder,
             alice,
-            Fr::from(5u64),
+            NonceRandomness(Fr::from(5u64)),
             [alice],
             &context,
             &HashSet::new(),
@@ -2499,7 +2525,7 @@ mod tests {
         let fund_attempt = wallet_state.fund_tx(
             &MantleTxBuilder::new(),
             alice,
-            Fr::from(1u64),
+            NonceRandomness(Fr::from(1u64)),
             [alice],
             &context,
             &HashSet::new(),
@@ -2544,7 +2570,7 @@ mod tests {
         let fund_attempt = wallet_state.fund_tx(
             &MantleTxBuilder::new(),
             alice,
-            Fr::from(3u64),
+            NonceRandomness(Fr::from(3u64)),
             [alice],
             &context,
             &HashSet::new(),
@@ -2576,7 +2602,7 @@ mod tests {
         let fund_attempt = wallet_state.fund_tx(
             &tx_builder,
             alice,
-            Fr::from(2u64),
+            NonceRandomness(Fr::from(2u64)),
             [alice],
             &context,
             &HashSet::new(),
@@ -2593,7 +2619,7 @@ mod tests {
             .fund_tx(
                 &tx_builder,
                 bob,
-                Fr::from(2u64),
+                NonceRandomness(Fr::from(2u64)),
                 [bob],
                 &context,
                 &HashSet::new(),
@@ -2605,7 +2631,7 @@ mod tests {
     #[test]
     fn test_fund_tx_unfundable_region() {
         let alice = pk(1);
-        let nonce_randomness = Fr::from(2u64);
+        let nonce_randomness = NonceRandomness(Fr::from(2u64));
         let change_nonce =
             derive_output_nonce(derive_nonce_seed(&[nullifier(1)], nonce_randomness), 0);
         let context = context(GasPrices::new(1, 1));

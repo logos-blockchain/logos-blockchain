@@ -76,6 +76,13 @@ impl AsRef<Fr> for NoteNullifier {
     }
 }
 
+// The private randomness a ZkTransfer derives the nonces of its outputs from.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct NonceRandomness(#[serde(with = "serde_fr")] pub Fr);
+
 // The count of `Inputs` and `Outputs` is a byte in the encoding.
 pub const MAX_NOTE_LIST_LEN: usize = u8::MAX as usize;
 pub type InputNullifiers = UpperBoundedVec<NoteNullifier, MAX_NOTE_LIST_LEN>;
@@ -150,12 +157,12 @@ pub fn derive_note_nonce(
 // The seed of the output nonces of a ZkTransfer, from the nullifiers it
 // consumes, 0 for each inactive input, and its private nonce randomness.
 #[must_use]
-pub fn derive_nonce_seed(inputs: &[NoteNullifier], nonce_randomness: Fr) -> Fr {
+pub fn derive_nonce_seed(inputs: &[NoteNullifier], nonce_randomness: NonceRandomness) -> Fr {
     let mut preimage = vec![*NONCE_SEED_V1];
     preimage.extend(
         (0..MAX_INPUTS).map(|index| inputs.get(index).map_or(Fr::ZERO, |nullifier| nullifier.0)),
     );
-    preimage.push(nonce_randomness);
+    preimage.push(nonce_randomness.0);
     ZkHasher::digest(&preimage)
 }
 
@@ -215,7 +222,7 @@ mod test {
         let nullifiers = public
             .inputs
             .map(|nullifier| NoteNullifier(nullifier.into_inner()));
-        let seed = derive_nonce_seed(&nullifiers, data.wallet.nonce_randomness);
+        let seed = derive_nonce_seed(&nullifiers, NonceRandomness(data.wallet.nonce_randomness));
         for (index, output) in data.wallet.outputs.iter().enumerate() {
             let expected = if data.chain.outputs_active[index] {
                 Note {
@@ -242,7 +249,7 @@ mod test {
         let le = |encoded: &str| Fr::from_le_bytes_mod_order(&hex::decode(encoded).unwrap());
         let seed = derive_nonce_seed(
             &[NoteNullifier(Fr::from(1u64)), NoteNullifier(Fr::from(2u64))],
-            Fr::from(3u64),
+            NonceRandomness(Fr::from(3u64)),
         );
         assert_eq!(
             seed,

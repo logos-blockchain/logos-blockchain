@@ -3,6 +3,7 @@ use lb_api_common::bodies::zk_channel::{
 };
 use lb_core::mantle::{
     Op, Value,
+    notes::NonceRandomness,
     ops::{
         OpId as _,
         channel::{ChannelId, inscribe::Inscription},
@@ -11,7 +12,7 @@ use lb_core::mantle::{
     traits::Hashable as _,
     transactions::builder::ZkTransferOpening,
 };
-use lb_groth16::{AdditiveGroup as _, Fr};
+use lb_groth16::Fr;
 
 use super::{
     Error, Handle,
@@ -80,7 +81,7 @@ pub async fn prepare_deposit(
             let opening = ZkTransferOpening {
                 inputs: vec![exact.note],
                 outputs: Vec::new(),
-                nonce_randomness: Fr::ZERO,
+                nonce_randomness: NonceRandomness::default(),
             };
             Ok((deposit.op_id(), Op::ZkChannelDeposit(deposit), opening))
         },

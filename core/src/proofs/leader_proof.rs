@@ -360,7 +360,10 @@ impl LeaderPrivate {
         let wallet = &self.input.wallet;
         notes::Note::new(
             self.input.chain.reward_value,
-            derive_reward_nonce(self.input.chain.slot_number, wallet.reward_randomness),
+            derive_reward_nonce(
+                self.input.chain.slot_number,
+                RewardRandomness(wallet.reward_randomness),
+            ),
             ZkPublicKey::new(wallet.reward_public_key),
         )
     }
@@ -385,16 +388,27 @@ static REWARD_RANDOMNESS_V1: LazyLock<Fr> = LazyLock::new(|| {
     fr_from_bytes(b"REWARD_RANDOMNESS_V1").expect("BigUint should load from constant string")
 });
 
+// The private randomness the nonce of a leader reward note derives from.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct RewardRandomness(#[serde(with = "serde_fr")] pub Fr);
+
 // The nonce of the leader reward note of `slot`, as the proof derives it.
 #[must_use]
-pub fn derive_reward_nonce(slot: u64, reward_randomness: Fr) -> Fr {
-    ZkHasher::digest(&[*REWARD_NONCE_V1, Fr::from(slot), reward_randomness])
+pub fn derive_reward_nonce(slot: u64, reward_randomness: RewardRandomness) -> Fr {
+    ZkHasher::digest(&[*REWARD_NONCE_V1, Fr::from(slot), reward_randomness.0])
 }
 
 // The reward randomness the Wallet Technical Standard recommends for `slot`.
 #[must_use]
-pub fn derive_reward_randomness(staking_secret_key: Fr, slot: u64) -> Fr {
-    ZkHasher::digest(&[*REWARD_RANDOMNESS_V1, staking_secret_key, Fr::from(slot)])
+pub fn derive_reward_randomness(staking_secret_key: Fr, slot: u64) -> RewardRandomness {
+    RewardRandomness(ZkHasher::digest(&[
+        *REWARD_RANDOMNESS_V1,
+        staking_secret_key,
+        Fr::from(slot),
+    ]))
 }
 
 impl From<LeaderPrivate> for lb_pol::PolWitnessInputsData {
@@ -760,7 +774,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            derive_reward_nonce(5, Fr::from(7u64)),
+            derive_reward_nonce(5, RewardRandomness(Fr::from(7u64))),
             Fr::from_le_bytes_mod_order(&encoded)
         );
     }
@@ -783,7 +797,7 @@ mod tests {
         let reward = private.reward_note();
         assert_eq!(
             reward.nonce,
-            derive_reward_nonce(public.slot, Fr::from(13u64))
+            derive_reward_nonce(public.slot, RewardRandomness(Fr::from(13u64)))
         );
         let proof = Groth16LeaderProof::prove(private).unwrap();
         assert!(proof.verify(&public, msg));

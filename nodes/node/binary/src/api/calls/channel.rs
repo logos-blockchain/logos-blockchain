@@ -8,6 +8,7 @@ use lb_core::{
         Note, Op, Value,
         channel::ChannelState,
         gas::GasCost,
+        notes::NonceRandomness,
         ops::channel::{
             ChannelId,
             deposit::{DepositOp, Metadata},
@@ -224,7 +225,7 @@ pub async fn prepare_deposit(
                 vec![exact.note],
                 vec![Note::new(amount, Fr::ZERO, holder_public_key)],
                 &[exact.nullifier],
-                fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
+                NonceRandomness(fr_from_mod_bytes(&rand::random::<[u8; 32]>())),
             );
             let holder_note = opening.outputs[0];
             // The wallet adopts the holder note when it owns the holder key.

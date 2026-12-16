@@ -439,7 +439,7 @@ mod tests {
     use std::collections::HashSet;
 
     use lb_core::mantle::{
-        notes::{derive_nonce_seed, derive_output_nonce},
+        notes::{NonceRandomness, derive_nonce_seed, derive_output_nonce},
         ops::{
             sdp::{SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
@@ -451,7 +451,6 @@ mod tests {
         },
     };
     use lb_cryptarchia_engine::Epoch;
-    use lb_groth16::AdditiveGroup as _;
 
     use super::*;
     use crate::{
@@ -513,7 +512,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![owned],
                     outputs: vec![exact, change],
-                    nonce_randomness: Fr::ZERO,
+                    nonce_randomness: NonceRandomness::default(),
                 },
             ),
             (
@@ -521,7 +520,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![exact],
                     outputs: vec![],
-                    nonce_randomness: Fr::ZERO,
+                    nonce_randomness: NonceRandomness::default(),
                 },
             ),
             (
@@ -529,7 +528,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![service],
                     outputs: vec![returned],
-                    nonce_randomness: Fr::ZERO,
+                    nonce_randomness: NonceRandomness::default(),
                 },
             ),
         ]);
@@ -621,7 +620,7 @@ mod tests {
                     outputs: vec![paid],
                     excess: 100,
                     change_pk: pk(1),
-                    nonce_randomness: Fr::from(5u64),
+                    nonce_randomness: NonceRandomness(Fr::from(5u64)),
                     holder_pks: vec![pk(1)],
                 },
                 &known,
@@ -633,7 +632,7 @@ mod tests {
         // change, their nonces derived from the nullifier it consumes
         assert_eq!(nullifiers.as_slice(), [nullifier(2)]);
         assert_eq!(opening.inputs, vec![large]);
-        let seed = derive_nonce_seed(&[nullifier(2)], Fr::from(5u64));
+        let seed = derive_nonce_seed(&[nullifier(2)], NonceRandomness(Fr::from(5u64)));
         assert_eq!(
             opening.outputs,
             vec![
@@ -668,7 +667,7 @@ mod tests {
                     outputs: vec![Note::new(1_001, Fr::from(6u64), pk(2))],
                     excess: 0,
                     change_pk: pk(1),
-                    nonce_randomness: Fr::from(7u64),
+                    nonce_randomness: NonceRandomness(Fr::from(7u64)),
                     holder_pks: vec![pk(1)],
                 },
                 &known,
@@ -727,7 +726,7 @@ mod tests {
                     outputs: vec![Note::new(value, Fr::from(4u64), pk(2))],
                     excess: 0,
                     change_pk: pk(1),
-                    nonce_randomness: Fr::from(5u64),
+                    nonce_randomness: NonceRandomness(Fr::from(5u64)),
                     holder_pks: vec![pk(1)],
                 },
                 &known,
@@ -850,7 +849,7 @@ mod tests {
                 outputs: vec![Note::new(value, Fr::from(8u64), pk(9))],
                 excess: 0,
                 change_pk: pk(holder),
-                nonce_randomness: Fr::from(9u64),
+                nonce_randomness: NonceRandomness(Fr::from(9u64)),
                 holder_pks: vec![pk(holder)],
             },
             known,
@@ -968,7 +967,7 @@ mod tests {
             ZkTransferOpening {
                 inputs: vec![owned],
                 outputs: vec![],
-                nonce_randomness: Fr::ZERO,
+                nonce_randomness: NonceRandomness::default(),
             },
         )]);
 
@@ -1026,7 +1025,7 @@ mod tests {
             .fund_tx(
                 &builder,
                 pk(1),
-                Fr::from(10u64),
+                NonceRandomness(Fr::from(10u64)),
                 [pk(1)],
                 &free_context(),
                 &HashSet::new(),
@@ -1041,7 +1040,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(300, nullifier(2)), (200, nullifier(3))]
         );
-        let seed = derive_nonce_seed(&[nullifier(2), nullifier(3)], Fr::from(10u64));
+        let seed = derive_nonce_seed(
+            &[nullifier(2), nullifier(3)],
+            NonceRandomness(Fr::from(10u64)),
+        );
         let output = Note {
             nonce: derive_output_nonce(seed, 0),
             ..output
@@ -1079,7 +1081,7 @@ mod tests {
                 .fund_tx(
                     &builder,
                     pk(1),
-                    Fr::from(10u64),
+                    NonceRandomness(Fr::from(10u64)),
                     [pk(1)],
                     &free_context(),
                     &HashSet::new(),
@@ -1111,7 +1113,7 @@ mod tests {
                 .fund_tx(
                     &builder,
                     pk(1),
-                    Fr::from(10u64),
+                    NonceRandomness(Fr::from(10u64)),
                     [pk(1)],
                     &context(execution, storage),
                     &HashSet::new(),

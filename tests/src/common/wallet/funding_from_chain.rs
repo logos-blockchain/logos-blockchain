@@ -8,6 +8,7 @@ use lb_config::{
 use lb_core::mantle::{
     Op, OpProof, SignedOps, TxHash,
     ledger::verification_mode::StandardMode,
+    notes::NonceRandomness,
     ops::ZkTransferProof,
     traits::Hashable as _,
     transactions::{
@@ -135,7 +136,7 @@ async fn fund_and_sign(
         .fund_tx(
             tx_builder,
             funding_account.public_key(),
-            random_nonce(),
+            NonceRandomness(random_nonce()),
             [funding_account.public_key()],
             &tx_context,
             &HashSet::new(),

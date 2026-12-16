@@ -118,7 +118,7 @@ impl SecureKeyOperator for BuildPrivateInputsWithLeaderKey {
         let wallet = PolWalletInputsData {
             nullifier_key,
             staking_secret_key: nullifier_key,
-            reward_randomness: derive_reward_randomness(nullifier_key, leader_public.slot),
+            reward_randomness: derive_reward_randomness(nullifier_key, leader_public.slot).0,
             ..wallet
         };
         // Not bound to a block yet: the proposer binds it with `with_msg` to
@@ -172,7 +172,7 @@ mod tests {
         );
         assert_eq!(
             built.input().wallet.reward_randomness,
-            derive_reward_randomness(nullifier_key, public.slot)
+            derive_reward_randomness(nullifier_key, public.slot).0
         );
         assert_eq!(built.input().chain.reward_value, 3);
     }

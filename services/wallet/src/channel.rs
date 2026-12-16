@@ -3,7 +3,7 @@ use lb_core::{
     mantle::{
         Note, Value,
         note_set::NoteSetIndex,
-        notes::{InputNullifiers, NoteCommitment, OutputCommitments},
+        notes::{InputNullifiers, NonceRandomness, NoteCommitment, OutputCommitments},
         ops::{
             ZkTransferProof,
             channel::{
@@ -90,7 +90,7 @@ pub fn build_step(
             outputs: paid,
             excess: 0,
             change_pk,
-            nonce_randomness: random_nonce(),
+            nonce_randomness: NonceRandomness(random_nonce()),
             holder_pks,
         },
     )?;
@@ -156,7 +156,7 @@ pub fn build_withdrawal(
         inputs.iter().map(|owned| owned.note).collect(),
         outputs,
         &nullifiers,
-        random_nonce(),
+        NonceRandomness(random_nonce()),
     );
     let op = ChannelWithdrawOp {
         channel_id,

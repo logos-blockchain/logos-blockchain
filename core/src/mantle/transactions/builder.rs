@@ -16,8 +16,8 @@ use crate::{
         Note, Op, Value,
         gas::{GasCost, GasOverflow, TxGasCalculator as _},
         notes::{
-            InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments, derive_nonce_seed,
-            derive_output_nonce,
+            InputNullifiers, NonceRandomness, NoteCommitment, NoteNullifier, OutputCommitments,
+            derive_nonce_seed, derive_output_nonce,
         },
         ops::transfer::TransferOp,
         transactions::{
@@ -67,8 +67,7 @@ impl From<(BoundedError, BoundedTag)> for TxBuilderError {
 pub struct ZkTransferOpening {
     pub inputs: Vec<Note>,
     pub outputs: Vec<Note>,
-    #[serde(with = "serde_fr")]
-    pub nonce_randomness: Fr,
+    pub nonce_randomness: NonceRandomness,
 }
 
 impl ZkTransferOpening {
@@ -80,7 +79,7 @@ impl ZkTransferOpening {
         inputs: Vec<Note>,
         outputs: Vec<Note>,
         nullifiers: &[NoteNullifier],
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
     ) -> Self {
         let seed = derive_nonce_seed(nullifiers, nonce_randomness);
         let outputs = outputs
@@ -155,8 +154,7 @@ pub struct MantleTxBuilder {
     funding_root: Fr,
     // The randomness the nonces of the funding outputs derive from, with the
     // nullifiers of the funding notes
-    #[serde(with = "serde_fr")]
-    funding_nonce_randomness: Fr,
+    funding_nonce_randomness: NonceRandomness,
     // Maps a ZkTransfer opening to its Op by the Op Index
     openings: BTreeMap<usize, ZkTransferOpening>,
     // Maps a Proof to its Op by the Op Index
@@ -178,7 +176,7 @@ impl MantleTxBuilder {
             funding_inputs: FundingInputs::empty(),
             funding_outputs: FundingOutputs::empty(),
             funding_root: Fr::ZERO,
-            funding_nonce_randomness: Fr::ZERO,
+            funding_nonce_randomness: NonceRandomness::default(),
             openings: BTreeMap::new(),
             channel_multi_sig_proofs: HashMap::new(),
         }
@@ -227,7 +225,10 @@ impl MantleTxBuilder {
     // The funding outputs take the nonces derived from the funding notes and
     // `nonce_randomness`, whatever nonce they are added with.
     #[must_use]
-    pub const fn with_funding_nonce_randomness(mut self, nonce_randomness: Fr) -> Self {
+    pub const fn with_funding_nonce_randomness(
+        mut self,
+        nonce_randomness: NonceRandomness,
+    ) -> Self {
         self.funding_nonce_randomness = nonce_randomness;
         self
     }
@@ -698,7 +699,7 @@ mod tests {
             .unwrap()
             .add_ledger_output(output)
             .unwrap()
-            .with_funding_nonce_randomness(Fr::from(7u64));
+            .with_funding_nonce_randomness(NonceRandomness(Fr::from(7u64)));
         assert_eq!(builder.net_balance(), 600);
         assert_eq!(
             builder.nullifiers_consumed().collect::<Vec<_>>(),
@@ -708,7 +709,10 @@ mod tests {
         // The funding output takes the nonce derived from the funding notes.
         let output = Note {
             nonce: derive_output_nonce(
-                derive_nonce_seed(&[NoteNullifier(Fr::from(3u64))], Fr::from(7u64)),
+                derive_nonce_seed(
+                    &[NoteNullifier(Fr::from(3u64))],
+                    NonceRandomness(Fr::from(7u64)),
+                ),
                 0,
             ),
             ..output
@@ -737,7 +741,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![input.note],
                     outputs: vec![output],
-                    nonce_randomness: Fr::from(7u64),
+                    nonce_randomness: NonceRandomness(Fr::from(7u64)),
                 }
             )])
         );

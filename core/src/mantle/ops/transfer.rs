@@ -22,7 +22,7 @@ use crate::{
             verification_mode::{StandardMode, VerificationMode},
         },
         note_set::{NoteSetError, NoteSetIndex, NoteSets, TxNoteState},
-        notes::{InputNullifiers, Note, OutputCommitments},
+        notes::{InputNullifiers, NonceRandomness, Note, OutputCommitments},
         ops::{
             OpId, SignedOperation, ZkTransferProof,
             zk_transfer::{defer_zk_transfer, preverify_zk_transfer},
@@ -207,14 +207,14 @@ impl<Mode: VerificationMode> ExecutableOperation for SignedOperation<TransferOp,
 pub fn transfer_witness(
     inputs: &[(Note, MerklePath)],
     outputs: &[Note],
-    nonce_randomness: Fr,
+    nonce_randomness: NonceRandomness,
     tx_commitment_root: Fr,
     msg: Fr,
 ) -> ZkTransferWitnessBuilder {
     inputs
         .iter()
         .try_fold(
-            ZkTransferWitnessBuilder::new(tx_commitment_root, msg, nonce_randomness),
+            ZkTransferWitnessBuilder::new(tx_commitment_root, msg, nonce_randomness.0),
             |builder, (note, path)| {
                 builder.input(ZkTransferUnsignedInput {
                     stake_public_key: *note.stake_public_key.as_fr(),
@@ -238,12 +238,12 @@ pub fn transfer_witness(
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils {
-    use lb_groth16::{AdditiveGroup as _, Fr};
+    use lb_groth16::Fr;
     use lb_mmr::MerklePath;
 
     use super::transfer_witness;
     use crate::mantle::{
-        notes::{Note, NoteNullifier},
+        notes::{NonceRandomness, Note, NoteNullifier},
         transactions::builder::ZkTransferOpening,
     };
 
@@ -251,7 +251,13 @@ pub mod test_utils {
     // under the nonce randomness 0, which `prove_transfer` proves with.
     #[must_use]
     pub fn transfer_outputs(nullifiers: &[NoteNullifier], outputs: &[Note]) -> Vec<Note> {
-        ZkTransferOpening::new(Vec::new(), outputs.to_vec(), nullifiers, Fr::ZERO).outputs
+        ZkTransferOpening::new(
+            Vec::new(),
+            outputs.to_vec(),
+            nullifiers,
+            NonceRandomness::default(),
+        )
+        .outputs
     }
 
     /// Proves a `ZkTransfer` from note openings and their commitment MMR
@@ -264,7 +270,13 @@ pub mod test_utils {
         tx_commitment_root: Fr,
         msg: Fr,
     ) -> lb_zktransfer::ZkTransferProof {
-        prove_transfer_with_nonce_randomness(inputs, outputs, Fr::ZERO, tx_commitment_root, msg)
+        prove_transfer_with_nonce_randomness(
+            inputs,
+            outputs,
+            NonceRandomness::default(),
+            tx_commitment_root,
+            msg,
+        )
     }
 
     // As `prove_transfer`, the output nonces derived from `nonce_randomness`.
@@ -272,7 +284,7 @@ pub mod test_utils {
     pub fn prove_transfer_with_nonce_randomness(
         inputs: &[(Note, Fr, MerklePath)],
         outputs: &[Note],
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
         tx_commitment_root: Fr,
         msg: Fr,
     ) -> lb_zktransfer::ZkTransferProof {
@@ -623,7 +635,7 @@ mod test {
         let witness = transfer_witness(
             &[(input, path)],
             &[output],
-            Fr::ZERO,
+            NonceRandomness::default(),
             mmr.frontier_root(),
             Fr::from(77u64),
         );

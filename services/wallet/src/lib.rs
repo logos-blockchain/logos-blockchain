@@ -31,7 +31,7 @@ use lb_core::{
         gas::{GasCost, GasOverflow, GasProfile},
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
-        notes::{NoteCommitment, NoteNullifier},
+        notes::{NonceRandomness, NoteCommitment, NoteNullifier},
         ops::{
             ChannelInscribeProof, NoOpProof, OpRef, ZkAndEd25519Proof, ZkTransferProof,
             channel::{ChannelId, inscribe::Step},
@@ -840,7 +840,7 @@ where
                     tip,
                     &tx_builder,
                     change_pk,
-                    random_nonce(),
+                    NonceRandomness(random_nonce()),
                     funding_pks,
                     &context,
                     PriorityFee {
@@ -1820,8 +1820,14 @@ where
             .get(&owner)
             .cloned()
             .ok_or(WalletServiceError::UnknownKey(owner))?;
-        let (split, opening) =
-            state.exact_note_split(tip, &tx_builder, value, owner, random_nonce(), funding_pks)?;
+        let (split, opening) = state.exact_note_split(
+            tip,
+            &tx_builder,
+            value,
+            owner,
+            NonceRandomness(random_nonce()),
+            funding_pks,
+        )?;
         let nullifiers = split.inputs.iter().copied().collect();
 
         // the exact note is output 0, the rest output 1

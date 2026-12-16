@@ -7,7 +7,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         Note, Value,
-        notes::{InputNullifiers, NoteNullifier},
+        notes::{InputNullifiers, NonceRandomness, NoteNullifier},
         ops::transfer::TransferOp,
         transactions::{
             MantleTxBuilder,
@@ -311,7 +311,7 @@ impl<'u> ServiceState<'u> {
         tip: HeaderId,
         tx_builder: &MantleTxBuilder,
         change_pk: ZkPublicKey,
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
         funding_pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
         context: &OpsContext,
         priority_fee: impl Into<PriorityFee>,
@@ -341,7 +341,7 @@ impl<'u> ServiceState<'u> {
         tx_builder: &MantleTxBuilder,
         value: Value,
         owner: ZkPublicKey,
-        nonce_randomness: Fr,
+        nonce_randomness: NonceRandomness,
         funding_pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
     ) -> Result<(TransferOp, ZkTransferOpening), WalletError> {
         let excluded = tx_builder
@@ -502,7 +502,7 @@ mod tests {
                 genesis,
                 &tx_builder,
                 funding_pk,
-                Fr::ONE,
+                NonceRandomness(Fr::ONE),
                 [funding_pk],
                 &context,
                 0,

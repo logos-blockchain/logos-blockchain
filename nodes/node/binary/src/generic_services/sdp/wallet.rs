@@ -5,7 +5,7 @@ use lb_core::{
         gas::GasCost,
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
-        notes::NoteNullifier,
+        notes::{NonceRandomness, NoteNullifier},
         transactions::{MantleTxBuilder, builder::ZkTransferOpening, states::Preverified},
     },
     sdp::{ActiveMessage, DeclarationMessage, WithdrawMessage},
@@ -121,7 +121,7 @@ where
                 ZkTransferOpening {
                     inputs: vec![exact.note],
                     outputs: vec![],
-                    nonce_randomness: Fr::ZERO,
+                    nonce_randomness: NonceRandomness::default(),
                 },
             )?)
         }
@@ -190,7 +190,7 @@ where
                 config.funding_pk,
             )],
             &[service_note.nullifier],
-            fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
+            NonceRandomness(fr_from_mod_bytes(&rand::random::<[u8; 32]>())),
         );
         let output = opening.outputs[0];
         // the wallet adopts the withdrawn stake once its commitment is appended

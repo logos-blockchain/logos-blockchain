@@ -27,7 +27,10 @@ use lb_core::{
         gas::GasProfile,
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
-        notes::{NoteNullifier, derive_nonce_seed, derive_note_nonce, derive_output_nonce},
+        notes::{
+            NonceRandomness, NoteNullifier, derive_nonce_seed, derive_note_nonce,
+            derive_output_nonce,
+        },
         ops::{
             NoOpProof, OpId as _, ZkTransferProof,
             pow::{ClaimPowRewardOp, PowNullifier},
@@ -1919,8 +1922,8 @@ where
     }
     // One fresh nonce randomness for each transfer group, from which the nonce
     // of its change note derives.
-    let change_nonces: Vec<Fr> =
-        std::iter::repeat_with(|| fr_from_mod_bytes(&rand::random::<[u8; 32]>()))
+    let change_nonces: Vec<NonceRandomness> =
+        std::iter::repeat_with(|| NonceRandomness(fr_from_mod_bytes(&rand::random::<[u8; 32]>())))
             .take(claims.len().div_ceil(MAX_TRANSFER_INPUTS))
             .collect();
     let ledger_root = wallet_api.spend_root(Some(tip)).await?.response;
@@ -1980,7 +1983,7 @@ fn reward_claim_count(
 )]
 fn build_reward_claim_tx_inner(
     claim_address: ZkPublicKey,
-    nonce_randomness: &[Fr],
+    nonce_randomness: &[NonceRandomness],
     reward_value: Value,
     gas_prices: GasPrices,
     gas_profile: GasProfile,
@@ -2091,7 +2094,7 @@ fn without_openings(transfers: Vec<TransferOp>) -> Vec<(TransferOp, ZkTransferOp
             let opening = ZkTransferOpening {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
-                nonce_randomness: Fr::ZERO,
+                nonce_randomness: NonceRandomness::default(),
             };
             (transfer, opening)
         })
@@ -2240,11 +2243,11 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        AutoClaimSettings, AutoClaimTick, ClaimTarget, MAX_TRANSFER_INPUTS, PoWError,
-        PoWServiceState, RESUBMIT_AFTER_BLOCKS, build_reward_claim_tx_inner, build_search_pool,
-        change_outputs, claim_tx_size, claimable_rewards_info, estimate_reward_claim_fee,
-        is_claimable, max_claims_by_ops, max_claims_by_payload_size, neediest_target,
-        prune_claimed_tickets, prune_expired_tickets, push_reward_claim_ops,
+        AutoClaimSettings, AutoClaimTick, ClaimTarget, MAX_TRANSFER_INPUTS, NonceRandomness,
+        PoWError, PoWServiceState, RESUBMIT_AFTER_BLOCKS, build_reward_claim_tx_inner,
+        build_search_pool, change_outputs, claim_tx_size, claimable_rewards_info,
+        estimate_reward_claim_fee, is_claimable, max_claims_by_ops, max_claims_by_payload_size,
+        neediest_target, prune_claimed_tickets, prune_expired_tickets, push_reward_claim_ops,
         replace_search_pool_if_resized, requeue_unsettled_claims, reward_claim_count, reward_note,
         sign_reward_claims, slot_period_elapsed, transfer_ops, wallet_holds_claim_address,
         without_openings,
@@ -2272,9 +2275,9 @@ mod tests {
     }
 
     /// One change nonce per transfer group of `tickets` claims.
-    fn change_nonces(tickets: usize) -> Vec<Fr> {
+    fn change_nonces(tickets: usize) -> Vec<NonceRandomness> {
         (0..tickets.div_ceil(MAX_TRANSFER_INPUTS))
-            .map(|group| Fr::from(group as u64))
+            .map(|group| NonceRandomness(Fr::from(group as u64)))
             .collect()
     }
 

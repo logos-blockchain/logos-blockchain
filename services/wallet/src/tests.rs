@@ -213,7 +213,7 @@ async fn change_waits_for_storage_and_is_spendable_after_restore() {
     let mut state = wallet_state(&settings, &[input], &updater);
 
     let owner = input.note.public_key;
-    let nonce_randomness = Fr::from(2u64);
+    let nonce_randomness = NonceRandomness(Fr::from(2u64));
     let tx = MantleTxBuilder::new()
         .add_ledger_output(Note::new(
             40,
@@ -654,7 +654,7 @@ async fn assert_restored_notes_are_spendable(
                     .add_ledger_output(Note::new(1, Fr::from(99u64), input.note.public_key))
                     .unwrap(),
                 input.note.public_key,
-                Fr::from(100u64),
+                NonceRandomness(Fr::from(100u64)),
                 [input.note.public_key],
                 &free_context(),
                 &HashSet::new(),
