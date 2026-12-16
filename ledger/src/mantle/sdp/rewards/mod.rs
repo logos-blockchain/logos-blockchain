@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn reward_notes_follow_the_integer_order_of_zk_id_not_its_byte_order() {
-        // 256 encodes as [0, 1, ..] and 1 as [1, 0, ..]: byte order would swap them.
+        // 256 encodes as [0, 1, ..] and 1 as [1, 0, ..]: byte order swaps them.
         let one = ZkPublicKey::new(Fr::from(1u64));
         let two_fifty_six = ZkPublicKey::new(Fr::from(256u64));
         let keys = |n: u64| RewardKeys {
