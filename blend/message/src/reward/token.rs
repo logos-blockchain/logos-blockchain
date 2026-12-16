@@ -45,7 +45,7 @@ impl BlendingToken {
         next_epoch_randomness: EpochRandomness,
     ) -> HammingDistance {
         let token_hash = hash(
-            &<[u8; _]>::from(self.proof_of_selection.as_ref()),
+            &self.proof_of_selection.encode(),
             token_count_byte_len as usize,
         );
         let epoch_randomness_hash = hash(
