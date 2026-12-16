@@ -733,7 +733,10 @@ impl Cryptarchia {
     ///
     /// It is for the Bootstrapping mode, in which the LIB does not move.
     pub(crate) fn keep_recent_ledger_states(&mut self) {
-        debug_assert!(self.is_bootstrapping());
+        debug_assert!(
+            self.is_bootstrapping(),
+            "only Bootstrapping, whose LIB does not move, keeps the recent ledger states"
+        );
 
         let mut blocks = self.consensus.blocks_down_to_lib_candidates();
         blocks.insert(self.lib());

@@ -772,7 +772,7 @@ where
         }
     }
 
-    pub(crate) async fn run(mut self) {
+    pub(crate) async fn run(mut self) -> ! {
         loop {
             self.poll_next_internal().await;
         }
