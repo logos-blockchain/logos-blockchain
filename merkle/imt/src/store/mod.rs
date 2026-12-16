@@ -38,7 +38,7 @@ pub use layout::{
     StoreValue, StoredNode, Version,
 };
 use lb_dynamic_merkle::{MerkleHasher as _, MerkleNode, MerklePath};
-use lb_kv_store::{KvStore, WriteBatch};
+use lb_kv_store::{KvStore, WriteBatch, key_after};
 use lb_poseidon2::{Digest, Fr};
 use lb_utxotree::UtxoMerkleHasher;
 use rpds::{HashTrieMapSync, QueueSync, RedBlackTreeMapSync, VectorSync};
@@ -146,8 +146,17 @@ pub struct Garbage {
     /// collected whole, with its `gc/` key, so the chunk can be written on its
     /// own: a block left out is collected by a later chunk.
     pub writes: WriteBatch,
-    /// Whether no block below the floor is left once `writes` is applied.
-    pub complete: bool,
+    /// Where the next chunk starts, or `None` if no block below the floor is
+    /// left once `writes` is applied.
+    pub next: Option<GcCursor>,
+}
+
+/// Where a chunk of a garbage collection starts reading the `gc/` keys (see
+/// [`Imt::collect_garbage`]). The default starts at the first key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GcCursor {
+    // the first `gc/` key to read; empty for the first stored one
+    from: Vec<u8>,
 }
 
 /// A chunk size for the garbage collection, in writes. A delete takes about a
@@ -1094,29 +1103,35 @@ where
     /// in steady state, or a whole sync once a node leaves bootstrapping. A
     /// chunk holds whole blocks only, so it is at least one block, and may go
     /// past `max_ops` by up to one block's writes. Apply each chunk before
-    /// asking for the next, until one is [`Garbage::complete`].
-    pub fn collect_garbage(store: &S, floor_len: u64, max_ops: usize) -> Result<Garbage, ImtError> {
-        let mut writes = WriteBatch::new();
+    /// asking for the next, from its [`Garbage::next`], until it is `None`.
+    pub fn collect_garbage(
+        store: &S,
+        floor_len: u64,
+        cursor: &GcCursor,
+        max_ops: usize,
+    ) -> Result<Garbage, ImtError> {
+        let gc_prefix = GcKey::prefix();
         let gc_keys = store
-            .scan_prefix_limited(&GcKey::prefix(), GC_KEYS_PER_SCAN)
+            .scan_prefix_from(&gc_prefix, &cursor.from, GC_KEYS_PER_SCAN)
             .map_err(ImtError::storage)?;
         let scanned_all = gc_keys.len() < GC_KEYS_PER_SCAN;
+        let mut writes = WriteBatch::new();
+        let mut last = None;
         for entry in gc_keys {
             // At least one block per chunk, so the collection always advances.
             if !writes.is_empty() && writes.len() >= max_ops {
                 return Ok(Garbage {
                     writes,
-                    complete: false,
+                    next: Some(GcCursor {
+                        from: entry.key.to_vec(),
+                    }),
                 });
             }
             let gc =
                 GcKey::decode(&entry.key).map_err(|error| ImtError::corrupted("gc key", &error))?;
             // the keys are ordered by `end_len`
             if gc.end_len > floor_len {
-                return Ok(Garbage {
-                    writes,
-                    complete: true,
-                });
+                return Ok(Garbage { writes, next: None });
             }
             let prefix = StaleKey::version_prefix(gc.version);
             for stale in store.scan_prefix(&prefix).map_err(ImtError::storage)? {
@@ -1124,25 +1139,31 @@ where
                     .map_err(|error| ImtError::corrupted("stale key", &error))?;
                 writes.delete(stale.node.encode());
             }
-            writes.delete_prefix(prefix).delete(entry.key);
+            writes.delete_prefix(prefix).delete(entry.key.clone());
+            last = Some(entry.key);
         }
         Ok(Garbage {
             writes,
-            complete: scanned_all,
+            next: last.filter(|_| !scanned_all).map(|key| GcCursor {
+                from: key_after(&key),
+            }),
         })
     }
 
     /// Runs a whole collection on `store`, writing it in chunks of about
     /// `max_ops` writes (see [`Self::collect_garbage`]).
     pub fn collect_all_garbage(store: &S, floor_len: u64, max_ops: usize) -> Result<(), ImtError> {
+        let mut cursor = GcCursor::default();
         loop {
-            let Garbage { writes, complete } = Self::collect_garbage(store, floor_len, max_ops)?;
+            let Garbage { writes, next } =
+                Self::collect_garbage(store, floor_len, &cursor, max_ops)?;
             if !writes.is_empty() {
                 store.write_batch(writes).map_err(ImtError::storage)?;
             }
-            if complete {
+            let Some(next) = next else {
                 return Ok(());
-            }
+            };
+            cursor = next;
         }
     }
 

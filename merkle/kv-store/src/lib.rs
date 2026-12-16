@@ -139,17 +139,21 @@ pub trait KvStore: Send + Sync {
     /// Returns every entry whose key starts with `prefix`, in key order.
     fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<KvEntry>, Self::Error>;
 
-    /// Returns the first `limit` entries whose key starts with `prefix`, in
-    /// key order. The default reads them all and keeps the first `limit`; a
-    /// store that can stop early should.
-    fn scan_prefix_limited(
+    /// Returns the first `limit` entries whose key starts with `prefix` and is
+    /// at least `from`, in key order. The default reads them all and keeps the
+    /// first `limit`; a store that can stop early should.
+    fn scan_prefix_from(
         &self,
         prefix: &[u8],
+        from: &[u8],
         limit: usize,
     ) -> Result<Vec<KvEntry>, Self::Error> {
-        let mut entries = self.scan_prefix(prefix)?;
-        entries.truncate(limit);
-        Ok(entries)
+        Ok(self
+            .scan_prefix(prefix)?
+            .into_iter()
+            .filter(|entry| entry.key.as_ref() >= from)
+            .take(limit)
+            .collect())
     }
 
     /// Applies the writes of `batch` atomically: all of them or none.
@@ -171,12 +175,13 @@ impl<S: KvStore + ?Sized> KvStore for Arc<S> {
         (**self).scan_prefix(prefix)
     }
 
-    fn scan_prefix_limited(
+    fn scan_prefix_from(
         &self,
         prefix: &[u8],
+        from: &[u8],
         limit: usize,
     ) -> Result<Vec<KvEntry>, Self::Error> {
-        (**self).scan_prefix_limited(prefix, limit)
+        (**self).scan_prefix_from(prefix, from, limit)
     }
 
     fn write_batch(&self, batch: WriteBatch) -> Result<(), Self::Error> {
@@ -192,6 +197,14 @@ pub fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut end = prefix[..=last].to_vec();
     end[last] += 1;
     Some(end)
+}
+
+/// The least key greater than `key`.
+#[must_use]
+pub fn key_after(key: &[u8]) -> Vec<u8> {
+    let mut after = key.to_vec();
+    after.push(0);
+    after
 }
 
 /// The error of a type erased store.
@@ -236,13 +249,14 @@ impl<S: KvStore> KvStore for ErasedKv<S> {
         self.0.scan_prefix(prefix).map_err(StoreError::new)
     }
 
-    fn scan_prefix_limited(
+    fn scan_prefix_from(
         &self,
         prefix: &[u8],
+        from: &[u8],
         limit: usize,
     ) -> Result<Vec<KvEntry>, Self::Error> {
         self.0
-            .scan_prefix_limited(prefix, limit)
+            .scan_prefix_from(prefix, from, limit)
             .map_err(StoreError::new)
     }
 
@@ -341,14 +355,15 @@ impl<S: KvStore> KvStore for Prefixed<S> {
             .collect())
     }
 
-    fn scan_prefix_limited(
+    fn scan_prefix_from(
         &self,
         prefix: &[u8],
+        from: &[u8],
         limit: usize,
     ) -> Result<Vec<KvEntry>, Self::Error> {
         Ok(self
             .store
-            .scan_prefix_limited(&self.key(prefix), limit)?
+            .scan_prefix_from(&self.key(prefix), &self.key(from), limit)?
             .into_iter()
             .map(|entry| self.strip(entry))
             .collect())
@@ -488,17 +503,27 @@ impl KvStore for MemKv {
             .collect())
     }
 
-    fn scan_prefix_limited(
+    fn scan_prefix_from(
         &self,
         prefix: &[u8],
+        from: &[u8],
         limit: usize,
     ) -> Result<Vec<KvEntry>, Self::Error> {
         self.count_read();
+        let (_, end) = Self::range_bounds(prefix);
+        let start = Bytes::copy_from_slice(from.max(prefix));
+        // a start past the end of the prefix holds no key, and `range` panics
+        // on it
+        if let Bound::Excluded(end) = &end
+            && start >= *end
+        {
+            return Ok(Vec::new());
+        }
         Ok(self
             .entries
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .range(Self::range_bounds(prefix))
+            .range((Bound::Included(start), end))
             .take(limit)
             .map(|(key, value)| KvEntry {
                 key: key.clone(),
@@ -593,6 +618,17 @@ mod tests {
         assert_eq!(prefix_end(&[1, 0xff]), Some(vec![2]));
         assert_eq!(prefix_end(&[0xff, 0xff]), None);
         assert_eq!(prefix_end(b""), None);
+    }
+
+    #[test]
+    fn test_key_after() {
+        assert_eq!(key_after(b"ab"), b"ab\0".to_vec());
+        assert_eq!(key_after(b""), vec![0]);
+        // past `key`, and before every other key greater than it
+        assert!(key_after(b"ab").as_slice() > b"ab".as_slice());
+        assert!(key_after(b"ab").as_slice() < b"ab\0\0".as_slice());
+        assert!(key_after(b"ab").as_slice() < b"ab\x01".as_slice());
+        assert!(key_after(b"ab").as_slice() < b"ac".as_slice());
     }
 
     #[test]

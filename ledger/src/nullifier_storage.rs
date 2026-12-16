@@ -33,7 +33,7 @@ use std::{collections::HashMap, sync::Arc};
 use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 use lb_core::mantle::note_set::{CommittedSets, NoteSetError, NoteSetIndex, NoteSets};
 use lb_imt::store::{
-    BlockId, DEFAULT_GC_OPS_PER_WRITE, Garbage, ImtError, Version, VersionRegistry,
+    BlockId, DEFAULT_GC_OPS_PER_WRITE, Garbage, GcCursor, ImtError, Version, VersionRegistry,
 };
 use lb_kv_store::{Bytes, DynKvStore, KvStore as _, Prefixed, WriteBatch};
 
@@ -301,17 +301,19 @@ impl NullifierStorage {
             let Some(floor) = floors.get(&index) else {
                 continue;
             };
+            let mut cursor = GcCursor::default();
             loop {
-                let Garbage { writes, complete } =
-                    NoteSets::collect_garbage(&self.store, index, *floor, max_ops)?;
+                let Garbage { writes, next } =
+                    NoteSets::collect_garbage(&self.store, index, *floor, &cursor, max_ops)?;
                 if !writes.is_empty() {
                     chunks = chunks.saturating_add(1);
                     ops = ops.saturating_add(writes.len());
                     self.write(writes)?;
                 }
-                if complete {
+                let Some(next) = next else {
                     break;
-                }
+                };
+                cursor = next;
             }
         }
         if chunks > 0 {
