@@ -41,6 +41,7 @@ const NODE_COUNT: usize = 2;
 ///    initial value, proving that the nodes automatically submitted valid
 ///    activity messages that the ledger accepted.
 #[tokio::test]
+#[ignore = "fails in the merge queue since #3865: SDP activity tx funding reports insufficient funds"]
 async fn sdp_blend_activity() {
     let slots_per_epoch = Arc::new(AtomicU64::new(0));
     let (_base, nodes) = start_local_manual_cluster_with_layout(

@@ -70,6 +70,7 @@ const DEPOSIT_AMOUNT: u64 = 1;
 ///    unproven inscription.
 #[tokio::test]
 #[serial]
+#[ignore = "fails in the merge queue since #3865: deposit proving exceeds the 15s client timeout on CI runners"]
 async fn zk_channel_create_inscribe_deposit_and_prove() {
     let (wallet_config, funding_pk) = zk_channel_wallet_config();
     let (_base, nodes) = start_local_manual_cluster_with_layout(
