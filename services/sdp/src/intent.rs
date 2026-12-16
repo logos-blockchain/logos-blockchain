@@ -623,6 +623,7 @@ mod tests {
                 },
                 block_rewards: BLOCK_REWARDS,
                 gas_profile: GAS_PROFILE,
+                min_total_stake_estimate: 1,
                 pow_config: PoWConfig {
                     reward: disabled_reward_config(),
                     blend: BlendPoWConfig {

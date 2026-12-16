@@ -12,13 +12,14 @@ pub struct StakeInference {
     learning_rate: f64,
     slot_activation_coefficient: f64,
     period: u64,
+    min_total_stake_estimate: u64,
 }
 
 impl StakeInference {
     /// The inference closing `epoch`: it measures the block density of `epoch`
     /// with the slot activation coefficient and the period of the era of
     /// `epoch`, and infers the total stake of the epoch after it with the
-    /// learning rate of the era of that epoch.
+    /// learning rate and the floor of the era of that epoch.
     pub fn after_epoch(eras: &EraScheduledConfig, epoch: Epoch) -> Self {
         let measured = config_for_epoch(eras, epoch);
         let inferred = config_for_epoch(eras, epoch.strict_add(1.into()));
@@ -26,6 +27,7 @@ impl StakeInference {
             learning_rate: inferred.consensus_config.stake_inference_learning_rate(),
             slot_activation_coefficient: measured.consensus_config.slot_activation_coeff().as_f64(),
             period: measured.total_stake_inference_period(),
+            min_total_stake_estimate: inferred.min_total_stake_estimate,
         }
     }
 
@@ -73,7 +75,9 @@ impl StakeInference {
         );
 
         new_total_stake_estimate
-            .max(1)
+            // TODO: floored at 1 before RFC-571, remove.
+            // .max(1)
+            .max(i128::from(self.min_total_stake_estimate))
             .try_into()
             .expect("After precision it should fit in a u64")
     }
@@ -96,6 +100,7 @@ mod tests {
 
     const SECURITY_PARAM: u32 = 10;
     const LEARNING_RATE: f64 = 1f64;
+    const MIN_TOTAL_STAKE_ESTIMATE: u64 = 100;
 
     #[test]
     fn test_total_stake_inference_zero_block_density() {
@@ -107,8 +112,8 @@ mod tests {
         let result = inference
             .total_stake_inference::<PRECISION>(total_stake_estimate, period_block_density);
 
-        // minimum stake is 1
-        assert_eq!(result, 1);
+        // the estimate falls to its floor
+        assert_eq!(result, MIN_TOTAL_STAKE_ESTIMATE);
     }
 
     #[test]
@@ -241,6 +246,7 @@ mod tests {
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
+            min_total_stake_estimate: MIN_TOTAL_STAKE_ESTIMATE,
             pow_config: crate::config::PoWConfig {
                 blend: crate::config::BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),

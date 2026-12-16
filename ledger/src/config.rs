@@ -50,6 +50,8 @@ pub struct Config {
     pub storage_market: StorageMarketConfig,
     pub block_rewards: BlockRewardsConfig,
     pub gas_profile: GasProfile,
+    /// `MIN_TOTAL_STAKE_ESTIMATE`: the floor of the total stake estimate.
+    pub min_total_stake_estimate: Value,
 }
 
 impl Config {
@@ -1291,6 +1293,7 @@ mod tests {
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
+            min_total_stake_estimate: 1,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),
@@ -1391,6 +1394,7 @@ mod tests {
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
+            min_total_stake_estimate: 1,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),
@@ -1507,6 +1511,7 @@ mod tests {
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
+            min_total_stake_estimate: 1,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),

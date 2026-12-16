@@ -38,6 +38,9 @@ pub struct Settings {
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
     pub learning_rate: NonNegativeF64,
+    /// `MIN_TOTAL_STAKE_ESTIMATE / S_cap`: the floor of the total stake
+    /// estimate, as a share of the supply cap.
+    pub min_total_stake_estimate: ProperFraction,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.

@@ -23,6 +23,7 @@ pub fn fixture_settings() -> Settings {
         security_param: NonZeroU32::new(15).unwrap(),
         slot_activation_coeff: fixture_slot_activation_coeff(),
         learning_rate: NonNegativeF64::try_from(18.0).unwrap(),
+        min_total_stake_estimate: ProperFraction::new(92, NonZeroU32::new(93).unwrap()).unwrap(),
         uncle_reference_window_in_block: 19,
         max_uncles: 24,
         max_transactions: NonZero::new(52).unwrap(),
@@ -128,7 +129,7 @@ const fn fixture_blend_pow_config() -> BlendPoWConfig {
 }
 
 pub const SETTINGS_HEX: &str = "
-    0c 0d 0e 0f000000 10000000 11000000 0000000000003240 13000000 18 3400 47000000
+    0c 0d 0e 0f000000 10000000 11000000 0000000000003240 5c000000 5d000000 13000000 18 3400 47000000
     5200000000000000 5300000000000000 14000000
     1600000000000000 19000000 1a00000000000000
     1b00000000000000 1c000000 1d000000 20000000
