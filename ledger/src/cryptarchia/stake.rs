@@ -75,8 +75,6 @@ impl StakeInference {
         );
 
         new_total_stake_estimate
-            // TODO: floored at 1 before RFC-571, remove.
-            // .max(1)
             .max(i128::from(self.min_total_stake_estimate))
             .try_into()
             .expect("After precision it should fit in a u64")
