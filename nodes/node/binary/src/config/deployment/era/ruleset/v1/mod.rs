@@ -86,11 +86,11 @@ mod tests {
         ratio(numerator, denominator).try_into().unwrap()
     }
 
-    /// The default parameters with `k`, `f = 1/f_inverse` and `W` replaced.
-    fn parameters_with(security_param: u32, f_inverse: u32, window: u32) -> Parameters {
+    /// The default parameters with `K`, `f = 1/f_inverse` and `W` replaced.
+    fn parameters_with(finality_window: u64, f_inverse: u32, window: u32) -> Parameters {
         let mut parameters = parameters();
         let cryptarchia = &mut parameters.cryptarchia;
-        cryptarchia.security_param = NonZero::new(security_param).unwrap();
+        cryptarchia.finality_window = NonZero::new(finality_window).unwrap();
         cryptarchia.slot_activation_coeff = coeff(1, f_inverse);
         cryptarchia.uncle_reference_window_in_block = window;
         parameters
@@ -108,14 +108,20 @@ mod tests {
 
     #[test]
     fn values_at_the_bounds_are_accepted() {
+        // k = 30 and f = 1/20: two density windows of 150 slots fill K, and W
+        // spans 580 slots of its 600.
         validate(|parameters| {
-            parameters.cryptarchia.security_param = NonZero::new(30).unwrap();
-            parameters.cryptarchia.uncle_reference_window_in_block = 18;
+            parameters.cryptarchia.finality_window = NonZero::new(300).unwrap();
         })
         .unwrap();
+        validate(|parameters| parameters.cryptarchia.uncle_reference_window_in_block = 29).unwrap();
+        // At f = 1/1000, s_gen is 7,500 slots and W spans 12,000.
         for coefficient in [coeff(1, 1000), coeff(999, 1000)] {
-            validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coefficient)
-                .unwrap();
+            validate(|parameters| {
+                parameters.cryptarchia.slot_activation_coeff = coefficient;
+                parameters.cryptarchia.finality_window = NonZero::new(15_000).unwrap();
+            })
+            .unwrap();
         }
         for degree in [3, 5] {
             validate(|parameters| {
@@ -159,21 +165,21 @@ mod tests {
             parameters.blend.core.verification_rate_per_second = NonZero::new(8).unwrap();
         })
         .unwrap();
-        // k = 10 and f = 1/20: s = 600 slots, a fifth of which is 120 slots, 6
-        // blocks of the next era at its f of 1/20.
-        parameters_with(30, 20, 6)
-            .validate(Some(&parameters_with(10, 20, 6)))
+        // The 7 blocks of the next era span 140 slots at its f of 1/20, below
+        // the previous era's K of 141.
+        parameters_with(600, 20, 7)
+            .validate(Some(&parameters_with(141, 20, 6)))
             .unwrap();
     }
 
     #[test]
     fn a_core_quota_past_the_poq_circuit_is_refused() {
-        // 6,000 rounds shared by 2 nodes, 350 blending operations per message.
+        // 3,600 rounds shared by 2 nodes, 600 blending operations per message.
         let reason = rejection(|parameters| {
-            parameters.blend.common.num_blend_layers = NonZero::new(350).unwrap();
+            parameters.blend.common.num_blend_layers = NonZero::new(600).unwrap();
         });
         assert!(
-            reason.contains("value 1050000 does not fit in 20 bits"),
+            reason.contains("value 1080000 does not fit in 20 bits"),
             "{reason}"
         );
     }
@@ -189,45 +195,52 @@ mod tests {
     }
 
     #[test]
-    fn an_uncle_reference_window_wider_than_three_fifths_of_k_is_refused() {
+    fn two_density_windows_beyond_the_finality_window_are_refused() {
+        // k = 30 and f = 1/20: s_gen = 150 slots.
         let reason = rejection(|parameters| {
-            parameters.cryptarchia.security_param = NonZero::new(30).unwrap();
-            parameters.cryptarchia.uncle_reference_window_in_block = 19;
+            parameters.cryptarchia.finality_window = NonZero::new(299).unwrap();
         });
-        assert!(reason.contains("of 19 blocks is wider than"), "{reason}");
+        assert!(
+            reason.contains("windows of 150 slots do not fit in the finality window of 299"),
+            "{reason}"
+        );
     }
 
     #[test]
-    fn an_uncle_reference_window_wider_than_a_fifth_of_the_previous_finalization_window_is_refused()
-    {
-        // k = 10 and f = 1/20: s = 600 slots, a fifth of which is 120 slots, 6
-        // blocks of the next era at its f of 1/20. Its 7 blocks span 140.
-        let reason = parameters_with(30, 20, 7)
-            .validate(Some(&parameters_with(10, 20, 6)))
+    fn an_uncle_reference_window_up_to_the_finality_window_is_refused() {
+        // 30 blocks span 600 slots at f = 1/20.
+        let reason = rejection(|parameters| {
+            parameters.cryptarchia.uncle_reference_window_in_block = 30;
+        });
+        assert!(
+            reason.contains("window of 600 slots is not below the finality window of 600"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn an_uncle_reference_window_up_to_the_previous_finality_window_is_refused() {
+        // The 7 blocks of the next era span 140 slots at its f of 1/20.
+        let reason = parameters_with(600, 20, 7)
+            .validate(Some(&parameters_with(140, 20, 6)))
             .unwrap_err()
             .to_string();
         assert!(
-            reason.contains(
-                "window of 140 slots is wider than a fifth of the previous era's finalization \
-                 window, 600 slots"
-            ),
+            reason.contains("window of 140 slots is not below the finality window of 140"),
             "{reason}"
         );
     }
 
     #[test]
     fn the_same_uncle_reference_window_is_refused_at_a_lower_f() {
-        // The 6 blocks that span a fifth of the previous era's 600 slots at an
-        // f of 1/20 span 240 at the next era's f of 1/40.
-        let reason = parameters_with(30, 40, 6)
-            .validate(Some(&parameters_with(10, 20, 6)))
+        // The 6 blocks that span 120 slots at the previous era's f of 1/20
+        // span 240 at the next era's f of 1/40.
+        let reason = parameters_with(1200, 40, 6)
+            .validate(Some(&parameters_with(141, 20, 6)))
             .unwrap_err()
             .to_string();
         assert!(
-            reason.contains(
-                "window of 240 slots is wider than a fifth of the previous era's finalization \
-                 window, 600 slots"
-            ),
+            reason.contains("window of 240 slots is not below the finality window of 141"),
             "{reason}"
         );
     }

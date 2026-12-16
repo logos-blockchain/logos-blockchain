@@ -25,7 +25,10 @@ use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_node::config::RunConfig;
 use lb_testing_framework::{
     DeploymentBuilder, NodeHttpClient, TopologyConfig as TfTopologyConfig,
-    configs::wallet::{WalletAccount, WalletConfig},
+    configs::{
+        deployment::derive_finality_from_k,
+        wallet::{WalletAccount, WalletConfig},
+    },
 };
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
@@ -421,8 +424,7 @@ fn channel_test_config(mut config: RunConfig) -> RunConfig {
                 NonNegativeRatio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            derive_finality_from_k(&mut parameters.cryptarchia);
         })
         .expect("The changed deployment must be valid.");
     config

@@ -389,8 +389,8 @@ mod tests {
     }
 
     /// A genesis era at f = 1/20, whose transition period lasts ⌊1/f⌋ = 20 of
-    /// its one-second slots, then two eras of 12-slot epochs (3 phases of
-    /// ⌊k/f⌋ = 4 slots), from epoch 10 and from `third_era_epoch`.
+    /// its one-second slots, then two eras of 12-slot epochs (2 phases of
+    /// `K` = 6 slots), from epoch 10 and from `third_era_epoch`.
     fn eras_after_a_transition_period(
         third_era_epoch: u32,
     ) -> Result<DeploymentSettings, InvalidDeployment> {
@@ -407,9 +407,9 @@ mod tests {
                 .try_into()
                 .unwrap();
             cryptarchia.uncle_reference_window_in_block = 1;
+            cryptarchia.finality_window = NonZero::new(6).unwrap();
             cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
-                epoch_period_nonce_buffer: NonZero::new(1).unwrap(),
                 epoch_period_nonce_stabilization: NonZero::new(1).unwrap(),
             };
         });

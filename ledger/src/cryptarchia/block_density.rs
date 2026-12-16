@@ -39,9 +39,9 @@ impl BlockDensity {
     /// starts at `first_slot` under `config`: the slots before the epoch
     /// snapshots the total stake of the next epoch.
     ///
-    /// If epoch length is 100 slots, and epoch phases are 3/3/4 slots,
-    /// the block density for epoch 2 will be computed during [200, 259],
-    /// which is the Stake Distribution Snapshot + Buffer phases of epoch 2.
+    /// If the finality window is 10 slots and the epoch phases are 4/2 of them,
+    /// the block density for epoch 2 will be computed during [120, 159],
+    /// which is the Stake Distribution Snapshot phase of epoch 2.
     fn compute_period_range(first_slot: Slot, config: &Config) -> RangeInclusive<Slot> {
         let snapshot_slot_for_next_epoch = config.next_epoch_snapshot(first_slot);
         let start = snapshot_slot_for_next_epoch
@@ -157,16 +157,20 @@ mod tests {
     fn config() -> Config {
         Config {
             epoch_config: lb_cryptarchia_engine::EpochConfig {
-                epoch_stake_distribution_stabilization: 3.try_into().unwrap(),
-                epoch_period_nonce_buffer: 3.try_into().unwrap(),
+                epoch_stake_distribution_stabilization: 6.try_into().unwrap(),
                 epoch_period_nonce_stabilization: 4.try_into().unwrap(),
             },
             consensus_config: lb_cryptarchia_engine::Config::new(
                 5.try_into().unwrap(),
                 ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-                1f64.try_into().unwrap(),
+                lb_cryptarchia_engine::StakeInferenceParams {
+                    learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                    retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+                },
                 12.try_into().unwrap(),
                 4,
+                10.try_into().unwrap(),
+                0,
             ),
             // not used in the tests
             sdp_config: crate::mantle::sdp::Config {

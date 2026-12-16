@@ -167,7 +167,7 @@ fn diagnostic_node_sort_number(node_name: &str) -> Option<u32> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct DiagnosticGeometry {
-    base_period_length: u64,
+    finality_window: u64,
     slots_per_epoch: u64,
     snapshot_close_offset: u64,
     finalization_length: u64,
@@ -178,18 +178,15 @@ struct DiagnosticGeometry {
 impl DiagnosticGeometry {
     fn from_settings(settings: &DeploymentSettings) -> Self {
         let epoch_config = settings.genesis_era_parameters().cryptarchia.epoch_config;
-        let base_period_length = settings
+        let finality_window = settings
             .genesis_era_parameters()
             .cryptarchia
-            .consensus_config()
-            .base_period_length()
+            .finality_window
             .get();
-        let snapshot_close_offset = base_period_length.saturating_mul(
-            NonZeroU64::from(epoch_config.epoch_stake_distribution_stabilization)
-                .get()
-                .saturating_add(NonZeroU64::from(epoch_config.epoch_period_nonce_buffer).get()),
+        let snapshot_close_offset = finality_window.saturating_mul(
+            NonZeroU64::from(epoch_config.epoch_stake_distribution_stabilization).get(),
         );
-        let finalization_length = base_period_length
+        let finalization_length = finality_window
             .saturating_mul(NonZeroU64::from(epoch_config.epoch_period_nonce_stabilization).get());
         let slots_per_epoch = settings
             .genesis_era_parameters()
@@ -197,7 +194,7 @@ impl DiagnosticGeometry {
             .slots_per_epoch();
 
         Self {
-            base_period_length,
+            finality_window,
             slots_per_epoch,
             snapshot_close_offset,
             finalization_length,
@@ -308,18 +305,13 @@ pub async fn set_cucumber_parameter_set(
             .epoch_config
             .epoch_stake_distribution_stabilization
             .get(),
-        epoch_period_nonce_buffer = settings
-            .genesis_era_parameters().cryptarchia
-            .epoch_config
-            .epoch_period_nonce_buffer
-            .get(),
         epoch_period_nonce_stabilization = settings
             .genesis_era_parameters().cryptarchia
             .epoch_config
             .epoch_period_nonce_stabilization
             .get(),
         slots_per_epoch,
-        base_period_length = geometry.base_period_length,
+        finality_window = geometry.finality_window,
         snapshot_close_offset = geometry.snapshot_close_offset,
         finalization_length = geometry.finalization_length,
         finalization_midpoint_offset = geometry.finalization_midpoint_offset,
@@ -330,7 +322,7 @@ pub async fn set_cucumber_parameter_set(
             .slot_activation_coeff
             .denominator
             .get(),
-        "Cucumber parameters: {}: k={}, W={}, phases={}/{}/{}, f={}/{}, slots_per_epoch={}",
+        "Cucumber parameters: {}: k={}, W={}, phases={}/{}, f={}/{}, slots_per_epoch={}",
         parameter_set.name(),
         settings.genesis_era_parameters().cryptarchia.security_param.get(),
         settings
@@ -341,11 +333,6 @@ pub async fn set_cucumber_parameter_set(
             .genesis_era_parameters().cryptarchia
             .epoch_config
             .epoch_stake_distribution_stabilization
-            .get(),
-        settings
-            .genesis_era_parameters().cryptarchia
-            .epoch_config
-            .epoch_period_nonce_buffer
             .get(),
         settings
             .genesis_era_parameters().cryptarchia
@@ -381,11 +368,6 @@ pub async fn set_cucumber_parameter_set(
                 .epoch_config
                 .epoch_stake_distribution_stabilization
                 .get(),
-            "epoch_period_nonce_buffer": settings
-                .genesis_era_parameters().cryptarchia
-                .epoch_config
-                .epoch_period_nonce_buffer
-                .get(),
             "epoch_period_nonce_stabilization": settings
                 .genesis_era_parameters().cryptarchia
                 .epoch_config
@@ -400,7 +382,7 @@ pub async fn set_cucumber_parameter_set(
                 .slot_activation_coeff
                 .denominator
                 .get(),
-            "base_period_length": geometry.base_period_length,
+            "finality_window": geometry.finality_window,
             "slots_per_epoch": geometry.slots_per_epoch,
             "snapshot_close_offset": geometry.snapshot_close_offset,
             "finalization_length": geometry.finalization_length,
@@ -1162,12 +1144,11 @@ fn log_diagnostic_identities(world: &CucumberWorld) -> StepResult {
             "epoch_stake_distribution_stabilization": epoch_config
                 .epoch_stake_distribution_stabilization
                 .get(),
-            "epoch_period_nonce_buffer": epoch_config.epoch_period_nonce_buffer.get(),
             "epoch_period_nonce_stabilization": epoch_config
                 .epoch_period_nonce_stabilization
                 .get(),
             "slots_per_epoch": geometry.slots_per_epoch,
-            "base_period_length": geometry.base_period_length,
+            "finality_window": geometry.finality_window,
         }),
     );
     let reference_configuration = serde_json::json!({
@@ -1203,12 +1184,11 @@ fn log_diagnostic_identities(world: &CucumberWorld) -> StepResult {
         "epoch_stake_distribution_stabilization": epoch_config
             .epoch_stake_distribution_stabilization
             .get(),
-        "epoch_period_nonce_buffer": epoch_config.epoch_period_nonce_buffer.get(),
         "epoch_period_nonce_stabilization": epoch_config
             .epoch_period_nonce_stabilization
             .get(),
         "slots_per_epoch": geometry.slots_per_epoch,
-        "base_period_length": geometry.base_period_length,
+        "finality_window": geometry.finality_window,
     });
     for node_name in node_names.iter().skip(1) {
         let node_deployment = deployment_settings(world, node_name)?;
@@ -1248,12 +1228,11 @@ fn log_diagnostic_identities(world: &CucumberWorld) -> StepResult {
             "epoch_stake_distribution_stabilization": node_epoch_config
                 .epoch_stake_distribution_stabilization
                 .get(),
-            "epoch_period_nonce_buffer": node_epoch_config.epoch_period_nonce_buffer.get(),
             "epoch_period_nonce_stabilization": node_epoch_config
                 .epoch_period_nonce_stabilization
                 .get(),
             "slots_per_epoch": node_geometry.slots_per_epoch,
-            "base_period_length": node_geometry.base_period_length,
+            "finality_window": node_geometry.finality_window,
         });
         if record != reference_configuration {
             return Err(diagnostic_error(format!(
@@ -1573,19 +1552,19 @@ mod tests {
                 "cucumber_fixture",
                 8,
                 4,
-                (3, 3, 4),
+                (4, 2),
                 2,
-                (16, 160, 96, 64, 128, 159),
+                (16, 96, 64, 32, 80, 95),
             ),
             (
                 "testnet_representative",
                 10,
                 6,
-                (3, 3, 4),
+                (4, 2),
                 30,
-                (300, 3_000, 1_800, 1_200, 2_400, 2_999),
+                (300, 1_800, 1_200, 600, 1_500, 1_799),
             ),
-            ("fast_repro", 3, 1, (1, 1, 1), 10, (30, 90, 60, 30, 75, 89)),
+            ("fast_repro", 3, 1, (1, 1), 10, (30, 60, 30, 30, 45, 59)),
         ] {
             let parameter_set =
                 CucumberParameterSet::from_name(name).expect("profile should be known");
@@ -1622,12 +1601,6 @@ mod tests {
                         .genesis_era_parameters()
                         .cryptarchia
                         .epoch_config
-                        .epoch_period_nonce_buffer
-                        .get(),
-                    settings
-                        .genesis_era_parameters()
-                        .cryptarchia
-                        .epoch_config
                         .epoch_period_nonce_stabilization
                         .get(),
                 ),
@@ -1653,7 +1626,7 @@ mod tests {
             let geometry = DiagnosticGeometry::from_settings(&settings);
             assert_eq!(
                 (
-                    geometry.base_period_length,
+                    geometry.finality_window,
                     geometry.slots_per_epoch,
                     geometry.snapshot_close_offset,
                     geometry.finalization_length,

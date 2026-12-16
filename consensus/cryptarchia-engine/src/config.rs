@@ -1,26 +1,38 @@
-use std::num::{NonZero, NonZeroU64};
+use std::num::NonZero;
 
 use lb_pol::LotteryConstants;
-use lb_utils::math::{NonNegativeF64, NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Config {
-    /// The `k` parameter in the Common Prefix property.
-    /// Blocks deeper than k are generally considered stable and forks deeper
-    /// than that trigger the additional fork selection rule, which is
-    /// however only expected to be used during bootstrapping.
+    /// `k`, the number of blocks from which `s_gen` is derived.
     security_param: NonZero<u32>,
     /// `f`, the rate of occupied slots
     slot_activation_coeff: ProperFraction,
-    stake_inference_learning_rate: NonNegativeF64,
+    stake_inference: StakeInferenceParams,
     /// `W`, the width of the uncle reference window in expected
     /// block-intervals.
     uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.
     max_uncles: u8,
+    /// `K`, the slots a block must lie behind the local tip to become
+    /// immutable.
+    finality_window: NonZero<u64>,
+    /// `φ`, the occupied slots that must follow a block for it to become
+    /// immutable.
+    finality_floor: u64,
     /// Lottery approximation constants computed from `slot_activation_coeff`
     #[serde(skip)]
     lottery_constants: LotteryConstants,
+}
+
+/// The parameters of the total stake inference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StakeInferenceParams {
+    /// `beta`, the share of the measured error each inference corrects.
+    pub learning_rate: PositiveRatio,
+    /// `gamma`, the least share of the current estimate the next one keeps.
+    pub retained_share: ProperFraction,
 }
 
 impl<'de> serde::Deserialize<'de> for Config {
@@ -32,9 +44,11 @@ impl<'de> serde::Deserialize<'de> for Config {
         struct RawConfig {
             security_param: NonZero<u32>,
             slot_activation_coeff: ProperFraction,
-            stake_inference_learning_rate: NonNegativeF64,
+            stake_inference: StakeInferenceParams,
             uncle_reference_window_in_block: u32,
             max_uncles: u8,
+            finality_window: NonZero<u64>,
+            finality_floor: u64,
         }
 
         let raw = RawConfig::deserialize(deserializer)?;
@@ -42,9 +56,11 @@ impl<'de> serde::Deserialize<'de> for Config {
         Ok(Self {
             security_param: raw.security_param,
             slot_activation_coeff: raw.slot_activation_coeff,
-            stake_inference_learning_rate: raw.stake_inference_learning_rate,
+            stake_inference: raw.stake_inference,
             uncle_reference_window_in_block: raw.uncle_reference_window_in_block,
             max_uncles: raw.max_uncles,
+            finality_window: raw.finality_window,
+            finality_floor: raw.finality_floor,
             lottery_constants: LotteryConstants::new(raw.slot_activation_coeff),
         })
     }
@@ -55,16 +71,20 @@ impl Config {
     pub fn new(
         security_param: NonZero<u32>,
         slot_activation_coeff: ProperFraction,
-        stake_inference_learning_rate: NonNegativeF64,
+        stake_inference: StakeInferenceParams,
         uncle_reference_window_in_block: u32,
         max_uncles: u8,
+        finality_window: NonZero<u64>,
+        finality_floor: u64,
     ) -> Self {
         Self {
             security_param,
             slot_activation_coeff,
-            stake_inference_learning_rate,
+            stake_inference,
             uncle_reference_window_in_block,
             max_uncles,
+            finality_window,
+            finality_floor,
             lottery_constants: LotteryConstants::new(slot_activation_coeff),
         }
     }
@@ -92,6 +112,20 @@ impl Config {
         self.security_param
     }
 
+    /// `K`, the slots a block must lie behind the local tip to become
+    /// immutable.
+    #[must_use]
+    pub const fn finality_window(&self) -> NonZero<u64> {
+        self.finality_window
+    }
+
+    /// `φ`, the occupied slots that must follow a block for it to become
+    /// immutable.
+    #[must_use]
+    pub const fn finality_floor(&self) -> u64 {
+        self.finality_floor
+    }
+
     #[must_use]
     pub const fn slot_activation_coeff(&self) -> ProperFraction {
         self.slot_activation_coeff
@@ -103,21 +137,8 @@ impl Config {
     }
 
     #[must_use]
-    pub const fn base_period_length(&self) -> NonZero<u64> {
-        base_period_length(self.security_param, self.slot_activation_coeff)
-    }
-
-    /// `s = 3⌊k/f⌋`: sufficient slots such that `k` blocks have been produced
-    /// with high probability.
-    #[must_use]
-    pub const fn slot_security_param(&self) -> NonZero<u64> {
-        self.base_period_length()
-            .saturating_mul(NonZero::new(3).expect("3 is non-zero"))
-    }
-
-    #[must_use]
-    pub const fn stake_inference_learning_rate(&self) -> f64 {
-        self.stake_inference_learning_rate.get()
+    pub const fn stake_inference(&self) -> StakeInferenceParams {
+        self.stake_inference
     }
 
     /// sufficient time measured in slots to measure the density of block
@@ -130,17 +151,6 @@ impl Config {
         ))
         .expect("s_gen with proper configuration should never be zero")
     }
-}
-
-/// `⌊0.6k⌋`, the upper bound on uncle reference window (`W` blocks).
-///
-/// Keeping the uncle reference window within the finalization window ensures
-/// the parent of any uncle a block may reference is still above LIB.
-#[must_use]
-pub fn max_allowed_uncle_reference_window_in_block(security_param: NonZero<u32>) -> u32 {
-    // Widen `k` to `u64` first, because `6k` can overflow `u32`.
-    let k = NonZeroU64::from(security_param);
-    u32::try_from(k.get() * 6 / 10).expect("floor(0.6k) <= k, so it fits in u32")
 }
 
 /// `⌊k/4f⌋`: the slots [`Config::s_gen`] measures block density over, which a
@@ -159,14 +169,6 @@ pub const fn genesis_density_window(
         denominator,
     } = slot_activation_coeff.get();
     (security_param.get() as u64 * denominator.get() as u64) / (4 * numerator as u64)
-}
-
-#[must_use]
-pub const fn base_period_length(
-    security_param: NonZero<u32>,
-    slot_activation_coeff: ProperFraction,
-) -> NonZero<u64> {
-    average_slots_for_blocks(security_param, slot_activation_coeff)
 }
 
 /// `⌊n/f⌋`: the slots in which `n` blocks are expected.
@@ -190,11 +192,6 @@ pub const fn average_slots_for_blocks(
 
 /// `N_b`: the number of blocks an epoch of `epoch_length` slots is expected to
 /// produce, `epoch_length * f`.
-///
-/// For the standard 3/3/4 phase split this works out to `10k`: the epoch spans
-/// ten base periods and a base period is `k / f` slots. It is therefore never a
-/// free parameter — anything that needs a per-epoch block count derives it from
-/// the schedule rather than carrying its own copy.
 ///
 /// # Panics
 ///
@@ -222,89 +219,55 @@ pub const fn expected_blocks_per_epoch(
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Mul as _;
-
     use super::*;
 
     #[test]
     fn test_config() {
-        let config = Config::new(
-            NonZero::new(10).unwrap(),
-            ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
-            12,
-            4,
-        );
+        let config = config(10, 5, 12);
         assert_eq!(config.security_param(), NonZero::new(10).unwrap());
-        assert_eq!(config.base_period_length(), NonZero::new(50).unwrap());
-        assert_eq!(config.slot_security_param(), NonZero::new(150).unwrap());
         assert_eq!(config.uncle_reference_window_in_slot(), 60);
         assert_eq!(config.s_gen(), NonZero::new(12).unwrap());
-        assert_eq!(
-            config.stake_inference_learning_rate().mul(10.0).floor() as u64,
-            1,
-        );
+        assert_eq!(config.stake_inference(), stake_inference());
     }
 
-    /// `k = 12` and `f = 1/75`: `k/f` is 900 and `k/4f` is 225, which a double
-    /// makes 899.9999999999999 and 224.99999999999997, and their floors 899 and
-    /// 224.
+    /// `k = 12` and `f = 1/75`: `k/4f` is 225, which a double makes
+    /// 224.99999999999997, and its floor 224.
     #[test]
-    fn the_base_period_and_s_gen_are_exact() {
-        let config = Config::new(
-            NonZero::new(12).unwrap(),
-            ProperFraction::new(1, 75.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
-            12,
-            4,
-        );
-        assert_eq!(config.base_period_length(), NonZero::new(900).unwrap());
-        assert_eq!(config.s_gen(), NonZero::new(225).unwrap());
-    }
-
-    #[test]
-    fn test_max_allowed_uncle_reference_window_in_block() {
-        for (k, expected) in [
-            (1, 0),
-            (2, 1),
-            (3, 1),
-            (4, 2),
-            (5, 3),
-            (10, 6),
-            (30, 18),
-            (120, 72),
-            (u32::MAX, 2_576_980_377),
-        ] {
-            assert_eq!(
-                max_allowed_uncle_reference_window_in_block(NonZero::new(k).unwrap()),
-                expected,
-                "k={k}"
-            );
-        }
+    fn s_gen_is_exact() {
+        assert_eq!(config(12, 75, 12).s_gen(), NonZero::new(225).unwrap());
     }
 
     #[test]
     fn test_zero_uncle_reference_window() {
-        let config = Config::new(
-            NonZero::new(10).unwrap(),
-            ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-            0.1.try_into().unwrap(),
-            0,
-            4,
-        );
-        assert_eq!(config.uncle_reference_window_in_slot(), 0);
+        assert_eq!(config(10, 5, 0).uncle_reference_window_in_slot(), 0);
     }
 
     #[test]
-    fn test_expected_blocks_per_epoch_is_ten_k() {
-        // k = 10, f = 1/5: a base period is 50 slots and the standard 3/3/4
-        // split makes the epoch ten of them.
+    fn test_expected_blocks_per_epoch_is_six_k_f() {
+        // K = 50, f = 1/5: the 4/2 split makes the epoch 300 slots.
         let slot_activation_coeff = ProperFraction::new(1, 5.try_into().unwrap()).unwrap();
-        let epoch_length =
-            10 * base_period_length(NonZero::new(10).unwrap(), slot_activation_coeff).get();
         assert_eq!(
-            expected_blocks_per_epoch(epoch_length, slot_activation_coeff),
-            NonZero::new(100).unwrap(),
+            expected_blocks_per_epoch(6 * 50, slot_activation_coeff),
+            NonZero::new(60).unwrap(),
         );
+    }
+
+    fn config(k: u32, f_inverse: u32, uncle_reference_window_in_block: u32) -> Config {
+        Config::new(
+            NonZero::new(k).unwrap(),
+            ProperFraction::new(1, f_inverse.try_into().unwrap()).unwrap(),
+            stake_inference(),
+            uncle_reference_window_in_block,
+            4,
+            NonZero::new(50).unwrap(),
+            0,
+        )
+    }
+
+    fn stake_inference() -> StakeInferenceParams {
+        StakeInferenceParams {
+            learning_rate: PositiveRatio::new(1, 2.try_into().unwrap()).unwrap(),
+            retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+        }
     }
 }

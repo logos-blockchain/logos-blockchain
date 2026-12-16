@@ -57,8 +57,8 @@ use crate::WINDOW_SIZE;
 pub struct EpochState {
     /// The epoch this snapshot is for
     pub epoch: Epoch,
-    /// value of the ledger nonce after `epoch_period_nonce_buffer` slots from
-    /// the beginning of the epoch
+    /// value of the ledger nonce at the end of the Stake Distribution Snapshot
+    /// phase of the previous epoch
     #[serde(with = "lb_groth16::serde::serde_fr")]
     pub nonce: Fr,
     /// `d_blend`: the Blend `PoW` difficulty for this epoch.
@@ -1086,18 +1086,22 @@ pub mod tests {
         );
 
         let epoch_config = EpochConfig {
-            epoch_stake_distribution_stabilization: NonZero::new(3).unwrap(),
-            epoch_period_nonce_buffer: NonZero::new(3).unwrap(),
+            epoch_stake_distribution_stabilization: NonZero::new(6).unwrap(),
             epoch_period_nonce_stabilization: NonZero::new(4).unwrap(),
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::StakeInferenceParams {
+                learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+            },
             12,
             4,
+            NonZero::new(10).unwrap(),
+            0,
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(consensus_config.finality_window());
 
         Config {
             epoch_config,
@@ -2281,9 +2285,14 @@ pub mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(4).unwrap(),
                 ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-                0.5f64.try_into().expect("1/2 > 0"),
+                lb_cryptarchia_engine::StakeInferenceParams {
+                    learning_rate: PositiveRatio::new(1, 2.try_into().unwrap()).unwrap(),
+                    retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+                },
                 12,
                 4,
+                NonZero::new(20).unwrap(),
+                0,
             ),
             ..era_0.clone()
         };
@@ -2369,8 +2378,8 @@ pub mod tests {
         // The stake of epoch 2 is inferred from epoch 1 as when no epoch is
         // skipped, 7500. Epoch 2, without a block, is measured under era 1, and
         // the stake of epoch 3 corrected with the learning rate of 1/2 of era
-        // 1, which halves it instead of dropping it to the minimum.
-        assert_eq!(state.epoch_state.total_stake, 3_750);
+        // 1 would halve it, but it keeps the retained share of 3/4.
+        assert_eq!(state.epoch_state.total_stake, 5_625);
         assert_eq!(
             (state.epoch_state.lottery_0, state.epoch_state.lottery_1),
             era_1
@@ -2422,13 +2431,15 @@ pub mod tests {
             )
             .expect("Should return epoch state for next epoch");
         assert_eq!(epoch_1_state.epoch, 1);
-        // With 0 density and LEARNING_RATE=1, total stake drops to minimum (1)
+        // With 0 density, a learning rate of 1 would drop it to the minimum,
+        // but it keeps the retained share of 3/4.
         assert_eq!(
-            epoch_1_state.total_stake, 1,
-            "Total stake should drop to minimum for empty epochs"
+            epoch_1_state.total_stake,
+            initial_total_stake * 3 / 4,
+            "Total stake should keep its retained share for empty epochs"
         );
 
-        // Query for epoch 3 (multiple skipped epochs) - stake stays at minimum
+        // Query for epoch 2 (a skipped epoch) - stake keeps 3/4 again
         let epoch_2_slot: Slot = (2 * epoch_length + 1).into();
         let epoch_2_state = ledger_state
             .epoch_state_for_slot::<HeaderId>(
@@ -2440,8 +2451,9 @@ pub mod tests {
             .expect("Should synthesize epoch state for skipped epoch");
         assert_eq!(epoch_2_state.epoch, 2);
         assert_eq!(
-            epoch_2_state.total_stake, 1,
-            "Total stake should remain at minimum"
+            epoch_2_state.total_stake,
+            initial_total_stake * 9 / 16,
+            "Total stake should keep its retained share again"
         );
 
         // Verify nonce and utxos are preserved from current state

@@ -40,24 +40,18 @@ impl State {
     }
 
     /// Runs the fork choice rule and returns the selected new local chain tip.
-    ///
-    /// Two chains are compared using the rules of the era of the slot of their
-    /// common ancestor.
     fn fork_choice<Id>(cryptarchia: &Cryptarchia<Id>) -> &Branch<Id>
     where
-        Id: Eq + Hash + Copy,
+        Id: Eq + Hash + Copy + Ord,
     {
         match cryptarchia.state {
             Self::Bootstrapping => {
                 maxvalid_bg(&cryptarchia.local_chain, &cryptarchia.branches, |slot| {
                     let config = cryptarchia.era_schedule.at_slot(slot).parameters;
-                    (config.security_param().get().into(), config.s_gen())
+                    (config.finality_window(), config.s_gen())
                 })
             }
-            Self::Online => maxvalid_mc(&cryptarchia.local_chain, &cryptarchia.branches, |slot| {
-                let config = cryptarchia.era_schedule.at_slot(slot).parameters;
-                config.security_param().get().into()
-            }),
+            Self::Online => maxvalid_mc(&cryptarchia.local_chain, &cryptarchia.branches),
         }
     }
 
@@ -67,56 +61,81 @@ impl State {
     {
         match cryptarchia.state {
             Self::Bootstrapping => cryptarchia.branches.lib,
-            Self::Online => {
-                // The LIB moves up the local chain while it lies deeper than
-                // the `k` of the era of its own slot.
-                let tip = &cryptarchia.local_chain;
-                let is_block_within_the_k_of_its_era = |block: &Branch<Id>| {
-                    let config = cryptarchia.era_schedule.at_slot(block.slot).parameters;
-                    tip.length.saturating_sub(block.length) <= config.security_param().get().into()
-                };
-                cryptarchia
-                    .branches
-                    .lib_to_tip_blocks(tip)
-                    .find(|block| is_block_within_the_k_of_its_era(block))
-                    .expect("The tip is within the `k` of its era.")
-                    .id
-            }
+            Self::Online => commit(&cryptarchia.local_chain, &cryptarchia.branches, |slot| {
+                let config = cryptarchia.era_schedule.at_slot(slot).parameters;
+                (config.finality_window(), config.finality_floor())
+            }),
         }
     }
 }
 
-/// Implementation of the fork choice rule as defined in the Ouroboros Genesis
-/// paper k defines the forking depth of chain we accept without more
-/// analysis s defines the length of time (unit of slots) after the fork
-/// happened we will inspect for chain density
+/// The latest block of the chain of `tip` that may be immutable: the LIB moves
+/// up while the next block lies `K` slots behind `tip` with at least `φ`
+/// occupied slots after it, both of the era of that block.
+fn commit<Id, FinalityParams>(
+    tip: &Branch<Id>,
+    branches: &Branches<Id>,
+    params_at: FinalityParams,
+) -> Id
+where
+    Id: Eq + Hash + Copy,
+    FinalityParams: Fn(Slot) -> (NonZero<u64>, u64),
+{
+    let mut blocks = branches.lib_to_tip_blocks(tip);
+    let mut lib = blocks.next().expect("The chain holds at least its tip.");
+    let blocks: Vec<_> = blocks.collect();
+
+    // The slots occupied by the blocks above the LIB and by their uncles.
+    let mut occupied_slots: Vec<Slot> = blocks
+        .iter()
+        .flat_map(|block| core::iter::once(block.slot).chain(block.uncle_slots.iter().copied()))
+        .collect();
+    occupied_slots.sort_unstable();
+    occupied_slots.dedup();
+
+    for block in blocks {
+        let (finality_window, finality_floor) = params_at(block.slot);
+        let is_behind_window =
+            u64::from(block.slot).saturating_add(finality_window.get()) <= u64::from(tip.slot);
+        let occupied_slots_after =
+            occupied_slots.len() - occupied_slots.partition_point(|slot| *slot <= block.slot);
+        if !is_behind_window || (occupied_slots_after as u64) < finality_floor {
+            break;
+        }
+        lib = block;
+    }
+    lib.id
+}
+
+/// The Bootstrap fork choice rule of Ouroboros Genesis.
+///
+/// A fork that diverged at least `K` slots before the later of the two tips is
+/// compared by its density over the `s_gen` slots after the divergence, any
+/// other by its length. Both are read from the era of the divergence block.
 fn maxvalid_bg<'b, Id, SlotParams>(
     local_chain: &'b Branch<Id>,
     branches: &'b Branches<Id>,
     params_at: SlotParams,
 ) -> &'b Branch<Id>
 where
-    Id: Eq + Hash + Copy,
-    SlotParams: Fn(Slot) -> (u64, NonZero<u64>),
+    Id: Eq + Hash + Copy + Ord,
+    SlotParams: Fn(Slot) -> (NonZero<u64>, NonZero<u64>),
 {
     let mut cmax = local_chain;
 
-    let forks = branches.branches();
-    for chain in forks {
+    for chain in branches.tips_by_id() {
         let lowest_common_ancestor = branches
             .lca(cmax, chain)
             .expect("local chain and fork must have a common ancestor");
-        let (k, s_gen) = params_at(lowest_common_ancestor.slot);
-        let m = cmax.length - lowest_common_ancestor.length;
-        if m <= k {
-            // Classic longest chain rule with parameter k
+        let (finality_window, s_gen) = params_at(lowest_common_ancestor.slot);
+        let latest_slot = cmax.slot.max(chain.slot);
+        if u64::from(lowest_common_ancestor.slot).saturating_add(finality_window.get())
+            > u64::from(latest_slot)
+        {
             if cmax.length < chain.length {
                 cmax = chain;
             }
         } else {
-            // The chain is forking too much, we need to pay a bit more
-            // attention In particular, select the chain that is the
-            // densest after the fork
             let density_slot = Slot::from(u64::from(lowest_common_ancestor.slot) + s_gen.get());
             let cmax_density = branches.walk_back_before(cmax, density_slot).length;
             let candidate_density = branches.walk_back_before(chain, density_slot).length;
@@ -128,32 +147,22 @@ where
     cmax
 }
 
-/// Implementation of the fork choice rule as defined in the Ouroboros Praos
-/// paper k defines the forking depth of chain we can accept.
-fn maxvalid_mc<'b, Id, SecurityParamAtSlot>(
-    local_chain: &'b Branch<Id>,
-    branches: &'b Branches<Id>,
-    security_param_at_slot: SecurityParamAtSlot,
-) -> &'b Branch<Id>
+/// The Online fork choice rule: the longest chain, the local chain winning a
+/// tie and other forks breaking it by block ID.
+fn maxvalid_mc<'b, Id>(local_chain: &'b Branch<Id>, branches: &'b Branches<Id>) -> &'b Branch<Id>
 where
-    Id: Eq + Hash + Copy,
-    SecurityParamAtSlot: Fn(Slot) -> u64,
+    Id: Eq + Hash + Copy + Ord,
 {
-    let mut cmax = local_chain;
-
-    let forks = branches.branches();
-    for chain in forks {
-        let lowest_common_ancestor = branches
-            .lca(cmax, chain)
-            .expect("local chain and fork must have a common ancestor");
-        let k = security_param_at_slot(lowest_common_ancestor.slot);
-        let m = cmax.length - lowest_common_ancestor.length;
-        if m <= k && cmax.length < chain.length {
-            // Classic longest chain rule with parameter k
-            cmax = chain;
-        }
-    }
-    cmax
+    branches
+        .tips_by_id()
+        .into_iter()
+        .fold(local_chain, |cmax, chain| {
+            if cmax.length < chain.length {
+                chain
+            } else {
+                cmax
+            }
+        })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -292,6 +301,17 @@ where
 
     pub fn branches(&self) -> impl Iterator<Item = &Branch<Id>> + '_ {
         self.tips.iter().map(|id| &self.branches[id])
+    }
+
+    /// The tips in increasing order of block ID, the order the fork choice
+    /// rules visit them in.
+    fn tips_by_id(&self) -> Vec<&Branch<Id>>
+    where
+        Id: Ord,
+    {
+        let mut tips: Vec<_> = self.branches().collect();
+        tips.sort_unstable_by_key(|tip| tip.id);
+        tips
     }
 
     /// find the lowest common ancestor of two branches
@@ -487,7 +507,10 @@ where
         parent: Id,
         slot: Slot,
         uncle_slots: UncleSlots,
-    ) -> Result<(PrunedBlocks<Id>, ReorgedBlocks<Id>), Error<Id>> {
+    ) -> Result<(PrunedBlocks<Id>, ReorgedBlocks<Id>), Error<Id>>
+    where
+        Id: Ord,
+    {
         let outcome = self.receive_block_with_canonical_change(id, parent, slot, uncle_slots)?;
         Ok((outcome.pruned_blocks, outcome.reorged_blocks))
     }
@@ -505,11 +528,22 @@ where
         parent: Id,
         slot: Slot,
         uncle_slots: UncleSlots,
-    ) -> Result<ReceiveBlockOutcome<Id>, Error<Id>> {
+    ) -> Result<ReceiveBlockOutcome<Id>, Error<Id>>
+    where
+        Id: Ord,
+    {
         let old_local_chain = self.local_chain.clone();
 
         self.branches.apply_header(id, parent, slot, uncle_slots)?;
-        self.local_chain = self.fork_choice().clone();
+        let extends_local_chain = parent == old_local_chain.id;
+        if extends_local_chain {
+            self.local_chain = self.branches.branches[&id].clone();
+        }
+        // The Online rule adopts a block that extends the local chain without
+        // comparing forks.
+        if self.state.is_bootstrapping() || !extends_local_chain {
+            self.local_chain = self.fork_choice().clone();
+        }
 
         // Before `update_lib` which may prune blocks,
         // collect the reorged blocks in the old local chain.
@@ -574,7 +608,10 @@ where
     }
 
     /// Runs the fork choice rule and returns the selected new local chain tip.
-    pub fn fork_choice(&self) -> &Branch<Id> {
+    pub fn fork_choice(&self) -> &Branch<Id>
+    where
+        Id: Ord,
+    {
         State::fork_choice(self)
     }
 
@@ -977,9 +1014,9 @@ pub mod tests {
     };
 
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::{PositiveRatio, ProperFraction};
 
-    use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
+    use super::{Branches, Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg, maxvalid_mc};
     use crate::{Config, EraSchedule, ReorgedBlocks, State};
 
     /// The most uncles a block may reference in the tests' eras.
@@ -1029,14 +1066,27 @@ pub mod tests {
         )
     }
 
+    /// A config whose finality window `K` is `security_param` slots, with no
+    /// finality floor.
     #[must_use]
     pub fn config_with(security_param: u32) -> Config {
+        config_with_floor(security_param, 0)
+    }
+
+    /// [`config_with`] with a finality floor `φ` of `finality_floor`.
+    #[must_use]
+    pub fn config_with_floor(security_param: u32, finality_floor: u64) -> Config {
         Config::new(
             NonZero::new(security_param).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            crate::StakeInferenceParams {
+                learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+            },
             12,
             TEST_MAX_UNCLES,
+            NonZero::new(security_param.into()).unwrap(),
+            finality_floor,
         )
     }
 
@@ -1087,7 +1137,7 @@ pub mod tests {
         // └── child
 
         let mut branches =
-            super::Branches::from_lib(hash(&0u64), hash(&0u64), 0.into(), 0, UncleSlots::default());
+            Branches::from_lib(hash(&0u64), hash(&0u64), 0.into(), 0, UncleSlots::default());
         let parent = hash(&1u64);
         let child = hash(&2u64);
 
@@ -1105,7 +1155,7 @@ pub mod tests {
         // b0(LIB) - b1 - b2      c0 (a separate tree)
         let cryptarchia = create_canonical_chain(3.try_into().unwrap(), None);
         let branches = cryptarchia.branches();
-        let other = super::Branches::from_lib(
+        let other = Branches::from_lib(
             hash(&100u64),
             hash(&100u64),
             0.into(),
@@ -1127,7 +1177,7 @@ pub mod tests {
     fn walk_back_before_stops_at_the_oldest_block() {
         // b0(LIB, slot 5) - b1(slot 6)
         let mut branches =
-            super::Branches::from_lib(hash(&0u64), hash(&0u64), 5.into(), 0, UncleSlots::default());
+            Branches::from_lib(hash(&0u64), hash(&0u64), 5.into(), 0, UncleSlots::default());
         branches
             .apply_header(hash(&1u64), hash(&0u64), 6.into(), UncleSlots::default())
             .unwrap();
@@ -1244,7 +1294,10 @@ pub mod tests {
             let k = long_branch.length;
             let s_gen = engine.era_schedule.genesis().parameters.s_gen();
             assert_eq!(
-                maxvalid_bg(short_branch, engine.branches(), |_| (k, s_gen)).id,
+                maxvalid_bg(short_branch, engine.branches(), |_| {
+                    (NonZero::new(k).unwrap(), s_gen)
+                })
+                .id,
                 long_p
             );
 
@@ -1470,88 +1523,189 @@ pub mod tests {
     }
 
     #[test]
-    fn the_lib_keeps_the_k_of_its_own_era_when_the_next_era_lowers_it() {
-        // An online chain of 50 blocks with k=10, block `i` at slot `i`, which
-        // an era with k=5 follows from slot 50.
+    fn the_lib_reads_the_finality_window_of_each_block_when_the_next_era_lowers_it() {
+        // An online chain of 50 blocks with K=10, block `i` at slot `i`, which
+        // an era with K=5 follows from slot 50.
         // b0 - ... - b39(LIB) - ... - b49
         let eras = schedule(50, config_with(10), [(1, config_with(5))]);
         let (mut cryptarchia, _) =
             create_canonical_chain_over(50.try_into().unwrap(), eras).online();
         assert_eq!(cryptarchia.lib(), hash(&39u64));
 
-        // The blocks of the first era become immutable 10 deep, so the LIB
-        // keeps following 10 blocks behind the tip, up to b49 at b59. Those of
-        // the next era become immutable 5 deep, so b60 moves it up to b55.
+        // The blocks of the first era become immutable 10 slots behind the
+        // tip, up to b49 at b59, which also passes the blocks of the next era
+        // that lie 5 slots behind it.
         for i in 50..=60u64 {
             cryptarchia
                 .receive_block(hash(&i), hash(&(i - 1)), i.into(), UncleSlots::default())
                 .expect("test block to be applied successfully.");
-            let expected_lib = if i < 60 { i - 10 } else { 55 };
+            let expected_lib = if i < 59 { i - 10 } else { i - 5 };
             assert_eq!(cryptarchia.lib(), hash(&expected_lib));
         }
     }
 
     #[test]
-    fn the_lib_keeps_the_k_of_its_own_era_when_the_next_era_raises_it() {
-        // An online chain of 50 blocks with k=10, block `i` at slot `i`, which
-        // an era with k=20 follows from slot 50.
+    fn the_lib_reads_the_finality_window_of_each_block_when_the_next_era_raises_it() {
+        // An online chain of 50 blocks with K=10, block `i` at slot `i`, which
+        // an era with K=20 follows from slot 50.
         // b0 - ... - b39(LIB) - ... - b49
         let eras = schedule(50, config_with(10), [(1, config_with(20))]);
         let (mut cryptarchia, _) =
             create_canonical_chain_over(50.try_into().unwrap(), eras).online();
         assert_eq!(cryptarchia.lib(), hash(&39u64));
 
-        // The blocks of the first era become immutable 10 deep, so the LIB
-        // keeps following 10 blocks behind the tip, up to b50 at b60. Those of
-        // the next era become immutable 20 deep, so it holds at b50 up to b70
-        // and moves up with b71.
+        // The blocks of the first era become immutable 10 slots behind the
+        // tip, up to b49 at b59. Those of the next era become immutable 20
+        // slots behind it, so the LIB holds at b49 up to b69.
         for i in 50..=71u64 {
             cryptarchia
                 .receive_block(hash(&i), hash(&(i - 1)), i.into(), UncleSlots::default())
                 .expect("test block to be applied successfully.");
             let expected_lib = match i {
-                ..=60 => i - 10,
-                61..=70 => 50,
-                _ => 51,
+                ..=59 => i - 10,
+                60..=69 => 49,
+                _ => i - 20,
             };
             assert_eq!(cryptarchia.lib(), hash(&expected_lib));
         }
     }
 
     #[test]
-    fn fork_choice_compares_chains_under_the_era_of_their_common_ancestor() {
-        // An online chain of 25 blocks, block `i` at slot `i`, over an era with
-        // k=10 and, from slot 20, an era with k=2, which the tip is in.
-        // b0 - ... - b14(LIB) - b15 - ... - b21 - ... - b24
-        let eras = schedule(20, config_with(10), [(1, config_with(2))]);
+    fn the_lib_waits_for_the_finality_floor() {
+        // b0 - ... - b10, a block every slot, with K=10 and φ=3.
         let (mut cryptarchia, _) =
-            create_canonical_chain_over(25.try_into().unwrap(), eras).online();
+            create_canonical_chain(11.try_into().unwrap(), Some(config_with_floor(10, 3))).online();
+        assert_eq!(cryptarchia.lib(), hash(&0u64));
+
+        // b20 puts b10 10 slots behind the tip, but only 2 occupied slots
+        // follow b9 and b10.
+        cryptarchia
+            .receive_block(hash(&20u64), hash(&10u64), 20.into(), UncleSlots::default())
+            .unwrap();
+        assert_eq!(cryptarchia.lib(), hash(&8u64));
+
+        cryptarchia
+            .receive_block(hash(&30u64), hash(&20u64), 30.into(), UncleSlots::default())
+            .unwrap();
+        assert_eq!(cryptarchia.lib(), hash(&9u64));
+
+        cryptarchia
+            .receive_block(hash(&31u64), hash(&30u64), 31.into(), UncleSlots::default())
+            .unwrap();
+        assert_eq!(cryptarchia.lib(), hash(&10u64));
+    }
+
+    #[test]
+    fn the_finality_floor_counts_the_slots_of_uncles() {
+        // b0 - ... - b10, a block every slot, with K=10 and φ=3. b20 references
+        // uncles at slots 11 and 12, so 3 occupied slots follow b10.
+        let (mut cryptarchia, _) =
+            create_canonical_chain(11.try_into().unwrap(), Some(config_with_floor(10, 3))).online();
+        let uncle_slots = UncleSlots::try_new(vec![11.into(), 12.into()], TEST_MAX_UNCLES).unwrap();
+        cryptarchia
+            .receive_block(hash(&20u64), hash(&10u64), 20.into(), uncle_slots)
+            .unwrap();
+        assert_eq!(cryptarchia.lib(), hash(&10u64));
+    }
+
+    #[test]
+    fn online_fork_choice_adopts_a_longer_fork_above_the_lib_however_deep() {
+        // b0 - ... - b14(LIB) - b15 - ... - b24, with K=10.
+        let (mut cryptarchia, _) =
+            create_canonical_chain(25.try_into().unwrap(), Some(config_with(10))).online();
         assert_eq!(cryptarchia.lib(), hash(&14u64));
 
-        // A longer fork off b21 is 3 blocks deep from the tip, beyond the k=2
-        // of the era of the common ancestor, so it is not adopted.
-        let mut parent = hash(&21u64);
-        for i in 0..4u64 {
-            let block = hash(&format!("a-{i}"));
-            cryptarchia
-                .receive_block(block, parent, (25 + i).into(), UncleSlots::default())
-                .expect("test block to be applied successfully.");
-            parent = block;
-        }
-        assert_eq!(cryptarchia.tip(), hash(&24u64));
-
-        // A longer fork off b15 is 9 blocks deep: beyond the k=2 of the tip's
-        // era, but within the k=10 of the era of the common ancestor, and
-        // adopted.
+        // A fork off b15 that outgrows the local chain is adopted, though it
+        // replaces 9 blocks.
         let mut parent = hash(&15u64);
         for i in 0..10u64 {
-            let block = hash(&format!("b-{i}"));
+            let block = hash(&format!("fork-{i}"));
             cryptarchia
                 .receive_block(block, parent, (30 + i).into(), UncleSlots::default())
                 .expect("test block to be applied successfully.");
             parent = block;
         }
         assert_eq!(cryptarchia.tip(), parent);
+    }
+
+    #[test]
+    fn online_fork_choice_keeps_the_local_chain_on_a_tie() {
+        // b0 - b1 - b2 (local chain)
+        //    \
+        //     f1 - f2
+        let (mut cryptarchia, _) =
+            create_canonical_chain(3.try_into().unwrap(), Some(config_with(10))).online();
+        for (block, parent, slot) in [("f1", hash(&0u64), 1), ("f2", hash(&"f1"), 2)] {
+            cryptarchia
+                .receive_block(hash(&block), parent, slot.into(), UncleSlots::default())
+                .unwrap();
+        }
+        assert_eq!(cryptarchia.tip(), hash(&2u64));
+    }
+
+    #[test]
+    fn online_fork_choice_breaks_a_tie_between_forks_by_block_id() {
+        // [0] - [9] (local chain)
+        //     \
+        //      [3] - [4]
+        //     \
+        //      [1] - [2]
+        let mut branches = Branches::from_lib([0; 32], [0; 32], 0.into(), 0, UncleSlots::default());
+        for (block, parent, slot) in [
+            ([9; 32], [0; 32], 1),
+            ([3; 32], [0; 32], 1),
+            ([4; 32], [3; 32], 2),
+            ([1; 32], [0; 32], 1),
+            ([2; 32], [1; 32], 2),
+        ] {
+            branches
+                .apply_header(block, parent, slot.into(), UncleSlots::default())
+                .unwrap();
+        }
+        let local_chain = branches.get(&[9; 32]).unwrap();
+        assert_eq!(maxvalid_mc(local_chain, &branches).id, [2; 32]);
+    }
+
+    #[test]
+    fn bootstrap_fork_choice_starts_from_a_block_that_extends_the_local_chain() {
+        // G - b1, with b1 more than K slots after G, where neither holds a
+        // block in the s_gen slots after G.
+        let mut cryptarchia = Cryptarchia::from_genesis(
+            hash(&0u64),
+            single_era(config_with(10)),
+            State::Bootstrapping,
+        );
+        cryptarchia
+            .receive_block(hash(&1u64), hash(&0u64), 40.into(), UncleSlots::default())
+            .unwrap();
+        assert_eq!(cryptarchia.tip(), hash(&1u64));
+    }
+
+    #[test]
+    fn bootstrap_fork_choice_compares_by_density_once_the_fork_is_k_slots_old() {
+        // b0 - ... - b9 - b10, a block every slot, with K=10 and s_gen=25.
+        //                \
+        //                 f1 - f2
+        let cryptarchia = create_canonical_chain(11.try_into().unwrap(), Some(config_with(10)));
+
+        // Within K slots of the divergence, the longer chain wins.
+        let mut young = cryptarchia.clone();
+        for (block, parent, slot) in [("f1", hash(&9u64), 11), ("f2", hash(&"f1"), 12)] {
+            young
+                .receive_block(hash(&block), parent, slot.into(), UncleSlots::default())
+                .unwrap();
+        }
+        assert_eq!(young.tip(), hash(&"f2"));
+
+        // Once the later tip is K slots past the divergence, the denser chain
+        // over the s_gen slots after it wins, and the fork holds no block
+        // there.
+        let mut old = cryptarchia;
+        for (block, parent, slot) in [("f1", hash(&9u64), 40), ("f2", hash(&"f1"), 41)] {
+            old.receive_block(hash(&block), parent, slot.into(), UncleSlots::default())
+                .unwrap();
+        }
+        assert_eq!(old.tip(), hash(&10u64));
     }
 
     #[test]
@@ -1833,7 +1987,7 @@ mod uncle_tests {
         sync::Arc,
     };
 
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::{PositiveRatio, ProperFraction};
 
     use crate::{
         Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleSlots,
@@ -2234,9 +2388,14 @@ mod uncle_tests {
         Config::new(
             NonZero::new(10).unwrap(),
             ProperFraction::new(f_numerator, f_denominator).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            crate::StakeInferenceParams {
+                learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+            },
             uncle_reference_window_in_block,
             max_uncles,
+            NonZero::new(10).unwrap(),
+            0,
         )
     }
 

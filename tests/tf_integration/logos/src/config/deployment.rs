@@ -32,9 +32,17 @@ const DEFAULT_ACTIVE_SLOT_COEFF: NonNegativeRatio =
     NonNegativeRatio::new(1, NonZeroU32::new(10).unwrap());
 const DEFAULT_SECURITY_PARAM: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
-fn constrain_default_uncle_reference_window(
+/// Sets the finality window `K` to the `⌊k/f⌋` slots in which `k` blocks are
+/// expected, with no finality floor, and narrows the uncle reference window to
+/// fit in it.
+pub fn derive_finality_from_k(
     cryptarchia: &mut lb_node::config::deployment::era::ruleset::v1::cryptarchia::Settings,
 ) {
+    cryptarchia.finality_window = lb_cryptarchia_engine::average_slots_for_blocks(
+        cryptarchia.security_param,
+        cryptarchia.slot_activation_coeff.get(),
+    );
+    cryptarchia.finality_floor = 0;
     cryptarchia.uncle_reference_window_in_block = cryptarchia
         .uncle_reference_window_in_block
         .min(cryptarchia.widest_uncle_reference_window());
@@ -89,7 +97,6 @@ pub struct CucumberParameterSet {
     security_parameter: u32,
     slot_duration_secs: u64,
     epoch_stake_distribution_stabilization: u8,
-    epoch_period_nonce_buffer: u8,
     epoch_period_nonce_stabilization: u8,
     slot_activation_coeff_numerator: u32,
     slot_activation_coeff_denominator: u32,
@@ -101,16 +108,15 @@ impl CucumberParameterSet {
         match name {
             // An accelerated happy-path fixture for era-boundary tests. A small
             // k=8 and f=1/2 allow blocks to finalize quickly, while one-second
-            // slots and 3/3/4 phases give a 160-slot epoch. This leaves time to
+            // slots and 4/2 phases give a 96-slot epoch. This leaves time to
             // capture a finalized anchor before the boundary and keeps CI runs
             // short; it does not represent testnet timing or security.
             "cucumber_fixture" => Some(Self {
                 name: "cucumber_fixture",
                 security_parameter: 8,
                 slot_duration_secs: 1,
-                epoch_stake_distribution_stabilization: 3,
-                epoch_period_nonce_buffer: 3,
-                epoch_period_nonce_stabilization: 4,
+                epoch_stake_distribution_stabilization: 4,
+                epoch_period_nonce_stabilization: 2,
                 slot_activation_coeff_numerator: 1,
                 slot_activation_coeff_denominator: 2,
             }),
@@ -121,21 +127,19 @@ impl CucumberParameterSet {
                 security_parameter: 3,
                 slot_duration_secs: 1,
                 epoch_stake_distribution_stabilization: 1,
-                epoch_period_nonce_buffer: 1,
                 epoch_period_nonce_stabilization: 1,
                 slot_activation_coeff_numerator: 1,
                 slot_activation_coeff_denominator: 10,
             }),
-            // An accelerated approximation of testnet: one-second slots, 3/3/4
-            // phases and f=1/30, but k=10 and 3,000-slot epochs instead of the
-            // actual testnet's k=1000 and 300,000-slot epochs.
+            // An accelerated approximation of testnet: one-second slots, 4/2
+            // phases and f=1/30, but k=10 and 1,800-slot epochs instead of the
+            // testnet's k=120 and 21,600-slot epochs.
             "testnet_representative" => Some(Self {
                 name: "testnet_representative",
                 security_parameter: 10,
                 slot_duration_secs: 1,
-                epoch_stake_distribution_stabilization: 3,
-                epoch_period_nonce_buffer: 3,
-                epoch_period_nonce_stabilization: 4,
+                epoch_stake_distribution_stabilization: 4,
+                epoch_period_nonce_stabilization: 2,
                 slot_activation_coeff_numerator: 1,
                 slot_activation_coeff_denominator: 30,
             }),
@@ -160,10 +164,9 @@ impl CucumberParameterSet {
     }
 
     #[must_use]
-    pub const fn phases(self) -> (u8, u8, u8) {
+    pub const fn phases(self) -> (u8, u8) {
         (
             self.epoch_stake_distribution_stabilization,
-            self.epoch_period_nonce_buffer,
             self.epoch_period_nonce_stabilization,
         )
     }
@@ -192,15 +195,12 @@ impl CucumberParameterSet {
                 epoch_config.epoch_stake_distribution_stabilization =
                     NonZero::new(self.epoch_stake_distribution_stabilization)
                         .expect("named Cucumber phase must be non-zero");
-                epoch_config.epoch_period_nonce_buffer =
-                    NonZero::new(self.epoch_period_nonce_buffer)
-                        .expect("named Cucumber phase must be non-zero");
                 epoch_config.epoch_period_nonce_stabilization =
                     NonZero::new(self.epoch_period_nonce_stabilization)
                         .expect("named Cucumber phase must be non-zero");
                 parameters.time.slot_duration_in_seconds = NonZero::new(self.slot_duration_secs)
                     .expect("named Cucumber slot duration must be non-zero");
-                constrain_default_uncle_reference_window(cryptarchia);
+                derive_finality_from_k(cryptarchia);
             })
             .expect("The selected Cucumber parameter set must be valid.");
     }
@@ -436,7 +436,7 @@ impl TopologyConfig {
                         .active_slot_coeff
                         .try_into()
                         .expect("The topology's slot activation coefficient must be valid.");
-                    constrain_default_uncle_reference_window(cryptarchia);
+                    derive_finality_from_k(cryptarchia);
                 })
                 .expect("The changed deployment must be valid.");
         }
@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(eras.len(), 2);
         assert_eq!(eras[0].first_slot.into_inner(), 0);
         assert_eq!(eras[1].first_epoch.into_inner(), 1);
-        assert_eq!(eras[1].first_slot.into_inner(), 160);
+        assert_eq!(eras[1].first_slot.into_inner(), 96);
         assert_ne!(
             eras[0].parameters.fork_digest,
             eras[1].parameters.fork_digest
@@ -771,7 +771,7 @@ mod tests {
                 .genesis_era_parameters()
                 .cryptarchia
                 .uncle_reference_window_in_block,
-            4
+            7
         );
         assert_cucumber_fixture_parameters(settings.genesis_era_parameters());
     }
@@ -807,7 +807,7 @@ mod tests {
             eras.iter()
                 .map(|era| era.first_slot.into_inner())
                 .collect::<Vec<_>>(),
-            [0, 160, 480]
+            [0, 96, 288]
         );
         for pair in eras.windows(2) {
             assert_ne!(
@@ -826,16 +826,16 @@ mod tests {
                 .genesis_era_parameters()
                 .cryptarchia
                 .uncle_reference_window_in_block,
-            4
+            7
         );
     }
 
     #[test]
     fn cucumber_parameter_sets_validate_and_derive_expected_deployment_values() {
         for (name, k, f, phases, slots_per_epoch, uncle_window) in [
-            ("cucumber_fixture", 8, (1, 2), (3, 3, 4), 160, 4),
-            ("fast_repro", 3, (1, 10), (1, 1, 1), 90, 1),
-            ("testnet_representative", 10, (1, 30), (3, 3, 4), 3_000, 6),
+            ("cucumber_fixture", 8, (1, 2), (4, 2), 96, 7),
+            ("fast_repro", 3, (1, 10), (1, 1), 60, 2),
+            ("testnet_representative", 10, (1, 30), (4, 2), 1_800, 9),
         ] {
             let parameter_set = CucumberParameterSet::from_name(name)
                 .unwrap_or_else(|| panic!("profile {name} should exist"));
@@ -867,7 +867,6 @@ mod tests {
                         .epoch_config
                         .epoch_stake_distribution_stabilization
                         .get(),
-                    cryptarchia.epoch_config.epoch_period_nonce_buffer.get(),
                     cryptarchia
                         .epoch_config
                         .epoch_period_nonce_stabilization
@@ -913,7 +912,7 @@ mod tests {
         assert!(
             settings
                 .update_genesis_era_parameters(|parameters| {
-                    parameters.cryptarchia.uncle_reference_window_in_block = 5;
+                    parameters.cryptarchia.uncle_reference_window_in_block = 8;
                 })
                 .is_err()
         );
@@ -972,14 +971,13 @@ mod tests {
                     .epoch_config
                     .epoch_stake_distribution_stabilization
                     .get(),
-                cryptarchia.epoch_config.epoch_period_nonce_buffer.get(),
                 cryptarchia
                     .epoch_config
                     .epoch_period_nonce_stabilization
                     .get(),
             ),
-            (3, 3, 4)
+            (4, 2)
         );
-        assert_eq!(cryptarchia.slots_per_epoch(), 160);
+        assert_eq!(cryptarchia.slots_per_epoch(), 96);
     }
 }

@@ -46,18 +46,17 @@ Feature: Blend diagnostics
       | fast_repro             |
 
   @blend_debug @blend_tsi_diagnostic
-  Scenario Outline: Find stable accelerated Blend epoch configuration for k=<k>, phases=<p1>_<p2>_<p3>, f=1_div_<f_denominator>
+  Scenario Outline: Find stable accelerated Blend epoch configuration for k=<k>, phases=<p1>_<p2>, f=1_div_<f_denominator>
     Given I have a cluster with capacity of 10 nodes
     And the first 10 nodes are declared as blend providers
     And the cluster uses SDP funding of 10000000 per provider split across 5 notes
 
     And the cluster uses cryptarchia security parameter <k>
-    # W is the widest that k allows, floor(0.6k), to reduce pruning-related instability while retaining uncle activity.
+    # W stays below the finality window, to reduce pruning-related instability while retaining uncle activity.
     And I have deployment config override "eras.0.cryptarchia.uncle_reference_window_in_block" as "<uncle_window>"
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "1"
     And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_stake_distribution_stabilization" as "<p1>"
-    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_period_nonce_buffer" as "<p2>"
-    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_period_nonce_stabilization" as "<p3>"
+    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_period_nonce_stabilization" as "<p2>"
     And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "1"
     And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.denominator" as "<f_denominator>"
     And I have deployment config override "eras.0.blend.common.num_blend_layers" as "1"
@@ -82,15 +81,15 @@ Feature: Blend diagnostics
     Then I stop all nodes
 
     Examples:
-      | k  | uncle_window | p1 | p2 | p3 | f_denominator | transitions |
-      | 3  | 1            | 1  | 1  | 1  | 10            | 10          |
-      | 5  | 3            | 3  | 3  | 4  | 10            | 10          |
-      | 10 | 6            | 3  | 3  | 4  | 30            | 10          |
-      | 15 | 9            | 3  | 3  | 4  | 30            | 10          |
-      | 20 | 12           | 3  | 3  | 4  | 30            | 10          |
-      | 25 | 12           | 3  | 3  | 4  | 30            | 10          |
-      | 30 | 12           | 3  | 3  | 4  | 30            | 10          |
-      | 35 | 12           | 3  | 3  | 4  | 30            | 10          |
+      | k  | uncle_window | p1 | p2 | f_denominator | transitions |
+      | 3  | 1            | 1  | 1  | 10            | 10          |
+      | 5  | 3            | 4  | 2  | 10            | 10          |
+      | 10 | 6            | 4  | 2  | 30            | 10          |
+      | 15 | 9            | 4  | 2  | 30            | 10          |
+      | 20 | 12           | 4  | 2  | 30            | 10          |
+      | 25 | 12           | 4  | 2  | 30            | 10          |
+      | 30 | 12           | 4  | 2  | 30            | 10          |
+      | 35 | 12           | 4  | 2  | 30            | 10          |
 
   @blend_debug @blend_tsi_diagnostic @blend_fork_diagnostic
   Scenario Outline: Observe EDGE fork churn after Blend provider reachability outage and partial recovery parameter_set=<parameter_set>

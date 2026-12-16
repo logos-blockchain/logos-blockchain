@@ -1134,9 +1134,15 @@ mod tests {
                 crate::tests::single_consensus_era(Config::new(
                     NonZero::new(1).unwrap(),
                     slot_activation_coeff,
-                    1f64.try_into().expect("1 > 0"),
+                    lb_cryptarchia_engine::StakeInferenceParams {
+                        learning_rate: lb_utils::math::PositiveRatio::new(1, 1.try_into().unwrap())
+                            .unwrap(),
+                        retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+                    },
                     12.try_into().unwrap(),
                     4,
+                    std::num::NonZeroU64::MIN,
+                    0,
                 )),
                 lb_cryptarchia_engine::State::Bootstrapping,
                 0.into(),

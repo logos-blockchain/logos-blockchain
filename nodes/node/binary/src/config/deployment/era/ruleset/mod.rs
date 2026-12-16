@@ -61,8 +61,9 @@ impl EraRuleset {
     #[must_use]
     pub const fn epoch_length(&self) -> NonZero<u64> {
         match self {
-            Self::V1(parameters) => NonZero::new(parameters.cryptarchia.slots_per_epoch())
-                .expect("an epoch has at least one slot: its phases and base period are not zero"),
+            Self::V1(parameters) => NonZero::new(parameters.cryptarchia.slots_per_epoch()).expect(
+                "an epoch has at least one slot: its phases and finality window are not zero",
+            ),
         }
     }
 

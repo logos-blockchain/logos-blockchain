@@ -153,7 +153,6 @@ fn ledger_config_for_era(era: &EraDefinition) -> lb_ledger::Config {
         max_transactions_size: deployment.max_transactions_size,
         max_op_data_size: deployment.max_op_data_size(),
         epoch_config: EpochConfig {
-            epoch_period_nonce_buffer: deployment.epoch_config.epoch_period_nonce_buffer,
             epoch_period_nonce_stabilization: deployment
                 .epoch_config
                 .epoch_period_nonce_stabilization,

@@ -1,4 +1,4 @@
-use lb_cryptarchia_engine::Epoch;
+use lb_cryptarchia_engine::{Epoch, StakeInferenceParams};
 use lb_log_targets::{diagnostic::BLEND_REACHABILITY, ledger};
 
 use crate::config::{EraScheduledConfig, config_for_epoch};
@@ -9,7 +9,7 @@ pub const PRECISION: u64 = 1000;
 
 #[derive(Copy, Clone)]
 pub struct StakeInference {
-    learning_rate: f64,
+    params: StakeInferenceParams,
     slot_activation_coefficient: f64,
     period: u64,
 }
@@ -18,12 +18,12 @@ impl StakeInference {
     /// The inference closing `epoch`: it measures the block density of `epoch`
     /// with the slot activation coefficient and the period of the era of
     /// `epoch`, and infers the total stake of the epoch after it with the
-    /// learning rate of the era of that epoch.
+    /// learning rate and the retained share of the era of that epoch.
     pub fn after_epoch(eras: &EraScheduledConfig, epoch: Epoch) -> Self {
         let measured = config_for_epoch(eras, epoch);
         let inferred = config_for_epoch(eras, epoch.strict_add(1.into()));
         Self {
-            learning_rate: inferred.consensus_config.stake_inference_learning_rate(),
+            params: inferred.consensus_config.stake_inference(),
             slot_activation_coefficient: measured.consensus_config.slot_activation_coeff().as_f64(),
             period: measured.total_stake_inference_period(),
         }
@@ -38,8 +38,6 @@ impl StakeInference {
         total_stake_estimate: u64,
         measured_block_density: u64,
     ) -> u64 {
-        let learning_rate_with_precision: u64 =
-            f64::trunc(self.learning_rate * PRECISION as f64) as u64;
         let slot_activation_coefficient_with_precision: i128 =
             (self.slot_activation_coefficient * PRECISION as f64).trunc() as i128;
         let total_stake_estimate_with_precision: i128 =
@@ -53,11 +51,20 @@ impl StakeInference {
         let slot_activation_error_with_precision: i128 = total_stake_estimate_with_precision
             * density_difference_with_precision
             / expected_density_with_precision;
-        let correction: i128 = (i128::from(learning_rate_with_precision)
-            * slot_activation_error_with_precision)
+        let StakeInferenceParams {
+            learning_rate,
+            retained_share,
+        } = self.params;
+        let (learning_rate, retained_share) = (learning_rate.get(), retained_share.get());
+        let correction: i128 = i128::from(learning_rate.numerator)
+            * slot_activation_error_with_precision
+            / i128::from(learning_rate.denominator.get());
+        let retained: i128 = i128::from(retained_share.numerator)
+            * total_stake_estimate_with_precision
+            / i128::from(retained_share.denominator.get());
+        let new_total_stake_estimate = (total_stake_estimate_with_precision - correction)
+            .max(retained)
             / i128::from(PRECISION);
-        let new_total_stake_estimate =
-            (total_stake_estimate_with_precision - correction) / i128::from(PRECISION);
 
         tracing::trace!(
             target: LOG_TARGET,
@@ -67,7 +74,8 @@ impl StakeInference {
             new_total_stake = new_total_stake_estimate,
             measured_density = measured_block_density,
             expected_density = expected_density_with_precision / i128::from(PRECISION),
-            learning_rate = self.learning_rate,
+            learning_rate = ?learning_rate,
+            retained_share = ?retained_share,
             period = self.period(),
             "TSI update"
         );
@@ -95,7 +103,6 @@ mod tests {
     };
 
     const SECURITY_PARAM: u32 = 10;
-    const LEARNING_RATE: f64 = 1f64;
 
     #[test]
     fn test_total_stake_inference_zero_block_density() {
@@ -107,8 +114,21 @@ mod tests {
         let result = inference
             .total_stake_inference::<PRECISION>(total_stake_estimate, period_block_density);
 
-        // minimum stake is 1
-        assert_eq!(result, 1);
+        // Half of the error would take it to 500, but it keeps 3/4 of itself.
+        assert_eq!(result, 750);
+    }
+
+    #[test]
+    fn test_total_stake_inference_corrects_by_the_learning_rate() {
+        let config = config(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
+        let inference = StakeInference::after_epoch(&single_era(config), Epoch::genesis());
+        let measured_block_density = expected_density(&inference) * 3 / 4;
+
+        let result = inference.total_stake_inference::<PRECISION>(1000, measured_block_density);
+
+        // A quarter of the density is missing, and half of that error is
+        // corrected.
+        assert_eq!(result, 875);
     }
 
     #[test]
@@ -182,16 +202,20 @@ mod tests {
     fn config(slot_activation_coeff: ProperFraction) -> Config {
         Config {
             epoch_config: lb_cryptarchia_engine::EpochConfig {
-                epoch_stake_distribution_stabilization: 3.try_into().unwrap(),
-                epoch_period_nonce_buffer: 3.try_into().unwrap(),
-                epoch_period_nonce_stabilization: 4.try_into().unwrap(),
+                epoch_stake_distribution_stabilization: 4.try_into().unwrap(),
+                epoch_period_nonce_stabilization: 2.try_into().unwrap(),
             },
             consensus_config: lb_cryptarchia_engine::Config::new(
                 SECURITY_PARAM.try_into().unwrap(),
                 slot_activation_coeff,
-                LEARNING_RATE.try_into().unwrap(),
+                StakeInferenceParams {
+                    learning_rate: PositiveRatio::new(1, 2.try_into().unwrap()).unwrap(),
+                    retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+                },
                 12.try_into().unwrap(),
                 4,
+                100.try_into().unwrap(),
+                0,
             ),
             // Not used in the tests
             sdp_config: crate::mantle::sdp::Config {

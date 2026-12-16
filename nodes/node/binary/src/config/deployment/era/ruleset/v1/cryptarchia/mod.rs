@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64},
+    num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128},
     ops::Deref,
 };
 
@@ -10,16 +10,15 @@ use lb_core::{
     sdp::{InactivityPeriod, MinStake, ServiceType},
 };
 use lb_cryptarchia_engine::{
-    Config as ConsensusConfig, average_slots_for_blocks, base_period_length,
-    expected_blocks_per_epoch, genesis_density_window, max_allowed_uncle_reference_window_in_block,
-    time::epoch_length,
+    Config as ConsensusConfig, StakeInferenceParams, average_slots_for_blocks,
+    expected_blocks_per_epoch, genesis_density_window, time::epoch_length,
 };
 use lb_groth16::ModulusShift;
 use lb_ledger::cryptarchia::STAKE_INFERENCE_PRECISION;
 use lb_libp2p::cryptarchia_sync::max_blocks_response_size;
 use lb_pow_service::single_claim_tx_size;
 use lb_utils::{
-    math::{NonNegativeF64, NonNegativeRatio, ProperFraction},
+    math::{NonNegativeRatio, PositiveRatio, ProperFraction},
     net::MAX_WIRE_MESSAGE_SIZE,
 };
 use serde::{Deserialize, Serialize};
@@ -36,8 +35,19 @@ pub(crate) mod codec;
 pub struct Settings {
     pub epoch_config: EpochConfig,
     pub security_param: NonZeroU32,
+    /// `K`, the slots a block must lie behind the local tip to become
+    /// immutable.
+    pub finality_window: NonZeroU64,
+    /// `φ`, the occupied slots that must follow a block for it to become
+    /// immutable.
+    pub finality_floor: u64,
     pub slot_activation_coeff: SlotActivationCoeff,
-    pub learning_rate: NonNegativeF64,
+    /// `beta`, the share of the measured error each total stake inference
+    /// corrects.
+    pub learning_rate: PositiveRatio,
+    /// `gamma`, the least share of the current total stake estimate the next
+    /// one keeps.
+    pub retained_share: ProperFraction,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.
@@ -65,31 +75,47 @@ impl Settings {
         // density over these slots.
         let (security_param, slot_activation_coeff) =
             (self.security_param, self.slot_activation_coeff.get());
+        let s_gen = genesis_density_window(security_param, slot_activation_coeff);
         ensure!(
-            genesis_density_window(security_param, slot_activation_coeff) > 0,
+            s_gen > 0,
             "The Genesis density window `s_gen = ⌊k/4f⌋` holds no slot at k = {security_param} \
              and f = {}/{}.",
             slot_activation_coeff.numerator,
             slot_activation_coeff.denominator
         );
-
-        let window = self.uncle_reference_window_in_block;
-        let widest = self.widest_uncle_reference_window();
+        // The Bootstrap rule compares a fork by density once it is `K` slots
+        // old, when two density windows must fit in its age.
+        let finality_window = self.finality_window;
         ensure!(
-            window <= widest,
-            "The uncle reference window of {window} blocks is wider than ⌊0.6k⌋, {widest} blocks."
+            u128::from(s_gen) * 2 <= u128::from(finality_window.get()),
+            "Two Genesis density windows of {s_gen} slots do not fit in the finality window of \
+             {finality_window} slots."
         );
-        // While the latest immutable block still lies in the previous era, an
-        // uncle's parent must not lie below it.
-        if let Some(previous) = previous {
-            let window = self.consensus_config().uncle_reference_window_in_slot();
-            let finalization_window = previous.consensus_config().slot_security_param().get();
+
+        // An uncle's parent must lie above the latest immutable block, which
+        // lies `K` slots behind the tip under this era, or under the previous
+        // one while it is still in it.
+        let window = self.consensus_config().uncle_reference_window_in_slot();
+        for finality_window in core::iter::once(finality_window)
+            .chain(previous.map(|previous| previous.finality_window))
+        {
             ensure!(
-                u128::from(window) * 5 <= u128::from(finalization_window),
-                "The uncle reference window of {window} slots is wider than a fifth of the \
-                 previous era's finalization window, {finalization_window} slots."
+                window < finality_window.get(),
+                "The uncle reference window of {window} slots is not below the finality window of \
+                 {finality_window} slots."
             );
         }
+
+        // Above 2, each correction overshoots by more than the error and the
+        // estimate does not settle.
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = self.learning_rate.get();
+        ensure!(
+            u64::from(numerator) < 2 * u64::from(denominator.get()),
+            "The learning rate {numerator}/{denominator} is not below 2."
+        );
 
         self.validate_sizes()?;
 
@@ -188,21 +214,25 @@ impl Settings {
         Ok(())
     }
 
-    /// `⌊0.6k⌋`: the widest uncle reference window `W` the era allows, in
-    /// blocks, whose `W·f⁻¹` slots then span about a fifth of the slots a block
-    /// takes to become immutable.
+    /// The widest uncle reference window `W` the era allows, in blocks, whose
+    /// `W·f⁻¹` slots stay below the finality window.
     #[must_use]
     pub fn widest_uncle_reference_window(&self) -> u32 {
-        max_allowed_uncle_reference_window_in_block(self.security_param)
+        let NonNegativeRatio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.get().get();
+        let widest = (u128::from(self.finality_window.get()) * u128::from(numerator) - 1)
+            / NonZeroU128::from(denominator);
+        u32::try_from(widest).unwrap_or(u32::MAX)
     }
 
     #[must_use]
     pub const fn slots_per_epoch(&self) -> u64 {
         epoch_length(
             self.epoch_config.epoch_stake_distribution_stabilization,
-            self.epoch_config.epoch_period_nonce_buffer,
             self.epoch_config.epoch_period_nonce_stabilization,
-            base_period_length(self.security_param, self.slot_activation_coeff.get()),
+            self.finality_window,
         )
     }
 
@@ -262,9 +292,14 @@ impl Settings {
         ConsensusConfig::new(
             self.security_param,
             self.slot_activation_coeff.get(),
-            self.learning_rate,
+            StakeInferenceParams {
+                learning_rate: self.learning_rate,
+                retained_share: self.retained_share,
+            },
             self.uncle_reference_window_in_block,
             self.max_uncles,
+            self.finality_window,
+            self.finality_floor,
         )
     }
 }
@@ -324,15 +359,9 @@ impl From<SlotActivationCoeff> for NonNegativeRatio {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, BinaryEncode)]
 pub struct EpochConfig {
-    // The stake distribution is always taken at the beginning of the previous epoch.
-    // This parameters controls how many slots to wait for it to be stabilized
-    // The value is computed as epoch_stake_distribution_stabilization * int(floor(k / f))
+    /// The Stake Distribution Snapshot phase, in finality windows.
     pub epoch_stake_distribution_stabilization: NonZero<u8>,
-    // This parameter controls how many slots we wait after the stake distribution
-    // snapshot has stabilized to take the nonce snapshot.
-    pub epoch_period_nonce_buffer: NonZero<u8>,
-    // This parameter controls how many slots we wait for the nonce snapshot to be considered
-    // stabilized
+    /// The Lottery Constants Finalization phase, in finality windows.
     pub epoch_period_nonce_stabilization: NonZero<u8>,
 }
 

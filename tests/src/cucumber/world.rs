@@ -35,6 +35,7 @@ use lb_testing_framework::{
     configs::{
         deployment::{
             CucumberParameterSet, EraBoundarySchedule, NodeBinaryProfile, SdpFundingConfig,
+            derive_finality_from_k,
         },
         wallet::WalletAccount,
     },
@@ -156,11 +157,7 @@ impl ManualNodeConfigOverrides {
                 .update_genesis_era_parameters(|parameters| {
                     let cryptarchia = &mut parameters.cryptarchia;
                     cryptarchia.security_param = security_param;
-                    // A lower `k` narrows the widest uncle reference window the
-                    // era allows.
-                    cryptarchia.uncle_reference_window_in_block = cryptarchia
-                        .uncle_reference_window_in_block
-                        .min(cryptarchia.widest_uncle_reference_window());
+                    derive_finality_from_k(cryptarchia);
                 })
                 .expect("The changed deployment must be valid.");
         }

@@ -21,7 +21,8 @@ use lb_storage_service::{
 };
 use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, LbcManualCluster, LbcNodeConfig, NodeHttpClient,
-    TopologyConfig as TfTopologyConfig, USER_CONFIG_FILE, ensure_node_binary_built, node_db_subdir,
+    TopologyConfig as TfTopologyConfig, USER_CONFIG_FILE,
+    configs::deployment::derive_finality_from_k, ensure_node_binary_built, node_db_subdir,
 };
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
@@ -386,9 +387,7 @@ async fn start_recovery_fixture(
                                 NonNegativeRatio::new(9, NonZero::new(10).unwrap())
                                     .try_into()
                                     .expect("9/10 should be a valid slot activation coefficient");
-                            cryptarchia.uncle_reference_window_in_block = cryptarchia
-                                .uncle_reference_window_in_block
-                                .min(cryptarchia.widest_uncle_reference_window());
+                            derive_finality_from_k(cryptarchia);
                         })?;
 
                     let service = &mut config.user.cryptarchia.service;

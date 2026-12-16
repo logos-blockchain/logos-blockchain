@@ -1649,18 +1649,22 @@ fn ledger_config_with_uncles(
         },
     );
     let epoch_config = EpochConfig {
-        epoch_stake_distribution_stabilization: 3.try_into().unwrap(),
-        epoch_period_nonce_buffer: 3.try_into().unwrap(),
-        epoch_period_nonce_stabilization: 4.try_into().unwrap(),
+        epoch_stake_distribution_stabilization: 60.try_into().unwrap(),
+        epoch_period_nonce_stabilization: 40.try_into().unwrap(),
     };
     let consensus_config = lb_cryptarchia_engine::Config::new(
         security_param,
         ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-        1.0.try_into().unwrap(),
+        lb_cryptarchia_engine::StakeInferenceParams {
+            learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+            retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+        },
         uncle_reference_window_in_block,
         max_uncles,
+        security_param.into(),
+        0,
     );
-    let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+    let epoch_length = epoch_config.epoch_length(consensus_config.finality_window());
 
     lb_ledger::Config {
         epoch_config,

@@ -26,7 +26,10 @@ use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use futures::stream::{self, StreamExt as _};
 use lb_node::config::RunConfig;
-use lb_testing_framework::{DeploymentBuilder, LbcEnv, TopologyConfig as TfTopologyConfig};
+use lb_testing_framework::{
+    DeploymentBuilder, LbcEnv, TopologyConfig as TfTopologyConfig,
+    configs::deployment::derive_finality_from_k,
+};
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
     common::manual_cluster::{
@@ -70,8 +73,7 @@ fn config(mut config: RunConfig) -> RunConfig {
         .update_genesis_era_parameters(|parameters| {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.security_param = 5.try_into().unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 3;
+            derive_finality_from_k(&mut parameters.cryptarchia);
             // Fast block production to speed up the test
             parameters.cryptarchia.slot_activation_coeff =
                 NonNegativeRatio::new(1, 2.try_into().unwrap())

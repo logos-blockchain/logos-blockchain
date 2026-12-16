@@ -521,16 +521,20 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(2).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().unwrap(),
+            lb_cryptarchia_engine::StakeInferenceParams {
+                learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+            },
             12,
             4,
+            NonZero::new(20).unwrap(),
+            0,
         );
         let epoch_config = lb_cryptarchia_engine::EpochConfig {
-            epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
-            epoch_period_nonce_buffer: 1.try_into().unwrap(),
+            epoch_stake_distribution_stabilization: 2.try_into().unwrap(),
             epoch_period_nonce_stabilization: 1.try_into().unwrap(),
         };
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(consensus_config.finality_window());
 
         LedgerState::from_utxos(
             utxos,

@@ -841,16 +841,20 @@ mod pol_tests {
     pub fn test_config() -> lb_ledger::Config {
         lb_ledger::Config {
             epoch_config: EpochConfig {
-                epoch_stake_distribution_stabilization: NonZero::new(3u8).unwrap(),
-                epoch_period_nonce_buffer: NonZero::new(3).unwrap(),
+                epoch_stake_distribution_stabilization: NonZero::new(6u8).unwrap(),
                 epoch_period_nonce_stabilization: NonZero::new(4).unwrap(),
             },
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(5).unwrap(),
                 ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-                1f64.try_into().expect("1 > 0"),
+                lb_cryptarchia_engine::StakeInferenceParams {
+                    learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                    retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+                },
                 12,
                 4,
+                NonZero::new(50).unwrap(),
+                0,
             ),
             sdp_config: SdpConfig {
                 service_params: Arc::new(

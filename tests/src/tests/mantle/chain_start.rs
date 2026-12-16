@@ -4,7 +4,8 @@ use lb_chain_service::PhaseTag;
 use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
 use lb_testing_framework::{
     DeploymentBuilder, NodeHttpClient, TopologyConfig as TfTopologyConfig,
-    configs::deployment::NodeBinaryProfile, ensure_node_binary_built,
+    configs::deployment::{NodeBinaryProfile, derive_finality_from_k},
+    ensure_node_binary_built,
 };
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
@@ -102,7 +103,6 @@ fn test_config(mut config: RunConfig) -> RunConfig {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
-                epoch_period_nonce_buffer: 1.try_into().unwrap(),
                 epoch_period_nonce_stabilization: 1.try_into().unwrap(),
             };
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
@@ -110,8 +110,7 @@ fn test_config(mut config: RunConfig) -> RunConfig {
                 NonNegativeRatio::new(1, 10.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            derive_finality_from_k(&mut parameters.cryptarchia);
         })
         .expect("The changed deployment must be valid.");
 

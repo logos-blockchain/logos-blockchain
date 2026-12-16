@@ -11,8 +11,9 @@ use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_node::config::RunConfig;
 use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, LbcManualCluster, NodeHttpClient, TopologyConfig,
-    configs::wallet::WalletConfig, internal::DeploymentPlan, is_truthy_env,
-    record_system_monitor_event, register_system_monitor_output_file,
+    configs::{deployment::derive_finality_from_k, wallet::WalletConfig},
+    internal::DeploymentPlan,
+    is_truthy_env, record_system_monitor_event, register_system_monitor_output_file,
     unregister_system_monitor_output_file,
 };
 use lb_utils::math::NonNegativeRatio;
@@ -196,8 +197,7 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
                 NonNegativeRatio::new(1, 2.try_into().expect("nonzero"))
                     .try_into()
                     .expect("1/2 is a valid slot activation coefficient");
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            derive_finality_from_k(&mut parameters.cryptarchia);
         })
         .expect("The changed deployment must be valid.");
     config

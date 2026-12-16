@@ -985,6 +985,7 @@ mod tests {
                 .deployment
                 .update_genesis_era_parameters(|parameters| {
                     parameters.cryptarchia.security_param = std::num::NonZeroU32::new(30).unwrap();
+                    crate::config::deployment::derive_finality_from_k(&mut parameters.cryptarchia);
                 })
                 .unwrap();
             assert_eq!(

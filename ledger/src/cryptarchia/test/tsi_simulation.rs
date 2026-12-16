@@ -38,7 +38,7 @@ use lb_core::{
 use lb_cryptarchia_engine::{Branch, Cryptarchia, Slot, State, UncleSlots};
 use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::ZkKey;
-use lb_utils::math::ProperFraction;
+use lb_utils::math::{PositiveRatio, ProperFraction};
 use num_bigint::BigUint;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
@@ -186,9 +186,14 @@ fn simulation_config() -> Config {
             NonZero::new(SLOT_ACTIVATION_COEFF.1).unwrap(),
         )
         .unwrap(),
-        1f64.try_into().expect("1 > 0"),
+        lb_cryptarchia_engine::StakeInferenceParams {
+            learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+            retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+        },
         UNCLE_REFERENCE_WINDOW_IN_BLOCK,
         4,
+        NonZero::new(1_000).unwrap(),
+        0,
     );
     config
 }

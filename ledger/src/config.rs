@@ -21,7 +21,7 @@ pub type EraScheduledConfig = EraSchedule<Config>;
 
 pub use lb_core::mantle::ConsensusExcludedKeys;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Config {
     pub epoch_config: lb_cryptarchia_engine::EpochConfig,
     pub consensus_config: lb_cryptarchia_engine::Config,
@@ -49,22 +49,20 @@ impl Config {
     }
 
     #[must_use]
-    pub const fn base_period_length(&self) -> NonZero<u64> {
-        self.consensus_config.base_period_length()
+    pub const fn finality_window(&self) -> NonZero<u64> {
+        self.consensus_config.finality_window()
     }
 
     #[must_use]
     pub const fn epoch_length(&self) -> u64 {
-        self.epoch_config
-            .epoch_length(self.consensus_config.base_period_length())
+        self.epoch_config.epoch_length(self.finality_window())
     }
 
     /// `N_b`: the number of blocks a full epoch is expected to produce.
     ///
     /// Deliberately derived rather than configured. It is fixed by the epoch
-    /// schedule and the slot activation coefficient — it works out to `10k`
-    /// for the standard 3/3/4 phase split — so a hand-set value that disagreed
-    /// with them would silently mis-scale the per-claim `PoW` reward.
+    /// schedule and the slot activation coefficient, so a hand-set value that
+    /// disagreed with them would silently mis-scale the per-claim `PoW` reward.
     #[must_use]
     pub const fn expected_blocks_per_epoch(&self) -> NonZeroU64 {
         lb_cryptarchia_engine::expected_blocks_per_epoch(
@@ -87,20 +85,17 @@ impl Config {
         NonZeroU128::new(denominator).expect("product of non-zero values is non-zero")
     }
 
-    /// The number of slots in Stake Distribution Snapshot + Buffer phases
+    /// The number of slots in the Stake Distribution Snapshot phase.
     #[must_use]
     pub fn nonce_contribution_period(&self) -> u64 {
-        self.base_period_length().get().strict_mul(
-            u64::from(NonZeroU64::from(
-                self.epoch_config.epoch_period_nonce_buffer,
-            ))
-            .strict_add(u64::from(NonZeroU64::from(
+        self.finality_window()
+            .get()
+            .strict_mul(u64::from(NonZeroU64::from(
                 self.epoch_config.epoch_stake_distribution_stabilization,
-            ))),
-        )
+            )))
     }
 
-    /// The number of slots in Stake Distribution Snapshot + Buffer phases
+    /// The number of slots in the Stake Distribution Snapshot phase.
     #[must_use]
     pub fn total_stake_inference_period(&self) -> u64 {
         self.nonce_contribution_period()
@@ -110,8 +105,8 @@ impl Config {
     /// snapshots the nonce and the total stake of the next epoch: the first
     /// slot of its last phase.
     ///
-    /// If epoch length is 100 slots, and epoch phases are 3/3/4 slots, the
-    /// epoch that starts at slot 100 snapshots them at slot 160.
+    /// If epoch length is 60 slots, and epoch phases are 4/2 finality windows,
+    /// the epoch that starts at slot 60 snapshots them at slot 100.
     #[must_use]
     pub fn next_epoch_snapshot(&self, first_slot: Slot) -> Slot {
         Slot::new(
@@ -124,8 +119,7 @@ impl Config {
 
 impl EpochLength for Config {
     fn epoch_length(&self) -> NonZero<u64> {
-        NonZero::new(self.epoch_config.epoch_length(self.base_period_length()))
-            .expect("an epoch holds at least one slot")
+        NonZero::new(self.epoch_length()).expect("an epoch holds at least one slot")
     }
 }
 
@@ -150,8 +144,8 @@ pub fn pow_slot_windows(eras: &EraScheduledConfig) -> PowSlotWindows {
 
 /// The slot at which the nonce for a given epoch is snapshotted
 ///
-/// If epoch length is 100 slots, and epoch phases are 3/3/4 slots,
-/// the nonce for epoch 1 will be snapshotted at slot 60, which is the 1st
+/// If the finality window is 10 slots and the epoch phases are 4/2 of them,
+/// the nonce for epoch 1 will be snapshotted at slot 40, which is the 1st
 /// slot of the last phase of epoch 0.
 #[must_use]
 pub fn nonce_snapshot(eras: &EraScheduledConfig, non_genesis_epoch: NonZeroU32) -> Slot {
@@ -1025,18 +1019,22 @@ mod tests {
     #[test]
     fn epoch_snapshots() {
         let epoch_config = EpochConfig {
-            epoch_stake_distribution_stabilization: NonZero::new(3u8).unwrap(),
-            epoch_period_nonce_buffer: NonZero::new(3).unwrap(),
+            epoch_stake_distribution_stabilization: NonZero::new(6u8).unwrap(),
             epoch_period_nonce_stabilization: NonZero::new(4).unwrap(),
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::StakeInferenceParams {
+                learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+            },
             12,
             4,
+            NonZero::new(10).unwrap(),
+            0,
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(consensus_config.finality_window());
 
         let config = super::Config {
             epoch_config,
@@ -1116,18 +1114,22 @@ mod tests {
 
     fn epoch_zero_test_config() -> super::Config {
         let epoch_config = EpochConfig {
-            epoch_stake_distribution_stabilization: NonZero::new(3u8).unwrap(),
-            epoch_period_nonce_buffer: NonZero::new(3).unwrap(),
+            epoch_stake_distribution_stabilization: NonZero::new(6u8).unwrap(),
             epoch_period_nonce_stabilization: NonZero::new(4).unwrap(),
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::StakeInferenceParams {
+                learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+            },
             12,
             4,
+            NonZero::new(10).unwrap(),
+            0,
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(consensus_config.finality_window());
         super::Config {
             epoch_config,
             consensus_config,
@@ -1192,8 +1194,8 @@ mod tests {
 
     #[test]
     fn expected_blocks_per_epoch_is_ten_k() {
-        // k = 5 and f = 1/2, so the epoch spans 100 slots and half of them are
-        // expected to carry a block — the `10k` the payout rate assumes.
+        // The epoch spans 100 slots, and f = 1/2 expects a block in half of
+        // them.
         let config = epoch_zero_test_config();
         assert_eq!(config.epoch_length(), 100);
         assert_eq!(
@@ -1221,18 +1223,22 @@ mod tests {
     #[test]
     fn slot_to_epoch() {
         let epoch_config = EpochConfig {
-            epoch_stake_distribution_stabilization: NonZero::new(3u8).unwrap(),
-            epoch_period_nonce_buffer: NonZero::new(3).unwrap(),
+            epoch_stake_distribution_stabilization: NonZero::new(6u8).unwrap(),
             epoch_period_nonce_stabilization: NonZero::new(4).unwrap(),
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::StakeInferenceParams {
+                learning_rate: PositiveRatio::new(1, 1.try_into().unwrap()).unwrap(),
+                retained_share: ProperFraction::new(3, 4.try_into().unwrap()).unwrap(),
+            },
             12,
             4,
+            NonZero::new(10).unwrap(),
+            0,
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(consensus_config.finality_window());
 
         let config = super::Config {
             epoch_config,
