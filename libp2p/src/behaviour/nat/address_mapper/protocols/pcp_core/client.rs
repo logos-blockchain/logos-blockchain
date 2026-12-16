@@ -46,7 +46,7 @@ pub(super) const PCP_PORT: u16 = 5351;
 #[derive(Debug, Clone)]
 pub struct PcpConfig {
     /// Default mapping lifetime
-    pub(super) mapping_lifetime: Duration,
+    pub(super) mapping_lifetime_seconds: u32,
     /// Initial retry delay
     pub(super) initial_retry: Duration,
     /// Maximum retry delay
@@ -60,7 +60,10 @@ pub struct PcpConfig {
 impl Default for PcpConfig {
     fn default() -> Self {
         Self {
-            mapping_lifetime: Duration::from_hours(2),
+            mapping_lifetime_seconds: Duration::from_hours(2)
+                .as_secs()
+                .try_into()
+                .expect("2 hours in seconds fits in a u32"),
             initial_retry: Duration::from_millis(250),
             max_retry_delay: Duration::from_secs(1),
             max_retries: 5,
@@ -160,7 +163,7 @@ impl ActivePcpClient {
             protocol,
             internal_port.get(),
             preferred_external.map(|(addr, port)| (addr, port.get())),
-            self.config.mapping_lifetime.as_secs() as u32,
+            self.config.mapping_lifetime_seconds,
             nonce,
         );
 

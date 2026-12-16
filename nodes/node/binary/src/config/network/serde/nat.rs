@@ -1,4 +1,4 @@
-use core::{fmt, time::Duration};
+use core::{fmt, num::NonZeroU32, time::Duration};
 
 use lb_utils::{
     bounded_duration::{MILLI, MinimalBoundedDuration, SECOND},
@@ -115,9 +115,35 @@ impl<'de> Visitor<'de> for ConfigVisitor {
     }
 }
 
-impl From<Config> for lb_libp2p::NatSettings {
-    fn from(config: Config) -> Self {
-        match config {
+/// A NAT mapping lease the network service cannot request: NAT-PMP, PCP and
+/// `UPnP` request a lease in whole seconds, from 1, as NAT-PMP and PCP read a
+/// lease of 0 as deleting the mapping, to `u32::MAX`.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error(
+    "The NAT mapping lease duration, {lease_duration:?}, must be a whole number of seconds from \
+     1 to {max}.",
+    max = u32::MAX
+)]
+pub struct InvalidLeaseDuration {
+    pub lease_duration: Duration,
+}
+
+/// `lease_duration` in the whole seconds the network service requests it in.
+fn lease_duration_seconds(lease_duration: Duration) -> Result<NonZeroU32, InvalidLeaseDuration> {
+    (lease_duration.subsec_nanos() == 0)
+        .then(|| u32::try_from(lease_duration.as_secs()).ok())
+        .flatten()
+        .and_then(NonZeroU32::new)
+        .ok_or(InvalidLeaseDuration { lease_duration })
+}
+
+/// Refuses, as the node starts, a mapping lease the network service cannot
+/// request rather than failing once it maps a port.
+impl TryFrom<Config> for lb_libp2p::NatSettings {
+    type Error = InvalidLeaseDuration;
+
+    fn try_from(config: Config) -> Result<Self, Self::Error> {
+        Ok(match config {
             Config::Traversal(traversal_config) => Self::Traversal(lb_libp2p::TraversalSettings {
                 autonat: lb_libp2p::AutonatClientSettings {
                     max_candidates: traversal_config.autonat.max_candidates,
@@ -128,7 +154,10 @@ impl From<Config> for lb_libp2p::NatSettings {
                 },
                 mapping: lb_libp2p::NatMappingSettings {
                     timeout: traversal_config.mapping.timeout,
-                    lease_duration: traversal_config.mapping.lease_duration,
+                    lease_duration_seconds: lease_duration_seconds(
+                        traversal_config.mapping.lease_duration,
+                    )?
+                    .get(),
                     max_retries: traversal_config.mapping.max_retries,
                     renewal_delay_fraction: traversal_config.mapping.renewal_delay_fraction,
                     retry_interval: traversal_config.mapping.retry_interval,
@@ -138,7 +167,7 @@ impl From<Config> for lb_libp2p::NatSettings {
                 },
             }),
             Config::Static { external_address } => Self::Static { external_address },
-        }
+        })
     }
 }
 
@@ -191,9 +220,12 @@ impl Default for AutonatClientConfig {
 pub struct MappingConfig {
     #[serde_as(as = "MinimalBoundedDuration<1, SECOND>")]
     pub timeout: Duration,
+    /// The lease a mapping is requested for: a whole number of seconds, from
+    /// 1 to `u32::MAX`, or the node refuses to start (see
+    /// [`InvalidLeaseDuration`]).
     #[serde_as(as = "MinimalBoundedDuration<1, SECOND>")]
     pub lease_duration: Duration,
-    pub max_retries: u32,
+    pub max_retries: usize,
     pub renewal_delay_fraction: PositiveF64,
     #[serde_as(as = "MinimalBoundedDuration<0, SECOND>")]
     pub retry_interval: Duration,
@@ -225,5 +257,64 @@ impl Default for GatewayConfig {
         Self {
             check_interval: Duration::from_mins(5),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use super::{Config, InvalidLeaseDuration, MappingConfig, TraversalConfig};
+
+    /// The lease the network service requests, in seconds, for a configured
+    /// `lease_duration`.
+    fn requested_lease(lease_duration: Duration) -> Result<u32, InvalidLeaseDuration> {
+        let config = Config::Traversal(TraversalConfig {
+            mapping: MappingConfig {
+                lease_duration,
+                ..MappingConfig::default()
+            },
+            ..TraversalConfig::default()
+        });
+        match lb_libp2p::NatSettings::try_from(config)? {
+            lb_libp2p::NatSettings::Traversal(settings) => {
+                Ok(settings.mapping.lease_duration_seconds)
+            }
+            lb_libp2p::NatSettings::Static { .. } => {
+                unreachable!("A traversal config gives traversal settings.")
+            }
+        }
+    }
+
+    #[test]
+    fn a_lease_of_whole_seconds_is_requested_in_seconds() {
+        for (lease_duration, seconds) in [
+            (Duration::from_secs(1), 1),
+            (Duration::from_hours(2), 7_200),
+            (Duration::from_secs(u32::MAX.into()), u32::MAX),
+        ] {
+            assert_eq!(requested_lease(lease_duration).unwrap(), seconds);
+        }
+    }
+
+    #[test]
+    fn a_lease_the_network_service_cannot_request_is_refused() {
+        for lease_duration in [
+            Duration::ZERO,
+            Duration::from_millis(1_500),
+            Duration::from_secs(u64::from(u32::MAX) + 1),
+        ] {
+            let error = requested_lease(lease_duration).unwrap_err().to_string();
+            assert!(
+                error.contains("must be a whole number of seconds from 1 to 4294967295"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_lease_is_configured_as_a_duration() {
+        let config: MappingConfig = serde_yaml::from_str("lease_duration: 1h 30m").unwrap();
+        assert_eq!(config.lease_duration, Duration::from_mins(90));
     }
 }
