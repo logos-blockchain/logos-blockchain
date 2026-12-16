@@ -684,14 +684,14 @@ impl CommonHttpClient {
         server_batch_size: Option<std::num::NonZero<usize>>,
     ) -> Result<(), Error> {
         if let Some(blocks) = blocks_limit
-            && blocks.get() > MAX_BLOCKS_STREAM_BLOCKS
+            && blocks > MAX_BLOCKS_STREAM_BLOCKS
         {
             return Err(Error::Client(format!(
                 "'blocks_limit' must be <= {MAX_BLOCKS_STREAM_BLOCKS}, got {blocks}"
             )));
         }
         if let Some(size) = server_batch_size
-            && size.get() > MAX_BLOCKS_STREAM_CHUNK_SIZE
+            && size > MAX_BLOCKS_STREAM_CHUNK_SIZE
         {
             return Err(Error::Client(format!(
                 "'server_batch_size' must be <= {MAX_BLOCKS_STREAM_CHUNK_SIZE}, got {size}"

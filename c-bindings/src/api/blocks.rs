@@ -2,6 +2,7 @@ use std::ffi::{CString, c_char};
 
 use futures::StreamExt as _;
 use lb_c_macros::panic_to_error;
+use lb_chain_service::Slot;
 use lb_node::api::serializers::blocks::ApiProcessedBlockEventOwned;
 use serde::Serialize;
 
@@ -448,8 +449,8 @@ pub unsafe extern "C" fn get_transaction(
 /// success, or an [`OperationStatus`] error on failure.
 pub(crate) fn get_blocks_sync(
     node: &LogosBlockchainNode,
-    from_slot: usize,
-    to_slot: usize,
+    from_slot: Slot,
+    to_slot: Slot,
 ) -> StatusResult<CString> {
     let blocks = node.call(
         "Failed to get blocks",
@@ -501,21 +502,12 @@ pub unsafe extern "C" fn get_blocks(
 ) -> FfiGetBlocksResult {
     return_error_if_null_pointer!(node);
 
-    let Ok(from_slot) = usize::try_from(from_slot) else {
-        return FfiGetBlocksResult::err(OperationStatus::error(
-            OperationStatusCode::ValidationError,
-            "from_slot overflow.",
-        ));
-    };
-    let Ok(to_slot) = usize::try_from(to_slot) else {
-        return FfiGetBlocksResult::err(OperationStatus::error(
-            OperationStatusCode::ValidationError,
-            "to_slot overflow.",
-        ));
-    };
-
     let node = unsafe { &*node };
-    let json_cstring = unwrap_or_return_error!(get_blocks_sync(node, from_slot, to_slot));
+    let json_cstring = unwrap_or_return_error!(get_blocks_sync(
+        node,
+        Slot::new(from_slot),
+        Slot::new(to_slot)
+    ));
     FfiGetBlocksResult::ok(json_cstring.into_raw())
 }
 
