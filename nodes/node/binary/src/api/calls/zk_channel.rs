@@ -11,7 +11,7 @@ use lb_core::mantle::{
     traits::Hashable as _,
     transactions::builder::ZkTransferOpening,
 };
-use lb_groth16::Fr;
+use lb_groth16::{AdditiveGroup as _, Fr};
 
 use super::{
     Error, Handle,
@@ -76,9 +76,11 @@ pub async fn prepare_deposit(
                 intent,
                 inscription,
             };
+            // No output takes a nonce.
             let opening = ZkTransferOpening {
                 inputs: vec![exact.note],
                 outputs: Vec::new(),
+                nonce_randomness: Fr::ZERO,
             };
             Ok((deposit.op_id(), Op::ZkChannelDeposit(deposit), opening))
         },

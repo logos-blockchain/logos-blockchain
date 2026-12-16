@@ -16,7 +16,7 @@ use lb_core::{
         },
     },
 };
-use lb_groth16::Fr;
+use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_service::keys::{Ed25519Key, ZkPublicKey, secured_key::SecuredKey};
 use lb_utils::bounded::BoundedError;
 use lb_wallet::{KnownNote, OwnedNote, WalletBalance};
@@ -247,24 +247,26 @@ where
         Ok(rx.await??)
     }
 
-    // A leader reward note of `value` under `public_key`, with a private random
-    // nonce, for a block about to be built. The wallet keeps it only once it is
-    // passed to `track_leader_reward`.
-    pub async fn new_leader_reward(
-        &self,
-        value: Value,
-        public_key: ZkPublicKey,
-    ) -> Result<Note, WalletApiError> {
-        let (resp_tx, rx) = oneshot::channel();
-        self.relay
-            .send(WalletMsg::NewLeaderReward {
-                value,
-                public_key,
-                resp_tx,
-            })
-            .await?;
-        Ok(rx.await??)
-    }
+    // TODO: the leader derives the nonce of its reward note from the slot since
+    // RFC-588.
+    // // A leader reward note of `value` under `public_key`, with a private
+    // // random nonce, for a block about to be built. The wallet keeps it only
+    // // once it is passed to `track_leader_reward`.
+    // pub async fn new_leader_reward(
+    //     &self,
+    //     value: Value,
+    //     public_key: ZkPublicKey,
+    // ) -> Result<Note, WalletApiError> {
+    //     let (resp_tx, rx) = oneshot::channel();
+    //     self.relay
+    //         .send(WalletMsg::NewLeaderReward {
+    //             value,
+    //             public_key,
+    //             resp_tx,
+    //         })
+    //         .await?;
+    //     Ok(rx.await??)
+    // }
 
     // Keeps `note`, the leader reward note of a block about to be published,
     // returning once the persisted state of the wallet knows it.
@@ -383,14 +385,17 @@ where
         recipient_pk: ZkPublicKey,
         amount: Value,
     ) -> Result<TipResponse<(SignedOps<Preverified, StandardMode>, Note)>, WalletApiError> {
-        let note = Note::new(amount, crate::random_nonce(), recipient_pk);
-        if self.get_known_addresses().await?.contains(&recipient_pk) {
-            self.import_note(note, NoteSetIndex::Ledger).await?;
-        }
-        let mantle_tx_builder = MantleTxBuilder::new().add_ledger_output(note)?;
+        let mantle_tx_builder =
+            MantleTxBuilder::new().add_ledger_output(Note::new(amount, Fr::ZERO, recipient_pk))?;
         let funded_tx_builder = self
             .fund_tx(tip, mantle_tx_builder, change_pk, funding_pks, None, None)
             .await?;
+        // The note takes the nonce the funding Transfer derives, as its first
+        // output.
+        let note = funded_tx_builder.response.funding_opening().outputs[0];
+        if self.get_known_addresses().await?.contains(&recipient_pk) {
+            self.import_note(note, NoteSetIndex::Ledger).await?;
+        }
         let TipResponse { tip, response } = self
             .sign_tx(Some(funded_tx_builder.tip), funded_tx_builder.response)
             .await?;

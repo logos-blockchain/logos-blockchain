@@ -48,9 +48,9 @@ pub fn sample_witness_data() -> ZkTransferWitnessInputsData {
         outputs: array::from_fn(|i| ZkTransferOutputNoteData {
             public_key: fr(&json["outputs_pk"][i]),
             stake_public_key: fr(&json["outputs_stake_pk"][i]),
-            nonce: fr(&json["outputs_nonce"][i]),
             value: u64_value(&json["outputs_value"][i]),
         }),
+        nonce_randomness: fr(&json["nonce_randomness"]),
     };
     let chain = ZkTransferChainInputsData {
         inputs_active: array::from_fn(|i| flag(&json["inputs_active"][i])),
@@ -66,8 +66,11 @@ pub fn sample_witness_data() -> ZkTransferWitnessInputsData {
 #[must_use]
 pub fn sample_unsigned_witness() -> (ZkTransferWitnessBuilder, Vec<Fr>) {
     let sample = sample_witness_data();
-    let mut builder =
-        ZkTransferWitnessBuilder::new(sample.chain.tx_commitment_root, sample.chain.msg);
+    let mut builder = ZkTransferWitnessBuilder::new(
+        sample.chain.tx_commitment_root,
+        sample.chain.msg,
+        sample.wallet.nonce_randomness,
+    );
     let mut secret_keys = Vec::new();
     for (input, _) in sample
         .wallet

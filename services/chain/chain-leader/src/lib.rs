@@ -38,7 +38,7 @@ use lb_core::{
     sdp::blend::PolEpochState,
 };
 use lb_cryptarchia_engine::{EraSchedule, Slot};
-use lb_key_management_system_service::{api::KmsServiceApi, keys::ZkPublicKey};
+use lb_key_management_system_service::api::KmsServiceApi;
 use lb_ledger::{
     LedgerState,
     config::{EraScheduledConfig, config_for_slot},
@@ -551,7 +551,9 @@ where
         let LeaderSettings {
             era_schedule,
             fork_fingerprints,
-            wallet_config,
+            // TODO: the reward is paid to the key of the leading note since
+            // RFC-588.
+            // wallet_config,
             ..
         } = self
             .service_resources_handle
@@ -634,7 +636,9 @@ where
                         &kms_api,
                         &mempool,
                         &era_schedule,
-                        wallet_config.funding_pk,
+                        // TODO: the reward is paid to the key of the leading
+                        // note since RFC-588.
+                        // wallet_config.funding_pk,
                     )
                 },
                 |(block, reward)| {
@@ -782,7 +786,6 @@ where
 {
     /// Builds the block of `slot` on the current tip, if a note of the node's
     /// wins it, with its reward note. The block reports `schedule_fingerprint`.
-    #[expect(clippy::too_many_arguments, reason = "Need all args")]
     async fn build_block_for(
         slot: Slot,
         schedule_fingerprint: ForkFingerprint,
@@ -791,7 +794,9 @@ where
         kms_api: &KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>,
         mempool: &MempoolAdapter<Mempool::Item>,
         era_schedule: &EraScheduledConfig,
-        reward_public_key: ZkPublicKey,
+        // TODO: the reward is paid to the key of the leading note since
+        // RFC-588.
+        // reward_public_key: ZkPublicKey,
     ) -> Option<(Block<Mempool::Item>, Note)> {
         if Self::tip_has_passed(slot, cryptarchia_api).await {
             return None;
@@ -834,12 +839,15 @@ where
             schedule_fingerprint,
             winning,
             cryptarchia_api,
-            wallet_api,
+            // TODO: the wallet no longer draws the reward note since RFC-588.
+            // wallet_api,
             kms_api,
             mempool,
             tip_state,
             era_schedule,
-            reward_public_key,
+            // TODO: the reward is paid to the key of the leading note since
+            // RFC-588.
+            // reward_public_key,
         ))
         .await
         .map_err(|e| {
@@ -914,28 +922,25 @@ where
             era_schedule,
             cryptarchia_api,
             winning,
-            wallet_api,
-            kms,
-            reward_public_key
+            kms
         )
     )]
-    #[expect(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "Need all args"
-    )]
+    #[expect(clippy::too_many_arguments, reason = "Need all args")]
     async fn propose_block(
         parent: HeaderId,
         slot: Slot,
         schedule_fingerprint: ForkFingerprint,
         winning: WinningNote,
         cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
-        wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
+        // TODO: the wallet no longer draws the reward note since RFC-588.
+        // wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
         kms: &KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>,
         mempool: &MempoolAdapter<Mempool::Item>,
         ledger_state: LedgerState,
         era_schedule: &EraScheduledConfig,
-        reward_public_key: ZkPublicKey,
+        // TODO: the reward is paid to the key of the leading note since
+        // RFC-588.
+        // reward_public_key: ZkPublicKey,
     ) -> Result<(Block<Mempool::Item>, Note), Error> {
         let view = mempool
             .get_mempool_view([0; 32].into())
@@ -997,14 +1002,17 @@ where
             error!(target: LOG_TARGET, "Failed to remove invalid transactions from mempool: {e:?}");
         }
 
-        // The wallet keeps the note only once the block is about to be
-        // published, so a build given up on leaves nothing behind.
-        let reward = wallet_api
-            .new_leader_reward(reward_value, reward_public_key)
-            .await?;
+        // The reward is paid to the public key of the leading note, and the
+        // KMS derives its randomness from the staking secret key and the slot,
+        // so that the seed recovers the note. The wallet keeps the note only
+        // once the block is about to be published, so a build given up on
+        // leaves nothing behind.
+        // TODO: the nonce of the reward derives from the slot since RFC-588.
+        // let reward = wallet_api
+        //     .new_leader_reward(reward_value, reward_public_key)
+        //     .await?;
         let wallet_inputs = lb_pol::PolWalletInputsData {
-            reward_public_key: *reward.public_key.as_fr(),
-            reward_nonce: reward.nonce,
+            reward_public_key: *winning.note.note.note.public_key.as_fr(),
             ..wallet_inputs
         };
 
@@ -1013,9 +1021,10 @@ where
                 winning.note.key_id.clone(),
                 winning.public_inputs,
                 wallet_inputs,
-                reward.value,
+                reward_value,
             )
             .await?;
+        let reward = private.reward_note();
         let max_transactions_size = config_for_slot(era_schedule, slot).max_transactions_size;
         let block = spawn_blocking("logos/chain/leader-proof-blocking", move || {
             // The PoL is bound to the block ID, blocks carry no signature. The

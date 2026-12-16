@@ -4516,8 +4516,8 @@ dependencies = [
 
 [[package]]
 name = "logos-blockchain-circuits-build"
-version = "0.8.0-rc.1+putxos.2"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=d10d512253fe7d6a00d5eaeebb6d5d53d6542f63#d10d512253fe7d6a00d5eaeebb6d5d53d6542f63"
+version = "0.8.0-rc.1+putxos.3"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=aea1db33174cbb7be9a033fd5b689d7da681433e#aea1db33174cbb7be9a033fd5b689d7da681433e"
 dependencies = [
  "dirs",
  "fd-lock",
@@ -4528,16 +4528,16 @@ dependencies = [
 
 [[package]]
 name = "logos-blockchain-circuits-common"
-version = "0.8.0-rc.1+putxos.2"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=d10d512253fe7d6a00d5eaeebb6d5d53d6542f63#d10d512253fe7d6a00d5eaeebb6d5d53d6542f63"
+version = "0.8.0-rc.1+putxos.3"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=aea1db33174cbb7be9a033fd5b689d7da681433e#aea1db33174cbb7be9a033fd5b689d7da681433e"
 dependencies = [
  "logos-blockchain-circuits-types",
 ]
 
 [[package]]
 name = "logos-blockchain-circuits-pol-sys"
-version = "0.8.0-rc.1+putxos.2"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=d10d512253fe7d6a00d5eaeebb6d5d53d6542f63#d10d512253fe7d6a00d5eaeebb6d5d53d6542f63"
+version = "0.8.0-rc.1+putxos.3"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=aea1db33174cbb7be9a033fd5b689d7da681433e#aea1db33174cbb7be9a033fd5b689d7da681433e"
 dependencies = [
  "logos-blockchain-circuits-build",
  "logos-blockchain-circuits-common",
@@ -4546,8 +4546,8 @@ dependencies = [
 
 [[package]]
 name = "logos-blockchain-circuits-poq-sys"
-version = "0.8.0-rc.1+putxos.2"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=d10d512253fe7d6a00d5eaeebb6d5d53d6542f63#d10d512253fe7d6a00d5eaeebb6d5d53d6542f63"
+version = "0.8.0-rc.1+putxos.3"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=aea1db33174cbb7be9a033fd5b689d7da681433e#aea1db33174cbb7be9a033fd5b689d7da681433e"
 dependencies = [
  "logos-blockchain-circuits-build",
  "logos-blockchain-circuits-common",
@@ -4563,8 +4563,8 @@ dependencies = [
 
 [[package]]
 name = "logos-blockchain-circuits-transfer-sys"
-version = "0.8.0-rc.1+putxos.2"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=d10d512253fe7d6a00d5eaeebb6d5d53d6542f63#d10d512253fe7d6a00d5eaeebb6d5d53d6542f63"
+version = "0.8.0-rc.1+putxos.3"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=aea1db33174cbb7be9a033fd5b689d7da681433e#aea1db33174cbb7be9a033fd5b689d7da681433e"
 dependencies = [
  "logos-blockchain-circuits-build",
  "logos-blockchain-circuits-common",
@@ -4573,8 +4573,8 @@ dependencies = [
 
 [[package]]
 name = "logos-blockchain-circuits-types"
-version = "0.8.0-rc.1+putxos.2"
-source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=d10d512253fe7d6a00d5eaeebb6d5d53d6542f63#d10d512253fe7d6a00d5eaeebb6d5d53d6542f63"
+version = "0.8.0-rc.1+putxos.3"
+source = "git+https://github.com/logos-blockchain/logos-blockchain-circuits.git?rev=aea1db33174cbb7be9a033fd5b689d7da681433e#aea1db33174cbb7be9a033fd5b689d7da681433e"
 dependencies = [
  "bytes",
  "libc",

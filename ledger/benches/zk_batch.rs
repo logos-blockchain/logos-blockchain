@@ -36,7 +36,10 @@ use lb_core::{
         notes::{self, derive_note_nullifier},
         ops::{
             ZkTransferProof,
-            transfer::{TransferOp, test_utils::prove_transfer},
+            transfer::{
+                TransferOp,
+                test_utils::{prove_transfer, transfer_outputs},
+            },
         },
         traits::Hashable as _,
         transactions::{OpProofs, Ops, states::Preverified},
@@ -293,13 +296,15 @@ fn build_tx(
     root: Fr,
     output_nonce: Fr,
 ) -> SignedOps<Preverified, StandardMode> {
-    let output = notes::Note::new(1, output_nonce, note.public_key);
+    let nullifier =
+        derive_note_nullifier(&note.commitment(), &ZkKey::new(secret_key).nullifier_key());
+    // The circuit derives the nonce of the output from the nullifier.
+    let output = transfer_outputs(
+        &[nullifier],
+        &[notes::Note::new(1, output_nonce, note.public_key)],
+    )[0];
     let transfer_op = TransferOp::new(
-        [derive_note_nullifier(
-            &note.commitment(),
-            &ZkKey::new(secret_key).nullifier_key(),
-        )]
-        .into(),
+        [nullifier].into(),
         [output.commitment()].into(),
         root,
         // Most of the tx's value goes as a tip, to withstand gas cost increases.

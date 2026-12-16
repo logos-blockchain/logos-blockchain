@@ -146,7 +146,7 @@ pub mod fund {
     use lb_core::{
         header::HeaderId,
         mantle::{
-            OpProof,
+            Note, OpProof,
             gas::GasCost,
             transactions::{Ops, builder::MantleTxBuilder},
         },
@@ -191,6 +191,9 @@ pub mod fund {
         /// funded transaction hash. `None` if funding required no transfer
         /// (zero fee and no inputs pulled in).
         pub transfer_proof: Option<OpProof>,
+        /// The notes the appended fee transfer creates, in output order, with
+        /// the nonces it derives: the caller gives each receiver its own.
+        pub funding_outputs: Vec<Note>,
     }
 }
 

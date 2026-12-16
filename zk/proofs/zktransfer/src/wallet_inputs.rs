@@ -17,8 +17,8 @@ pub struct ZkTransferWalletInputs {
         [[(Groth16Input, Groth16Input); TX_COMMITMENT_TREE_DEPTH]; MAX_INPUTS],
     outputs_pk: [Groth16Input; MAX_OUTPUTS],
     outputs_stake_pk: [Groth16Input; MAX_OUTPUTS],
-    outputs_nonce: [Groth16Input; MAX_OUTPUTS],
     outputs_value: [Groth16Input; MAX_OUTPUTS],
+    nonce_randomness: Groth16Input,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +50,8 @@ impl ZkTransferInputNoteData {
 pub struct ZkTransferOutputNoteData {
     pub public_key: Fr,
     pub stake_public_key: Fr,
-    pub nonce: Fr,
+    // TODO: the circuit derives the output nonces since RFC-588.
+    // pub nonce: Fr,
     pub value: u64,
 }
 
@@ -60,7 +61,8 @@ impl ZkTransferOutputNoteData {
         Self {
             public_key: Fr::ZERO,
             stake_public_key: Fr::ZERO,
-            nonce: Fr::ZERO,
+            // TODO: the circuit derives the output nonces since RFC-588.
+            // nonce: Fr::ZERO,
             value: 0,
         }
     }
@@ -70,6 +72,9 @@ impl ZkTransferOutputNoteData {
 pub struct ZkTransferWalletInputsData {
     pub inputs: [ZkTransferInputNoteData; MAX_INPUTS],
     pub outputs: [ZkTransferOutputNoteData; MAX_OUTPUTS],
+    // The private randomness the circuit derives the output nonces from, with
+    // the input nullifiers.
+    pub nonce_randomness: Fr,
 }
 
 #[serde_as]
@@ -85,8 +90,8 @@ pub struct ZkTransferWalletInputsJson {
     inputs_path: [[Groth16InputDeser; TX_COMMITMENT_TREE_DEPTH]; MAX_INPUTS],
     outputs_pk: [Groth16InputDeser; MAX_OUTPUTS],
     outputs_stake_pk: [Groth16InputDeser; MAX_OUTPUTS],
-    outputs_nonce: [Groth16InputDeser; MAX_OUTPUTS],
     outputs_value: [Groth16InputDeser; MAX_OUTPUTS],
+    nonce_randomness: Groth16InputDeser,
 }
 
 impl From<&ZkTransferWalletInputs> for ZkTransferWalletInputsJson {
@@ -99,8 +104,8 @@ impl From<&ZkTransferWalletInputs> for ZkTransferWalletInputsJson {
             inputs_path_and_selectors,
             outputs_pk,
             outputs_stake_pk,
-            outputs_nonce,
             outputs_value,
+            nonce_randomness,
         }: &ZkTransferWalletInputs,
     ) -> Self {
         Self {
@@ -113,14 +118,20 @@ impl From<&ZkTransferWalletInputs> for ZkTransferWalletInputsJson {
             inputs_path: inputs_path_and_selectors.map(|path| path.map(|(node, _)| (&node).into())),
             outputs_pk: outputs_pk.map(|pk| (&pk).into()),
             outputs_stake_pk: outputs_stake_pk.map(|stake_pk| (&stake_pk).into()),
-            outputs_nonce: outputs_nonce.map(|nonce| (&nonce).into()),
             outputs_value: outputs_value.map(|value| (&value).into()),
+            nonce_randomness: nonce_randomness.into(),
         }
     }
 }
 
 impl From<ZkTransferWalletInputsData> for ZkTransferWalletInputs {
-    fn from(ZkTransferWalletInputsData { inputs, outputs }: ZkTransferWalletInputsData) -> Self {
+    fn from(
+        ZkTransferWalletInputsData {
+            inputs,
+            outputs,
+            nonce_randomness,
+        }: ZkTransferWalletInputsData,
+    ) -> Self {
         Self {
             inputs_spending_sk: inputs.each_ref().map(|input| input.secret_key.into()),
             inputs_stake_pk: inputs.each_ref().map(|input| input.stake_public_key.into()),
@@ -133,8 +144,8 @@ impl From<ZkTransferWalletInputsData> for ZkTransferWalletInputs {
             }),
             outputs_pk: outputs.map(|output| output.public_key.into()),
             outputs_stake_pk: outputs.map(|output| output.stake_public_key.into()),
-            outputs_nonce: outputs.map(|output| output.nonce.into()),
             outputs_value: outputs.map(|output| Fr::from(output.value).into()),
+            nonce_randomness: nonce_randomness.into(),
         }
     }
 }

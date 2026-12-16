@@ -2125,17 +2125,13 @@ fn build_block_paying(
         // A fresh reward note, so that two forks won at one slot get distinct
         // reward commitments, and so distinct IDs.
         let reward_key = ZkPublicKey::new(Fr::from(rand::rng().next_u64()));
-        let reward = Note::new(
-            computed_reward_value(
-                cryptarchia,
-                parent,
-                slot.into(),
-                &uncle_headers,
-                &transactions,
-            ) + excess_reward,
-            Fr::from(rand::rng().next_u64()),
-            reward_key,
-        );
+        let reward_value = computed_reward_value(
+            cryptarchia,
+            parent,
+            slot.into(),
+            &uncle_headers,
+            &transactions,
+        ) + excess_reward;
         let mut wallet = pol_wallet_inputs(
             note,
             NoteSetIndex::Ledger,
@@ -2147,10 +2143,11 @@ fn build_block_paying(
         .unwrap();
         wallet.nullifier_key = nullifier_key;
         wallet.staking_secret_key = nullifier_key;
-        wallet.reward_public_key = *reward.public_key.as_fr();
-        wallet.reward_nonce = reward.nonce;
+        wallet.reward_public_key = *reward_key.as_fr();
+        wallet.reward_randomness = Fr::from(rand::rng().next_u64());
         // The block ID covers the entropy contribution, set before proving.
-        let unbound = LeaderPrivate::new(public_inputs, wallet, Fr::ZERO, reward.value);
+        let unbound = LeaderPrivate::new(public_inputs, wallet, Fr::ZERO, reward_value);
+        let reward = unbound.reward_note();
         let id = block_id(
             &parent,
             slot.into(),

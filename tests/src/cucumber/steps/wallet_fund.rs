@@ -77,9 +77,7 @@ async fn fund_and_submit_payment(
     let funding_pk = funding_wallet.public_key()?;
     let client = world.resolve_node_http_client(node_name)?;
 
-    // The receiving test wallet adopts the note from its recorded opening.
     let receiver_note = Note::new(logos_to_lepta(amount), random_nonce(), receiver_pk);
-    record_note_openings([receiver_note]);
     let tx_builder = MantleTxBuilder::new()
         .add_ledger_output(receiver_note)
         .map_err(|source| StepError::LogicalError {
@@ -90,6 +88,9 @@ async fn fund_and_submit_payment(
         })?;
 
     let response = fund_via_node(&client, step, tx_builder, funding_pk).await?;
+    // The receiving test wallet adopts the note from its recorded opening,
+    // with the nonce the funding Transfer derives, as its first output.
+    record_note_openings(response.funding_outputs.first().copied());
 
     let Some(transfer_proof) = response.transfer_proof else {
         return Err(StepError::LogicalError {

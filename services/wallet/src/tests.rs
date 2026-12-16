@@ -213,7 +213,7 @@ async fn change_waits_for_storage_and_is_spendable_after_restore() {
     let mut state = wallet_state(&settings, &[input], &updater);
 
     let owner = input.note.public_key;
-    let nonce = Fr::from(2u64);
+    let nonce_randomness = Fr::from(2u64);
     let tx = MantleTxBuilder::new()
         .add_ledger_output(Note::new(
             40,
@@ -226,7 +226,7 @@ async fn change_waits_for_storage_and_is_spendable_after_restore() {
             HeaderId::from([0; 32]),
             &tx,
             owner,
-            nonce,
+            nonce_randomness,
             [owner],
             &free_context(),
             0,
@@ -235,10 +235,15 @@ async fn change_waits_for_storage_and_is_spendable_after_restore() {
     let (storage, mut writes) = storage_api();
     let kms = kms_api(key);
 
-    // A failed atomic write must not register the change in memory.
-    let expected_change = Note::new(60, nonce, owner);
+    // A failed atomic write must not register the change in memory. The
+    // change is the second output of the funding Transfer.
+    let expected_change = funded.funding_opening().outputs[1];
+    assert_eq!(
+        (expected_change.value, expected_change.public_key),
+        (60, owner)
+    );
     let (failed, failed_records) = complete_opening_write(
-        TestWallet::add_change_note(&funded, owner, nonce, &mut state, &storage, &kms),
+        TestWallet::add_change_note(&tx, &funded, owner, &mut state, &storage, &kms),
         &mut writes,
         Err("write failed".into()),
     )
@@ -254,7 +259,7 @@ async fn change_waits_for_storage_and_is_spendable_after_restore() {
 
     // Retry the save, then rebuild the wallet and spend the change.
     let (saved, records) = complete_opening_write(
-        TestWallet::add_change_note(&funded, owner, nonce, &mut state, &storage, &kms),
+        TestWallet::add_change_note(&tx, &funded, owner, &mut state, &storage, &kms),
         &mut writes,
         Ok(()),
     )

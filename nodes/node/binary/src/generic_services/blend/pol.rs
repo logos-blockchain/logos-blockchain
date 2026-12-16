@@ -249,7 +249,6 @@ mod tests {
     use lb_chain_leader_service::{WinningPolEpochSlots, WinningSlotFuture};
     use lb_core::{
         header::HeaderId,
-        mantle::Note,
         proofs::leader_proof::{LeaderPrivate, test_utils::note_set_leader_inputs},
     };
     use lb_cryptarchia_engine::{Epoch, Slot};
@@ -293,7 +292,9 @@ mod tests {
             1000,
             Fr::from(11u64),
             Fr::ZERO,
-            &Note::new(0, Fr::ZERO, ZkPublicKey::zero()),
+            0,
+            ZkPublicKey::zero(),
+            Fr::ZERO,
         );
         let scanned = Arc::clone(scanned);
 
@@ -420,7 +421,9 @@ mod tests {
             1000,
             Fr::from(11u64),
             Fr::ZERO,
-            &Note::new(0, Fr::ZERO, ZkPublicKey::zero()),
+            0,
+            ZkPublicKey::zero(),
+            Fr::ZERO,
         );
         let PolWitnessInputsData { wallet, chain } = private.input().clone();
         let inputs = leadership_quota_inputs(&private);

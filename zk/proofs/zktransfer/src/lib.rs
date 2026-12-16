@@ -181,9 +181,9 @@ mod tests {
     use super::*;
     use crate::test_utils::sample_witness_data;
 
-    // Sample: active inputs of 4133 and 3105, eight outputs of 898, so 7238
-    // minus 7184.
-    const SAMPLE_EXCESS: u64 = 54;
+    // Sample: active inputs of 2212 and 453, eight outputs of 326, so 2665
+    // minus 2608.
+    const SAMPLE_EXCESS: u64 = 57;
 
     fn frs(values: &[Groth16Input]) -> Vec<Fr> {
         values.iter().map(|value| value.into_inner()).collect()

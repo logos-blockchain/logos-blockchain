@@ -311,7 +311,7 @@ impl<'u> ServiceState<'u> {
         tip: HeaderId,
         tx_builder: &MantleTxBuilder,
         change_pk: ZkPublicKey,
-        change_nonce: Fr,
+        nonce_randomness: Fr,
         funding_pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
         context: &OpsContext,
         priority_fee: impl Into<PriorityFee>,
@@ -320,7 +320,7 @@ impl<'u> ServiceState<'u> {
             tip,
             tx_builder,
             change_pk,
-            change_nonce,
+            nonce_randomness,
             funding_pks,
             context,
             &self.pending_notes.nullifiers(),
@@ -335,18 +335,15 @@ impl<'u> ServiceState<'u> {
     // A Transfer giving `owner` a note of exactly `value` and the rest back to
     // `owner`, from the wallet's notes at `tip` that neither `tx_builder` nor
     // an in flight transaction spends.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "thin passthrough to `WalletState::exact_note_split` plus the reservations"
-    )]
     pub fn exact_note_split(
         &self,
         tip: HeaderId,
         tx_builder: &MantleTxBuilder,
         value: Value,
         owner: ZkPublicKey,
-        nonce: Fr,
-        change_nonce: Fr,
+        nonce_randomness: Fr,
+        // TODO: the Transfer derives the nonce of its change since RFC-588.
+        // change_nonce: Fr,
         funding_pks: impl IntoIterator<Item = impl Borrow<ZkPublicKey>>,
     ) -> Result<(TransferOp, ZkTransferOpening), WalletError> {
         let excluded = tx_builder
@@ -356,9 +353,8 @@ impl<'u> ServiceState<'u> {
         self.wallet.spend_state(tip)?.exact_note_split(
             value,
             owner,
-            nonce,
+            nonce_randomness,
             owner,
-            change_nonce,
             funding_pks,
             &excluded,
         )

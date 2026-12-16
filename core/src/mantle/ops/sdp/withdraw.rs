@@ -209,8 +209,9 @@ mod tests {
                 self, NoteCommitment, NoteNullifier, OutputCommitments, derive_note_nullifier,
             },
             ops::{
-                ZkTransferProof, op_proof::samples::SampleProof as _,
-                transfer::test_utils::prove_transfer,
+                ZkTransferProof,
+                op_proof::samples::SampleProof as _,
+                transfer::test_utils::{prove_transfer, transfer_outputs},
             },
         },
         sdp::DeclarationMessage,
@@ -450,13 +451,21 @@ mod tests {
         let (mmr, path) = CommitmentMmr::new()
             .push_with_paths(service_note.commitment(), &mut [])
             .unwrap();
-        let output = notes::Note::new(40, Fr::from(12u64), ZkPublicKey::new(Fr::from(2u64)));
+        let service_note_nullifier = derive_note_nullifier(
+            &service_note.commitment(),
+            &ZkKey::new(secret_key).nullifier_key(),
+        );
+        let output = transfer_outputs(
+            &[service_note_nullifier],
+            &[notes::Note::new(
+                40,
+                Fr::from(12u64),
+                ZkPublicKey::new(Fr::from(2u64)),
+            )],
+        )[0];
         let withdrawal = |excess_value| SDPWithdrawOp {
             declaration_id: message.id(),
-            service_note_nullifier: derive_note_nullifier(
-                &service_note.commitment(),
-                &ZkKey::new(secret_key).nullifier_key(),
-            ),
+            service_note_nullifier,
             outputs: [output.commitment()].into(),
             excess_value,
         };

@@ -10,7 +10,7 @@ use lb_core::{
     },
     sdp::{ActiveMessage, DeclarationMessage, WithdrawMessage},
 };
-use lb_groth16::{Fr, fr_from_mod_bytes};
+use lb_groth16::{AdditiveGroup as _, Fr, fr_from_mod_bytes};
 use lb_sdp_service::{
     DeclarationRequest, RuntimeDeclaration,
     wallet::{SdpWalletAdapter as SdpWalletAdapterTrait, SdpWalletConfig, SdpWalletError},
@@ -117,9 +117,11 @@ where
                     commitment_merkle_root,
                     amount: declaration.amount,
                 }),
+                // No output takes a nonce.
                 ZkTransferOpening {
                     inputs: vec![exact.note],
                     outputs: vec![],
+                    nonce_randomness: Fr::ZERO,
                 },
             )?)
         }
@@ -179,11 +181,18 @@ where
             .map_err(|e| SdpWalletError::WalletApi(e.into()))?
             .response
             .ok_or(SdpWalletError::ServiceNoteNotHeld(declaration.service_note))?;
-        let output = Note::new(
-            service_note.note.value,
+        // The withdrawn stake takes the nonce the ZkTransfer derives.
+        let opening = ZkTransferOpening::new(
+            vec![service_note.note],
+            vec![Note::new(
+                service_note.note.value,
+                Fr::ZERO,
+                config.funding_pk,
+            )],
+            &[service_note.nullifier],
             fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
-            config.funding_pk,
         );
+        let output = opening.outputs[0];
         // the wallet adopts the withdrawn stake once its commitment is appended
         self.api
             .import_note(output, NoteSetIndex::Ledger)
@@ -196,10 +205,7 @@ where
                 outputs: [output.commitment()].into(),
                 excess_value: 0,
             }),
-            ZkTransferOpening {
-                inputs: vec![service_note.note],
-                outputs: vec![output],
-            },
+            opening,
         )?;
 
         let TipResponse {

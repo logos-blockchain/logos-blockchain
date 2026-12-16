@@ -16,7 +16,7 @@ use lb_core::{
         transactions::{MantleTxBuilder, builder::ZkTransferOpening},
     },
 };
-use lb_groth16::{Fr, fr_from_mod_bytes};
+use lb_groth16::{AdditiveGroup as _, Fr, fr_from_mod_bytes};
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_wallet::KnownNote;
 use lb_wallet_service::{
@@ -219,11 +219,14 @@ pub async fn prepare_deposit(
         funding,
         amount,
         async |wallet, commitment_merkle_root, exact| {
-            let holder_note = Note::new(
-                amount,
+            // The holder note takes the nonce the ZkTransfer derives.
+            let opening = ZkTransferOpening::new(
+                vec![exact.note],
+                vec![Note::new(amount, Fr::ZERO, holder_public_key)],
+                &[exact.nullifier],
                 fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
-                holder_public_key,
             );
+            let holder_note = opening.outputs[0];
             // The wallet adopts the holder note when it owns the holder key.
             if wallet
                 .get_known_addresses()
@@ -244,10 +247,6 @@ pub async fn prepare_deposit(
                 outputs: [holder_note.commitment()].into(),
                 excess_value: 0,
                 metadata,
-            };
-            let opening = ZkTransferOpening {
-                inputs: vec![exact.note],
-                outputs: vec![holder_note],
             };
             Ok((holder_note, Op::ChannelDeposit(deposit), opening))
         },

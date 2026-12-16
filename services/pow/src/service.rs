@@ -27,7 +27,7 @@ use lb_core::{
         gas::GasProfile,
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
-        notes::{NoteNullifier, derive_note_nonce},
+        notes::{NoteNullifier, derive_nonce_seed, derive_note_nonce, derive_output_nonce},
         ops::{
             NoOpProof, OpId as _, ZkTransferProof,
             pow::{ClaimPowRewardOp, PowNullifier},
@@ -1917,7 +1917,8 @@ where
             .await?;
         nullifiers.push(known.nullifier);
     }
-    // One fresh nonce for the change note of each transfer group.
+    // One fresh nonce randomness for each transfer group, from which the nonce
+    // of its change note derives.
     let change_nonces: Vec<Fr> =
         std::iter::repeat_with(|| fr_from_mod_bytes(&rand::random::<[u8; 32]>()))
             .take(claims.len().div_ceil(MAX_TRANSFER_INPUTS))
@@ -1967,8 +1968,9 @@ fn reward_claim_count(
 /// Inner builder over plain reward/gas values, so it can be exercised without a
 /// full [`LedgerState`]. See [`build_reward_claim_tx`].
 ///
-/// `change_nonces` holds one nonce per transfer group of `claims`, and
-/// `nullifiers` the nullifier of each claim's reward note. The transfers spend
+/// `nonce_randomness` holds the nonce randomness of each transfer group of
+/// `claims`, and `nullifiers` the nullifier of each claim's reward note. The
+/// nonce of each change note derives from them. The transfers spend
 /// the buffered reward notes against `ledger_root`, the ledger set root the
 /// buffer extends. Returns the unsigned builder, carrying the opening of every
 /// transfer, and the change notes.
@@ -1978,7 +1980,7 @@ fn reward_claim_count(
 )]
 fn build_reward_claim_tx_inner(
     claim_address: ZkPublicKey,
-    change_nonces: &[Fr],
+    nonce_randomness: &[Fr],
     reward_value: Value,
     gas_prices: GasPrices,
     gas_profile: GasProfile,
@@ -1994,10 +1996,14 @@ fn build_reward_claim_tx_inner(
     // the transfer outputs. Each transfer's excess is its group's fee share.
     let fee = estimate_reward_claim_fee(claims, nullifiers, claim_address, &context)?;
     let change_values = change_outputs(nullifiers, reward_value, fee)?;
-    let change_notes: Vec<Note> = change_values
-        .iter()
+    let change_notes: Vec<Note> = nullifiers
+        .chunks(MAX_TRANSFER_INPUTS)
+        .zip(&change_values)
         .enumerate()
-        .map(|(group, &change)| Note::new(change, change_nonces[group], claim_address))
+        .map(|(group, (inputs, &change))| {
+            let seed = derive_nonce_seed(inputs, nonce_randomness[group]);
+            Note::new(change, derive_output_nonce(seed, 0), claim_address)
+        })
         .collect();
     let fee_shares: Vec<Value> = nullifiers
         .chunks(MAX_TRANSFER_INPUTS)
@@ -2007,13 +2013,15 @@ fn build_reward_claim_tx_inner(
     let transfers = transfer_ops(nullifiers, &change_notes, ledger_root, &fee_shares)?
         .into_iter()
         .zip(claims.chunks(MAX_TRANSFER_INPUTS).zip(&change_notes))
-        .map(|(transfer, (group, change))| {
+        .zip(nonce_randomness)
+        .map(|((transfer, (group, change)), nonce_randomness)| {
             let opening = ZkTransferOpening {
                 inputs: group
                     .iter()
                     .map(|claim| reward_note(claim, reward_value))
                     .collect(),
                 outputs: vec![*change],
+                nonce_randomness: *nonce_randomness,
             };
             (transfer, opening)
         })
@@ -2083,6 +2091,7 @@ fn without_openings(transfers: Vec<TransferOp>) -> Vec<(TransferOp, ZkTransferOp
             let opening = ZkTransferOpening {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
+                nonce_randomness: Fr::ZERO,
             };
             (transfer, opening)
         })

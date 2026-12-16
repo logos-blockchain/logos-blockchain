@@ -27,7 +27,7 @@ pub struct PolWalletInputs {
     nullifier_key: Groth16Input,
     staking_secret_key: Groth16Input,
     reward_public_key: Groth16Input,
-    reward_nonce: Groth16Input,
+    reward_randomness: Groth16Input,
 }
 
 /// Private inputs of the POL cirmcom circuit to be provided by the wallet.
@@ -57,9 +57,10 @@ pub struct PolWalletInputsData {
     // the staking secret key its staking key, the ticket and the entropy
     pub nullifier_key: Fr,
     pub staking_secret_key: Fr,
-    // the note of the leader reward, the proof derives its commitment
+    // the note of the leader reward, the proof derives its nonce from the slot
+    // and the reward randomness, and its commitment
     pub reward_public_key: Fr,
-    pub reward_nonce: Fr,
+    pub reward_randomness: Fr,
 }
 
 #[serde_as]
@@ -98,7 +99,7 @@ pub struct PolWalletInputsJson {
     #[serde(rename = "staking_sk")]
     staking_secret_key: Groth16InputDeser,
     reward_public_key: Groth16InputDeser,
-    reward_nonce: Groth16InputDeser,
+    reward_randomness: Groth16InputDeser,
 }
 impl From<&PolWalletInputs> for PolWalletInputsJson {
     fn from(
@@ -119,7 +120,7 @@ impl From<&PolWalletInputs> for PolWalletInputsJson {
             nullifier_key,
             staking_secret_key,
             reward_public_key,
-            reward_nonce,
+            reward_randomness,
         }: &PolWalletInputs,
     ) -> Self {
         Self {
@@ -139,7 +140,7 @@ impl From<&PolWalletInputs> for PolWalletInputsJson {
             nullifier_key: nullifier_key.into(),
             staking_secret_key: staking_secret_key.into(),
             reward_public_key: reward_public_key.into(),
-            reward_nonce: reward_nonce.into(),
+            reward_randomness: reward_randomness.into(),
         }
     }
 }
@@ -163,7 +164,7 @@ impl From<PolWalletInputsData> for PolWalletInputs {
             nullifier_key,
             staking_secret_key,
             reward_public_key,
-            reward_nonce,
+            reward_randomness,
             ..
         }: PolWalletInputsData,
     ) -> Self {
@@ -187,7 +188,7 @@ impl From<PolWalletInputsData> for PolWalletInputs {
             nullifier_key: nullifier_key.into(),
             staking_secret_key: staking_secret_key.into(),
             reward_public_key: reward_public_key.into(),
-            reward_nonce: reward_nonce.into(),
+            reward_randomness: reward_randomness.into(),
         }
     }
 }
