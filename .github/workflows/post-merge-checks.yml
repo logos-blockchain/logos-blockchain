@@ -90,7 +90,7 @@ jobs:
     name: Report failures
     needs: [ features ]
     if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: bladerunner-linux
+    runs-on: ubuntu-latest
     permissions:
       # Lists this run's jobs and reads the commit's author.
       actions: read
