@@ -561,7 +561,7 @@ pub struct WalletRegistry {
     pub wallet_info: WalletInfoMap,
     /// Manual: Mapping of wallet account indices to their corresponding wallet
     /// account in the cluster.
-    pub wallet_accounts: HashMap<usize, WalletAccount>,
+    pub wallet_accounts: HashMap<u64, WalletAccount>,
     /// Manual: Public keys of wallet accounts whose secret keys are
     /// provisioned into node KMS configs at cluster build time.
     ///
@@ -1023,7 +1023,7 @@ impl Debug for CucumberWorld {
 pub struct GenesisTokens {
     /// The account index in the genesis tokens that this allocation corresponds
     /// to.
-    pub account_index: usize,
+    pub account_index: u64,
     /// The number of tokens allocated to this account in the genesis
     /// configuration.
     pub token_count: usize,
@@ -2274,12 +2274,12 @@ fn wallet_info_display(wallet_info: &WalletInfoMap) -> String {
     format!("WalletInfoMap({})", wallets.join(", "))
 }
 
-fn wallet_accounts_display(wallet_accounts: &HashMap<usize, WalletAccount>) -> String {
+fn wallet_accounts_display(wallet_accounts: &HashMap<u64, WalletAccount>) -> String {
     let accounts: Vec<_> = wallet_accounts
         .iter()
         .map(|(k, v)| format!("'{k}: {:?} {:?} {:?}'", v.label, v.value, v.secret_key))
         .collect();
-    format!("HashMap<usize, WalletAccount>({})", accounts.join(", "))
+    format!("HashMap<u64, WalletAccount>({})", accounts.join(", "))
 }
 
 fn wallet_utxos_by_block_display(wallet_diagnostics: &WalletDiagnostics) -> String {

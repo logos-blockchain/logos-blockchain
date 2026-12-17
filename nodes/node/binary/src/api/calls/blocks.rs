@@ -431,8 +431,8 @@ fn slot_range_limit(slot_from: Slot, slot_to: Slot) -> Option<NonZeroUsize> {
 /// specified slot range.
 pub async fn get_immutable_blocks(
     handle: &Handle,
-    from_slot: usize,
-    to_slot: usize,
+    from_slot: Slot,
+    to_slot: Slot,
 ) -> Result<Vec<Block<UnvalidatedTx>>, Error> {
     if to_slot < from_slot {
         return Err(Error::InvalidInput(
@@ -441,17 +441,16 @@ pub async fn get_immutable_blocks(
     }
 
     let chain_info = cryptarchia::info(handle).await?.cryptarchia_info;
-    let slot_from = Slot::new(from_slot as u64);
-    if slot_from > chain_info.lib_slot {
+    if from_slot > chain_info.lib_slot {
         return Ok(Vec::new());
     }
 
-    let slot_to = Slot::new(to_slot as u64).min(chain_info.lib_slot);
-    let blocks_limit = slot_range_limit(slot_from, slot_to)
+    let slot_to = to_slot.min(chain_info.lib_slot);
+    let blocks_limit = slot_range_limit(from_slot, slot_to)
         .ok_or_else(|| Error::InvalidInput("legacy immutable block range is too large".into()))?;
     let blocks = get_blocks_in_slot_range_with_snapshot(
         handle,
-        slot_from,
+        from_slot,
         slot_to,
         false,
         blocks_limit,
