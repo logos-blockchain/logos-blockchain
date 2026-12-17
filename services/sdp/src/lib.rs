@@ -1238,8 +1238,7 @@ impl Intent for Activity {
             .get_declaration(&self.declaration_id)
             .ok_or_else(|| IntentStatusCheckFailed("declaration not exist".to_owned()))?;
 
-        // Check if the `active` field has been refreshed.
-        if declaration.active >= self.metadata.submission_epoch() {
+        if self.is_applied(declaration.active, declaration.nonce) {
             Ok(IntentStatus::Applied)
         } else {
             Ok(IntentStatus::NotApplied)
@@ -1248,6 +1247,15 @@ impl Intent for Activity {
 }
 
 impl Activity {
+    /// Returns whether the ledger has accepted an activity message for the
+    /// submission epoch or a later one.
+    ///
+    /// A genesis declaration starts with `active = 2`. Only an accepted
+    /// activity message advances the nonce sequence from zero.
+    fn is_applied(&self, active: Epoch, nonce: Nonce) -> bool {
+        nonce.sequence() > 0 && active >= self.metadata.submission_epoch()
+    }
+
     /// Validates [`Activity`] against `declaration_id` and `tip_epoch`.
     ///
     /// If the activity has a different declaration ID or has the submission
@@ -1310,7 +1318,7 @@ mod tests {
     use std::str::FromStr as _;
 
     use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
-    use lb_core::sdp::{Locator, blend::ActivityProof};
+    use lb_core::sdp::{Locator, SNAPSHOT_FINALIZATION_DELAY, blend::ActivityProof};
     use lb_groth16::Fr;
     use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519PublicKey};
 
@@ -1334,6 +1342,24 @@ mod tests {
             (config.service_type, config.provider_id, config.zk_id),
             (request.service_type, request.provider_id, request.zk_id)
         );
+    }
+
+    #[test]
+    fn genesis_declaration_has_no_applied_activity() {
+        let nonce = Nonce::new(Epoch::new(0), 0);
+
+        assert!(!activity(0).is_applied(SNAPSHOT_FINALIZATION_DELAY, nonce));
+        assert!(!activity(1).is_applied(SNAPSHOT_FINALIZATION_DELAY, nonce));
+    }
+
+    #[test]
+    fn applied_activity_must_reach_the_submission_epoch() {
+        let nonce = Nonce::new(Epoch::new(0), 1);
+        let proof = activity(1);
+
+        assert!(!proof.is_applied(Epoch::new(1), nonce));
+        assert!(proof.is_applied(Epoch::new(2), nonce));
+        assert!(proof.is_applied(Epoch::new(3), nonce));
     }
 
     #[test]
