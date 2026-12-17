@@ -66,7 +66,7 @@ struct Sim {
     pins: BTreeMap<u64, Pin>,
     lib: u64,
     // the length the garbage was last collected up to
-    floor: u64,
+    floor: usize,
     next_id: u64,
 }
 
@@ -311,7 +311,7 @@ impl Sim {
     }
 
     fn check_state(name: &str, imt: &Tree, oracle: &Oracle, probes: &[Fr]) {
-        assert_eq!(imt.len(), oracle.len() as u64, "len of {name}");
+        assert_eq!(imt.len(), oracle.len(), "len of {name}");
         assert_eq!(imt.root().unwrap(), oracle.root(), "root of {name}");
         for probe in probes {
             assert_eq!(
@@ -330,7 +330,7 @@ impl Sim {
             );
         }
         let len = imt.len();
-        let mut indices: BTreeSet<u64> = [0, len - 1, len / 2].into();
+        let mut indices: BTreeSet<usize> = [0, len - 1, len / 2].into();
         indices.extend(
             probes
                 .iter()
@@ -443,7 +443,7 @@ impl Sim {
             "registered versions are the live ones"
         );
         assert_eq!(
-            keys_with_tag(&self.store, NullifierKey::TAG).len() as u64,
+            keys_with_tag(&self.store, NullifierKey::TAG).len(),
             self.blocks[&self.lib].imt.len(),
             "the base index holds the LIB nullifiers"
         );
@@ -942,7 +942,7 @@ fn test_import_and_leaves_round_trip() {
         .fold(Oracle::new(), |oracle, nullifier| {
             oracle.insert(nullifier).unwrap()
         });
-    let leaves: Vec<NullifierLeaf> = (0..oracle.len() as u64)
+    let leaves: Vec<NullifierLeaf> = (0..oracle.len())
         .map(|index| *oracle.leaf(index).unwrap())
         .collect();
     let store = mem_store();
@@ -962,7 +962,7 @@ fn test_import_and_leaves_round_trip() {
     // the leaves of a state with a pending block, rewritten low leaves included
     let pending = imported.insert(fr(5)).unwrap();
     let oracle = oracle.insert(fr(5)).unwrap();
-    let expected: Vec<NullifierLeaf> = (0..oracle.len() as u64)
+    let expected: Vec<NullifierLeaf> = (0..oracle.len())
         .map(|index| *oracle.leaf(index).unwrap())
         .collect();
     assert_eq!(pending.leaves().unwrap(), expected);

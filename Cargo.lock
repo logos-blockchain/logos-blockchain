@@ -4702,6 +4702,7 @@ dependencies = [
  "logos-blockchain-groth16",
  "logos-blockchain-kv-store",
  "logos-blockchain-poseidon2",
+ "logos-blockchain-utils",
  "logos-blockchain-utxotree",
  "num-bigint",
  "proptest",
