@@ -2,7 +2,11 @@ use core::num::NonZeroU64;
 
 use educe::Educe;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError, take};
-use lb_blend_crypto::{ZkHash, cipher::Cipher, pseudo_random_sized_bytes, random_sized_bytes};
+use lb_blend_crypto::{
+    ZkHash,
+    cipher::{Cipher, Keystream},
+    pseudo_random_sized_bytes, random_sized_bytes,
+};
 use lb_blend_proofs::{
     quota::{self, VerifiedProofOfQuota},
     selection::{self, VerifiedProofOfSelection, inputs::VerifyInputs},
@@ -417,9 +421,9 @@ impl EncapsulatedPrivateHeader {
                             EncapsulatedBlendingHeader::initialize(&BlendingHeader::pseudo_random(
                                 input.ephemeral_encryption_key().as_slice(),
                             ));
-                        header.encapsulate(keystream.position(num_layers + 1));
+                        header.encapsulate(keystream, num_layers + 1);
                         for (j, earlier) in keystreams[..i].iter().enumerate() {
-                            header.encapsulate(earlier.position(position + j + 1));
+                            header.encapsulate(earlier, position + j + 1);
                         }
                         header
                     },
@@ -459,7 +463,7 @@ impl EncapsulatedPrivateHeader {
         // Encrypt each blending header with the key stream of its position.
         let keystream = HeaderKeystream::new(shared_key, self.0.len());
         for (index, header) in self.0.iter_mut().enumerate() {
-            header.encapsulate(keystream.position(index + 1));
+            header.encapsulate(&keystream, index + 1);
         }
 
         self
@@ -484,7 +488,7 @@ impl EncapsulatedPrivateHeader {
         let num_layers = self.0.len();
         let keystream = HeaderKeystream::new(key, num_layers);
         for (index, header) in self.0.iter_mut().enumerate() {
-            header.decapsulate(keystream.position(index + 1));
+            header.decapsulate(&keystream, index + 1);
         }
 
         // Check if the first blending header which was correctly decrypted
@@ -517,7 +521,7 @@ impl EncapsulatedPrivateHeader {
         // private header uses.
         let mut last_blending_header =
             EncapsulatedBlendingHeader::initialize(&BlendingHeader::pseudo_random(key.as_slice()));
-        last_blending_header.encapsulate(keystream.position(num_layers + 1));
+        last_blending_header.encapsulate(&keystream, num_layers + 1);
         self.replace_last(last_blending_header);
 
         if is_last {
@@ -643,16 +647,14 @@ impl EncapsulatedBlendingHeader {
 
     /// Add a layer of encapsulation, with the key stream of the position the
     /// blending header occupies.
-    fn encapsulate(&mut self, keystream: &[u8; BLENDING_HEADER_ENCODED_SIZE]) {
-        for (byte, key_byte) in self.0.iter_mut().zip(keystream) {
-            *byte ^= key_byte;
-        }
+    fn encapsulate(&mut self, keystream: &HeaderKeystream, position: usize) {
+        keystream.apply(position, &mut self.0[..]);
     }
 
     /// Remove a layer of encapsulation, with the key stream of the position the
     /// blending header occupies.
-    fn decapsulate(&mut self, keystream: &[u8; BLENDING_HEADER_ENCODED_SIZE]) {
-        self.encapsulate(keystream); // encryption and decryption are symmetric.
+    fn decapsulate(&mut self, keystream: &HeaderKeystream, position: usize) {
+        self.encapsulate(keystream, position); // encryption and decryption are symmetric.
     }
 }
 
@@ -660,24 +662,24 @@ impl EncapsulatedBlendingHeader {
 /// headers long, sliced by position. Positions `1..=ß_max` encrypt the private
 /// header, and position `ß_max + 1` encrypts the blending header reconstructed
 /// during decapsulation.
-struct HeaderKeystream(Vec<u8>);
+struct HeaderKeystream(Keystream);
 
 impl HeaderKeystream {
     fn new(shared_key: &SharedKey, num_layers: usize) -> Self {
-        // Drawn in one call: the generator discards the rest of its last 32-bit
-        // word at the end of every call, so one call per blending header would
-        // place the positions 292 bytes apart rather than 289.
-        let mut stream = vec![0; (num_layers + 1) * BLENDING_HEADER_ENCODED_SIZE];
-        shared_key.cipher(domains::HEADER).encrypt(&mut stream);
-        Self(stream)
+        Self(
+            shared_key
+                .cipher(domains::HEADER)
+                .keystream((num_layers + 1) * BLENDING_HEADER_ENCODED_SIZE),
+        )
     }
 
-    /// The key stream of `position`, counted from `1`.
-    fn position(&self, position: usize) -> &[u8; BLENDING_HEADER_ENCODED_SIZE] {
-        let start = (position - 1) * BLENDING_HEADER_ENCODED_SIZE;
-        self.0[start..start + BLENDING_HEADER_ENCODED_SIZE]
-            .try_into()
-            .expect("A slice of BLENDING_HEADER_ENCODED_SIZE bytes.")
+    /// Encrypts or decrypts a blending header with the key stream of
+    /// `position`, counted from `1`.
+    fn apply(&self, position: usize, blending_header: &mut [u8]) {
+        self.0.apply_at(
+            (position - 1) * BLENDING_HEADER_ENCODED_SIZE,
+            blending_header,
+        );
     }
 }
 
@@ -799,7 +801,7 @@ impl BinaryDecode for EncapsulatedPayload {
 mod tests {
     use lb_key_management_system_keys::keys::UnsecuredEd25519Key;
 
-    use super::HeaderKeystream;
+    use super::{BLENDING_HEADER_ENCODED_SIZE, HeaderKeystream};
 
     /// The key stream of position `4` for `ß_max = 3`, bytes `[867, 1156)` of
     /// the stream, under the shared key of the sender key `[1; 32]` and the
@@ -816,7 +818,11 @@ mod tests {
                     .derive_x25519(),
             );
         assert_eq!(
-            hex::encode(HeaderKeystream::new(&shared_key, 3).position(4)),
+            hex::encode({
+                let mut zeros = [0u8; BLENDING_HEADER_ENCODED_SIZE];
+                HeaderKeystream::new(&shared_key, 3).apply(4, &mut zeros);
+                zeros
+            }),
             REFERENCE_POSITION_4
         );
     }
