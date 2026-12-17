@@ -4150,6 +4150,7 @@ name = "logos-blockchain-blend-primitives"
 version = "0.0.0"
 dependencies = [
  "futures",
+ "logos-blockchain-target-guard",
  "tokio",
 ]
 
@@ -4475,6 +4476,7 @@ dependencies = [
 name = "logos-blockchain-circuits-prover"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-target-guard",
  "rust-rapidsnark",
 ]
 
@@ -4501,6 +4503,7 @@ dependencies = [
 name = "logos-blockchain-circuits-verifier"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-target-guard",
  "rust-rapidsnark",
 ]
 
@@ -4637,6 +4640,7 @@ version = "0.0.0"
 dependencies = [
  "ark-ff",
  "logos-blockchain-poseidon2",
+ "logos-blockchain-target-guard",
  "num-bigint",
  "rand 0.10.4",
  "serde",
@@ -4786,6 +4790,7 @@ name = "logos-blockchain-kv-store"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "logos-blockchain-target-guard",
  "rocksdb",
  "tempfile",
  "thiserror 2.0.21",
@@ -4863,6 +4868,7 @@ name = "logos-blockchain-log-targets"
 version = "0.0.0"
 dependencies = [
  "logos-blockchain-log-targets-macros",
+ "logos-blockchain-target-guard",
 ]
 
 [[package]]
@@ -5053,6 +5059,7 @@ dependencies = [
  "ark-bn254",
  "ark-ff",
  "jf-poseidon2",
+ "logos-blockchain-target-guard",
  "num-bigint",
 ]
 
@@ -5178,6 +5185,10 @@ dependencies = [
  "tokio",
  "tracing",
 ]
+
+[[package]]
+name = "logos-blockchain-target-guard"
+version = "0.0.0"
 
 [[package]]
 name = "logos-blockchain-tests"
@@ -5383,6 +5394,7 @@ dependencies = [
  "indexmap",
  "jiff 1.0.3",
  "logos-blockchain-log-targets",
+ "logos-blockchain-target-guard",
  "multiaddr",
  "overwatch",
  "serde",
@@ -5411,6 +5423,7 @@ dependencies = [
 name = "logos-blockchain-version"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-target-guard",
  "serde",
  "utoipa",
 ]
