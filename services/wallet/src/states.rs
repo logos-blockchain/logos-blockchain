@@ -366,7 +366,7 @@ impl<'u> ServiceState<'u> {
             None => Wallet::from_lib_ledger_state(known_keys, vouchers, lib, lib_ledger),
         };
 
-        Ok(Self {
+        let mut restored = Self {
             next_new_voucher_index,
             wallet,
             lib,
@@ -375,7 +375,39 @@ impl<'u> ServiceState<'u> {
             pending_notes: PendingNotes::default(),
             pending_note_expiry_blocks: settings.pending_note_expiry_blocks,
             voucher_lookahead: VoucherLookahead::default(),
-        })
+        };
+
+        let consumed = lib_ledger.mantle_ledger().leaders.nullifiers();
+
+        if restored.reconcile_finalized_vouchers(|nf| consumed.contains(nf)) {
+            restored.update_state();
+        }
+
+        Ok(restored)
+    }
+
+    /// Reconcile against finalized consensus state only.
+    /// Never permanently prune vouchers using an unfinalized tip.
+    fn reconcile_finalized_vouchers(
+        &mut self,
+        is_consumed: impl Fn(&VoucherNullifier) -> bool,
+    ) -> bool {
+        let consumed: Vec<_> = self
+            .wallet
+            .voucher_commitments_and_nullifiers()
+            .filter(|voucher| is_consumed(&voucher.nullifier))
+            .map(|voucher| voucher.nullifier)
+            .collect();
+
+        let pending_before = self.pending_claims.claims.len();
+
+        self.pending_claims.claims.retain(|nf, _| !is_consumed(nf));
+
+        let changed = !consumed.is_empty() || pending_before != self.pending_claims.claims.len();
+
+        self.wallet.prune_vouchers(consumed);
+
+        changed
     }
 
     pub const fn lib(&self) -> HeaderId {
@@ -477,11 +509,15 @@ impl<'u> ServiceState<'u> {
     pub fn claimable_vouchers(
         &self,
         tip: HeaderId,
+        is_consumed: impl Fn(&VoucherNullifier) -> bool,
     ) -> Result<ClaimableVouchers, WalletServiceError> {
         let mut available = Vec::new();
         let mut pending = Vec::new();
 
         for voucher in self.wallet.voucher_commitments_and_nullifiers() {
+            if is_consumed(&voucher.nullifier) {
+                continue;
+            }
             if self.pending_claims.is_reserved(&voucher.nullifier) {
                 pending.push(voucher);
                 continue;
@@ -1043,5 +1079,108 @@ mod tests {
             started.vouchers.paths.get(&voucher_cm).cloned(),
             path_when_saved
         );
+    }
+
+    #[test]
+    fn consumed_vouchers_are_not_claimable_or_pending() {
+        use std::sync::Arc;
+
+        let settings = fresh_settings();
+        let genesis = HeaderId::from([0; 32]);
+
+        let ledger =
+            LedgerState::from_utxos([], &ledger_config(), 0, &ConsensusExcludedKeys::empty());
+
+        let (sender, _receiver) = tokio::sync::watch::channel(None);
+
+        let updater = StateUpdater::new(Arc::new(sender));
+
+        let recovery =
+            <RecoveryState as overwatch::services::state::ServiceState>::from_settings(&settings)
+                .unwrap();
+
+        let mut state = ServiceState::new(recovery, &settings, genesis, &ledger, &updater).unwrap();
+
+        let (cm0, nf0) = voucher(0);
+        let (cm1, nf1) = voucher(1);
+        let (cm2, nf2) = voucher(2);
+
+        let mut parent = genesis;
+
+        for (i, (cm, nf)) in [(cm0, nf0), (cm1, nf1), (cm2, nf2)].into_iter().enumerate() {
+            state.add_next_known_voucher(cm, nf, "voucher-master".into());
+
+            let b = block((i + 1) as u8, parent, cm);
+            state.apply_block(&b).unwrap();
+            parent = b.id;
+        }
+
+        let mut next_epoch = block(4, parent, voucher(99).0);
+        next_epoch.epoch = 1.into();
+
+        state.apply_block(&next_epoch).unwrap();
+
+        let tip = next_epoch.id;
+
+        let baseline = state.claimable_vouchers(tip, |_| false).unwrap();
+
+        assert_eq!(baseline.available.len(), 3);
+
+        state.reserve_claim(nf2, NonZero::new(10).unwrap());
+
+        let result = state.claimable_vouchers(tip, |nf| *nf == nf0).unwrap();
+
+        assert_eq!(result.available.len(), 1);
+        assert_eq!(result.available[0].nullifier, nf1);
+
+        assert_eq!(result.pending.len(), 1);
+        assert_eq!(result.pending[0].nullifier, nf2);
+
+        let result = state.claimable_vouchers(tip, |_| true).unwrap();
+
+        assert!(result.available.is_empty());
+        assert!(result.pending.is_empty());
+
+        // Filtering one tip must not globally delete vouchers:
+        // another fork may not have consumed them.
+        let result = state.claimable_vouchers(tip, |_| false).unwrap();
+
+        assert_eq!(result.available.len(), 2);
+        assert_eq!(result.pending.len(), 1);
+
+        println!("PASS: consumed vouchers excluded");
+        println!("PASS: valid and pending vouchers preserved");
+        println!("PASS: filtering does not globally prune");
+
+        // Finalized reconciliation, unlike tip filtering, removes
+        // consumed vouchers from the known voucher registry.
+        let index_before = state.next_new_voucher_index();
+
+        let valid_path = state.wallet().voucher_path_snapshot(tip, &cm1).unwrap();
+
+        state.reserve_claim(nf0, NonZero::new(10).unwrap());
+
+        assert!(state.reconcile_finalized_vouchers(|nf| *nf == nf0,));
+
+        assert!(state.wallet().get_voucher_by_nullifier(&nf0).is_none());
+        assert!(state.wallet().get_voucher_by_nullifier(&nf1).is_some());
+        assert!(state.wallet().get_voucher_by_nullifier(&nf2).is_some());
+
+        assert!(!state.pending_claims.is_reserved(&nf0));
+        assert!(state.pending_claims.is_reserved(&nf2));
+
+        assert_eq!(
+            state.wallet().voucher_path_snapshot(tip, &cm1).unwrap(),
+            valid_path,
+        );
+
+        assert_eq!(state.next_new_voucher_index(), index_before);
+
+        assert!(!state.reconcile_finalized_vouchers(|nf| *nf == nf0,));
+
+        println!("PASS: finalized voucher reconciliation");
+        println!("PASS: valid voucher path preserved");
+        println!("PASS: derivation index preserved");
+        println!("PASS: reconciliation is idempotent");
     }
 }
