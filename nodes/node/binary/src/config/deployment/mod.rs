@@ -621,8 +621,7 @@ mod tests {
         let mut changed = settings.clone();
         changed
             .update_genesis_era_parameters(|parameters| {
-                let reward = &mut parameters.cryptarchia.pow_config.reward;
-                reward.slot_window = reward.slot_window.checked_add(1).unwrap();
+                parameters.cryptarchia.pow_config.blend.damping_den_offset += 1;
             })
             .unwrap();
         let genesis_fork_digest = |settings: &DeploymentSettings| {

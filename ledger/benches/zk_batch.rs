@@ -52,7 +52,10 @@ use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
 use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 use logos_blockchain_ledger::{
     Config, LedgerState,
-    config::{BlendPoWConfig, EraScheduledConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+    config::{
+        BlendPoWConfig, EmaSmoothing, EraScheduledConfig, ModulusShift, PoWConfig, PowFeeShare,
+        RewardPoWConfig,
+    },
     mantle::sdp::{ServiceRewardsParameters, rewards},
 };
 use time::OffsetDateTime;
@@ -457,17 +460,16 @@ fn config() -> Config {
             },
             // `rate_num = 0` pays no reward, which keeps the benchmark measuring
             // transaction processing only.
-            reward: RewardPoWConfig {
-                minimum_difficulty: ModulusShift::new::<26>(),
-                ema_smoothing_factor: 9,
-                ema_smoothing_precision: NonZero::new(10).unwrap(),
-                target_claims_per_block: NonZero::<u64>::new(100).unwrap(),
-                rate_num: 0,
-                rate_den: NonZero::<u64>::MIN,
-                pow_share: 0,
-                share_den: NonZero::<u64>::MIN,
-                slot_window: NonZero::new(100).unwrap(),
-            },
+            reward: RewardPoWConfig::new(
+                ModulusShift::new::<26>(),
+                EmaSmoothing::new(9, NonZero::new(10).unwrap()).unwrap(),
+                NonZero::<u64>::new(100).unwrap(),
+                0,
+                NonZero::<u64>::MIN,
+                PowFeeShare::new(0, NonZero::<u64>::MIN).unwrap(),
+                NonZero::new(100).unwrap(),
+            )
+            .unwrap(),
         },
         accepted_fork_digests: AcceptedForkDigests::new(vec![ForkDigest::new([0x11; 32])]),
     }

@@ -804,7 +804,7 @@ const ANCHOR: HeaderId = [0xc1; 32];
 fn claim_pow() -> OpShape {
     let fixture = filled_state();
     let mut parameters = crate::fixture::parameters(&fixture.config).clone();
-    parameters.pow_config.reward.minimum_difficulty = ModulusShift::new::<1>();
+    parameters.pow_config.reward = crate::fixture::reward_config(ModulusShift::new::<1>());
     let genesis = Note::new(1, Fr::from(1u64), ZkPublicKey::new(Fr::from(2u64)));
     let state = LedgerState::from_notes([genesis], &parameters, &genesis_parameters())
         .with_gas_prices(&GasPrices::new(0, 0))
