@@ -121,8 +121,6 @@ impl<Block> ActiveDownload<Block> {
 impl<NetAdapter, RuntimeServiceId> OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>
 where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Send + Sync + Clone + 'static,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync + 'static,
 {
     pub fn new(
         network_adapter: NetAdapter,
@@ -343,7 +341,6 @@ where
 impl<NetAdapter, RuntimeServiceId> Stream for OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>
 where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Send + Sync + Clone + 'static,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
     RuntimeServiceId: Send + Sync + 'static,
 {
     type Item = NetAdapter::Block;
@@ -484,11 +481,8 @@ where
     }
 }
 
-impl<NetAdapter, RuntimeServiceId> Unpin for OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>
-where
-    NetAdapter: NetworkAdapter<RuntimeServiceId>,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync + 'static,
+impl<NetAdapter, RuntimeServiceId> Unpin for OrphanBlocksDownloader<NetAdapter, RuntimeServiceId> where
+    NetAdapter: NetworkAdapter<RuntimeServiceId>
 {
 }
 
@@ -590,7 +584,7 @@ mod tests {
         expected_count: usize,
     ) -> Vec<TestBlock>
     where
-        S: Stream<Item = TestBlock> + Unpin,
+        S: Stream<Item = TestBlock>,
     {
         let mut blocks = Vec::new();
 
@@ -658,7 +652,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl<RuntimeServiceId: Send + Sync> NetworkAdapter<RuntimeServiceId> for MockNetworkAdapter {
+    impl<RuntimeServiceId> NetworkAdapter<RuntimeServiceId> for MockNetworkAdapter {
         type Backend = Mock;
         type Settings = ();
         type PeerId = ();

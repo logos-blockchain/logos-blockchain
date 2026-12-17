@@ -36,7 +36,6 @@ where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Sync,
     Cryptarchia: CryptarchiaServiceData,
     Cryptarchia::Tx: Send,
-    RuntimeServiceId: Send + Sync + 'static,
 {
     // Cadence gate: only act roughly once per expected block interval.
     let current_slot = u64::from(tick.slot);

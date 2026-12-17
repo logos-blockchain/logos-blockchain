@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BootstrapConfig<NodeId>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     pub ibd: IbdConfig<NodeId>,
 }
@@ -15,7 +15,7 @@ where
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct IbdConfig<NodeId>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     /// Peers to query for the chain tip during IBD.
     pub peers: HashSet<NodeId>,
