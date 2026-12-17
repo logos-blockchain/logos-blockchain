@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     events::TxEvent,
     mantle::{
-        channel::{Channels, Error},
+        channel::{Channels, Error, posting_timeout_within_timeframe},
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext, ZK_CHANNEL_KEY_GAS},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -78,9 +78,14 @@ impl PreverifiableOperation<StandardMode>
     // The keys of the configuration are non-empty and bounded by their
     // decoding. Every point of the verification key must be on its curve, in
     // its prime order subgroup and not the point at infinity, since an invalid
-    // point would make the STF proofs of the ZK channel unsound.
+    // point would make the STF proofs of the ZK channel unsound. The posting
+    // timeout must not exceed the posting timeframe when both are non-zero.
     fn preverify(&self, _context: &Self::Context<'_>) -> Result<(), Self::Error> {
-        self.operation().config.verification_key.to_groth16()?;
+        let config = &self.operation().config;
+        if !posting_timeout_within_timeframe(&config.posting_timeframe, &config.posting_timeout) {
+            return Err(Error::InvalidChannelConfig);
+        }
+        config.verification_key.to_groth16()?;
         Ok(())
     }
 }
@@ -241,6 +246,21 @@ mod tests {
             preverified(operation).map(|_| ()),
             Err(Error::ZkChannelKey(ZkChannelKeyError::InvalidPoint))
         );
+    }
+
+    #[test]
+    fn preverify_rejects_a_posting_timeout_above_the_posting_timeframe() {
+        let with_posting = |posting_timeframe: u32, posting_timeout: u32| {
+            let mut operation = operation();
+            operation.zk_channel = ChannelId::from([0u8; 32]);
+            operation.config.posting_timeframe = posting_timeframe.into();
+            operation.config.posting_timeout = posting_timeout.into();
+            preverified(operation).map(|_| ())
+        };
+        assert_eq!(with_posting(10, 11), Err(Error::InvalidChannelConfig));
+        for (posting_timeframe, posting_timeout) in [(10, 10), (0, 11), (10, 0), (0, 0)] {
+            assert_eq!(with_posting(posting_timeframe, posting_timeout), Ok(()));
+        }
     }
 
     #[test]

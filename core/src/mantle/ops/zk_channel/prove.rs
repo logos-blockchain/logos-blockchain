@@ -14,7 +14,10 @@ use crate::{
     mantle::{
         Note,
         batch::DeferredZkTransfer,
-        channel::{ChannelData, ChannelState, Channels, Error, ZkChannelData},
+        channel::{
+            ChannelData, ChannelState, Channels, Error, ZkChannelData,
+            posting_timeout_within_timeframe,
+        },
         gas::{
             Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext, ZK_CHANNEL_KEY_GAS,
             ZK_CHANNEL_PROOF_GAS,
@@ -279,7 +282,9 @@ impl PreverifiableOperation<StandardMode>
     type Error = Error;
 
     // One proof per transfer, each transfer fitting the `ZkTransfer` circuit,
-    // distinct deposits, and the points of a next key valid.
+    // distinct deposits, and the points of a next key valid. The posting
+    // timeout of a next configuration must not exceed its posting timeframe
+    // when both are non-zero.
     fn preverify(&self, _context: &Self::Context<'_>) -> Result<(), Self::Error> {
         let operation = self.operation();
         let proofs = self.proof().transfer_proofs.len();
@@ -302,6 +307,10 @@ impl PreverifiableOperation<StandardMode>
             }
         }
         if let Some(config) = &operation.next_config {
+            if !posting_timeout_within_timeframe(&config.posting_timeframe, &config.posting_timeout)
+            {
+                return Err(Error::InvalidChannelConfig);
+            }
             config.verification_key.to_groth16()?;
         }
         Ok(())
@@ -715,6 +724,23 @@ mod tests {
         assert_eq!(
             preverified(operation, sample_proof(2)).map(|_| ()),
             Err(Error::DuplicateDeposit(DEPOSIT))
+        );
+    }
+
+    #[test]
+    fn preverify_rejects_a_next_posting_timeout_above_the_posting_timeframe() {
+        let operation = ZkChannelProveOp {
+            next_config: Some(ZkChannelConfig {
+                posting_timeframe: 10.into(),
+                posting_timeout: 11.into(),
+                ..config(&keys().0)
+            }),
+            zk_channel: ChannelId::from([0u8; 32]),
+            ..step()
+        };
+        assert_eq!(
+            preverified(operation, sample_proof(2)).map(|_| ()),
+            Err(Error::InvalidChannelConfig)
         );
     }
 

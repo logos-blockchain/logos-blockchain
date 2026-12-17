@@ -889,17 +889,17 @@ mod body_root_test_vectors {
             .collect();
         assert_eq!(
             hex::encode(merkle::calculate_transactions_root(&txs)),
-            "e866ea12df660b0a6d74e5e8da07e2103970c524fde791295ff11dc7f9124648"
+            "c4c7eb96c1812de94fbf17b8985798b5d5910555ce616b363886157526459104"
         );
         assert_eq!(
             hex::encode(crate::block::body_root(&UncleHeaders::empty(), &txs).0),
-            "7771f3628978b382ec26956746f5125af4359abb0f90601b762a4374f742f0f9"
+            "735bfceb5e65bd06107ac9784ba260cf0bca175bb64189691050c566c29739f3"
         );
         let uncles =
             UncleHeaders::try_new(vec![uncle(0x66), uncle(0x77)], VECTOR_MAX_UNCLES).unwrap();
         assert_eq!(
             hex::encode(crate::block::body_root(&uncles, &txs).0),
-            "a23ecd87ab3e2701ff5f09c4c945117ed4da2b1373d9ea7ce416cf460d8d39e8"
+            "101394a172326aebba36acaa74d200941765fb6388feddec287333a7f740ad15"
         );
     }
 }

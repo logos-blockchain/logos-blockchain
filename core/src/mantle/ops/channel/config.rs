@@ -11,7 +11,10 @@ use crate::{
     events::TxEvent,
     mantle::{
         Value,
-        channel::{ChannelKind, ChannelState, Channels, Error, SlotTimeframe, SlotTimeout},
+        channel::{
+            ChannelKind, ChannelState, Channels, Error, SlotTimeframe, SlotTimeout,
+            posting_timeout_within_timeframe,
+        },
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
@@ -34,8 +37,9 @@ use crate::{
 ///
 /// Only a well-formed configuration can be built: the threshold is non-zero and
 /// does not exceed the number of accredited keys, which also keeps the key set
-/// non-empty. [`Self::new`] checks this, and so do the canonical decoding and
-/// the serde deserialization.
+/// non-empty, and the posting timeout does not exceed the posting timeframe
+/// when both are non-zero. [`Self::new`] checks this, and so do the canonical
+/// decoding and the serde deserialization.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, BinaryEncode, BinaryDecode)]
 #[serde(try_from = "ChannelConfigFields")]
 #[decode(try_from = "ChannelConfigFields")]
@@ -54,7 +58,8 @@ impl ChannelConfigOp {
     /// Builds a channel configuration.
     ///
     /// Returns [`Error::InvalidChannelConfig`] if the configuration threshold
-    /// exceeds the number of accredited keys.
+    /// exceeds the number of accredited keys, or if the posting timeout exceeds
+    /// the posting timeframe while both are non-zero.
     pub fn new(
         channel: ChannelId,
         parent: MsgId,
@@ -67,6 +72,9 @@ impl ChannelConfigOp {
         // keys, otherwise the channel would be locked out of any future
         // reconfiguration.
         if usize::from(configuration_threshold.get()) > keys.len() {
+            return Err(Error::InvalidChannelConfig);
+        }
+        if !posting_timeout_within_timeframe(&posting_timeframe, &posting_timeout) {
             return Err(Error::InvalidChannelConfig);
         }
         Ok(Self {
@@ -128,8 +136,8 @@ impl ChannelConfigOp {
                 Ed25519Key::from_bytes(&[9; 32]).public_key(),
             ]
             .into(),
-            posting_timeframe: SlotTimeframe::from(10u32),
-            posting_timeout: SlotTimeout::from(11u32),
+            posting_timeframe: SlotTimeframe::from(11u32),
+            posting_timeout: SlotTimeout::from(10u32),
             configuration_threshold: NonZero::new(2).unwrap(),
         }
     }
@@ -555,6 +563,29 @@ mod tests {
                 operation.configuration_threshold().get(),
                 configuration_threshold
             );
+        }
+    }
+
+    fn with_posting(
+        posting_timeframe: u32,
+        posting_timeout: u32,
+    ) -> Result<ChannelConfigOp, Error> {
+        let sample = ChannelConfigOp::sample();
+        ChannelConfigOp::new(
+            ChannelId::from([0u8; 32]),
+            sample.parent,
+            sample.keys,
+            posting_timeframe.into(),
+            posting_timeout.into(),
+            sample.configuration_threshold,
+        )
+    }
+
+    #[test]
+    fn new_rejects_a_posting_timeout_above_the_posting_timeframe() {
+        assert_eq!(with_posting(10, 11), Err(Error::InvalidChannelConfig));
+        for (posting_timeframe, posting_timeout) in [(10, 10), (0, 11), (10, 0), (0, 0)] {
+            assert!(with_posting(posting_timeframe, posting_timeout).is_ok());
         }
     }
 
