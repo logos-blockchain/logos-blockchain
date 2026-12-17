@@ -1,9 +1,6 @@
 use std::{collections::HashSet, hash::Hash, time::Duration};
 
-use serde::{Deserialize, Serialize};
-
-#[serde_with::serde_as]
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct BootstrapConfig<NodeId>
 where
     NodeId: Clone + Eq + Hash,
@@ -12,7 +9,7 @@ where
 }
 
 /// IBD configuration.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct IbdConfig<NodeId>
 where
     NodeId: Clone + Eq + Hash,

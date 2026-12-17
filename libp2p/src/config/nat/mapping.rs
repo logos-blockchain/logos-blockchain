@@ -1,27 +1,15 @@
 use std::time::Duration;
 
-use lb_utils::{
-    bounded_duration::{MinimalBoundedDuration, SECOND},
-    math::PositiveF64,
-};
-use serde::{Deserialize, Serialize};
-use serde_with::serde_as;
+use lb_utils::math::PositiveF64;
 
 const DEFAULT_RENEWAL_DELAY_FRACTION: f64 = 0.8;
 
-#[serde_as]
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub struct Settings {
-    #[serde(default = "default_timeout")]
-    #[serde_as(as = "MinimalBoundedDuration<1, SECOND>")]
     pub timeout: Duration,
-    #[serde(default = "default_lifetime")]
     pub lease_duration: Duration,
-    #[serde(default = "default_max_retries")]
     pub max_retries: u32,
-    #[serde(default = "default_renewal_delay_fraction")]
     pub renewal_delay_fraction: PositiveF64,
-    #[serde(default = "default_retry_interval")]
     pub retry_interval: Duration,
 }
 
