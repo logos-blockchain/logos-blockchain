@@ -1136,7 +1136,7 @@ where
 fn txs_for_block<Tx, Txs>(
     txs: Txs,
     max_transactions: u16,
-    max_transactions_size: u32,
+    max_transactions_size: usize,
 ) -> BlockTransactions<Tx>
 where
     Tx: StorageSize,
@@ -1157,7 +1157,7 @@ where
             break;
         };
 
-        if next_block_transactions_size > max_transactions_size as usize {
+        if next_block_transactions_size > max_transactions_size {
             break;
         }
 
@@ -1367,9 +1367,7 @@ mod tests {
     /// The most transactions the tests' blocks may hold.
     const MAX_TRANSACTIONS: u16 = 1024;
     /// The most bytes the tests' blocks' transactions may take.
-    const MAX_TRANSACTIONS_SIZE: u32 = 2 * 1024 * 1024;
-    /// [`MAX_TRANSACTIONS_SIZE`], as transaction sizes are counted.
-    const MAX_SIZE: usize = MAX_TRANSACTIONS_SIZE as usize;
+    const MAX_TRANSACTIONS_SIZE: usize = 2 * 1024 * 1024;
 
     #[test]
     fn block_tx_selection_respects_transaction_count_limit() {
@@ -1383,8 +1381,12 @@ mod tests {
     #[test]
     fn block_tx_selection_respects_block_size_limit() {
         let txs = vec![
-            TestTx { size: MAX_SIZE / 2 },
-            TestTx { size: MAX_SIZE / 2 },
+            TestTx {
+                size: MAX_TRANSACTIONS_SIZE / 2,
+            },
+            TestTx {
+                size: MAX_TRANSACTIONS_SIZE / 2,
+            },
             TestTx { size: 1 },
         ];
 
@@ -1392,7 +1394,7 @@ mod tests {
         let selected_size: usize = selected.iter().map(StorageSize::storage_size).sum();
 
         assert_eq!(selected.len(), 2);
-        assert_eq!(selected_size, MAX_SIZE);
+        assert_eq!(selected_size, MAX_TRANSACTIONS_SIZE);
     }
 
     #[test]
@@ -1402,7 +1404,9 @@ mod tests {
         // own) ahead of it — doing so could drop a dependency of the third.
         let txs = vec![
             TestTx { size: 10 },
-            TestTx { size: MAX_SIZE },
+            TestTx {
+                size: MAX_TRANSACTIONS_SIZE,
+            },
             TestTx { size: 10 },
         ];
 
@@ -1419,7 +1423,12 @@ mod tests {
         // may depend on it. (In practice such transactions are filtered
         // out before reaching here, but the prefix invariant must hold
         // regardless.)
-        let txs = vec![TestTx { size: MAX_SIZE + 1 }, TestTx { size: 1 }];
+        let txs = vec![
+            TestTx {
+                size: MAX_TRANSACTIONS_SIZE + 1,
+            },
+            TestTx { size: 1 },
+        ];
 
         let selected = txs_for_block(txs, MAX_TRANSACTIONS, MAX_TRANSACTIONS_SIZE);
 

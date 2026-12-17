@@ -670,7 +670,7 @@ fn target_era_limits(
     let cryptarchia = &parameters.cryptarchia;
     Ok((
         cryptarchia.max_transactions.get(),
-        cryptarchia.max_transactions_size,
+        cryptarchia.max_transactions_size as usize,
         cryptarchia.max_op_data_size(),
     ))
 }

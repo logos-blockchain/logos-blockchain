@@ -663,7 +663,7 @@ fn header_not_newer_than_its_parent_is_rejected() {
         UncleHeaders::empty(),
         u1.header().leader_proof().clone(),
         BlockTransactions::empty(),
-        u32::MAX,
+        usize::MAX,
     )
     .unwrap();
 

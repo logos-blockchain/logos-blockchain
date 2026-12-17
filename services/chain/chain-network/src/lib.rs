@@ -1244,7 +1244,7 @@ mod tests {
             UncleHeaders::empty(),
             leader_proof(),
             BlockTransactions::empty(),
-            u32::MAX,
+            usize::MAX,
         )
         .unwrap()
     }

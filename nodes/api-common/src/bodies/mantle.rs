@@ -19,7 +19,7 @@ pub struct LimitsResponseBody {
     pub max_transactions: u16,
     /// The most bytes the transactions of a block may take together, which
     /// bounds every single transaction too.
-    pub max_transactions_size: u32,
+    pub max_transactions_size: usize,
     /// The most bytes of data an Operation may carry: an inscription, or a
     /// deposit's metadata.
     pub max_op_data_size: u32,

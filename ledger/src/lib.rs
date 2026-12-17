@@ -212,7 +212,7 @@ pub enum LedgerError<Id> {
     #[error("The block holds more transactions than the {max} its era allows")]
     TooManyTransactions { max: u16 },
     #[error("The block's transactions take {size} bytes, more than the {max} its era allows")]
-    TransactionsTooLarge { size: usize, max: u32 },
+    TransactionsTooLarge { size: usize, max: usize },
     #[error("An Operation carries {size} bytes of data, more than the {max} its era allows")]
     OpDataTooLarge { size: usize, max: u32 },
     #[error("Storage fees aren't equal to the storage fee of the current epoch")]
@@ -1119,7 +1119,7 @@ impl LedgerState {
                 });
             }
             transactions_size = transactions_size.saturating_add(tx.storage_size());
-            if transactions_size > config.max_transactions_size as usize {
+            if transactions_size > config.max_transactions_size {
                 return Err(LedgerError::TransactionsTooLarge {
                     size: transactions_size,
                     max: config.max_transactions_size,
@@ -3384,6 +3384,7 @@ mod tests {
             &Key::Ed25519(signing_key),
         );
         let size = tx.storage_size();
+        let max_size = size - 1;
         let apply_under = |test_config: Config| {
             let state = LedgerState::from_notes([note()], &test_config, &genesis_parameters());
             apply_contents(state, &single_era(test_config), [tx.clone()]).err()
@@ -3398,12 +3399,12 @@ mod tests {
         );
         assert_eq!(
             apply_under(Config {
-                max_transactions_size: size as u32 - 1,
+                max_transactions_size: max_size,
                 ..config()
             }),
             Some(LedgerError::TransactionsTooLarge {
                 size,
-                max: size as u32 - 1,
+                max: max_size,
             })
         );
     }
