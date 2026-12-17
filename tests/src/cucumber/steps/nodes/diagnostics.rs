@@ -1572,7 +1572,7 @@ mod tests {
             (
                 "cucumber_fixture",
                 8,
-                4,
+                12,
                 (3, 3, 4),
                 2,
                 (16, 160, 96, 64, 128, 159),
@@ -1580,12 +1580,12 @@ mod tests {
             (
                 "testnet_representative",
                 10,
-                6,
+                12,
                 (3, 3, 4),
                 30,
                 (300, 3_000, 1_800, 1_200, 2_400, 2_999),
             ),
-            ("fast_repro", 3, 1, (1, 1, 1), 10, (30, 90, 60, 30, 75, 89)),
+            ("fast_repro", 3, 3, (1, 1, 1), 10, (30, 90, 60, 30, 75, 89)),
         ] {
             let parameter_set =
                 CucumberParameterSet::from_name(name).expect("profile should be known");

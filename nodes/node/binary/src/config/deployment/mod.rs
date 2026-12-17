@@ -440,7 +440,10 @@ mod tests {
             cryptarchia.slot_activation_coeff = NonNegativeRatio::new(1, NonZero::new(2).unwrap())
                 .try_into()
                 .unwrap();
-            cryptarchia.uncle_reference_window_in_block = 1;
+            // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
+            // Lottery Constants Finalization phase.
+            cryptarchia.uncle_reference_window_in_block = 2;
+            parameters.blend.common.network_absorption_in_rounds = NonZero::new(1).unwrap();
             cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
                 epoch_period_nonce_buffer: NonZero::new(1).unwrap(),

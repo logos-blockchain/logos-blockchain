@@ -1,4 +1,4 @@
-use std::num::{NonZero, NonZeroU64};
+use std::num::NonZero;
 
 use lb_pol::LotteryConstants;
 use lb_utils::math::{NonNegativeF64, NonNegativeRatio, ProperFraction};
@@ -132,17 +132,6 @@ impl Config {
     }
 }
 
-/// `⌊0.6k⌋`, the upper bound on uncle reference window (`W` blocks).
-///
-/// Keeping the uncle reference window within the finalization window ensures
-/// the parent of any uncle a block may reference is still above LIB.
-#[must_use]
-pub fn max_allowed_uncle_reference_window_in_block(security_param: NonZero<u32>) -> u32 {
-    // Widen `k` to `u64` first, because `6k` can overflow `u32`.
-    let k = NonZeroU64::from(security_param);
-    u32::try_from(k.get() * 6 / 10).expect("floor(0.6k) <= k, so it fits in u32")
-}
-
 /// `⌊k/4f⌋`: the slots [`Config::s_gen`] measures block density over, which a
 /// configuration must keep above zero.
 ///
@@ -260,27 +249,6 @@ mod tests {
         );
         assert_eq!(config.base_period_length(), NonZero::new(900).unwrap());
         assert_eq!(config.s_gen(), NonZero::new(225).unwrap());
-    }
-
-    #[test]
-    fn test_max_allowed_uncle_reference_window_in_block() {
-        for (k, expected) in [
-            (1, 0),
-            (2, 1),
-            (3, 1),
-            (4, 2),
-            (5, 3),
-            (10, 6),
-            (30, 18),
-            (120, 72),
-            (u32::MAX, 2_576_980_377),
-        ] {
-            assert_eq!(
-                max_allowed_uncle_reference_window_in_block(NonZero::new(k).unwrap()),
-                expected,
-                "k={k}"
-            );
-        }
     }
 
     #[test]
