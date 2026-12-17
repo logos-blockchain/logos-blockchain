@@ -21,6 +21,7 @@ use std::sync::{
 use divan::{Bencher, black_box};
 use lb_kv_store::{DynKvStore, ErasedKv, KvStore as _, RocksKv};
 use lb_poseidon2::{Digest as _, Fr, Poseidon2Bn254Hasher};
+use lb_utils::num::LosslessFrom as _;
 use logos_blockchain_imt::{
     LeafIndex, NullifierLeaf,
     store::{BlockId, Committed, Finalized, Imt, VersionRegistry},
@@ -99,7 +100,7 @@ impl Fixture {
 
     // `count` nullifiers absent from the tree: none is a multiple of `STEP`.
     fn fresh(&self, count: usize) -> Vec<Fr> {
-        let below = self.tree().len() * STEP;
+        let below = self.tree().len() as u64 * STEP;
         let mut nullifiers = Vec::with_capacity(count);
         while nullifiers.len() < count {
             let value = self.random(below);
@@ -270,6 +271,6 @@ fn path<const LOG_N: u32>(bencher: Bencher<'_, '_>) {
     let fixture = fixture::<LOG_N>();
     let tree = fixture.tree();
     bencher
-        .with_inputs(|| LeafIndex::new(fixture.random(tree.len())))
+        .with_inputs(|| LeafIndex::new(usize::lossless_from(fixture.random(tree.len() as u64))))
         .bench_local_values(|index| black_box(tree.path(index).expect("reads")));
 }

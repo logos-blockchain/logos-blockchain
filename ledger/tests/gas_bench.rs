@@ -83,11 +83,7 @@ mod filled_ledger {
         let fixture = filled_state();
         for index in [NoteSetIndex::Ledger, fixture.channel_set] {
             let set = fixture.state.latest_note_sets().get(index).unwrap();
-            assert_eq!(
-                set.nullifiers().len(),
-                u64::try_from(fill()).expect("fill fits in u64") + 1,
-                "set {index}"
-            );
+            assert_eq!(set.nullifiers().len(), fill() + 1, "set {index}");
             assert!(set.commitments().len() >= fill(), "set {index}");
         }
     }
