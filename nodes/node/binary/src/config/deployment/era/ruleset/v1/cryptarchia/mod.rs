@@ -148,9 +148,6 @@ impl Settings {
             "The denominator of the Blend PoW damping exponent, {damping_num} + \
              {damping_den_offset}, must fit in a u32."
         );
-        self.pow_config.reward.validate().map_err(|error| {
-            InvalidDeployment::new(format!("Invalid PoW reward parameters: {error}."))
-        })
     }
 
     /// Checks that a transaction of the next block can still reference the root
@@ -346,13 +343,12 @@ pub struct BlendPoWConfig {
     pub damping_den_offset: u32,
 }
 
-// The reward parameters are used verbatim, so the ledger type is reused
-// directly: deserializing the deployment config runs its invariant checks
-// (`RewardPoWConfig::validate`), rejecting an invalid config at load time.
-pub use lb_ledger::config::RewardPoWConfig;
-// The markets' parameters are used verbatim too, so the ledger types are reused
-// the same way: their field types refuse a rate outside (0, 1) and a gas limit
-// without a target.
+// The reward and market parameters are used verbatim, so the ledger types are
+// reused directly: deserializing the deployment config runs their invariant
+// checks, rejecting an invalid config at load time. `RewardPoWConfig::new` and
+// the types of its fields check the reward parameters; the markets' field types
+// refuse a rate outside (0, 1) and a gas limit without a target.
 pub use lb_ledger::config::{
-    BlockRewardsParameters, ExecutionMarketConfig, MaxGasPerBlock, StorageMarketConfig,
+    BlockRewardsParameters, EmaSmoothing, ExecutionMarketConfig, MaxGasPerBlock, PowFeeShare,
+    RewardPoWConfig, StorageMarketConfig,
 };

@@ -97,8 +97,8 @@ impl Config {
     /// `rate_den * target_claims_per_block * expected_blocks_per_epoch`.
     ///
     /// Widened to `u128`: the first two factors are bounded to `u64` by
-    /// [`RewardPoWConfig::validate`] at config-load time, and the third is a
-    /// `u64`, so the product fits but need not fit in a `u64`.
+    /// [`RewardPoWConfig::new`], and the third is a `u64`, so the product fits
+    /// but need not fit in a `u64`.
     #[must_use]
     pub fn claim_rate_denominator(&self) -> NonZeroU128 {
         let configured = self.pow_config.reward.claim_rate_scale();
@@ -165,7 +165,7 @@ pub fn config_for_epoch(eras: &EraScheduledConfig, epoch: Epoch) -> &Config {
 /// blocks of each era.
 #[must_use]
 pub fn pow_slot_windows(eras: &EraScheduledConfig) -> PowSlotWindows {
-    eras.map(|era| era.parameters.pow_config.reward.slot_window)
+    eras.map(|era| era.parameters.pow_config.reward.slot_window())
 }
 
 /// The slot at which the nonce for a given epoch is snapshotted
@@ -205,13 +205,14 @@ pub struct PoWConfig {
 /// deployment configuration. A `rate_num` of `0` disables claiming entirely;
 /// the shipped deployments enable it.
 ///
+/// Built only through [`Self::new`], which checks the rules that span several
+/// fields: a deployment config that breaks one is refused when it loads, and
+/// the values derived from the fields cannot fail.
+///
 /// A node's era digest commits to these fields through their derived encoding,
 /// in declaration order.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, BinaryEncode)]
-// Validate the deployment-controlled invariants on deserialization, so an
-// invalid config is rejected at load time (see [`RewardPoWConfig::validate`])
-// instead of panicking later while processing consensus state.
-#[serde(try_from = "RewardPoWConfigFields")]
+#[serde(try_from = "RewardPoWConfigFields", into = "RewardPoWConfigFields")]
 pub struct RewardPoWConfig {
     /// `d_reward` floor, as the exponent `n` in `p / 2^n` — the same way
     /// [`BlendPoWConfig::base_difficulty`] states the Blend threshold. It is
@@ -223,40 +224,27 @@ pub struct RewardPoWConfig {
     /// it is already given. Seeding it from a token amount cannot express a
     /// field-scale value, so the chain would start ~60 orders of magnitude
     /// too hard. Spec: 19.
-    pub minimum_difficulty: ModulusShift,
-    /// EMA smoothing factor `F` (weight of the prior estimate). Must be below
-    /// [`Self::ema_smoothing_precision`]: `P - F` is a divisor in
-    /// [`Self::reward_target_floor`].
-    pub ema_smoothing_factor: u64,
-    /// EMA smoothing precision `P`; the smoothing fraction is `F / P`.
-    /// Must be above [`Self::ema_smoothing_factor`]: `P - F` is a divisor in
-    /// [`Self::reward_target_floor`].
-    pub ema_smoothing_precision: NonZeroU64,
+    minimum_difficulty: ModulusShift,
+    ema_smoothing: EmaSmoothing,
     /// `TARGET_CLAIMS_PER_BLOCK`: the reward claims per block the controller
     /// aims for, and a factor of the payout-rate denominator, since an epoch
     /// is expected to carry that many claims in each of its blocks. The
     /// remaining factor, the expected number of blocks per epoch, is derived
     /// from the consensus schedule — see [`Config::expected_blocks_per_epoch`].
-    pub target_claims_per_block: NonZeroU64,
+    target_claims_per_block: NonZeroU64,
     /// Numerator of the per-epoch payout rate. `0` disables claiming.
-    pub rate_num: u64,
+    rate_num: u64,
     /// Denominator scale of the per-epoch payout rate.
-    pub rate_den: NonZeroU64,
-    /// `POW_SHARE`: numerator of the share of each block's collected fees
-    /// diverted to the `PoW` reward pool. `0` disables the credit.
-    /// Must not exceed [`Self::share_den`].
-    pub pow_share: u64,
-    /// `SHARE_DEN`: denominator of the share of each block's collected fees
-    /// diverted to the `PoW` reward pool.
-    pub share_den: NonZeroU64,
+    rate_den: NonZeroU64,
+    pow_fee_share: PowFeeShare,
     /// Acceptance window, in slots: how far back a claim's anchor block (and
     /// its nullifier) may be from the current block.
-    pub slot_window: NonZeroU64,
+    slot_window: NonZeroU64,
 }
 
-/// Wire representation of [`RewardPoWConfig`], deserialized first so its
-/// invariants can be checked before a validated [`RewardPoWConfig`] is built.
-#[derive(serde::Deserialize)]
+/// Wire representation of [`RewardPoWConfig`], each of its values by itself, as
+/// a deployment config states them.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RewardPoWConfigFields {
     minimum_difficulty: ModulusShift,
     ema_smoothing_factor: u64,
@@ -273,19 +261,66 @@ impl TryFrom<RewardPoWConfigFields> for RewardPoWConfig {
     type Error = RewardPoWConfigError;
 
     fn try_from(fields: RewardPoWConfigFields) -> Result<Self, Self::Error> {
-        let config = Self {
-            minimum_difficulty: fields.minimum_difficulty,
-            ema_smoothing_factor: fields.ema_smoothing_factor,
-            ema_smoothing_precision: fields.ema_smoothing_precision,
-            target_claims_per_block: fields.target_claims_per_block,
-            rate_num: fields.rate_num,
-            rate_den: fields.rate_den,
-            pow_share: fields.pow_share,
-            share_den: fields.share_den,
-            slot_window: fields.slot_window,
-        };
-        config.validate()?;
-        Ok(config)
+        let RewardPoWConfigFields {
+            minimum_difficulty,
+            ema_smoothing_factor,
+            ema_smoothing_precision,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_share,
+            share_den,
+            slot_window,
+        } = fields;
+        let ema_smoothing = EmaSmoothing::new(ema_smoothing_factor, ema_smoothing_precision)
+            .ok_or(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
+                factor: ema_smoothing_factor,
+                precision: ema_smoothing_precision,
+            })?;
+        let pow_fee_share = PowFeeShare::new(pow_share, share_den).ok_or(
+            RewardPoWConfigError::PowShareExceedsDenominator {
+                pow_share,
+                share_den,
+            },
+        )?;
+        Self::new(
+            minimum_difficulty,
+            ema_smoothing,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_fee_share,
+            slot_window,
+        )
+    }
+}
+
+impl From<RewardPoWConfig> for RewardPoWConfigFields {
+    fn from(config: RewardPoWConfig) -> Self {
+        let RewardPoWConfig {
+            minimum_difficulty,
+            ema_smoothing: EmaSmoothing { factor, precision },
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_fee_share:
+                PowFeeShare {
+                    pow_share,
+                    share_den,
+                },
+            slot_window,
+        } = config;
+        Self {
+            minimum_difficulty,
+            ema_smoothing_factor: factor,
+            ema_smoothing_precision: precision,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_share,
+            share_den,
+            slot_window,
+        }
     }
 }
 
@@ -318,130 +353,98 @@ pub enum RewardPoWConfigError {
 }
 
 impl RewardPoWConfig {
-    /// Check the invariants the reward-difficulty controller and payout-rate
-    /// arithmetic rely on. Run on deserialization (see the `try_from` on this
-    /// type) so a bad deployment config is rejected when it is loaded rather
-    /// than panicking later while initializing or processing consensus state.
+    /// The config of these values, unless they break a rule that spans
+    /// several of them.
     ///
     /// # Errors
     ///
-    /// Returns [`RewardPoWConfigError`] if the EMA smoothing factor is not
-    /// below the precision, the fee share exceeds its denominator, the reward
-    /// target cap is not above the floor, or the configured part of the
-    /// payout-rate denominator overflows `u64`.
-    pub fn validate(&self) -> Result<(), RewardPoWConfigError> {
-        if self.ema_smoothing_factor >= self.ema_smoothing_precision.get() {
-            return Err(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                factor: self.ema_smoothing_factor,
-                precision: self.ema_smoothing_precision,
-            });
-        }
-
-        if self.pow_share > self.share_den.get() {
-            return Err(RewardPoWConfigError::PowShareExceedsDenominator {
-                pow_share: self.pow_share,
-                share_den: self.share_den,
-            });
-        }
-
+    /// Returns [`RewardPoWConfigError`] if the reward target cap,
+    /// `p / 2^minimum_difficulty`, is not above the floor `ema_smoothing`
+    /// sets, or the configured part of the payout-rate denominator,
+    /// `rate_den * target_claims_per_block`, overflows `u64`.
+    pub fn new(
+        minimum_difficulty: ModulusShift,
+        ema_smoothing: EmaSmoothing,
+        target_claims_per_block: NonZeroU64,
+        rate_num: u64,
+        rate_den: NonZeroU64,
+        pow_fee_share: PowFeeShare,
+        slot_window: NonZeroU64,
+    ) -> Result<Self, RewardPoWConfigError> {
         // The retarget clamps between the floor and the cap, the genesis
         // target: at or below the floor, it would always return the cap.
-        let floor = self.checked_reward_target_floor()?;
-        if PowTarget::from(self.minimum_difficulty) <= PowTarget::from(floor.get()) {
+        let floor = ema_smoothing.reward_target_floor();
+        if PowTarget::from(minimum_difficulty) <= PowTarget::from(floor.get()) {
             return Err(RewardPoWConfigError::TargetCapNotAboveFloor {
-                minimum_difficulty: self.minimum_difficulty,
+                minimum_difficulty,
                 floor,
             });
         }
-
-        self.checked_claim_rate_scale()?;
-        Ok(())
+        if rate_den.checked_mul(target_claims_per_block).is_none() {
+            return Err(RewardPoWConfigError::ClaimRateScaleOverflow {
+                rate_den,
+                target_claims_per_block,
+            });
+        }
+        Ok(Self {
+            minimum_difficulty,
+            ema_smoothing,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_fee_share,
+            slot_window,
+        })
     }
 
-    /// `REWARD_TARGET_FLOOR`: the retarget never returns a target below this to
-    /// prevent it from falling to a value it can never recover from.
-    ///
-    /// It is computed from `ceil(F / (P - F))`.
-    /// The formula is designed to prevent the floor from being too small.
-    /// If it is too small, the target stays the same value.
-    ///
-    /// With `F = 0` the formula gives 0, which defeats its purpose,
-    /// so the function sets a minimum of 1.
-    fn checked_reward_target_floor(&self) -> Result<NonZeroU64, RewardPoWConfigError> {
-        Ok(self
-            .ema_smoothing_factor
-            .div_ceil(
-                self.ema_smoothing_precision
-                    .get()
-                    .checked_sub(self.ema_smoothing_factor)
-                    .and_then(NonZeroU64::new)
-                    .ok_or(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                        factor: self.ema_smoothing_factor,
-                        precision: self.ema_smoothing_precision,
-                    })?
-                    .get(),
-            )
-            .max(1)
-            .try_into()
-            .expect("floor is at least one"))
-    }
-
-    /// `REWARD_TARGET_FLOOR`: the retarget never returns a target below this to
-    /// prevent it from falling to a value it can never recover from.
-    ///
-    /// It is computed from `ceil(F / (P - F))` and at least 1.
     #[must_use]
-    pub fn reward_target_floor(&self) -> NonZeroU64 {
-        self.checked_reward_target_floor()
-            .expect("reward_target_floor must be computed successfully")
+    pub const fn minimum_difficulty(&self) -> ModulusShift {
+        self.minimum_difficulty
     }
 
-    /// The configured factors of the payout-rate denominator,
-    /// `rate_den * target_claims_per_block`, or
-    /// [`RewardPoWConfigError::ClaimRateScaleOverflow`] if they overflow
-    /// `u64`. The remaining factor, `expected_blocks_per_epoch`, is derived
-    /// from the consensus schedule and applied by
-    /// [`Config::claim_rate_denominator`].
-    fn checked_claim_rate_scale(&self) -> Result<NonZeroU64, RewardPoWConfigError> {
-        let product = self
-            .rate_den
-            .get()
-            .checked_mul(self.target_claims_per_block.get())
-            .ok_or(RewardPoWConfigError::ClaimRateScaleOverflow {
-                rate_den: self.rate_den,
-                target_claims_per_block: self.target_claims_per_block,
-            })?;
-        Ok(NonZeroU64::new(product).expect("product of non-zero values is non-zero"))
+    #[must_use]
+    pub const fn ema_smoothing(&self) -> EmaSmoothing {
+        self.ema_smoothing
+    }
+
+    #[must_use]
+    pub const fn target_claims_per_block(&self) -> NonZeroU64 {
+        self.target_claims_per_block
+    }
+
+    #[must_use]
+    pub const fn rate_num(&self) -> u64 {
+        self.rate_num
+    }
+
+    #[must_use]
+    pub const fn slot_window(&self) -> NonZeroU64 {
+        self.slot_window
+    }
+
+    /// `REWARD_TARGET_FLOOR`: the retarget never returns a target below this to
+    /// prevent it from falling to a value it can never recover from.
+    #[must_use]
+    pub const fn reward_target_floor(&self) -> NonZeroU64 {
+        self.ema_smoothing.reward_target_floor()
     }
 
     /// The configured factors of the payout-rate denominator:
-    /// `rate_den * target_claims_per_block`.
-    ///
-    /// The product is guaranteed not to overflow by [`Self::validate`], which
-    /// runs on deserialization.
+    /// `rate_den * target_claims_per_block`. The remaining factor,
+    /// `expected_blocks_per_epoch`, is derived from the consensus schedule and
+    /// applied by [`Config::claim_rate_denominator`].
     #[must_use]
-    pub fn claim_rate_scale(&self) -> NonZeroU64 {
-        self.checked_claim_rate_scale()
-            .expect("claim rate scale overflow is rejected at config-load time")
+    pub const fn claim_rate_scale(&self) -> NonZeroU64 {
+        self.rate_den
+            .checked_mul(self.target_claims_per_block)
+            .expect("rate_den * target_claims_per_block fits a u64, as new() checks.")
     }
 
     /// The share of a block's collected fees diverted to the `PoW` reward
     /// pool: `collected_fees * POW_SHARE / SHARE_DEN`, rounded down.
-    ///
-    /// Never exceeds `collected_fees`, since `pow_share <= share_den` is
-    /// guaranteed by [`Self::validate`].
     #[must_use]
     pub(crate) fn pow_fee_share(&self, collected_fees: Value) -> Value {
-        assert!(
-            self.pow_share <= self.share_den.get(),
-            "PoW share must not exceed its denominator; guaranteed by RewardPoWConfig::validate"
-        );
-
-        // Convert u64 values to u128 to avoid overflow. Safe to use
-        // `strict_mul`.
-        let share = u128::from(collected_fees).strict_mul(u128::from(self.pow_share))
-            / NonZeroU128::from(self.share_den);
-        Value::try_from(share).expect("share cannot exceed collected_fees")
+        self.pow_fee_share.of(collected_fees)
     }
 }
 
@@ -451,17 +454,115 @@ const REWARD_POW_CONFIG_HEX: &str = "20000000 2100000000000000 2200000000000000 
 codec_fixtures!(
     RewardPoWConfig,
     encode_only,
-    RewardPoWConfig {
-        minimum_difficulty: ModulusShift::new::<32>(),
-        ema_smoothing_factor: 33,
-        ema_smoothing_precision: NonZeroU64::new(34).unwrap(),
-        target_claims_per_block: NonZeroU64::new(35).unwrap(),
-        rate_num: 36,
-        rate_den: NonZeroU64::new(37).unwrap(),
-        pow_share: 39,
-        share_den: NonZeroU64::new(40).unwrap(),
-        slot_window: NonZeroU64::new(41).unwrap(),
-    } => REWARD_POW_CONFIG_HEX
+    RewardPoWConfig::new(
+        ModulusShift::new::<32>(),
+        EmaSmoothing::new(33, NonZeroU64::new(34).unwrap()).unwrap(),
+        NonZeroU64::new(35).unwrap(),
+        36,
+        NonZeroU64::new(37).unwrap(),
+        PowFeeShare::new(39, NonZeroU64::new(40).unwrap()).unwrap(),
+        NonZeroU64::new(41).unwrap(),
+    )
+    .unwrap() => REWARD_POW_CONFIG_HEX
+);
+
+/// `F / P`: the EMA smoothing of the reward-difficulty retarget.
+///
+/// `F` is the weight the retarget gives the previous estimate, out of `P`.
+/// Below 1, as `P - F`, the weight of the fresh observation, divides in
+/// [`Self::reward_target_floor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BinaryEncode)]
+pub struct EmaSmoothing {
+    /// `EMA_SMOOTHING_FACTOR`, `F`.
+    factor: u64,
+    /// `EMA_SMOOTHING_PRECISION`, `P`.
+    precision: NonZeroU64,
+}
+
+impl EmaSmoothing {
+    /// `factor / precision`, if `factor` is below `precision`.
+    #[must_use]
+    pub const fn new(factor: u64, precision: NonZeroU64) -> Option<Self> {
+        if factor < precision.get() {
+            Some(Self { factor, precision })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn factor(self) -> u64 {
+        self.factor
+    }
+
+    #[must_use]
+    pub const fn precision(self) -> NonZeroU64 {
+        self.precision
+    }
+
+    /// `P - F`: the weight of the fresh observation.
+    #[must_use]
+    pub const fn observation_weight(self) -> NonZeroU64 {
+        NonZeroU64::new(self.precision.get() - self.factor)
+            .expect("P - F is never zero, as F is below P.")
+    }
+
+    /// `REWARD_TARGET_FLOOR = max(1, ⌈F / (P - F)⌉)`: the smallest target a
+    /// block without claims strictly raises. With `F = 0`, `⌈F / (P - F)⌉`
+    /// is 0, which defeats the floor's purpose, hence the minimum of 1.
+    #[must_use]
+    pub const fn reward_target_floor(self) -> NonZeroU64 {
+        let floor = self.factor.div_ceil(self.observation_weight().get());
+        match NonZeroU64::new(floor) {
+            Some(floor) => floor,
+            None => NonZeroU64::MIN,
+        }
+    }
+}
+
+codec_fixtures!(
+    EmaSmoothing,
+    encode_only,
+    EmaSmoothing::new(33, NonZeroU64::new(34).unwrap()).unwrap() => "21000000000000002200000000000000"
+);
+
+/// `POW_SHARE / SHARE_DEN`: the share of each block's collected fees diverted
+/// to the `PoW` reward pool, at most all of them. A `POW_SHARE` of `0`
+/// disables the credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BinaryEncode)]
+pub struct PowFeeShare {
+    pow_share: u64,
+    share_den: NonZeroU64,
+}
+
+impl PowFeeShare {
+    /// `pow_share / share_den`, if `pow_share` does not exceed `share_den`.
+    #[must_use]
+    pub const fn new(pow_share: u64, share_den: NonZeroU64) -> Option<Self> {
+        if pow_share <= share_den.get() {
+            Some(Self {
+                pow_share,
+                share_den,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// `⌊value * POW_SHARE / SHARE_DEN⌋`: at most `value`, as the share is at
+    /// most 1.
+    #[must_use]
+    pub fn of(self, value: Value) -> Value {
+        let share =
+            u128::from(value) * u128::from(self.pow_share) / NonZeroU128::from(self.share_den);
+        Value::try_from(share).expect("A share of at most 1 of a Value fits a Value.")
+    }
+}
+
+codec_fixtures!(
+    PowFeeShare,
+    encode_only,
+    PowFeeShare::new(39, NonZeroU64::new(40).unwrap()).unwrap() => "27000000000000002800000000000000"
 );
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -1063,6 +1164,7 @@ mod tests {
     use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         era::AcceptedForkDigests,
+        mantle::Value,
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::EpochConfig;
@@ -1071,17 +1173,18 @@ mod tests {
 
     use crate::{
         config::{
-            BlendPoWConfig, PoWConfig, RewardPoWConfig, RewardPoWConfigError, nonce_snapshot,
+            BlendPoWConfig, EmaSmoothing, PoWConfig, PowFeeShare, RewardPoWConfig,
+            RewardPoWConfigError, RewardPoWConfigFields, nonce_snapshot,
             stake_distribution_snapshot,
         },
         mantle::sdp::{ServiceRewardsParameters, rewards::blend::RewardsParameters},
         test_utils::{FORK_DIGEST, single_era},
     };
 
-    /// A reward config with claiming disabled, standing in for a real
-    /// deployment config in tests that don't exercise the reward parameters.
-    fn disabled_reward_config() -> RewardPoWConfig {
-        RewardPoWConfig {
+    /// The values of a reward config with claiming disabled, as a deployment
+    /// config states them.
+    fn disabled_reward_config_fields() -> RewardPoWConfigFields {
+        RewardPoWConfigFields {
             minimum_difficulty: ModulusShift::new::<26>(),
             ema_smoothing_factor: 9,
             ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
@@ -1090,24 +1193,26 @@ mod tests {
             rate_den: NonZeroU64::MIN,
             pow_share: 0,
             share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).expect("100 is non-zero"),
+            slot_window: NonZeroU64::new(100).unwrap(),
         }
     }
 
-    #[test]
-    fn valid_reward_config_passes_validation() {
-        assert_eq!(disabled_reward_config().validate(), Ok(()));
+    /// A reward config with claiming disabled, standing in for a real
+    /// deployment config in tests that don't exercise the reward parameters.
+    fn disabled_reward_config() -> RewardPoWConfig {
+        RewardPoWConfig::try_from(disabled_reward_config_fields()).unwrap()
     }
 
     #[test]
     fn reward_config_rejects_ema_factor_above_precision() {
-        let mut config = disabled_reward_config();
-        config.ema_smoothing_factor = config.ema_smoothing_precision.get() + 1;
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                ema_smoothing_factor: 11,
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                factor: config.ema_smoothing_factor,
-                precision: config.ema_smoothing_precision,
+                factor: 11,
+                precision: NonZeroU64::new(10).unwrap(),
             })
         );
     }
@@ -1115,13 +1220,14 @@ mod tests {
     #[test]
     fn reward_config_rejects_ema_factor_equal_to_precision() {
         // F == P leaves P - F at zero, so the reward target floor is undefined.
-        let mut config = disabled_reward_config();
-        config.ema_smoothing_factor = config.ema_smoothing_precision.get();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                ema_smoothing_factor: 10,
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                factor: config.ema_smoothing_factor,
-                precision: config.ema_smoothing_precision,
+                factor: 10,
+                precision: NonZeroU64::new(10).unwrap(),
             })
         );
     }
@@ -1129,10 +1235,10 @@ mod tests {
     #[test]
     fn reward_target_floor() {
         let reward_target_floor = |factor: u64, precision: u64| {
-            let mut config = disabled_reward_config();
-            config.ema_smoothing_factor = factor;
-            config.ema_smoothing_precision = NonZeroU64::new(precision).unwrap();
-            config.reward_target_floor().get()
+            EmaSmoothing::new(factor, NonZeroU64::new(precision).unwrap())
+                .unwrap()
+                .reward_target_floor()
+                .get()
         };
         // As per spec: ceil(9 / (10-9)).
         assert_eq!(reward_target_floor(9, 10), 9);
@@ -1140,39 +1246,62 @@ mod tests {
         assert_eq!(reward_target_floor(7, 10), 3);
         // ceil(0 / (10-0)) is 0, so the floor is raised to 1.
         assert_eq!(reward_target_floor(0, 10), 1);
+        // The largest factor below the largest precision: P - F is 1.
+        assert_eq!(reward_target_floor(u64::MAX - 1, u64::MAX), u64::MAX - 1);
     }
 
     #[test]
     fn reward_config_rejects_pow_share_above_denominator() {
-        let mut config = disabled_reward_config();
-        config.pow_share = 11;
-        config.share_den = NonZeroU64::new(10).unwrap();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                pow_share: 11,
+                share_den: NonZeroU64::new(10).unwrap(),
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::PowShareExceedsDenominator {
-                pow_share: config.pow_share,
-                share_den: config.share_den,
+                pow_share: 11,
+                share_den: NonZeroU64::new(10).unwrap(),
             })
         );
     }
 
     #[test]
     fn reward_config_accepts_pow_share_equal_to_denominator() {
-        let mut config = disabled_reward_config();
-        config.pow_share = 10;
-        config.share_den = NonZeroU64::new(10).unwrap();
-        assert_eq!(config.validate(), Ok(()));
+        assert!(
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                pow_share: 10,
+                share_den: NonZeroU64::new(10).unwrap(),
+                ..disabled_reward_config_fields()
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn pow_fee_share_never_exceeds_the_fees() {
+        let share = |pow_share: u64, share_den: u64, fees: Value| {
+            PowFeeShare::new(pow_share, NonZeroU64::new(share_den).unwrap())
+                .unwrap()
+                .of(fees)
+        };
+        // Rounded down.
+        assert_eq!(share(1, 3, 10), 3);
+        assert_eq!(share(0, 1, Value::MAX), 0);
+        // All the fees, however many: the product is taken past `u64`.
+        assert_eq!(share(u64::MAX, u64::MAX, Value::MAX), Value::MAX);
+        assert_eq!(share(u64::MAX - 1, u64::MAX, Value::MAX), Value::MAX - 1);
     }
 
     #[test]
     fn reward_config_rejects_target_cap_not_above_floor() {
         // p / 2^253 is 1, below the floor of 9 that F/P = 9/10 sets.
-        let mut config = disabled_reward_config();
-        config.minimum_difficulty = ModulusShift::new::<253>();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                minimum_difficulty: ModulusShift::new::<253>(),
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::TargetCapNotAboveFloor {
-                minimum_difficulty: config.minimum_difficulty,
+                minimum_difficulty: ModulusShift::new::<253>(),
                 floor: NonZeroU64::new(9).unwrap(),
             })
         );
@@ -1181,14 +1310,15 @@ mod tests {
     #[test]
     fn reward_config_rejects_claim_rate_scale_overflow() {
         // rate_den * target_claims_per_block would exceed u64::MAX.
-        let mut config = disabled_reward_config();
-        config.rate_den = NonZeroU64::MAX;
-        config.target_claims_per_block = NonZeroU64::new(2).unwrap();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                rate_den: NonZeroU64::MAX,
+                target_claims_per_block: NonZeroU64::new(2).unwrap(),
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::ClaimRateScaleOverflow {
-                rate_den: config.rate_den,
-                target_claims_per_block: config.target_claims_per_block,
+                rate_den: NonZeroU64::MAX,
+                target_claims_per_block: NonZeroU64::new(2).unwrap(),
             })
         );
     }
@@ -1197,11 +1327,13 @@ mod tests {
     fn deserialize_rejects_invalid_reward_config() {
         // The invariant check runs on deserialization, so an invalid config is
         // rejected at config-load time instead of panicking later. The values
-        // are serialized from a plain struct (bypassing validation) to emulate
-        // a hand-written deployment config.
-        let mut invalid = disabled_reward_config();
-        invalid.ema_smoothing_factor = invalid.ema_smoothing_precision.get() + 1;
-        let json = serde_json::to_string(&invalid).expect("serialize");
+        // are serialized from their plain fields (bypassing validation) to
+        // emulate a hand-written deployment config.
+        let json = serde_json::to_string(&RewardPoWConfigFields {
+            ema_smoothing_factor: 11,
+            ..disabled_reward_config_fields()
+        })
+        .expect("serialize");
         let error = serde_json::from_str::<RewardPoWConfig>(&json)
             .expect_err("invalid reward config must be rejected on deserialization");
         assert!(
@@ -1427,8 +1559,12 @@ mod tests {
     #[test]
     fn claim_rate_denominator_folds_in_the_derived_block_count() {
         let mut config = epoch_zero_test_config();
-        config.pow_config.reward.rate_den = NonZeroU64::new(10).unwrap();
-        config.pow_config.reward.target_claims_per_block = NonZeroU64::new(3).unwrap();
+        config.pow_config.reward = RewardPoWConfig::try_from(RewardPoWConfigFields {
+            rate_den: NonZeroU64::new(10).unwrap(),
+            target_claims_per_block: NonZeroU64::new(3).unwrap(),
+            ..disabled_reward_config_fields()
+        })
+        .unwrap();
         // rate_den * target_claims_per_block * expected_blocks_per_epoch.
         assert_eq!(
             config.claim_rate_denominator(),

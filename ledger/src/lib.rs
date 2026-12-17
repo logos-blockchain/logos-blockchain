@@ -1826,7 +1826,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        config::{MaxGasPerBlock, ModulusShift},
+        config::MaxGasPerBlock,
         cryptarchia::tests::{
             apply_and_add_utxo, apply_and_add_utxo_and_declaration, declaration_in_snapshot,
             ledger, note, note_with_sk, update_ledger,
@@ -6814,23 +6814,10 @@ mod tests {
         use lb_core::mantle::ops::pow::{ClaimPowRewardError, ClaimPowRewardOp, PowTarget};
 
         use super::*;
-        use crate::config::RewardPoWConfig;
-
-        /// A reward config with claiming disabled (`rate_num = 0`), standing in
-        /// for a real deployment config.
-        fn disabled_reward_config() -> RewardPoWConfig {
-            RewardPoWConfig {
-                minimum_difficulty: ModulusShift::new::<26>(),
-                ema_smoothing_factor: 9,
-                ema_smoothing_precision: NonZeroU64::new(10).expect("10 is non-zero"),
-                target_claims_per_block: NonZeroU64::new(100).expect("100 is non-zero"),
-                rate_num: 0,
-                rate_den: NonZeroU64::MIN,
-                pow_share: 0,
-                share_den: NonZeroU64::MIN,
-                slot_window: NonZeroU64::new(100).expect("100 is non-zero"),
-            }
-        }
+        use crate::{
+            config::PowFeeShare,
+            cryptarchia::tests::{NO_POW_FEE_SHARE, REWARD_SLOT_WINDOW, reward_config},
+        };
 
         /// A payout rate of `1/100`: `sigma_e = pool / 100`, used to give the
         /// `PoW` state a nonzero per-claim reward in tests. The rate is `10`
@@ -6839,11 +6826,7 @@ mod tests {
         /// schedule)`.
         fn test_pool_config() -> Config {
             let mut config = config();
-            config.pow_config.reward = RewardPoWConfig {
-                rate_num: 10,
-                rate_den: NonZeroU64::MIN,
-                ..disabled_reward_config()
-            };
+            config.pow_config.reward = reward_config(10, NO_POW_FEE_SHARE, REWARD_SLOT_WINDOW);
             config
         }
 
@@ -7049,11 +7032,14 @@ mod tests {
                 ))
             ));
 
-            let mut reward_config = config.clone();
-            reward_config.pow_config.reward.pow_share = 10;
-            reward_config.pow_config.reward.share_den = NonZeroU64::new(100).unwrap();
+            let mut fee_share_config = config.clone();
+            fee_share_config.pow_config.reward = reward_config(
+                0,
+                PowFeeShare::new(10, NonZeroU64::new(100).unwrap()).unwrap(),
+                REWARD_SLOT_WINDOW,
+            );
             (state, _) = state
-                .compute_block_rewards::<HeaderId>(10.into(), 0.into(), &reward_config)
+                .compute_block_rewards::<HeaderId>(10.into(), 0.into(), &fee_share_config)
                 .expect("reward computation should succeed");
             assert_eq!(state.mantle_ledger.pow.reward_pool(), epoch_reward);
             assert_eq!(state.mantle_ledger.pow.epoch_reward(), epoch_reward);
@@ -7138,7 +7124,8 @@ mod tests {
             // from 100 slots to 10.
             let era_0 = config();
             let mut era_1 = era_0.clone();
-            era_1.pow_config.reward.slot_window = NonZeroU64::new(10).unwrap();
+            era_1.pow_config.reward =
+                reward_config(0, NO_POW_FEE_SHARE, NonZeroU64::new(10).unwrap());
             let eras = schedule(era_0, [(2, era_1)]);
             // A block at slot 215, in epoch 2.
             let (mut state, _) = claim_accepting_state();
@@ -7171,9 +7158,11 @@ mod tests {
             // Era 1 starts at slot 100 and grows the reward window from 10 to
             // 100 slots: eligibility is determined by the anchor era.
             let mut era_0 = config();
-            era_0.pow_config.reward.slot_window = NonZeroU64::new(10).unwrap();
+            era_0.pow_config.reward =
+                reward_config(0, NO_POW_FEE_SHARE, NonZeroU64::new(10).unwrap());
             let mut era_1 = era_0.clone();
-            era_1.pow_config.reward.slot_window = NonZeroU64::new(100).unwrap();
+            era_1.pow_config.reward =
+                reward_config(0, NO_POW_FEE_SHARE, NonZeroU64::new(100).unwrap());
             let eras = schedule(era_0, [(1, era_1)]);
             let (initial_state, _) = claim_accepting_state();
 
@@ -7350,8 +7339,11 @@ mod tests {
             // A tenth of the collected fees goes to the PoW pool in the block
             // and the rest is pooled for block rewards.
             let mut config = config();
-            config.pow_config.reward.pow_share = 10;
-            config.pow_config.reward.share_den = NonZeroU64::new(100).unwrap();
+            config.pow_config.reward = reward_config(
+                0,
+                PowFeeShare::new(10, NonZeroU64::new(100).unwrap()).unwrap(),
+                REWARD_SLOT_WINDOW,
+            );
             let mut state = LedgerState::from_notes([note()], &config, &genesis_parameters());
             let pool_before = state.mantle_ledger.pow.reward_pool();
 

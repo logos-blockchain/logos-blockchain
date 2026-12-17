@@ -29,8 +29,8 @@ impl ServiceConfig {
                 let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                 let reward = &parameters.cryptarchia.pow_config.reward;
                 PoWEraSettings {
-                    slot_window: reward.slot_window,
-                    rewards_enabled: reward.rate_num > 0,
+                    slot_window: reward.slot_window(),
+                    rewards_enabled: reward.rate_num() > 0,
                     max_claim_tx_size: usize::from(
                         era.parameters.ruleset.blend_payload_body_size(),
                     )

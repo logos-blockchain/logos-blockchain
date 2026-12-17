@@ -59,8 +59,8 @@ use lb_kv_store::MemKv;
 use lb_ledger::{
     LedgerError, LedgerState,
     config::{
-        BlendPoWConfig, EraScheduledConfig, ModulusShift, PoWConfig, RewardPoWConfig,
-        config_for_slot,
+        BlendPoWConfig, EmaSmoothing, EraScheduledConfig, ModulusShift, PoWConfig, PowFeeShare,
+        RewardPoWConfig, config_for_slot,
     },
     genesis_stake_supply,
     mantle::sdp::{ServiceRewardsParameters, rewards},
@@ -1827,17 +1827,16 @@ fn test_chain_with_next_block() -> (Cryptarchia, Block<SignedOps<Preverified, St
 /// A reward config with claiming disabled, standing in for a real deployment
 /// config in tests.
 fn disabled_reward_config() -> RewardPoWConfig {
-    RewardPoWConfig {
-        minimum_difficulty: ModulusShift::new::<26>(),
-        ema_smoothing_factor: 9,
-        ema_smoothing_precision: core::num::NonZeroU64::new(10).unwrap(),
-        target_claims_per_block: core::num::NonZeroU64::new(100).unwrap(),
-        rate_num: 0,
-        rate_den: core::num::NonZeroU64::MIN,
-        pow_share: 0,
-        share_den: core::num::NonZeroU64::MIN,
-        slot_window: core::num::NonZeroU64::new(100).unwrap(),
-    }
+    RewardPoWConfig::new(
+        ModulusShift::new::<26>(),
+        EmaSmoothing::new(9, core::num::NonZeroU64::new(10).unwrap()).unwrap(),
+        core::num::NonZeroU64::new(100).unwrap(),
+        0,
+        core::num::NonZeroU64::MIN,
+        PowFeeShare::new(0, core::num::NonZeroU64::MIN).unwrap(),
+        core::num::NonZeroU64::new(100).unwrap(),
+    )
+    .unwrap()
 }
 
 /// `genesis` from genesis, then each config of `after_genesis` from the epoch
