@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use educe::Educe;
 use lb_blend_proofs::selection::inputs::VerifyInputs;
 use lb_cryptarchia_engine::Epoch;
@@ -41,8 +43,8 @@ impl ActivityProof {
     pub fn verify_and_build<ProofsVerifier>(
         proof: &lb_core::sdp::blend::ActivityProof,
         verifier: &ProofsVerifier,
-        node_index: u64,
-        membership_size: u64,
+        node_index: usize,
+        membership_size: NonZeroUsize,
     ) -> Result<Self, ProofsVerifier::Error>
     where
         ProofsVerifier: ProofsVerifierTrait,

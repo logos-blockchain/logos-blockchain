@@ -1,6 +1,6 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{num::NonZeroUsize, time::Duration};
 
-use lb_blend::message::encap::MessageLayout;
+use lb_blend::{message::encap::MessageLayout, primitives::time::RoundCount};
 use lb_cryptarchia_engine::EraSchedule;
 use lb_key_management_system_service::backend::preload::KeyId;
 use lb_poq::Quota;
@@ -29,13 +29,13 @@ pub struct EdgeServiceSettings<BackendSettings, BackendEraSettings, DispatcherSe
 pub struct EdgeServiceEraSettings<BackendEraSettings> {
     pub time: EraTimingSettings,
     /// `ß_c`: number of blending operations for each locally generated message.
-    pub num_blend_layers: NonZeroU64,
+    pub num_blend_layers: NonZeroUsize,
     pub payload_body_size: u16,
-    pub minimum_network_size: NonZeroU64,
+    pub minimum_network_size: NonZeroUsize,
     pub cover: EraCoverTrafficSettings,
     /// `R_c`: replication factor for data messages.
     pub data_replication_factor: u64,
-    pub max_blend_delay_in_rounds: NonZeroU64,
+    pub max_blend_delay_in_rounds: RoundCount,
     pub backend: BackendEraSettings,
 }
 
@@ -73,7 +73,7 @@ impl<BackendEraSettings> EdgeServiceEraSettings<BackendEraSettings> {
     }
 
     #[must_use]
-    pub const fn max_data_message_delay_in_rounds(&self) -> NonZeroU64 {
+    pub const fn max_data_message_delay_in_rounds(&self) -> RoundCount {
         max_data_message_delay_in_rounds(
             self.num_blend_layers,
             self.max_blend_delay_in_rounds,
@@ -86,6 +86,6 @@ impl<BackendEraSettings> EdgeServiceEraSettings<BackendEraSettings> {
     #[must_use]
     pub const fn max_data_message_delay(&self) -> Duration {
         self.time
-            .duration_of(self.max_data_message_delay_in_rounds().get())
+            .duration_of(self.max_data_message_delay_in_rounds())
     }
 }

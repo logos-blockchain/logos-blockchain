@@ -168,7 +168,7 @@ pub struct BlendRequirements {
     pub declaration_activation_delay_epochs: u32,
     pub withdrawal_unlock_delay_epochs: u32,
     pub inactivity_timeout_epochs: u32,
-    pub minimum_network_size_for_rewards: u64,
+    pub minimum_network_size_for_rewards: usize,
 }
 
 impl BlendRequirements {
@@ -309,9 +309,9 @@ pub unsafe extern "C" fn blend_withdraw(
 #[derive(Default)]
 pub struct BlendNetwork {
     /// Number of core nodes in the activity epoch.
-    pub size: u64,
+    pub size: usize,
     /// Number of activity proofs submitted.
-    pub proofs: u64,
+    pub proofs: usize,
 }
 
 impl From<ledger_blend::Network> for BlendNetwork {

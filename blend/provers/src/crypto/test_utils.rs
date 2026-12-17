@@ -1,4 +1,4 @@
-use core::{cell::Cell, convert::Infallible, num::NonZeroU64};
+use core::{cell::Cell, convert::Infallible, num::NonZeroUsize};
 
 use async_trait::async_trait;
 use futures::future::ready;
@@ -23,9 +23,9 @@ use crate::{
 };
 
 /// The layout of test messages carrying `num_blend_layers` blending headers.
-pub fn message_layout(num_blend_layers: u64) -> MessageLayout {
+pub fn message_layout(num_blend_layers: usize) -> MessageLayout {
     MessageLayout {
-        num_blend_layers: NonZeroU64::new(num_blend_layers).unwrap(),
+        num_blend_layers: NonZeroUsize::new(num_blend_layers).unwrap(),
         payload_body_size: 64,
     }
 }

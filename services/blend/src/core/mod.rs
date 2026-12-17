@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 use std::{
     collections::VecDeque,
     fmt::{Debug, Display},
@@ -595,7 +595,6 @@ where
                 membership_info,
             )| {
                 let config = configs.at_epoch(epoch).parameters;
-                let membership_size = membership_info.membership.size();
                 let zk_path = membership_info
                     .zk
                     .as_ref()
@@ -604,6 +603,7 @@ where
                 let ModeMembership::Core(CoreMembership {
                     membership,
                     zk_root,
+                    size: membership_size,
                 }) = ModeMembership::resolve(membership_info, config.minimum_network_size)
                 else {
                     return CoreEpochStateInfo::NotCore {
@@ -697,8 +697,11 @@ where
 
             let current_epoch_reward_info = reward::EpochInfo::new(
                 current_epoch_public_info.epoch,
-                &current_epoch_public_info.poq_leadership_public_inputs.pol_epoch_nonce,
-                current_epoch_public_info.membership.size() as u64,
+                &current_epoch_public_info
+                    .poq_leadership_public_inputs
+                    .pol_epoch_nonce,
+                NonZeroUsize::new(current_epoch_public_info.membership.size())
+                    .expect("The membership of an epoch a node runs is never empty."),
                 current_epoch_public_info.poq_core_public_inputs.quota,
                 blend_config.activity_threshold_sensitivity,
             );
@@ -754,8 +757,7 @@ where
     }
     let current_recovery_checkpoint = state_updater.commit_changes();
 
-    let epoch_core_quota =
-        blend_config.epoch_core_quota(current_epoch_public_info.membership.size());
+    let epoch_core_quota = current_epoch_public_info.poq_core_public_inputs.quota;
     let spent_core_quota = current_recovery_checkpoint.spent_quota();
 
     let crypto_processor = CurrentEpochCryptographicProcessor::<
@@ -1855,7 +1857,8 @@ where
             let new_reward_epoch_info = reward::EpochInfo::new(
                 new_epoch_info.epoch,
                 &new_epoch_info.poq_leadership_public_inputs.pol_epoch_nonce,
-                new_epoch_info.membership.size() as u64,
+                NonZeroUsize::new(new_epoch_info.membership.size())
+                    .expect("The membership of an epoch a node runs is never empty."),
                 new_epoch_info.poq_core_public_inputs.quota,
                 settings.activity_threshold_sensitivity,
             );
@@ -1879,7 +1882,7 @@ where
                 .await;
 
             let new_scheduler_epoch_info = SchedulerEpochInfo {
-                core_quota: settings.epoch_core_quota(new_epoch_info.membership.size()),
+                core_quota: new_epoch_info.poq_core_public_inputs.quota,
                 epoch: new_epoch_info.epoch,
             };
 
@@ -1950,7 +1953,9 @@ where
             let new_reward_epoch_info = reward::EpochInfo::new(
                 epoch,
                 &epoch_nonce,
-                0,
+                // No token of the epoch is evaluated: the node leaves core
+                // mode with a zero quota.
+                NonZeroUsize::MIN,
                 Quota::ZERO,
                 settings.activity_threshold_sensitivity,
             );
@@ -2766,7 +2771,7 @@ where
         .expect("Should not fail to generate new cover message");
     // Each message consumes `num_blend_layers` indices.
     state_updater.consume_core_quota(
-        Quota::try_new(cryptographic_processor.num_blend_layers().get())
+        Quota::try_new(cryptographic_processor.num_blend_layers().get() as u64)
             .expect("Number of blend layers must fit within the `PoQ` quota width."),
     );
     let self_decapsulation_output = cryptographic_processor

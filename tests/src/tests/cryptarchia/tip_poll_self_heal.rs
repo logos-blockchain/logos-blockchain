@@ -89,10 +89,9 @@ fn config(mut config: RunConfig) -> RunConfig {
                     .unwrap();
             // Below the minimum network size, Blend broadcasts proposals
             // directly instead of running in edge mode.
-            let minimum_network_size =
-                NonZeroU64::from(parameters.blend.common.minimum_network_size);
+            let minimum_network_size = parameters.blend.common.minimum_network_size.inner();
             assert!(
-                minimum_network_size.get() <= NODE_COUNT.try_into().unwrap(),
+                minimum_network_size.get() <= NODE_COUNT,
                 "edge mode needs {minimum_network_size} declared Blend nodes, more than the \
                  cluster's {NODE_COUNT}",
             );

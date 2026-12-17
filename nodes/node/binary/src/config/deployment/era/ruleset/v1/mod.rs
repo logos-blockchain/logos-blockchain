@@ -53,6 +53,7 @@ impl Parameters {
 mod tests {
     use core::num::{NonZero, NonZeroU32};
 
+    use lb_blend::primitives::time::RoundCount;
     use lb_core::mantle::gas::Gas;
     use lb_pow_service::single_claim_tx_size;
     use lb_utils::math::NonNegativeU32Ratio;
@@ -119,7 +120,8 @@ mod tests {
         }
         for degree in [3, 5] {
             validate(|parameters| {
-                parameters.blend.core.target_peering_degree = NonZero::new(degree).unwrap();
+                parameters.blend.core.target_peering_degree =
+                    TargetPeeringDegree::new(degree).unwrap();
             })
             .unwrap();
         }
@@ -155,7 +157,7 @@ mod tests {
         .unwrap();
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
         validate(|parameters| {
-            parameters.blend.core.target_peering_degree = NonZero::new(4).unwrap();
+            parameters.blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
             parameters.blend.core.verification_rate_per_second = NonZero::new(8).unwrap();
         })
         .unwrap();
@@ -294,21 +296,21 @@ mod tests {
     }
 
     #[test]
-    fn a_blend_peering_degree_above_5_is_refused() {
-        let reason = rejection(|parameters| {
-            parameters.blend.core.target_peering_degree = NonZero::new(6).unwrap();
-        });
-        assert!(
-            reason.contains("peering degree, 6, must be in 3..=5"),
-            "{reason}"
-        );
+    fn a_blend_peering_degree_outside_3_to_5_is_refused() {
+        for degree in [2, 6] {
+            let reason = TargetPeeringDegree::try_from(degree).unwrap_err();
+            assert!(
+                reason.contains(&format!("peering degree, {degree}, must be in 3..=5")),
+                "{reason}"
+            );
+        }
     }
 
     #[test]
     fn a_blend_verification_rate_without_a_message_per_connection_is_refused() {
         // At a peering degree of 4, `⌊2V/3⌋` is 4.
         let reason = rejection(|parameters| {
-            parameters.blend.core.target_peering_degree = NonZero::new(4).unwrap();
+            parameters.blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
             parameters.blend.core.verification_rate_per_second = NonZero::new(7).unwrap();
         });
         assert!(
@@ -320,8 +322,20 @@ mod tests {
     #[test]
     fn a_blend_edge_node_send_deadline_beyond_a_timeout_is_refused() {
         let reason = rejection(|parameters| {
-            parameters.blend.core.edge_node_send_deadline_in_rounds = NonZero::<u64>::MAX;
+            parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
+            parameters.blend.core.edge_node_send_deadline_in_rounds =
+                RoundCount::new(NonZero::<u64>::MAX);
         });
         assert!(reason.contains("`T_E` must fit"), "{reason}");
+    }
+
+    #[test]
+    fn a_blend_minimum_network_size_below_2_does_not_deserialize() {
+        for size in ["0", "1"] {
+            let error = serde_yaml::from_str::<MinimumNetworkSize>(size)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("must be at least 2"), "{error}");
+        }
     }
 }

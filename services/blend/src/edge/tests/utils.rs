@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZeroU64, NonZeroU128},
+    num::{NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 use std::{fmt::Debug, sync::Arc};
@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use futures::{StreamExt as _, stream};
 use lb_blend::{
     message::encap::validated::EncapsulatedMessageWithVerifiedPublicHeader,
+    primitives::time::RoundCount,
     scheduling::{
         epoch::EpochEventStream,
         membership::Membership,
@@ -52,18 +53,18 @@ use crate::{
 pub const TEST_ROUND_IN_SECONDS: NonZeroU64 = NonZeroU64::new(1).unwrap();
 
 /// `ß_c` for the tests.
-const TEST_BLEND_LAYERS: NonZeroU64 = NonZeroU64::new(1).unwrap();
+const TEST_BLEND_LAYERS: NonZeroUsize = NonZeroUsize::new(1).unwrap();
 /// `∆max` for the tests: the rounds a blend node may hold a message for.
-const TEST_MAX_BLEND_DELAY: NonZeroU64 = NonZeroU64::new(5).unwrap();
+const TEST_MAX_BLEND_DELAY: RoundCount = RoundCount::new(NonZeroU64::new(5).unwrap());
 
 /// `T_D` for the tests, in rounds: the very derivation the service makes from
 /// the two settings above, so the tests wait exactly as long as the code they
 /// exercise and the two cannot drift apart. Pick a different deadline by
 /// changing one of those, never by restating this.
-pub const TEST_DELIVERY_DEADLINE: NonZeroU64 = max_data_message_delay_in_rounds(
+pub const TEST_DELIVERY_DEADLINE: RoundCount = max_data_message_delay_in_rounds(
     TEST_BLEND_LAYERS,
     TEST_MAX_BLEND_DELAY,
-    NonZeroU64::new(2).unwrap(),
+    RoundCount::new(NonZeroU64::new(2).unwrap()),
 );
 
 pub struct MockLeaderProofsGenerator;
@@ -98,7 +99,7 @@ pub struct RunningEdgeService {
 
 pub async fn spawn_run(
     local_node: NodeId,
-    minimal_network_size: u64,
+    minimal_network_size: usize,
     initial_membership: Option<Membership<NodeId>>,
 ) -> RunningEdgeService {
     spawn_run_with_pol::<OncePolStreamProvider>(
@@ -113,7 +114,7 @@ pub async fn spawn_run(
 /// [`spawn_run`] for a node whose operator has turned the direct broadcast off.
 pub async fn spawn_run_without_direct_broadcast(
     local_node: NodeId,
-    minimal_network_size: u64,
+    minimal_network_size: usize,
     initial_membership: Option<Membership<NodeId>>,
 ) -> RunningEdgeService {
     spawn_run_with_pol::<OncePolStreamProvider>(
@@ -130,7 +131,7 @@ pub async fn spawn_run_without_direct_broadcast(
 /// [`GatedPolStreamProvider`](crate::test_utils::epoch::GatedPolStreamProvider).
 pub async fn spawn_run_with_pol<PolProvider>(
     local_node: NodeId,
-    minimal_network_size: u64,
+    minimal_network_size: usize,
     initial_membership: Option<Membership<NodeId>>,
     abstain_on_failure: bool,
 ) -> RunningEdgeService
@@ -196,22 +197,22 @@ where
 /// [`LocalNode`] of the node `local_id`.
 pub fn settings(
     local_id: NodeId,
-    minimum_network_size: u64,
+    minimum_network_size: usize,
 ) -> (EdgeServiceEraSettings<()>, RuntimeComponents) {
     (
         EdgeServiceEraSettings {
             time: EraTimingSettings {
-                rounds_per_epoch: NonZeroU64::new(1).unwrap(),
+                rounds_per_epoch: RoundCount::new(NonZeroU64::new(1).unwrap()),
                 round_duration_in_seconds: TEST_ROUND_IN_SECONDS,
-                core_handshake_deadline_in_rounds: NonZeroU128::new(2).unwrap(),
-                network_absorption_in_rounds: NonZeroU64::new(2).unwrap(),
-                rounds_per_observation_window: NonZeroU128::new(1).unwrap(),
+                core_handshake_deadline_in_rounds: RoundCount::new(NonZeroU64::new(2).unwrap()),
+                network_absorption_in_rounds: RoundCount::new(NonZeroU64::new(2).unwrap()),
+                rounds_per_observation_window: RoundCount::new(NonZeroU64::new(1).unwrap()),
                 epoch_transition_period: Duration::from_secs(1),
             },
             num_blend_layers: TEST_BLEND_LAYERS,
             payload_body_size: PAYLOAD_BODY_SIZE,
             max_blend_delay_in_rounds: TEST_MAX_BLEND_DELAY,
-            minimum_network_size: NonZeroU64::new(minimum_network_size).unwrap(),
+            minimum_network_size: NonZeroUsize::new(minimum_network_size).unwrap(),
             cover: EraCoverTrafficSettings::default(),
             data_replication_factor: 0,
             backend: (),

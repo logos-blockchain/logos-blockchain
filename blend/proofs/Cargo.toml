@@ -23,7 +23,7 @@ lb-pol          = { workspace = true }
 lb-poq          = { workspace = true }
 lb-poseidon2    = { workspace = true }
 lb-utils        = { workspace = true }
-num-bigint      = { workspace = true }
+num-bigint      = { optional = true, workspace = true }
 rand            = { workspace = true }
 serde           = { workspace = true }
 thiserror       = { workspace = true }
@@ -33,7 +33,8 @@ zeroize         = { workspace = true }
 const-hex                     = { workspace = true }
 lb-key-management-system-keys = { workspace = true }
 lb-poq                        = { features = ["test-utils"], workspace = true }
+num-bigint                    = { workspace = true }
 rand                          = { features = ["sys_rng"], workspace = true }
 
 [features]
-unsafe-test-functions = ["lb-poq/test-utils"]
+unsafe-test-functions = ["dep:num-bigint", "lb-poq/test-utils"]

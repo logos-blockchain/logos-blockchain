@@ -1,8 +1,11 @@
-use std::num::{NonZeroU64, NonZeroU128};
+use core::num::NonZeroUsize;
+use std::num::NonZeroU128;
 
+use lb_blend_primitives::time::RoundCount;
 use lb_blend_proofs::quota::Quota;
 use lb_groth16::CircuitIntegerOutOfRange;
-use lb_utils::math::{NonNegativeRatio, PositiveRatio};
+use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio};
+use serde::{Deserialize, Serialize};
 
 /// `Q_C`: the messaging allowance of a single core node for one epoch, or why
 /// it does not fit the width the `PoQ` circuit allows.
@@ -11,11 +14,11 @@ use lb_utils::math::{NonNegativeRatio, PositiveRatio};
 /// argument types carry: `message_frequency_per_round` is positive and
 /// `num_blend_layers` is non-zero, so `Q_C >= 1` for every epoch.
 pub fn core_quota(
-    rounds_per_epoch: NonZeroU64,
-    message_frequency_per_round: PositiveRatio,
-    num_blend_layers: NonZeroU64,
-    cover_replication_factor: u64,
-    membership_size: usize,
+    rounds_per_epoch: RoundCount,
+    message_frequency_per_round: PositiveU32Ratio,
+    num_blend_layers: NonZeroUsize,
+    cover_replication_factor: usize,
+    membership_size: NonZeroUsize,
 ) -> Result<Quota, CircuitIntegerOutOfRange> {
     let NonNegativeU32Ratio {
         numerator,
@@ -27,12 +30,11 @@ pub fn core_quota(
     // rounds of the epoch times `F_c`, replications included. Kept over the
     // denominator of `F_c`, so that `C` is exact: the ceiling below would add
     // one to a product a rounding pushed past the whole number it equals.
-    let blending_operations = NonZeroU128::from(rounds_per_epoch)
-        .get()
+    let blending_operations = u128::from(rounds_per_epoch.get())
         .checked_mul(u128::from(numerator))
-        .and_then(|operations| operations.checked_mul(NonZeroU128::from(num_blend_layers).get()))
-        .and_then(|operations| operations.checked_mul(u128::from(cover_replication_factor) + 1));
-    let shares = NonZeroU128::new(u128::from(denominator.get()) * membership_size as u128);
+        .and_then(|operations| operations.checked_mul(num_blend_layers.get() as u128))
+        .and_then(|operations| operations.checked_mul(cover_replication_factor as u128 + 1));
+    let shares = NonZeroU128::new(u128::from(denominator.get()) * membership_size.get() as u128);
 
     // `Q_c = ceil(C * (ß_c + R_c * ß_c) / N)`. Operations past a `u128`, or no
     // node to share them, leave a quota no circuit holds.
@@ -45,8 +47,10 @@ pub fn core_quota(
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroUsize;
     use std::num::{NonZeroU32, NonZeroU64};
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_blend_proofs::quota::Quota;
     use lb_utils::math::PositiveU32Ratio;
 
@@ -54,13 +58,13 @@ mod tests {
 
     /// The quota of `rounds_per_epoch` rounds of one cover message each, over
     /// 3 blending operations, shared by 10 nodes.
-    fn quota_of(rounds_per_epoch: u64, cover_replication_factor: u64) -> Option<u64> {
+    fn quota_of(rounds_per_epoch: u64, cover_replication_factor: usize) -> Option<u64> {
         core_quota(
-            NonZeroU64::new(rounds_per_epoch).unwrap(),
-            PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
-            NonZeroU64::new(3).unwrap(),
+            RoundCount::new(NonZeroU64::new(rounds_per_epoch).unwrap()),
+            PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
+            NonZeroUsize::new(3).unwrap(),
             cover_replication_factor,
-            10,
+            NonZeroUsize::new(10).unwrap(),
         )
         .ok()
         .map(Quota::get)
@@ -87,11 +91,11 @@ mod tests {
     #[test]
     fn the_cover_messages_of_an_epoch_are_counted_exactly() {
         let quota = core_quota(
-            NonZeroU64::new(100).unwrap(),
-            PositiveRatio::new(7, NonZeroU32::new(100).unwrap()).unwrap(),
-            NonZeroU64::MIN,
+            RoundCount::new(NonZeroU64::new(100).unwrap()),
+            PositiveU32Ratio::new(7, NonZeroU32::new(100).unwrap()).unwrap(),
+            NonZeroUsize::MIN,
             0,
-            1,
+            NonZeroUsize::new(1).unwrap(),
         )
         .ok()
         .map(Quota::get);

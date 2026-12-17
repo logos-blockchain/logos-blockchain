@@ -1539,7 +1539,7 @@ impl LedgerState {
                         .sdp
                         .epoch()
                         .strict_add(lb_core::sdp::SNAPSHOT_FINALIZATION_DELAY)
-                        .strict_add(Epoch::new(1)),
+                        .strict_add(lb_core::sdp::NumberOfEpochs::new(1)),
                 );
                 let (result, note_sets, pending_withdrawals, events) =
                     self.mantle_ledger.try_apply_sdp_withdraw(

@@ -1,4 +1,4 @@
-use core::num::{NonZeroU64, NonZeroUsize};
+use core::num::NonZeroUsize;
 
 use lb_blend::scheduling::membership::Membership;
 use libp2p::{PeerId, identity::Keypair};
@@ -17,7 +17,7 @@ pub struct TestSwarm {
 
 pub struct SwarmBuilder {
     membership: Membership<PeerId>,
-    max_dial_attempts: Option<NonZeroU64>,
+    max_dial_attempts: Option<NonZeroUsize>,
     replication_factor: Option<NonZeroUsize>,
 }
 
@@ -30,7 +30,7 @@ impl SwarmBuilder {
         }
     }
 
-    pub fn with_max_dial_attempts(mut self, max_dial_attempts: u64) -> Self {
+    pub fn with_max_dial_attempts(mut self, max_dial_attempts: usize) -> Self {
         self.max_dial_attempts = Some(max_dial_attempts.try_into().unwrap());
         self
     }
@@ -48,7 +48,7 @@ impl SwarmBuilder {
             self.membership,
             command_receiver,
             self.max_dial_attempts
-                .unwrap_or_else(|| 3u64.try_into().unwrap()),
+                .unwrap_or_else(|| 3usize.try_into().unwrap()),
             rand::make_rng::<ChaCha20Rng>(),
             PROTOCOL_NAME,
             self.replication_factor

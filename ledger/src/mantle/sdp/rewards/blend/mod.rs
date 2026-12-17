@@ -1,11 +1,13 @@
 mod current_epoch;
 mod target_epoch;
 
-use std::{fmt::Debug, num::NonZeroU64, ops::RangeInclusive};
+use core::num::NonZeroUsize;
+use std::{fmt::Debug, ops::RangeInclusive};
 
 use lb_blend_message::{
     encap::ProofsVerifier as ProofsVerifierTrait, reward::BlendingTokenEvaluation,
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_blend_proofs::quota::{
     Quota,
     inputs::prove::public::{LeaderInputs, PowInputs},
@@ -263,13 +265,13 @@ impl<ProofsVerifier> Rewards<ProofsVerifier> {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardsParameters {
-    pub rounds_per_epoch: NonZeroU64,
+    pub rounds_per_epoch: RoundCount,
     pub message_frequency_per_round: PositiveU32Ratio,
-    pub cover_replication_factor: u64,
-    pub num_blend_layers: NonZeroU64,
+    pub cover_replication_factor: usize,
+    pub num_blend_layers: NonZeroUsize,
     pub data_replication_factor: u64,
-    pub minimum_network_size: NonZeroU64,
-    pub activity_threshold_sensitivity: u64,
+    pub minimum_network_size: NonZeroUsize,
+    pub activity_threshold_sensitivity: usize,
 }
 
 impl RewardsParameters {
@@ -282,7 +284,7 @@ impl RewardsParameters {
             self.message_frequency_per_round,
             self.num_blend_layers,
             self.cover_replication_factor,
-            num_core_nodes as usize,
+            num_core_nodes,
         )
         .expect("The deployment checks that the Core Quota fits the `PoQ` circuit.");
         (
@@ -366,13 +368,13 @@ mod tests {
 
     fn create_blend_rewards_params(
         rounds_per_epoch: u64,
-        minimum_network_size: u64,
+        minimum_network_size: usize,
     ) -> RewardsParameters {
         RewardsParameters {
-            rounds_per_epoch: rounds_per_epoch.try_into().unwrap(),
-            message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
+            rounds_per_epoch: RoundCount::new(rounds_per_epoch.try_into().unwrap()),
+            message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
             cover_replication_factor: 0,
-            num_blend_layers: NonZeroU64::new(3).unwrap(),
+            num_blend_layers: NonZeroUsize::new(3).unwrap(),
             minimum_network_size: minimum_network_size.try_into().unwrap(),
             data_replication_factor: 0,
             activity_threshold_sensitivity: 1,

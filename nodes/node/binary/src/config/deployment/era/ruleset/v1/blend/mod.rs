@@ -1,14 +1,15 @@
 use core::{
-    num::{NonZeroU32, NonZeroU64, NonZeroU128},
+    num::{NonZeroU64, NonZeroUsize},
     ops::RangeInclusive,
     time::Duration,
 };
 
 use lb_binary_codec::canonical::BinaryEncode;
+use lb_blend::primitives::time::RoundCount;
 use lb_blend_service::settings::{EraTimingSettings, max_data_message_delay_in_rounds};
 use lb_core::blend::core_quota;
 use lb_ledger::mantle::sdp::rewards::blend::RewardsParameters;
-use lb_utils::math::{NonNegativeRatio, PositiveRatio};
+use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -22,7 +23,14 @@ pub(crate) mod codec;
 /// The peering degrees `Φ_CC` the Blend spec allows: below 3, a node opens no
 /// connection of its own; above 5, nodes must open more connections than nodes
 /// can accept, and dials are refused.
-const TARGET_PEERING_DEGREE: RangeInclusive<u32> = 3..=5;
+const TARGET_PEERING_DEGREE: RangeInclusive<usize> = 3..=5;
+
+/// The largest verification rate `V` the admission shares can be computed
+/// from: they start from `2V`, which must fit a `usize`.
+const MAXIMUM_VERIFICATION_RATE: usize = usize::MAX / 2;
+
+/// The fewest core nodes Blend runs on.
+const SMALLEST_MINIMUM_NETWORK_SIZE: usize = 2;
 
 /// Deployment-specific Blend settings.
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
@@ -40,10 +48,10 @@ impl Settings {
         slots_per_epoch: u64,
         slot_duration: &Duration,
     ) -> Result<(), InvalidDeployment> {
-        let degree = self.core.target_peering_degree.get();
+        let rate = self.core.verification_rate_per_second.get();
         ensure!(
-            TARGET_PEERING_DEGREE.contains(&degree),
-            "The Blend peering degree, {degree}, must be in {TARGET_PEERING_DEGREE:?}."
+            rate <= MAXIMUM_VERIFICATION_RATE,
+            "The Blend verification rate, {rate}, must be at most {MAXIMUM_VERIFICATION_RATE}."
         );
         // Computed now rather than once the era runs. A share `r₁` of at least
         // one message leaves room for an edge connection too:
@@ -53,13 +61,13 @@ impl Settings {
         // Computed now rather than when an epoch starts, where it would stop
         // every node. The smallest network Blend runs on gives the largest
         // quota.
-        let minimum_network_size = NonZeroU64::from(self.common.minimum_network_size).get();
+        let minimum_network_size = NonZeroUsize::from(self.common.minimum_network_size);
         core_quota(
-            self.rounds_per_epoch(slots_per_epoch, slot_duration),
+            self.rounds_per_epoch(slots_per_epoch),
             self.core.scheduler.cover.message_frequency_per_round,
             self.common.num_blend_layers,
             self.core.scheduler.cover.replication_factor.get(),
-            minimum_network_size as usize,
+            minimum_network_size,
         )
         .map_err(|error| {
             InvalidDeployment::new(format!(
@@ -75,13 +83,11 @@ impl Settings {
         *slot_duration
     }
 
-    /// Number of rounds per epoch, calculated as the number of slots per
-    /// epoch, correctly scaled to account for the slot/round ratio.
+    /// The rounds of an epoch of `slots_per_epoch` slots: one per slot, as a
+    /// round lasts a slot (see [`Self::round_duration`]).
     #[must_use]
-    pub fn rounds_per_epoch(&self, slots_per_epoch: u64, slot_duration: &Duration) -> NonZeroU64 {
-        ((slots_per_epoch * slot_duration.as_secs()) / self.round_duration(slot_duration).as_secs())
-            .try_into()
-            .expect("There must be at least one round per epoch.")
+    pub const fn rounds_per_epoch(&self, slots_per_epoch: NonZeroU64) -> RoundCount {
+        RoundCount::new(slots_per_epoch)
     }
 
     /// `W = ⌈M_W / (F_C · (1 + R_C) · β_C)⌉`: the observation window, the
@@ -109,9 +115,9 @@ impl Settings {
         // both times the denominator of `F_C`.
         let messages = self.core.expected_deliveries_per_observation_window.get() as u128
             * (peering_degree - 1)
-            * denominator.get() as u128;
+            * u128::from(denominator.get());
         let cover_messages_per_round = (peering_degree - 2)
-            * numerator as u128
+            * u128::from(numerator)
             * (1 + cover.replication_factor.get() as u128)
             * self.common.num_blend_layers.get() as u128;
         NonZeroU128::new(messages.div_ceil(cover_messages_per_round))
@@ -208,7 +214,7 @@ impl Settings {
             rounds_per_observation_window: self.rounds_per_observation_window(),
             network_absorption_in_rounds: self.common.network_absorption_in_rounds,
             core_handshake_deadline_in_rounds: self.core.core_handshake_deadline_in_rounds,
-            rounds_per_epoch: self.rounds_per_epoch(slots_per_epoch, slot_duration),
+            rounds_per_epoch: self.rounds_per_epoch(slots_per_epoch),
         }
     }
 
@@ -259,10 +265,7 @@ impl Settings {
             cover_replication_factor: self.core.scheduler.cover.replication_factor.get(),
             minimum_network_size: self.common.minimum_network_size.into(),
             num_blend_layers: self.common.num_blend_layers,
-            rounds_per_epoch: self.rounds_per_epoch(
-                cryptarchia_deployment.slots_per_epoch(),
-                &time_deployment.slot_duration(),
-            ),
+            rounds_per_epoch: self.rounds_per_epoch(cryptarchia_deployment.slots_per_epoch()),
         }
     }
 }
@@ -271,65 +274,126 @@ impl Settings {
 pub struct CommonSettings {
     /// `ß_c`: expected number of blending operations for each locally generated
     /// message.
-    pub num_blend_layers: NonZeroU64,
+    pub num_blend_layers: NonZeroUsize,
     pub minimum_network_size: MinimumNetworkSize,
     /// `η`: the network absorption of one hop, the rounds a message spends
     /// crossing the network between two blend nodes.
-    pub network_absorption_in_rounds: NonZeroU64,
-    pub data_replication_factor: u64,
+    pub network_absorption_in_rounds: RoundCount,
+    pub data_replication_factor: usize,
 }
 
+/// The fewest core nodes Blend runs on, and pays rewards on: at least 2.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
-#[serde(try_from = "u64", into = "u64")]
-pub struct MinimumNetworkSize(u64);
+#[serde(try_from = "usize", into = "usize")]
+pub struct MinimumNetworkSize(NonZeroUsize);
 
-impl TryFrom<u64> for MinimumNetworkSize {
-    type Error = String;
-
-    fn try_from(size: u64) -> Result<Self, Self::Error> {
-        if size >= 2 {
-            Ok(Self(size))
-        } else {
-            Err(format!(
-                "The minimum network size, {size}, must be at least 2."
-            ))
+impl MinimumNetworkSize {
+    /// `size`, if it is at least 2.
+    #[must_use]
+    pub const fn new(size: usize) -> Option<Self> {
+        match NonZeroUsize::new(size) {
+            Some(size) if size.get() >= SMALLEST_MINIMUM_NETWORK_SIZE => Some(Self(size)),
+            _ => None,
         }
     }
-}
 
-impl From<MinimumNetworkSize> for u64 {
-    fn from(size: MinimumNetworkSize) -> Self {
-        size.0
+    #[must_use]
+    pub const fn inner(self) -> NonZeroUsize {
+        self.0
     }
 }
 
-impl From<MinimumNetworkSize> for NonZeroU64 {
+impl TryFrom<usize> for MinimumNetworkSize {
+    type Error = String;
+
+    fn try_from(size: usize) -> Result<Self, Self::Error> {
+        Self::new(size).ok_or_else(|| {
+            format!(
+                "The minimum Blend network size, {size}, must be at least \
+                 {SMALLEST_MINIMUM_NETWORK_SIZE}."
+            )
+        })
+    }
+}
+
+impl From<MinimumNetworkSize> for usize {
     fn from(size: MinimumNetworkSize) -> Self {
-        Self::new(size.0).expect("Minimum network size is at least 2, which is > than 0.")
+        size.0.get()
+    }
+}
+
+impl From<MinimumNetworkSize> for NonZeroUsize {
+    fn from(size: MinimumNetworkSize) -> Self {
+        size.0
     }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
 pub struct CoreSettings {
     pub scheduler: SchedulerSettings,
-    /// `Φ_CC`: the peering degree a core node maintains with other core nodes.
-    pub target_peering_degree: NonZeroU32,
+    pub target_peering_degree: TargetPeeringDegree,
     /// `V`: the messages per second the slowest node the protocol targets can
     /// verify the public header of. Every admission share is sized so that what
     /// a node reads in a round stays within it.
-    pub verification_rate_per_second: NonZeroU32,
+    pub verification_rate_per_second: NonZeroUsize,
     /// `T_E`: the rounds an edge node is given to send its message, counted
     /// from the moment its connection is accepted.
-    pub edge_node_send_deadline_in_rounds: NonZeroU64,
+    pub edge_node_send_deadline_in_rounds: RoundCount,
     /// `T_H`: the rounds a handshake with a core node is given to complete,
     /// covering the round trips of the transport handshake and of the
     /// neighbour distinction process.
-    pub core_handshake_deadline_in_rounds: NonZeroU128,
+    pub core_handshake_deadline_in_rounds: RoundCount,
     /// `λ`: the messages a neighbour is expected to deliver to a node in one
     /// observation window, which sizes the window with the peering degree and
     /// the cover traffic (see [`Settings::rounds_per_observation_window`]).
-    pub expected_deliveries_per_observation_window: NonZeroU64,
-    pub activity_threshold_sensitivity: u64,
+    pub expected_deliveries_per_observation_window: NonZeroUsize,
+    pub activity_threshold_sensitivity: usize,
+}
+
+/// `Φ_CC`: the peering degree a core node maintains with other core nodes.
+///
+/// The Blend spec allows 3 to 5: below 3, a node opens no connection of its
+/// own; above 5, nodes must open more connections than nodes can accept, and
+/// dials are refused.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "usize", into = "usize")]
+pub struct TargetPeeringDegree(NonZeroUsize);
+
+impl TargetPeeringDegree {
+    /// `degree`, if it is in 3 to 5.
+    #[must_use]
+    pub const fn new(degree: usize) -> Option<Self> {
+        match NonZeroUsize::new(degree) {
+            Some(degree)
+                if degree.get() >= *TARGET_PEERING_DEGREE.start()
+                    && degree.get() <= *TARGET_PEERING_DEGREE.end() =>
+            {
+                Some(Self(degree))
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> NonZeroUsize {
+        self.0
+    }
+}
+
+impl TryFrom<usize> for TargetPeeringDegree {
+    type Error = String;
+
+    fn try_from(degree: usize) -> Result<Self, Self::Error> {
+        Self::new(degree).ok_or_else(|| {
+            format!("The Blend peering degree, {degree}, must be in {TARGET_PEERING_DEGREE:?}.")
+        })
+    }
+}
+
+impl From<TargetPeeringDegree> for usize {
+    fn from(degree: TargetPeeringDegree) -> Self {
+        degree.0.get()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, BinaryEncode)]
@@ -351,13 +415,13 @@ pub struct CoverTrafficSettings {
 /// currently replicates a cover message, so a factor would only raise the
 /// quota.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
-#[serde(try_from = "u64", into = "u64")]
-pub struct CoverReplicationFactor(u64);
+#[serde(try_from = "usize", into = "usize")]
+pub struct CoverReplicationFactor(usize);
 
 impl CoverReplicationFactor {
     /// `factor`, if it is 0.
     #[must_use]
-    pub const fn new(factor: u64) -> Option<Self> {
+    pub const fn new(factor: usize) -> Option<Self> {
         if factor == 0 {
             Some(Self(factor))
         } else {
@@ -366,15 +430,15 @@ impl CoverReplicationFactor {
     }
 
     #[must_use]
-    pub const fn get(self) -> u64 {
+    pub const fn get(self) -> usize {
         self.0
     }
 }
 
-impl TryFrom<u64> for CoverReplicationFactor {
+impl TryFrom<usize> for CoverReplicationFactor {
     type Error = String;
 
-    fn try_from(factor: u64) -> Result<Self, Self::Error> {
+    fn try_from(factor: usize) -> Result<Self, Self::Error> {
         Self::new(factor).ok_or_else(|| {
             format!(
                 "The cover replication factor, {factor}, must be 0: cover messages are not \
@@ -384,7 +448,7 @@ impl TryFrom<u64> for CoverReplicationFactor {
     }
 }
 
-impl From<CoverReplicationFactor> for u64 {
+impl From<CoverReplicationFactor> for usize {
     fn from(factor: CoverReplicationFactor) -> Self {
         factor.0
     }
@@ -393,39 +457,41 @@ impl From<CoverReplicationFactor> for u64 {
 #[derive(Serialize, Deserialize, Clone, Debug, BinaryEncode)]
 pub struct MessageDelayerSettings {
     /// ∆max: maximal delay time between two release rounds.
-    pub maximum_release_delay_in_rounds: NonZeroU64,
+    pub maximum_release_delay_in_rounds: RoundCount,
 }
 
 #[cfg(test)]
 mod tests {
-    use core::num::{NonZeroU32, NonZeroU64};
+    use core::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 
-    use lb_utils::math::PositiveRatio;
+    use lb_blend::primitives::time::RoundCount;
+    use lb_utils::math::PositiveU32Ratio;
 
-    use super::{CoverReplicationFactor, Settings};
+    use super::{CoverReplicationFactor, Settings, TargetPeeringDegree};
     use crate::config::DeploymentSettings;
 
     /// The default deployment's Blend settings, with `λ`, `Φ_CC`, `F_C` and
     /// `β_C` set to the values given, which are all the window depends on.
     fn with_window_inputs(
-        expected_deliveries_per_observation_window: u64,
-        target_peering_degree: u32,
+        expected_deliveries_per_observation_window: usize,
+        target_peering_degree: usize,
         (frequency_numerator, frequency_denominator): (u32, u32),
-        num_blend_layers: u64,
+        num_blend_layers: usize,
     ) -> Settings {
         let mut settings = DeploymentSettings::default()
             .genesis_era_parameters()
             .blend
             .clone();
         settings.core.expected_deliveries_per_observation_window =
-            NonZeroU64::new(expected_deliveries_per_observation_window).unwrap();
-        settings.core.target_peering_degree = NonZeroU32::new(target_peering_degree).unwrap();
-        settings.core.scheduler.cover.message_frequency_per_round = PositiveRatio::new(
+            NonZeroUsize::new(expected_deliveries_per_observation_window).unwrap();
+        settings.core.target_peering_degree =
+            TargetPeeringDegree::new(target_peering_degree).unwrap();
+        settings.core.scheduler.cover.message_frequency_per_round = PositiveU32Ratio::new(
             frequency_numerator,
             NonZeroU32::new(frequency_denominator).unwrap(),
         )
         .unwrap();
-        settings.common.num_blend_layers = NonZeroU64::new(num_blend_layers).unwrap();
+        settings.common.num_blend_layers = NonZeroUsize::new(num_blend_layers).unwrap();
         settings
     }
 
@@ -501,13 +567,13 @@ mod tests {
             .genesis_era_parameters()
             .blend
             .clone();
-        settings.common.num_blend_layers = NonZeroU64::new(3).unwrap();
-        settings.common.network_absorption_in_rounds = NonZeroU64::new(2).unwrap();
+        settings.common.num_blend_layers = NonZeroUsize::new(3).unwrap();
+        settings.common.network_absorption_in_rounds = RoundCount::new(NonZeroU64::new(2).unwrap());
         settings
             .core
             .scheduler
             .delayer
-            .maximum_release_delay_in_rounds = NonZeroU64::new(3).unwrap();
+            .maximum_release_delay_in_rounds = RoundCount::new(NonZeroU64::new(3).unwrap());
 
         assert_eq!(settings.epoch_transition_slots(30), 30);
         assert_eq!(settings.epoch_transition_slots(10), 18);

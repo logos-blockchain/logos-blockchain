@@ -83,6 +83,7 @@ impl BlockDensity {
 mod tests {
     use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{era::AcceptedForkDigests, sdp::MinStake};
     use lb_groth16::ModulusShift;
     use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
@@ -174,8 +175,8 @@ mod tests {
                 service_params: Arc::new(HashMap::new()),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: RewardsParameters {
-                        rounds_per_epoch: 10.try_into().unwrap(),
-                        message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                        rounds_per_epoch: RoundCount::new(10.try_into().unwrap()),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                             .unwrap(),
                         cover_replication_factor: 0,
                         num_blend_layers: 3.try_into().unwrap(),
