@@ -221,7 +221,7 @@ where
             return Err(Box::new(error));
         }
 
-        let connected_peers = receiver.await.map_err(|e| Box::new(e) as DynError)?;
+        let connected_peers = receiver.await?;
         Ok(connected_peers)
     }
 
@@ -238,7 +238,7 @@ where
             return Err(Box::new(error));
         }
 
-        receiver.await.map_err(|e| Box::new(e) as DynError)
+        receiver.await.map_err(DynError::from)
     }
 
     async fn get_discovered_peers(
@@ -256,7 +256,7 @@ where
             return Err(Box::new(error));
         }
 
-        let discovered_peers = receiver.await.map_err(|e| Box::new(e) as DynError)?;
+        let discovered_peers = receiver.await?;
 
         Ok(discovered_peers)
     }
@@ -535,14 +535,11 @@ where
 
         let era_schedule = self.settings.era_schedule.clone();
         let stream = receiver.await?;
-        let stream = stream
-            .map_err(|e| Box::new(e) as DynError)
-            .map(move |result| {
-                let bytes = result?;
-                let block: Self::Block =
-                    decode_block(&bytes, &era_schedule).map_err(|e| Box::new(e) as DynError)?;
-                Ok((block.header().id(), block))
-            });
+        let stream = stream.map_err(DynError::from).map(move |result| {
+            let bytes = result?;
+            let block: Self::Block = decode_block(&bytes, &era_schedule)?;
+            Ok((block.header().id(), block))
+        });
 
         Ok(Box::new(stream))
     }

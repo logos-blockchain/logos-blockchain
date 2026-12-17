@@ -17,12 +17,12 @@ use std::{
     fmt::Display,
     marker::PhantomData,
     ops::RangeInclusive,
-    pin::Pin,
+    pin::{Pin, pin},
     sync::Arc,
 };
 
 use educe::Educe;
-use futures::{Stream, TryStreamExt as _};
+use futures::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::BlockBroadcastService;
 use lb_core::{
@@ -75,7 +75,7 @@ pub use crate::{
     states::{CryptarchiaConsensusState, TipEra, saved_tip_era},
     sync::config::{BlockProviderConfig, SyncConfig},
     uncle::UncleError,
-    verified::{BlockWithVerifiedHeader, VerifiedBlockHeader},
+    verified::{BlockWithVerifiedHeader, StatelessVerifiedBlockHeader, VerifiedBlockHeader},
 };
 use crate::{
     bootstrap::state::choose_engine_state,
@@ -86,6 +86,7 @@ use crate::{
         persist_recovery_state, process_block, store_immutable_blocks_index,
     },
     sync::block_provider::BlockProvider,
+    verified::{BlockToApply, StoredBlock},
 };
 
 // Limit the number of blocks returned by GetHeaders
@@ -170,8 +171,8 @@ struct InitializedCryptarchia {
     fell_back_to_lib: bool,
 }
 
-struct RecoveryBlocks<Tx> {
-    blocks: Vec<BlockWithVerifiedHeader<Tx>>,
+struct RecoveryBlocks {
+    block_ids: Vec<HeaderId>,
     fell_back_to_lib: bool,
 }
 
@@ -230,9 +231,15 @@ pub enum Query {
         #[educe(Debug(ignore))]
         reply_channel: oneshot::Sender<HeaderIdStream>,
     },
+    /// Returns the ledger state of a block, if it is in memory.
     GetLedgerState {
         block_id: HeaderId,
         reply_channel: oneshot::Sender<Option<LedgerState>>,
+    },
+    /// Returns whether a block is in the block tree.
+    HasBlock {
+        block_id: HeaderId,
+        reply_channel: oneshot::Sender<bool>,
     },
     /// Returns the ledger config of the era of `slot`.
     GetLedgerConfigAtSlot {
@@ -580,29 +587,14 @@ impl Cryptarchia {
         let block = self.verify_block(block, current_slot)?;
         let outcome = self.try_apply_block_with_state_retention(&block)?;
         self.prune_ledger_states(&outcome.pruned_blocks);
+        if self.is_bootstrapping() {
+            self.keep_recent_ledger_states();
+        }
         Ok((
             outcome.pruned_blocks,
             outcome.reorged_blocks,
             outcome.events,
         ))
-    }
-
-    /// Verifies a block header against the block tree at `current_slot`.
-    ///
-    /// Returns [`Error::AlreadyApplied`] without verifying it, if the block is
-    /// already applied.
-    pub fn verify_header(
-        &self,
-        header: Header,
-        uncle_headers: UncleHeaders,
-        current_slot: Slot,
-    ) -> Result<VerifiedBlockHeader, Error> {
-        let id = header.id();
-        if self.ledger.state(&id).is_some() {
-            return Err(Error::AlreadyApplied(id));
-        }
-
-        VerifiedBlockHeader::new(header, uncle_headers, self, current_slot)
     }
 
     /// Verifies the header of `block` against the block tree at
@@ -616,11 +608,13 @@ impl Cryptarchia {
     where
         Tx: StorageSize + lb_core::mantle::traits::Hashable<Hash = TxHash>,
     {
-        let header = self.verify_header(
+        let header = StatelessVerifiedBlockHeader::new(
             block.header().clone(),
             block.uncle_headers().clone(),
+            self,
             current_slot,
-        )?;
+        )?
+        .verify(self)?;
         let transactions =
             lb_core::block::BlockTransactions::try_new(block.into_transactions(), u16::MAX)
                 .map_err(|err| Error::InvalidBlock(err.to_string()))?;
@@ -630,49 +624,29 @@ impl Cryptarchia {
 
     /// Apply a block while retaining pruned ledger states until the caller has
     /// observed any canonical transition represented by the result.
-    pub(crate) fn try_apply_block_with_state_retention<Tx>(
+    pub(crate) fn try_apply_block_with_state_retention<Tx, Block>(
         &mut self,
-        block: &BlockWithVerifiedHeader<Tx>,
+        block: &Block,
     ) -> Result<TryApplyBlockOutcome, Error>
     where
         Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+        Block: BlockToApply<Tx>,
     {
-        let header = block.header();
+        let header = block.as_block().header();
         let id = header.id();
         let parent = header.parent();
         let slot = header.slot();
 
-        if self.ledger.state(&id).is_some() {
+        if self.has_block(&id) {
             return Err(Error::AlreadyApplied(id));
         }
 
-        let block_uncle_headers_slots = block.uncle_headers().slots();
-        let leader_proof = header.leader_proof();
+        let block_uncle_headers_slots = block.as_block().uncle_headers().slots();
 
-        // Apply the block to the ledger, and batch-verify ZK proofs.
-        // This ledger update is not finalized yet, and will be committed only
-        // after checking if the block is accepted by the consensus
-        // engine.
-        let update = self
-            .ledger
-            .prepare_update(
-                id,
-                parent,
-                slot,
-                &leader_proof.entropy(),
-                leader_proof.reward_commitment(),
-                leader_proof.reward_value(),
-                &block_uncle_headers_slots,
-                block.transactions_iter().cloned(),
-            )
-            .map_err(|err| match err {
-                LedgerError::ParentNotFound(parent) => Error::ParentMissing {
-                    parent,
-                    info: Box::new(self.info()),
-                },
-                err => Error::Ledger(err),
-            })?
-            .verify_batch_proofs()?;
+        // Apply the block to the ledger. This ledger update is not finalized
+        // yet, and will be committed only after checking if the block is
+        // accepted by the consensus engine.
+        let update = block.prepare_verified_update(self)?;
 
         let outcome = self
             .consensus
@@ -752,6 +726,21 @@ impl Cryptarchia {
                 pruned_blocks.len()
             ),
         }
+    }
+
+    /// Keeps in memory only the ledger states of the LIB, and of the blocks
+    /// from every tip down to its LIB candidate.
+    ///
+    /// It is for the Bootstrapping mode, in which the LIB does not move.
+    pub(crate) fn keep_recent_ledger_states(&mut self) {
+        debug_assert!(
+            self.is_bootstrapping(),
+            "only Bootstrapping, whose LIB does not move, keeps the recent ledger states"
+        );
+
+        let mut blocks = self.consensus.blocks_down_to_lib_candidates();
+        blocks.insert(self.lib());
+        self.ledger.retain_states(&blocks);
     }
 
     /// Switches the engine to online, which prunes the blocks the switch
@@ -1130,46 +1119,63 @@ where
         Ok((current_slot, slot_timer))
     }
 
-    async fn load_recovery_blocks_from_storage(
+    async fn load_recovery_block_ids_from_storage(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> Result<Vec<BlockWithVerifiedHeader<Tx>>, Error> {
-        let ids = load_block_ids_from_storage(tip, lib, storage.clone())
-            .try_collect::<Vec<_>>()
-            .await?;
-
-        let mut blocks = Vec::new();
+    ) -> Result<Vec<HeaderId>, Error> {
         // `load_block_ids_from_storage` walks from tip back to LIB and includes
         // LIB. Replay recovery blocks in LIB->tip order, skipping LIB
         // because Cryptarchia is already initialized from it.
-        for id in ids.into_iter().rev().skip(1) {
-            let block = BlockWithVerifiedHeader::load_stored(&storage, &id)
-                .await
-                .ok_or(Error::HeaderIdNotFound(id))?;
-            blocks.push(block);
-        }
+        let mut ids = load_block_ids_from_storage(tip, lib, storage)
+            .try_collect::<Vec<_>>()
+            .await?;
+        ids.pop();
+        ids.reverse();
+        Ok(ids)
+    }
 
-        Ok(blocks)
+    /// Loads the stored blocks of `ids` one at a time, as the stream is read.
+    fn load_stored_blocks(
+        ids: impl IntoIterator<Item = HeaderId>,
+        storage: &StorageApi<Tx>,
+    ) -> impl Stream<Item = Result<StoredBlock<Tx>, Error>> {
+        stream::iter(ids).then(move |id| Self::load_stored_block(id, storage))
+    }
+
+    async fn load_stored_block(
+        id: HeaderId,
+        storage: &StorageApi<Tx>,
+    ) -> Result<StoredBlock<Tx>, Error> {
+        let block = StoredBlock::load(storage, &id)
+            .await
+            .map_err(|error| Error::Storage(format!("Failed to load block {id}: {error}")))?
+            .ok_or(Error::HeaderIdNotFound(id))?;
+        if block.as_block().header().id() != id {
+            return Err(Error::InvalidBlock(format!(
+                "Unexpected header id for stored block {id}"
+            )));
+        }
+        Ok(block)
     }
 
     async fn load_recovery_blocks_or_fall_back_to_lib(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> RecoveryBlocks<Tx> {
+    ) -> RecoveryBlocks {
         if tip == lib {
             // Cryptarchia already starts from LIB, so there is no branch to
             // replay.
             return RecoveryBlocks {
-                blocks: Vec::new(),
+                block_ids: Vec::new(),
                 fell_back_to_lib: false,
             };
         }
 
-        match Self::load_recovery_blocks_from_storage(tip, lib, storage).await {
-            Ok(blocks) => RecoveryBlocks {
-                blocks,
+        match Self::load_recovery_block_ids_from_storage(tip, lib, storage).await {
+            Ok(block_ids) => RecoveryBlocks {
+                block_ids,
                 fell_back_to_lib: false,
             },
             // TODO: Check if it's safe to remove this. We shouldn't fall back to LIB
@@ -1181,7 +1187,7 @@ where
                 );
 
                 RecoveryBlocks {
-                    blocks: Vec::new(),
+                    block_ids: Vec::new(),
                     fell_back_to_lib: true,
                 }
             }
@@ -1275,7 +1281,7 @@ where
             "loading stored blocks for chain recovery",
         );
         let RecoveryBlocks {
-            blocks,
+            block_ids,
             fell_back_to_lib,
         } = Self::load_recovery_blocks_or_fall_back_to_lib(
             recovery_state.tip,
@@ -1286,14 +1292,17 @@ where
         info!(
             target: LOG_TARGET,
             "found {} stored blocks to replay during chain recovery",
-            blocks.len()
+            block_ids.len()
         );
-        let n_blocks = blocks.len();
+        let n_blocks = block_ids.len();
 
-        // Phase 2: Apply each block in lib->tip order.
+        // Phase 2: Apply each block in lib->tip order, loading it only when it
+        // is applied.
         let mut pruned_blocks = PrunedBlocks::new();
-        for (i, block) in blocks.into_iter().enumerate() {
-            let block_id = block.header().id();
+        let mut blocks = pin!(Self::load_stored_blocks(block_ids, relays.storage()));
+        let mut applied = 0usize;
+        while let Some(block) = blocks.try_next().await? {
+            let block_id = block.as_block().header().id();
             let outcome = process_block(
                 &mut cryptarchia,
                 block,
@@ -1303,9 +1312,10 @@ where
             )
             .await
             .inspect_err(|error| {
-                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", i + 1);
+                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", applied + 1);
             })?;
-            debug!(target: LOG_TARGET, "{}/{} blocks applied during initialization", i + 1, n_blocks);
+            applied += 1;
+            debug!(target: LOG_TARGET, "{applied}/{n_blocks} blocks applied during initialization");
             pruned_blocks.extend(&outcome.pruned_blocks);
         }
 

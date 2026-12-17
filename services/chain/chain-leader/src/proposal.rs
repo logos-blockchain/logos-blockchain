@@ -1,5 +1,6 @@
 use lb_core::{
     block::{Block, BlockTransactions, UncleHeaders, body_root},
+    era::ForkFingerprint,
     header::{HeaderId, block_id, pol_msg},
     mantle::{
         Value,
@@ -16,9 +17,14 @@ use crate::Error;
 
 // The PoL msg of the header the block gets: its block ID, over its body root.
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The block ID covers each of them"
+)]
 pub fn block_msg<Tx: Hashable<Hash = TxHash>>(
     parent: &HeaderId,
     slot: Slot,
+    schedule_fingerprint: ForkFingerprint,
     uncles: &UncleHeaders,
     txs: &[Tx],
     reward_commitment: &NoteCommitment,
@@ -28,6 +34,7 @@ pub fn block_msg<Tx: Hashable<Hash = TxHash>>(
     pol_msg(&block_id(
         parent,
         slot,
+        schedule_fingerprint,
         &body_root(uncles, txs),
         reward_commitment,
         reward_value,
@@ -39,6 +46,7 @@ pub fn block_msg<Tx: Hashable<Hash = TxHash>>(
 pub fn assemble_block<Tx>(
     parent: HeaderId,
     slot: Slot,
+    schedule_fingerprint: ForkFingerprint,
     uncles: UncleHeaders,
     txs: BlockTransactions<Tx>,
     max_transactions_size: u32,
@@ -51,6 +59,7 @@ where
     Ok(Block::create(
         parent,
         slot,
+        schedule_fingerprint,
         uncles,
         proof,
         txs,
@@ -123,11 +132,13 @@ mod tests {
         wallet.reward_nonce = reward.nonce;
 
         let parent = HeaderId::from([1; 32]);
+        let schedule_fingerprint = ForkFingerprint::new([0x88, 0x99]);
         let txs = BlockTransactions::<SignedOps<Preverified, StandardMode>>::empty();
         let unbound = LeaderPrivate::new(public, wallet.clone(), Fr::ZERO, reward.value);
         let msg = block_msg(
             &parent,
             slot,
+            schedule_fingerprint,
             &UncleHeaders::empty(),
             txs.as_slice(),
             &reward.commitment(),
@@ -135,12 +146,40 @@ mod tests {
             &unbound.entropy_contribution(),
         );
         let private = unbound.with_msg(msg);
-        let block =
-            assemble_block(parent, slot, UncleHeaders::empty(), txs, u32::MAX, private).unwrap();
+        let block = assemble_block(
+            parent,
+            slot,
+            schedule_fingerprint,
+            UncleHeaders::empty(),
+            txs,
+            u32::MAX,
+            private,
+        )
+        .unwrap();
 
         assert!(block.header().verify(&public));
         let proof = block.header().leader_proof().clone();
-        assert!(!Header::new(parent, ContentId::from([9; 32]), slot, proof).verify(&public));
+        assert!(
+            !Header::new(
+                parent,
+                ContentId::from([9; 32]),
+                slot,
+                schedule_fingerprint,
+                proof.clone()
+            )
+            .verify(&public)
+        );
+        // The proof is bound to the schedule fingerprint too.
+        assert!(
+            !Header::new(
+                parent,
+                *block.header().body_root(),
+                slot,
+                ForkFingerprint::GENESIS,
+                proof
+            )
+            .verify(&public)
+        );
         // `Groth16LeaderProof::from_parts` is crate private in core: `msg`,
         // bound to the reward note, is proven under another key of that
         // note.
@@ -148,6 +187,7 @@ mod tests {
         let other_key = assemble_block(
             parent,
             slot,
+            schedule_fingerprint,
             UncleHeaders::empty(),
             BlockTransactions::<SignedOps<Preverified, StandardMode>>::empty(),
             u32::MAX,

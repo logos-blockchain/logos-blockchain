@@ -669,9 +669,9 @@ where
         return Err(DoNotProcessBlock::OlderThanLib);
     }
 
-    match cryptarchia.get_ledger_state(block_id).await {
-        Ok(Some(_)) => Err(DoNotProcessBlock::AlreadyApplied),
-        Ok(None) => Ok(()),
+    match cryptarchia.has_block(block_id).await {
+        Ok(true) => Err(DoNotProcessBlock::AlreadyApplied),
+        Ok(false) => Ok(()),
         Err(err) => {
             error!(target: LOG_TARGET, err = ?err, "Failure when checking if block already processed");
             // block processing is idempotent, so we can safely re-process a
@@ -1008,6 +1008,7 @@ mod tests {
     use lb_binary_codec::canonical::BinaryDecodeExt as _;
     use lb_core::{
         block::{TxInBlock, UncleHeaders},
+        era::ForkFingerprint,
         mantle::{traits::Hasher, transactions::hash::REFERENCE_PREFIX_BYTES},
         proofs::leader_proof::Groth16LeaderProof,
     };
@@ -1239,6 +1240,7 @@ mod tests {
         Block::create(
             HeaderId::from([0; 32]),
             Slot::new(slot),
+            ForkFingerprint::new([0; 2]),
             UncleHeaders::empty(),
             leader_proof(),
             BlockTransactions::empty(),

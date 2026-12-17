@@ -566,6 +566,7 @@ mod tests {
 
     use lb_core::{
         block::{Block, BlockTransactions, UncleHeaders},
+        era::ForkFingerprint,
         events::Events,
         mantle::{
             ledger::verification_mode::StandardMode,
@@ -893,6 +894,7 @@ mod tests {
             Block::create(
                 prev_header,
                 slot,
+                ForkFingerprint::new([0; 2]),
                 UncleHeaders::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),

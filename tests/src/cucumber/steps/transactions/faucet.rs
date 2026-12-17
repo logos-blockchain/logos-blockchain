@@ -182,24 +182,16 @@ impl FaucetTask {
         client: &Client,
         post_url: String,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let resp = client
-            .post(post_url)
-            .send()
-            .await
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+        let resp = client.post(post_url).send().await?;
 
         let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+        let body = resp.text().await?;
 
         if !status.is_success() {
             return Err(format!("[request_funds] Request failed: {status} - {body}").into());
         }
 
-        let json: serde_json::Value = serde_json::from_str(&body)
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
+        let json: serde_json::Value = serde_json::from_str(&body)?;
 
         json.get("hash")
             .or_else(|| json.get("status"))
