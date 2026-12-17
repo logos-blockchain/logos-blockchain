@@ -21,7 +21,7 @@ use lb_core::{
         SignedOps, Value,
         gas::GasCost,
         ledger::verification_mode::StandardMode,
-        notes::NoteCommitment,
+        notes::{NoteCommitment, NoteNullifier},
         traits::Hashable as _,
         transactions::{MantleTxBuilder, TxHash, states::Preverified},
     },
@@ -188,8 +188,19 @@ enum Submission {
 /// Expired proofs are skipped before funding, so they have no submission
 /// result to report or retry.
 enum ActivityOutcome {
-    Expired,
-    Attempted(Result<ActivitySubmission, ActivityProofSubmissionError>),
+    /// Carries the notes funding the tracked activity's transaction, which
+    /// the expired activity doesn't replace, so they aren't released.
+    Expired {
+        previous_funding: Vec<NoteNullifier>,
+    },
+    Attempted(Result<SubmittedActivity, ActivityProofSubmissionError>),
+}
+
+/// An activity transaction in the mempool.
+struct SubmittedActivity {
+    submission: ActivitySubmission,
+    /// The notes the wallet reserved to fund the transaction.
+    funding: Vec<NoteNullifier>,
 }
 
 type PendingSubmission<'adapters> = BoxFuture<'adapters, Submission>;
@@ -291,6 +302,11 @@ where
     last_activity_proof_report: Option<ActivityProofReport>,
     /// The fee of the last activity proof submitted.
     last_activity_fee: Option<GasCost>,
+    /// The notes the wallet reserved to fund the last activity transaction
+    /// submitted. The wallet holds them until the transaction is included or
+    /// their reservation expires, so they are released once the transaction
+    /// is given up on: when its activity is resubmitted or replaced.
+    activity_funding: Vec<NoteNullifier>,
     _phantom: std::marker::PhantomData<(ChainService, StateStorage)>,
 }
 
@@ -346,6 +362,7 @@ where
             restored_activity: initial_state.pending_activity,
             last_activity_proof_report: initial_state.last_activity_proof_report,
             last_activity_fee: initial_state.last_activity_fee,
+            activity_funding: Vec::new(),
             _phantom: std::marker::PhantomData,
         })
     }
@@ -447,7 +464,7 @@ where
         + 'static,
 {
     async fn handle_message<'adapters>(
-        &self,
+        &mut self,
         msg: SdpMessage,
         wallet_adapter: &'adapters WalletAdapter,
         mempool_adapter: &'adapters MempoolAdapter,
@@ -617,16 +634,23 @@ where
                 submission,
                 reply_channel,
             } => {
-                let ActivityOutcome::Attempted(submission) = submission else {
-                    Self::reply(
-                        reply_channel,
-                        Err("Activity proof expired".into()),
-                        "post activity",
-                    );
-                    return;
+                let submission = match submission {
+                    ActivityOutcome::Attempted(submission) => submission,
+                    ActivityOutcome::Expired { previous_funding } => {
+                        // the tracked activity's transaction is still pending;
+                        // a resubmission may have funded another one meanwhile
+                        self.activity_funding.extend(previous_funding);
+                        Self::reply(
+                            reply_channel,
+                            Err("Activity proof expired".into()),
+                            "post activity",
+                        );
+                        return;
+                    }
                 };
 
                 let declaration_id = activity.declaration_id;
+                let submission = self.keep_activity_funding(submission);
                 self.record_activity_submission(activity.metadata.origin_epoch(), submission);
                 let tip = submission.ok().map(|ActivitySubmission { tip, .. }| tip);
 
@@ -656,9 +680,10 @@ where
             }
             Submission::ActivityResubmission { epoch, submission } => match submission {
                 ActivityOutcome::Attempted(result) => {
+                    let result = self.keep_activity_funding(result);
                     self.record_activity_submission(epoch, result);
                 }
-                ActivityOutcome::Expired => {
+                ActivityOutcome::Expired { .. } => {
                     // `drop_superseded` cancels retries for replaced trackers.
                     self.active_message_tracker = None;
                     self.update_state();
@@ -677,6 +702,23 @@ where
                 Self::reply(Some(reply_channel), response, "post withdrawal");
             }
         }
+    }
+
+    /// Keeps the notes funding the activity transaction submitted, to release
+    /// them if the transaction is given up on.
+    fn keep_activity_funding(
+        &mut self,
+        submitted: Result<SubmittedActivity, ActivityProofSubmissionError>,
+    ) -> Result<ActivitySubmission, ActivityProofSubmissionError> {
+        submitted.map(
+            |SubmittedActivity {
+                 submission,
+                 funding,
+             }| {
+                self.activity_funding = funding;
+                submission
+            },
+        )
     }
 
     /// Records the outcome of an activity proof submission for
@@ -726,6 +768,8 @@ where
             intent::Outcome::Finalized => {
                 debug!(target: LOG_TARGET, "active message intent has been finalized in the LIB: dropping the tracker");
                 self.active_message_tracker = None;
+                // the transaction spent them
+                self.activity_funding.clear();
                 self.update_state();
                 None
             }
@@ -747,27 +791,41 @@ where
 
     /// Submits the tracked `activity` again, which the tip ledger hasn't
     /// applied.
+    ///
+    /// The notes funding the previous transaction are released: the ledger
+    /// hasn't applied it, and the wallet would otherwise hold them until their
+    /// reservation expires, which may leave it nothing to fund the
+    /// resubmission with. An expired activity is dropped without funding, and
+    /// its notes are released too.
     fn resubmit<'adapters>(
-        &self,
+        &mut self,
         activity: Activity,
         wallet_adapter: &'adapters WalletAdapter,
         mempool_adapter: &'adapters MempoolAdapter,
         chain_api: &'adapters CryptarchiaServiceApi<ChainService>,
     ) -> (Activity, PendingSubmission<'adapters>) {
         let wallet_config = self.wallet_config.clone();
+        let previous_funding = std::mem::take(&mut self.activity_funding);
         let resubmitting = activity.clone();
         (
             activity,
             Box::pin(async move {
                 let epoch = resubmitting.metadata.origin_epoch();
-                let submission = Self::submit_activity(
+                let mut submission = Self::submit_activity(
                     resubmitting,
+                    previous_funding,
                     wallet_adapter,
                     mempool_adapter,
                     chain_api,
                     &wallet_config,
                 )
                 .await;
+                // the expired activity is dropped along with its transaction
+                if let ActivityOutcome::Expired { previous_funding } = &mut submission {
+                    wallet_adapter
+                        .release_notes(std::mem::take(previous_funding))
+                        .await;
+                }
                 Submission::ActivityResubmission { epoch, submission }
             }),
         )
@@ -943,7 +1001,7 @@ where
     }
 
     async fn handle_post_activity<'adapters>(
-        &self,
+        &mut self,
         metadata: ActivityMetadata,
         wallet_adapter: &'adapters WalletAdapter,
         mempool_adapter: &'adapters MempoolAdapter,
@@ -968,9 +1026,12 @@ where
         };
 
         let wallet_config = self.wallet_config.clone();
+        // Released once the activity is known to replace the one tracked.
+        let previous_funding = std::mem::take(&mut self.activity_funding);
         Some(Box::pin(async move {
             let submission = Self::submit_activity(
                 activity.clone(),
+                previous_funding,
                 wallet_adapter,
                 mempool_adapter,
                 chain_api,
@@ -987,8 +1048,14 @@ where
 
     /// Checks the window for both the initial submission and every retry
     /// before the wallet reserves notes for the transaction.
+    ///
+    /// `previous_funding`, the notes funding the tracked activity's
+    /// transaction, is released unless the activity is expired: an expired
+    /// activity replaces nothing, so they're handed back in
+    /// [`ActivityOutcome::Expired`].
     async fn submit_activity(
         activity: Activity,
+        previous_funding: Vec<NoteNullifier>,
         wallet_adapter: &WalletAdapter,
         mempool_adapter: &MempoolAdapter,
         chain_api: &CryptarchiaServiceApi<ChainService>,
@@ -1004,20 +1071,16 @@ where
             Self::try_fetch_runtime_declaration(activity.declaration_id, chain_api).await
         else {
             error!(target: LOG_TARGET, "Can't find declaration. Cannot post activity without declaration.");
+            wallet_adapter.release_notes(previous_funding).await;
             return ActivityOutcome::Attempted(Err(
                 ActivityProofSubmissionError::DeclarationNotFound,
             ));
         };
 
-        if activity.is_expired(context.chain_epoch.into()) {
-            debug!(
-                target: LOG_TARGET,
-                submission_epoch = ?activity.metadata.submission_epoch(),
-                chain_epoch = context.chain_epoch,
-                "Skipping expired activity proof"
-            );
-            return ActivityOutcome::Expired;
+        if Self::is_expired_at(&activity, &context) {
+            return ActivityOutcome::Expired { previous_funding };
         }
+        wallet_adapter.release_notes(previous_funding).await;
 
         ActivityOutcome::Attempted(
             Self::fund_and_post_activity(
@@ -1029,6 +1092,20 @@ where
             )
             .await,
         )
+    }
+
+    /// Whether `activity` is expired at the chain epoch of `context`.
+    fn is_expired_at(activity: &Activity, context: &RuntimeDeclarationContext) -> bool {
+        let expired = activity.is_expired(context.chain_epoch.into());
+        if expired {
+            debug!(
+                target: LOG_TARGET,
+                submission_epoch = ?activity.metadata.submission_epoch(),
+                chain_epoch = context.chain_epoch,
+                "Skipping expired activity proof"
+            );
+        }
+        expired
     }
 
     /// Funds and posts the activity after checking its submission window.
@@ -1043,7 +1120,7 @@ where
         wallet_adapter: &WalletAdapter,
         mempool_adapter: &MempoolAdapter,
         wallet_config: &SdpWalletConfig,
-    ) -> Result<ActivitySubmission, ActivityProofSubmissionError> {
+    ) -> Result<SubmittedActivity, ActivityProofSubmissionError> {
         let RuntimeDeclarationContext {
             declaration,
             chain_epoch,
@@ -1079,7 +1156,7 @@ where
 
         let tx_builder = MantleTxBuilder::new();
 
-        let (signed_tx, fee) = match wallet_adapter
+        let (signed_tx, fee, funding) = match wallet_adapter
             .active_tx(tx_builder, active_message, wallet_config)
             .await
         {
@@ -1139,6 +1216,7 @@ where
                 "Failed to submit SDP activity transaction"
             );
             metrics::activity_mempool_failures_total();
+            wallet_adapter.release_notes(funding).await;
             return Err(ActivityProofSubmissionError::MempoolRejected);
         }
 
@@ -1156,10 +1234,13 @@ where
             "Submitted SDP activity transaction"
         );
         metrics::activity_success_total();
-        Ok(ActivitySubmission {
-            tip: declaration.tip,
-            tx_id,
-            fee,
+        Ok(SubmittedActivity {
+            submission: ActivitySubmission {
+                tip: declaration.tip,
+                tx_id,
+                fee,
+            },
+            funding,
         })
     }
 
