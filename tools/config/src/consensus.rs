@@ -19,6 +19,7 @@ use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_service::keys::{
     Ed25519Key, UnverifiedEd25519PublicKey, ZkKey, ZkPublicKey, kdf_public_key,
 };
+use lb_utils::num::LosslessFrom as _;
 use num_bigint::BigUint;
 
 use crate::{funding::fill_leader_stake, unique::unique_test_context};
@@ -185,8 +186,7 @@ fn select_sdp_funding_notes_per_node(
         "genesis distribution capacity cannot provide one SDP funding note per node: limit={GENESIS_DISTRIBUTION_LIMIT}, node_count={node_count}, fixed_node_outputs={fixed_node_outputs}, additional_wallet_outputs={additional_wallet_outputs}",
     );
 
-    let selected_as_u64 = u64::try_from(selected_sdp_notes_per_node)
-        .expect("SDP funding split count should fit in u64");
+    let selected_as_u64 = selected_sdp_notes_per_node as u64;
     let base_sdp_note_value = sdp_funding_config.total_value_per_node / selected_as_u64;
     let sdp_value_remainder = sdp_funding_config.total_value_per_node % selected_as_u64;
     let sdp_outputs = node_count
@@ -415,12 +415,10 @@ fn create_allocations(
 
     let sdp_notes_per_node =
         select_sdp_funding_notes_per_node(ids.len(), additional_wallet_outputs, sdp_funding_config);
-    let sdp_notes_per_node_u64 =
-        u64::try_from(sdp_notes_per_node).expect("SDP funding split count should fit in u64");
+    let sdp_notes_per_node_u64 = sdp_notes_per_node as u64;
     let base_sdp_note_value = sdp_funding_config.total_value_per_node / sdp_notes_per_node_u64;
     let sdp_value_remainder =
-        usize::try_from(sdp_funding_config.total_value_per_node % sdp_notes_per_node_u64)
-            .expect("SDP funding value remainder should fit in usize");
+        usize::lossless_from(sdp_funding_config.total_value_per_node % sdp_notes_per_node_u64);
 
     let mut allocations = Vec::new();
 
