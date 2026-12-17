@@ -74,7 +74,7 @@ impl Fixture {
             store,
             tree: Mutex::new(tree),
             next_block: AtomicU64::new(1),
-            seed: AtomicU64::new(0x9e37_79b9_7f4a_7c15 ^ u64::from(log_n)),
+            seed: AtomicU64::new(0x9E37_79B9_7F4A_7C15 ^ u64::from(log_n)),
         }
     }
 
@@ -90,11 +90,11 @@ impl Fixture {
     fn random(&self, below: u64) -> u64 {
         let mut value = self
             .seed
-            .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed);
+            .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed);
         value ^= value >> 30;
-        value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
         value ^= value >> 27;
-        value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
+        value = value.wrapping_mul(0x94D0_49BB_1331_11EB);
         (value ^ (value >> 31)) % below
     }
 

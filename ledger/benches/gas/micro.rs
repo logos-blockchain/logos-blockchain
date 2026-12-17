@@ -71,7 +71,7 @@ fn with_recent_roots(recent_roots: u64) -> (NoteSets, Vec<Fr>) {
         roots.push(ledger.commitment_root());
         let ledger = ledger
             .clone()
-            .execute_adding(&commitments(usize::lossless_from(added), 0x4e00 + block))
+            .execute_adding(&commitments(usize::lossless_from(added), 0x4E00 + block))
             .expect("the commitment MMR has room");
         sets = sets
             .update_ledger(ledger)
@@ -94,7 +94,7 @@ pub fn recent_roots_sets(recent_roots: u64) -> (NoteSets, Vec<Fr>, BlockNumber) 
 }
 
 pub fn micro_cases() -> Vec<Case> {
-    let mut rng = StdRng::seed_from_u64(0x6d1c);
+    let mut rng = StdRng::seed_from_u64(0x6D1C);
     let mut cases = Vec::new();
     cases.extend(hash_cases(&mut rng));
     cases.extend(tree_cases());
@@ -185,9 +185,9 @@ fn tree_cases() -> Vec<Case> {
     // Each round inserts or looks up its own absent nullifier, its low leaf
     // elsewhere in the tree, the insertion into a clone of the set, so that no
     // round finds the path of an earlier one in the caches.
-    let mut inserted = in_turn(nullifiers(ROUNDS, 0x1a7));
-    let absent = in_turn(nullifiers(ROUNDS, 0x1a7));
-    let commitment = commitments(1, 0x33a);
+    let mut inserted = in_turn(nullifiers(ROUNDS, 0x1A7));
+    let absent = in_turn(nullifiers(ROUNDS, 0x1A7));
+    let commitment = commitments(1, 0x33A);
     let mut cases = vec![
         case(
             "micro/imt_insert",
@@ -221,7 +221,7 @@ fn tree_cases() -> Vec<Case> {
             .expect("a length has every count of trailing ones");
         let pushed = set
             .clone()
-            .execute_adding(&commitments(missing, 0x3e6 + merges))
+            .execute_adding(&commitments(missing, 0x3E6 + merges))
             .expect("the commitment MMR has room");
         let commitment = commitment.clone();
         cases.push(case(
@@ -236,7 +236,7 @@ fn tree_cases() -> Vec<Case> {
     // transaction, which holds nothing.
     let root = set.commitment_root();
     let most_buffered = usize::lossless_from(BUFFERED[BUFFERED.len() - 1]);
-    let buffer = TxBuffer::new().with(&commitments(most_buffered, 0xbf));
+    let buffer = TxBuffer::new().with(&commitments(most_buffered, 0xBF));
     for buffered in BUFFERED {
         let set = set.clone();
         let buffer = buffer.clone();
@@ -265,9 +265,9 @@ fn tree_cases() -> Vec<Case> {
         let changed_set = sets
             .ledger()
             .clone()
-            .execute_spending(&nullifiers(1, 0xeb))
+            .execute_spending(&nullifiers(1, 0xEB))
             .expect("a fresh nullifier is absent")
-            .execute_adding(&commitments(1, 0xeb))
+            .execute_adding(&commitments(1, 0xEB))
             .expect("the commitment MMR has room");
         let changed = sets.update_ledger(changed_set);
         cases.push(case(
@@ -299,7 +299,7 @@ fn inscription(payload: usize) -> Op {
     let fixture = filled_state();
     Op::ChannelInscribe(InscriptionOp {
         channel_id: fixture.channel,
-        inscription: Inscription::new_unchecked(vec![0xa5; payload]),
+        inscription: Inscription::new_unchecked(vec![0xA5; payload]),
         parent: MsgId::root(),
         signer: fixture.channel_key.public_key().into_unverified(),
         mini_blocks: MiniBlocks::default(),
@@ -363,7 +363,7 @@ fn point_cases() -> Vec<Case> {
     let valid = compressed(&PROOFS[1]).to_bytes();
     let invalid_from = |start: usize| {
         let mut bytes = valid;
-        bytes[start..].fill(0xff);
+        bytes[start..].fill(0xFF);
         CompressedGroth16Proof::from_bytes(&bytes)
     };
     let (a_invalid, b_invalid, c_invalid) = (invalid_from(0), invalid_from(32), invalid_from(96));
@@ -524,9 +524,9 @@ fn end_block_nullifier_cases() -> Vec<Case> {
         let changed_set = sets
             .ledger()
             .clone()
-            .execute_spending(&nullifiers(spent, 0xf1))
+            .execute_spending(&nullifiers(spent, 0xF1))
             .expect("fresh nullifiers are absent")
-            .execute_adding(&commitments(1, 0xf1))
+            .execute_adding(&commitments(1, 0xF1))
             .expect("the commitment MMR has room");
         let changed = sets.update_ledger(changed_set);
         cases.push(case(
