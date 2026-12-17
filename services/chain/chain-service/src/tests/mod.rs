@@ -438,28 +438,21 @@ async fn recovery_blocks_fall_back_to_lib_when_tip_missing_from_storage() {
     let lib = [0; 32].into();
     let missing_tip = [1; 32].into();
 
-    let recovery_blocks = RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(
-        missing_tip,
-        lib,
-        relays.storage().clone(),
+    let recovery_blocks = CryptarchiaConsensus::<_, SystemTimeBackend, MemKv, TestRuntimeServiceId>::load_recovery_blocks_or_fall_back_to_lib(
+        missing_tip, lib, relays.storage().clone()
     )
-    .await
-    .unwrap();
+    .await;
 
     assert!(recovery_blocks.fell_back_to_lib);
     assert_eq!(recovery_blocks.blocks, []);
 }
 
 #[tokio::test]
-async fn recovery_falls_back_to_lib_when_the_tip_block_cannot_be_read() {
+async fn recovery_distinguishes_a_missing_tip_block_from_read_and_decode_errors() {
     let lib = HeaderId::from([0; 32]);
     let tip = HeaderId::from([1; 32]);
 
-    for tip_reply in [
-        Ok(None),
-        Ok(Some(Bytes::from_static(&[0]))),
-        Err("forced read failure".to_owned()),
-    ] {
+    let recover = async |tip_reply| {
         let (storage_tx, mut storage_rx) = mpsc::channel(1);
         let storage = StorageApi::new(OutboundRelay::new(storage_tx));
         let storage_task = tokio::spawn(async move {
@@ -485,14 +478,29 @@ async fn recovery_falls_back_to_lib_when_the_tip_block_cannot_be_read() {
         });
 
         let recovery =
-            RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(tip, lib, storage)
-                .await
-                .unwrap();
-
-        assert!(recovery.fell_back_to_lib);
-        assert_eq!(recovery.blocks, Vec::new());
+            RecoveryConsensus::load_recovery_blocks_from_storage(tip, lib, storage).await;
         storage_task.await.unwrap();
-    }
+        recovery
+    };
+
+    assert!(matches!(
+        recover(Ok(None)).await,
+        Err(Error::HeaderIdNotFound(id)) if id == tip
+    ));
+    assert!(matches!(
+        recover(Ok(Some(Bytes::from_static(&[0])))).await,
+        Err(Error::StorageRead {
+            source: StorageApiError::Decode(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        recover(Err("forced read failure".to_owned())).await,
+        Err(Error::StorageRead {
+            source: StorageApiError::Backend(message),
+            ..
+        }) if message == "forced read failure"
+    ));
 }
 
 #[tokio::test]
@@ -501,7 +509,7 @@ async fn volatile_recovery_fails_if_the_storage_relay_is_closed() {
     drop(storage_rx);
     let storage = StorageApi::new(OutboundRelay::new(storage_tx));
 
-    let recovery = RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(
+    let recovery = RecoveryConsensus::load_recovery_blocks_from_storage(
         HeaderId::from([1; 32]),
         HeaderId::from([0; 32]),
         storage,
@@ -535,11 +543,7 @@ async fn volatile_recovery_fails_if_storage_drops_the_reply() {
     };
 
     let (recovery, ()) = tokio::join!(
-        RecoveryConsensus::load_recovery_blocks_or_fall_back_to_lib(
-            tip,
-            HeaderId::from([0; 32]),
-            storage,
-        ),
+        RecoveryConsensus::load_recovery_blocks_from_storage(tip, HeaderId::from([0; 32]), storage),
         drop_reply,
     );
 

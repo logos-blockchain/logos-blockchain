@@ -958,7 +958,7 @@ where
             &self.lib_subscription_sender,
         )
         .await
-        .unwrap_or_else(|error| panic!("The chain can't be recovered from storage: {error}"));
+        .expect("The chain can't be recovered from storage. Remove the chain data, and sync from genesis");
 
         // These are blocks that have been pruned by the cryptarchia engine but
         // have not yet been deleted from the storage layer.
@@ -1160,57 +1160,44 @@ where
         Ok(blocks)
     }
 
-    /// Loads the saved branch above the LIB restored from the nullifier store.
-    ///
-    /// Missing or unreadable branch data can be fetched again from peers. A
-    /// closed storage relay or a dropped reply fails startup.
     async fn load_recovery_blocks_or_fall_back_to_lib(
         tip: HeaderId,
         lib: HeaderId,
         storage: StorageApi<Tx>,
-    ) -> Result<RecoveryBlocks<Tx>, Error> {
+    ) -> RecoveryBlocks<Tx> {
         if tip == lib {
             // Cryptarchia already starts from LIB, so there is no branch to
             // replay.
-            return Ok(RecoveryBlocks {
+            return RecoveryBlocks {
                 blocks: Vec::new(),
                 fell_back_to_lib: false,
-            });
+            };
         }
 
-        // TODO: Revisit this fallback. Blocks fetched during sync can refer to
-        // uncles whose parents are older than the recovered LIB.
         match Self::load_recovery_blocks_from_storage(tip, lib, storage).await {
-            Ok(blocks) => {
-                return Ok(RecoveryBlocks {
-                    blocks,
-                    fell_back_to_lib: false,
-                });
-            }
+            Ok(blocks) => RecoveryBlocks {
+                blocks,
+                fell_back_to_lib: false,
+            },
+            // TODO: Check if it's safe to remove this. We shouldn't fall back to LIB
+            // since uncle validations would fail without enough ancestor blocks.
             Err(error @ (Error::ParentIdNotFound(_) | Error::HeaderIdNotFound(_))) => {
                 warn!(
-                    target: LOG_TARGET, ?tip, ?lib, %error,
+                    target: LOG_TARGET, ?tip, ?lib, ?error,
                     "could not reconstruct recovered tip branch from storage; falling back to recovered LIB",
                 );
+
+                RecoveryBlocks {
+                    blocks: Vec::new(),
+                    fell_back_to_lib: true,
+                }
             }
-            Err(
-                error @ Error::StorageRead {
-                    source: StorageApiError::Backend(_) | StorageApiError::Decode(_),
-                    ..
-                },
-            ) => {
-                error!(
-                    target: LOG_TARGET, ?tip, ?lib, %error,
-                    "could not read recovered tip branch from storage; falling back to recovered LIB",
+            Err(error) => {
+                panic!(
+                    "failed to load recovery blocks from storage during initialization: {error:?}"
                 );
             }
-            Err(error) => return Err(error),
         }
-
-        Ok(RecoveryBlocks {
-            blocks: Vec::new(),
-            fell_back_to_lib: true,
-        })
     }
 
     /// Initialize cryptarchia
@@ -1227,9 +1214,13 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error if the finalized ledger cannot be restored, storage
-    /// does not answer while loading the saved branch, or a loaded block
-    /// fails to replay.
+    /// Returns an error if the parent of a non-genesis LIB is not found in
+    /// storage.
+    ///
+    /// Returns an error if any stored block fails to be replayed, without
+    /// continuing with a partially recovered chain. Otherwise, the remaining
+    /// blocks are downloaded from peers, and their uncles can't be verified if
+    /// the parent of an uncle is older than LIB.
     #[expect(
         clippy::cognitive_complexity,
         reason = "TODO: address this in a dedicated refactor"
@@ -1298,7 +1289,7 @@ where
             lib_id,
             relays.storage().clone(),
         )
-        .await?;
+        .await;
         info!(
             target: LOG_TARGET,
             "found {} stored blocks to replay during chain recovery",
