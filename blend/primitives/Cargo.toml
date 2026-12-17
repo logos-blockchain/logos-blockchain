@@ -16,5 +16,9 @@ workspace = true
 futures = { workspace = true }
 tokio   = { workspace = true }
 
+# Fails the build on targets that are not 64-bit.
+[target.'cfg(not(target_pointer_width = "64"))'.dependencies]
+lb-target-guard = { workspace = true }
+
 [dev-dependencies]
 tokio = { features = ["macros", "test-util"], workspace = true }
