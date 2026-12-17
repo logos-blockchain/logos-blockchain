@@ -22,6 +22,7 @@ lb-log-targets                = { workspace = true }
 lb-poseidon2                  = { workspace = true }
 lb-utils                      = { features = ["tokio"], workspace = true }
 lb-utxotree                   = { workspace = true }
+rayon                         = { workspace = true }
 tokio                         = { features = ["rt"], workspace = true }
 tracing                       = { workspace = true }
 

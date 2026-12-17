@@ -1,7 +1,10 @@
-use std::fmt::{Debug, Display};
+use std::{
+    fmt::{Debug, Display},
+    sync::Arc,
+};
 
 use lb_core::{
-    mantle::Utxo,
+    mantle::{Utxo, ledger::NoteId},
     proofs::leader_proof::{LeaderPrivate, LeaderPublic},
 };
 use lb_key_management_system_service::{
@@ -9,7 +12,7 @@ use lb_key_management_system_service::{
     api::KmsServiceApi,
     backend::preload::{KeyId, PreloadKMSBackend},
     keys::{Ed25519Key, KeyOperators},
-    operators::zk::leader::CheckLotteryWinning,
+    operators::zk::leader::FindLotteryWinners,
 };
 use lb_ledger::{EpochState, UtxoTree};
 use overwatch::{DynError, services::AsServiceId};
@@ -25,12 +28,14 @@ pub type PreloadKmsService<RuntimeServiceId> = KMSService<PreloadKMSBackend, Run
 pub trait KmsAdapter<RuntimeServiceId> {
     type KeyId;
 
-    async fn check_winning_with_key(
+    /// The UTXOs of `key_id` that win the slot of `public_inputs`, as indices
+    /// of `utxos` in ascending order.
+    async fn find_lottery_winners(
         &self,
         key_id: Self::KeyId,
-        utxo: &Utxo,
-        public_inputs: &LeaderPublic,
-    ) -> Result<bool, DynError>;
+        utxos: Arc<[(Utxo, NoteId)]>,
+        public_inputs: LeaderPublic,
+    ) -> Result<Vec<usize>, DynError>;
 
     async fn build_private_inputs_for_winning_utxo_and_slot(
         &self,
@@ -51,21 +56,18 @@ where
 {
     type KeyId = KeyId;
 
-    async fn check_winning_with_key(
+    async fn find_lottery_winners(
         &self,
         key_id: Self::KeyId,
-        utxo: &Utxo,
-        public_inputs: &LeaderPublic,
-    ) -> Result<bool, DynError> {
+        utxos: Arc<[(Utxo, NoteId)]>,
+        public_inputs: LeaderPublic,
+    ) -> Result<Vec<usize>, DynError> {
         let (output_tx, output_rx) = oneshot::channel();
-        // clone to send
-        let utxo = *utxo;
-        let public_inputs = *public_inputs;
         self.execute(
             key_id,
-            KeyOperators::Zk(Box::new(CheckLotteryWinning::new(
+            KeyOperators::Zk(Box::new(FindLotteryWinners::new(
                 output_tx,
-                utxo,
+                utxos,
                 public_inputs,
             ))),
         )
@@ -73,7 +75,7 @@ where
 
         Ok(output_rx
             .await
-            .map_err(|_| "KMS API did not respond to the lottery winning check")?)
+            .map_err(|_| "KMS API did not respond to the lottery winners search")?)
     }
 
     async fn build_private_inputs_for_winning_utxo_and_slot(

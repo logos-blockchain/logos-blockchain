@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fmt::{Debug, Display},
     sync::Arc,
     time::Instant,
@@ -11,7 +12,7 @@ use lb_chain_service::{
 };
 use lb_core::{
     header::HeaderId,
-    mantle::Utxo,
+    mantle::{Utxo, ledger::NoteId},
     proofs::leader_proof::{
         Error as LeaderProofError, Groth16LeaderProof, LeaderPrivate, LeaderPublic,
     },
@@ -50,6 +51,81 @@ use crate::{
 
 const LOG_TARGET: &str = chain::leader::LEADERSHIP;
 
+/// The wallet's aged UTXOs grouped by the key they lead with, so that the KMS
+/// runs the lottery of a slot on all the UTXOs of a key at once.
+pub struct LotteryNotes {
+    by_key: Vec<KeyNotes>,
+}
+
+struct KeyNotes {
+    key_id: KeyId,
+    utxos: Arc<[(Utxo, NoteId)]>,
+    /// The index of each of `utxos` in the aged UTXOs.
+    indices: Vec<usize>,
+}
+
+impl LotteryNotes {
+    #[must_use]
+    pub fn new(aged: &[UtxoWithKeyId]) -> Self {
+        let mut groups: HashMap<&KeyId, usize> = HashMap::new();
+        let mut by_key: Vec<(&KeyId, Vec<_>, Vec<_>)> = Vec::new();
+        for (index, aged) in aged.iter().enumerate() {
+            let group = *groups.entry(&aged.key_id).or_insert_with(|| {
+                by_key.push((&aged.key_id, Vec::new(), Vec::new()));
+                by_key.len() - 1
+            });
+            let (_, utxos, indices) = &mut by_key[group];
+            utxos.push((aged.utxo, aged.note_id));
+            indices.push(index);
+        }
+        Self {
+            by_key: by_key
+                .into_iter()
+                .map(|(key_id, utxos, indices)| KeyNotes {
+                    key_id: key_id.clone(),
+                    utxos: utxos.into(),
+                    indices,
+                })
+                .collect(),
+        }
+    }
+
+    /// The indices of the aged UTXOs winning the slot of `public_inputs`, in
+    /// ascending order. The UTXOs of a key the KMS fails to check are left
+    /// out.
+    pub async fn winners<RuntimeServiceId>(
+        &self,
+        public_inputs: LeaderPublic,
+        kms: &(impl KmsAdapter<RuntimeServiceId, KeyId = KeyId> + Sync),
+    ) -> Vec<usize> {
+        let mut winners = Vec::new();
+        for KeyNotes {
+            key_id,
+            utxos,
+            indices,
+        } in &self.by_key
+        {
+            match kms
+                .find_lottery_winners(key_id.clone(), Arc::clone(utxos), public_inputs)
+                .await
+            {
+                Ok(won) => winners.extend(won.into_iter().map(|index| indices[index])),
+                Err(e) => {
+                    metrics::consensus_proposals_create_failed("leadership_check");
+                    tracing::error!(
+                        target: LOG_TARGET,
+                        "Failed to check the {} UTXOs of key {key_id} for slot {}: {e:?}",
+                        utxos.len(),
+                        public_inputs.slot,
+                    );
+                }
+            }
+        }
+        winners.sort_unstable();
+        winners
+    }
+}
+
 /// Return a leadership proof and signing key if the current slot is a winning
 /// one for any of the eligible UTXOs, for use in a block proposal.
 ///
@@ -70,106 +146,91 @@ where
     Wallet: WalletServiceData,
     RuntimeServiceId: Debug + Display + Sync + AsServiceId<Wallet>,
 {
-    let (mut non_winning_utxos, mut winning_utxos, start) = (0usize, 0usize, Instant::now());
-    for UtxoWithKeyId { utxo, key_id } in utxos {
-        let public_inputs = public_inputs_for_slot(epoch_state, slot, latest_tree);
-        let winning = match kms
-            .check_winning_with_key(key_id.clone(), utxo, &public_inputs)
+    let start = Instant::now();
+    let public_inputs = public_inputs_for_slot(epoch_state, slot, latest_tree);
+    let winners = LotteryNotes::new(utxos).winners(public_inputs, kms).await;
+    tracing::trace!(
+        target: LOG_TARGET,
+        "Leadership scan completed in {:.2?} - slot: {}, eligible: {}, winning: {}",
+        start.elapsed(),
+        slot.into_inner(),
+        utxos.len(),
+        winners.len(),
+    );
+
+    for index in winners {
+        let UtxoWithKeyId {
+            utxo,
+            key_id,
+            note_id,
+        } = &utxos[index];
+        tracing::debug!(
+            target: LOG_TARGET,
+            "leader for slot {:?}, {:?}/{:?}",
+            slot,
+            utxo.note.value,
+            epoch_state.total_stake()
+        );
+
+        let (private_inputs, leader_signing_key) = match kms
+            .build_private_inputs_for_winning_utxo_and_slot(
+                key_id.clone(),
+                utxo,
+                epoch_state,
+                public_inputs,
+                latest_tree,
+            )
             .await
         {
-            Ok(winning) => winning,
+            Ok(result) => result,
             Err(e) => {
-                metrics::consensus_proposals_create_failed("leadership_check");
+                metrics::consensus_proposals_create_failed("private_inputs");
                 tracing::error!(
                     target: LOG_TARGET,
-                    "Failed to check winning utxo {:?} for {slot:?}: {e:?}",
-                    utxo.id(),
+                    "Failed to build private inputs for winning utxo {:?} for {slot:?}: {e:?}",
+                    note_id,
                 );
                 continue;
             }
         };
 
-        if winning {
-            winning_utxos += 1;
-            tracing::debug!(
-                target: LOG_TARGET,
-                "leader for slot {:?}, {:?}/{:?}",
-                slot,
-                utxo.note.value,
-                epoch_state.total_stake()
-            );
-
-            let (private_inputs, leader_signing_key) = match kms
-                .build_private_inputs_for_winning_utxo_and_slot(
-                    key_id.clone(),
-                    utxo,
-                    epoch_state,
-                    public_inputs,
-                    latest_tree,
-                )
-                .await
-            {
-                Ok(result) => result,
-                Err(e) => {
-                    metrics::consensus_proposals_create_failed("private_inputs");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to build private inputs for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                    continue;
-                }
-            };
-
-            let voucher_cm = match wallet.generate_new_voucher().await {
-                Ok(voucher_cm) => voucher_cm,
-                Err(e) => {
-                    metrics::consensus_proposals_create_failed("voucher_generation");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to generate voucher for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                    continue;
-                }
-            };
-
-            let res = spawn_blocking("logos/chain/leader-proof-blocking", move || {
-                Groth16LeaderProof::prove(private_inputs, voucher_cm)
-            })
-            .await;
-            match res {
-                Ok(Ok(proof)) => return Ok(Some((proof, leader_signing_key))),
-                Ok(Err(e)) => {
-                    metrics::consensus_proposals_create_failed("proof_generation");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to build proof for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                }
-                Err(e) => {
-                    metrics::consensus_proposals_create_failed("proof_task");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to wait for proof task for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                }
+        let voucher_cm = match wallet.generate_new_voucher().await {
+            Ok(voucher_cm) => voucher_cm,
+            Err(e) => {
+                metrics::consensus_proposals_create_failed("voucher_generation");
+                tracing::error!(
+                    target: LOG_TARGET,
+                    "Failed to generate voucher for winning utxo {:?} for {slot:?}: {e:?}",
+                    note_id,
+                );
+                continue;
             }
-        } else {
-            non_winning_utxos += 1;
+        };
+
+        let res = spawn_blocking("logos/chain/leader-proof-blocking", move || {
+            Groth16LeaderProof::prove(private_inputs, voucher_cm)
+        })
+        .await;
+        match res {
+            Ok(Ok(proof)) => return Ok(Some((proof, leader_signing_key))),
+            Ok(Err(e)) => {
+                metrics::consensus_proposals_create_failed("proof_generation");
+                tracing::error!(
+                    target: LOG_TARGET,
+                    "Failed to build proof for winning utxo {:?} for {slot:?}: {e:?}",
+                    note_id,
+                );
+            }
+            Err(e) => {
+                metrics::consensus_proposals_create_failed("proof_task");
+                tracing::error!(
+                    target: LOG_TARGET,
+                    "Failed to wait for proof task for winning utxo {:?} for {slot:?}: {e:?}",
+                    note_id,
+                );
+            }
         }
     }
-
-    tracing::trace!(
-        target: LOG_TARGET,
-        "Leadership scan completed in {:.2?} - slot: {}, eligible: {}, winning: {winning_utxos}, \
-        non winning: {non_winning_utxos}",
-        start.elapsed(),
-        slot.into_inner(),
-        utxos.len(),
-    );
 
     Ok(None)
 }
@@ -516,42 +577,21 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
     let scan_starting_slot = u64::from(start_slot).max(epoch_first_slot);
 
     // Share the read-only per-epoch inputs across all per-slot futures.
-    // `UtxoWithKeyId` is not `Clone`, so collect owned `(Utxo, KeyId)` pairs
-    // (`Utxo` is `Copy`, `KeyId` is `Clone`).
     let epoch_state = Arc::new(epoch_state);
-    let eligible_aged: Arc<Vec<(Utxo, KeyId)>> = Arc::new(
-        eligible_aged
-            .iter()
-            .map(|UtxoWithKeyId { utxo, key_id }| (*utxo, key_id.clone()))
-            .collect(),
-    );
+    let lottery_notes = Arc::new(LotteryNotes::new(eligible_aged));
+    let eligible_aged: Arc<[UtxoWithKeyId]> = eligible_aged.into();
     let kms = Arc::new(kms);
 
     let stream = stream::iter(scan_starting_slot..=epoch_last_slot).map(move |slot| {
         let epoch_state = Arc::clone(&epoch_state);
+        let lottery_notes = Arc::clone(&lottery_notes);
         let eligible_aged = Arc::clone(&eligible_aged);
         let kms = Arc::clone(&kms);
         let is_slot_winning_task: WinningSlotFuture = Box::pin(async move {
             let public_inputs = public_inputs_for_slot(&epoch_state, slot.into(), &epoch_state.utxos);
-            for (utxo, key_id) in eligible_aged.iter() {
-                let winning = match kms
-                    .check_winning_with_key(key_id.clone(), utxo, &public_inputs)
-                    .await
-                {
-                    Ok(winning) => winning,
-                    Err(e) => {
-                        tracing::error!(
-                            target: LOG_TARGET,
-                            "Failed to check winning utxo {:?} at slot {slot}: {e:?}",
-                            utxo.id(),
-                        );
-                        continue;
-                    }
-                };
-                if !winning {
-                    continue;
-                }
-                tracing::trace!(target: LOG_TARGET, "Found winning utxo with ID {:?} for slot {slot}", utxo.id());
+            for index in lottery_notes.winners(public_inputs, kms.as_ref()).await {
+                let UtxoWithKeyId { utxo, key_id, note_id } = &eligible_aged[index];
+                tracing::trace!(target: LOG_TARGET, "Found winning utxo with ID {note_id:?} for slot {slot}");
                 match kms
                     .build_private_inputs_for_winning_utxo_and_slot(
                         key_id.clone(),
@@ -566,7 +606,7 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
                     Err(e) => tracing::error!(
                         target: LOG_TARGET,
                         "Failed to build private inputs for winning utxo {:?} at slot {slot}: {e:?}",
-                        utxo.id(),
+                        note_id,
                     ),
                 }
             }
@@ -577,6 +617,9 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
 
     Box::pin(stream)
 }
+
+#[cfg(test)]
+mod scaling;
 
 #[cfg(test)]
 mod pol_tests {
@@ -658,7 +701,11 @@ mod pol_tests {
         // Find a winning slot by calling `build_proof_for` until it succeeds
         let (proof, winning_slot) = find_winning_slot_and_build_proof(
             (0..1000).map(Slot::from),
-            UtxoWithKeyId { utxo, key_id },
+            UtxoWithKeyId {
+                utxo,
+                note_id: utxo.id(),
+                key_id,
+            },
             &epoch_state,
             &latest_tree,
             &wallet,
@@ -725,7 +772,7 @@ mod pol_tests {
     }
 
     /// Build an [`EpochState`] and a winning UTXO for `scan` tests.
-    fn scan_test_fixtures() -> (
+    pub(super) fn scan_test_fixtures() -> (
         lb_ledger::Config,
         DummyKms,
         Vec<UtxoWithKeyId>,
@@ -762,10 +809,56 @@ mod pol_tests {
         (
             config,
             kms,
-            vec![UtxoWithKeyId { utxo, key_id }],
+            vec![UtxoWithKeyId {
+                utxo,
+                note_id: utxo.id(),
+                key_id,
+            }],
             latest_tree,
             epoch_state,
         )
+    }
+
+    /// The winners of the UTXOs of each key are the UTXOs' indices among all
+    /// the aged UTXOs, in ascending order.
+    #[tokio::test]
+    async fn lottery_winners_are_indexed_in_the_aged_utxos() {
+        let (_, kms, eligible, latest_tree, epoch_state) = scan_test_fixtures();
+        let winner = &eligible[0];
+        let sk = ZkKey::new(Fr::from(0u64));
+        let slot = (0..1000u64)
+            .map(Slot::from)
+            .find(|slot| {
+                let public_inputs = public_inputs_for_slot(&epoch_state, *slot, &latest_tree);
+                check_winning(
+                    winner.utxo,
+                    public_inputs,
+                    &sk.to_public_key(),
+                    Fr::from(0u64),
+                )
+            })
+            .expect("the UTXO wins a slot of the first 1000");
+        let with_key = |key_id: &str, winning: bool| {
+            let mut aged = winner.clone();
+            aged.key_id = KeyId::from(key_id);
+            if !winning {
+                // Of another key: it never leads.
+                aged.utxo.note.pk = ZkKey::new(Fr::from(1u64)).to_public_key();
+                aged.note_id = aged.utxo.id();
+            }
+            aged
+        };
+        let aged = [
+            with_key("a", false),
+            with_key("b", true),
+            with_key("a", true),
+            with_key("b", false),
+            with_key("a", true),
+        ];
+
+        let public_inputs = public_inputs_for_slot(&epoch_state, slot, &latest_tree);
+        let winners = LotteryNotes::new(&aged).winners(public_inputs, &kms).await;
+        assert_eq!(winners, vec![1, 2, 4]);
     }
 
     /// The scan only emits winning slots within `[start_slot, epoch_end)`: it
@@ -927,25 +1020,27 @@ mod pol_tests {
         }
     }
 
-    struct DummyKms;
+    pub(super) struct DummyKms;
 
     #[async_trait::async_trait]
     impl KmsAdapter<TestRuntimeServiceId> for DummyKms {
         type KeyId = KeyId;
 
-        async fn check_winning_with_key(
+        async fn find_lottery_winners(
             &self,
             _: Self::KeyId,
-            utxo: &Utxo,
-            leader_public: &LeaderPublic,
-        ) -> Result<bool, overwatch::DynError> {
+            utxos: Arc<[(Utxo, NoteId)]>,
+            leader_public: LeaderPublic,
+        ) -> Result<Vec<usize>, overwatch::DynError> {
             let sk = ZkKey::new(Fr::from(0u64));
-            Ok(check_winning(
-                *utxo,
-                *leader_public,
-                &sk.to_public_key(),
-                Fr::from(0u64),
-            ))
+            Ok(utxos
+                .iter()
+                .enumerate()
+                .filter(|(_, (utxo, _))| {
+                    check_winning(*utxo, leader_public, &sk.to_public_key(), Fr::from(0u64))
+                })
+                .map(|(index, _)| index)
+                .collect())
         }
 
         async fn build_private_inputs_for_winning_utxo_and_slot(
@@ -978,7 +1073,7 @@ mod pol_tests {
         }
     }
 
-    struct DummyWallet;
+    pub(super) struct DummyWallet;
 
     impl ServiceData for DummyWallet {
         type Settings = WalletServiceSettings;
@@ -994,7 +1089,7 @@ mod pol_tests {
     }
 
     impl DummyWallet {
-        fn spawn() -> WalletApi<Self, TestRuntimeServiceId> {
+        pub(super) fn spawn() -> WalletApi<Self, TestRuntimeServiceId> {
             let (msg_sender, mut msg_receiver) = mpsc::channel(10);
 
             tokio::spawn(async move {
@@ -1016,7 +1111,7 @@ mod pol_tests {
     }
 
     #[derive(Debug)]
-    struct TestRuntimeServiceId;
+    pub(super) struct TestRuntimeServiceId;
 
     impl AsServiceId<DummyWallet> for TestRuntimeServiceId {
         const SERVICE_ID: Self = Self;
