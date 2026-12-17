@@ -21,7 +21,7 @@ use lb_core::{
         SignedOps, Value,
         gas::GasCost,
         ledger::verification_mode::StandardMode,
-        notes::NoteCommitment,
+        notes::{NoteCommitment, NoteNullifier},
         traits::Hashable as _,
         transactions::{MantleTxBuilder, TxHash, states::Preverified},
     },
@@ -189,7 +189,14 @@ enum Submission {
 /// result to report or retry.
 enum ActivityOutcome {
     Expired,
-    Attempted(Result<ActivitySubmission, ActivityProofSubmissionError>),
+    Attempted(Result<SubmittedActivity, ActivityProofSubmissionError>),
+}
+
+/// An activity transaction in the mempool.
+struct SubmittedActivity {
+    submission: ActivitySubmission,
+    /// The notes the wallet reserved to fund the transaction.
+    funding: Vec<NoteNullifier>,
 }
 
 type PendingSubmission<'adapters> = BoxFuture<'adapters, Submission>;
@@ -291,6 +298,11 @@ where
     last_activity_proof_report: Option<ActivityProofReport>,
     /// The fee of the last activity proof submitted.
     last_activity_fee: Option<GasCost>,
+    /// The notes the wallet reserved to fund the last activity transaction
+    /// submitted. The wallet holds them until the transaction is included or
+    /// their reservation expires, so they are released once the transaction
+    /// is given up on: when its activity is resubmitted or replaced.
+    activity_funding: Vec<NoteNullifier>,
     _phantom: std::marker::PhantomData<(ChainService, StateStorage)>,
 }
 
@@ -346,6 +358,7 @@ where
             restored_activity: initial_state.pending_activity,
             last_activity_proof_report: initial_state.last_activity_proof_report,
             last_activity_fee: initial_state.last_activity_fee,
+            activity_funding: Vec::new(),
             _phantom: std::marker::PhantomData,
         })
     }
@@ -447,7 +460,7 @@ where
         + 'static,
 {
     async fn handle_message<'adapters>(
-        &self,
+        &mut self,
         msg: SdpMessage,
         wallet_adapter: &'adapters WalletAdapter,
         mempool_adapter: &'adapters MempoolAdapter,
@@ -627,6 +640,7 @@ where
                 };
 
                 let declaration_id = activity.declaration_id;
+                let submission = self.keep_activity_funding(submission);
                 self.record_activity_submission(activity.metadata.origin_epoch(), submission);
                 let tip = submission.ok().map(|ActivitySubmission { tip, .. }| tip);
 
@@ -656,6 +670,7 @@ where
             }
             Submission::ActivityResubmission { epoch, submission } => match submission {
                 ActivityOutcome::Attempted(result) => {
+                    let result = self.keep_activity_funding(result);
                     self.record_activity_submission(epoch, result);
                 }
                 ActivityOutcome::Expired => {
@@ -677,6 +692,23 @@ where
                 Self::reply(Some(reply_channel), response, "post withdrawal");
             }
         }
+    }
+
+    /// Keeps the notes funding the activity transaction submitted, to release
+    /// them if the transaction is given up on.
+    fn keep_activity_funding(
+        &mut self,
+        submitted: Result<SubmittedActivity, ActivityProofSubmissionError>,
+    ) -> Result<ActivitySubmission, ActivityProofSubmissionError> {
+        submitted.map(
+            |SubmittedActivity {
+                 submission,
+                 funding,
+             }| {
+                self.activity_funding = funding;
+                submission
+            },
+        )
     }
 
     /// Records the outcome of an activity proof submission for
@@ -726,6 +758,8 @@ where
             intent::Outcome::Finalized => {
                 debug!(target: LOG_TARGET, "active message intent has been finalized in the LIB: dropping the tracker");
                 self.active_message_tracker = None;
+                // the transaction spent them
+                self.activity_funding.clear();
                 self.update_state();
                 None
             }
@@ -747,18 +781,26 @@ where
 
     /// Submits the tracked `activity` again, which the tip ledger hasn't
     /// applied.
+    ///
+    /// The notes funding the previous transaction are released first: the
+    /// ledger hasn't applied it, and the wallet would otherwise hold them
+    /// until their reservation expires, which may leave it nothing to fund
+    /// the resubmission with. An expired activity is dropped then without
+    /// funding, so its notes are released too.
     fn resubmit<'adapters>(
-        &self,
+        &mut self,
         activity: Activity,
         wallet_adapter: &'adapters WalletAdapter,
         mempool_adapter: &'adapters MempoolAdapter,
         chain_api: &'adapters CryptarchiaServiceApi<ChainService>,
     ) -> (Activity, PendingSubmission<'adapters>) {
         let wallet_config = self.wallet_config.clone();
+        let previous_funding = std::mem::take(&mut self.activity_funding);
         let resubmitting = activity.clone();
         (
             activity,
             Box::pin(async move {
+                wallet_adapter.release_notes(previous_funding).await;
                 let epoch = resubmitting.metadata.origin_epoch();
                 let submission = Self::submit_activity(
                     resubmitting,
@@ -943,7 +985,7 @@ where
     }
 
     async fn handle_post_activity<'adapters>(
-        &self,
+        &mut self,
         metadata: ActivityMetadata,
         wallet_adapter: &'adapters WalletAdapter,
         mempool_adapter: &'adapters MempoolAdapter,
@@ -968,7 +1010,11 @@ where
         };
 
         let wallet_config = self.wallet_config.clone();
+        // The activity replaces the one tracked, whose transaction is no longer
+        // needed.
+        let previous_funding = std::mem::take(&mut self.activity_funding);
         Some(Box::pin(async move {
+            wallet_adapter.release_notes(previous_funding).await;
             let submission = Self::submit_activity(
                 activity.clone(),
                 wallet_adapter,
@@ -1043,7 +1089,7 @@ where
         wallet_adapter: &WalletAdapter,
         mempool_adapter: &MempoolAdapter,
         wallet_config: &SdpWalletConfig,
-    ) -> Result<ActivitySubmission, ActivityProofSubmissionError> {
+    ) -> Result<SubmittedActivity, ActivityProofSubmissionError> {
         let RuntimeDeclarationContext {
             declaration,
             chain_epoch,
@@ -1079,7 +1125,7 @@ where
 
         let tx_builder = MantleTxBuilder::new();
 
-        let (signed_tx, fee) = match wallet_adapter
+        let (signed_tx, fee, funding) = match wallet_adapter
             .active_tx(tx_builder, active_message, wallet_config)
             .await
         {
@@ -1139,6 +1185,7 @@ where
                 "Failed to submit SDP activity transaction"
             );
             metrics::activity_mempool_failures_total();
+            wallet_adapter.release_notes(funding).await;
             return Err(ActivityProofSubmissionError::MempoolRejected);
         }
 
@@ -1156,10 +1203,13 @@ where
             "Submitted SDP activity transaction"
         );
         metrics::activity_success_total();
-        Ok(ActivitySubmission {
-            tip: declaration.tip,
-            tx_id,
-            fee,
+        Ok(SubmittedActivity {
+            submission: ActivitySubmission {
+                tip: declaration.tip,
+                tx_id,
+                fee,
+            },
+            funding,
         })
     }
 

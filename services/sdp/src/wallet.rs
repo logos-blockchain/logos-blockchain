@@ -3,7 +3,7 @@ use lb_core::{
         SignedOps,
         gas::{GasCost, GasOverflow},
         ledger::verification_mode::StandardMode,
-        notes::NoteCommitment,
+        notes::{NoteCommitment, NoteNullifier},
         transactions::{MantleTxBuilder, TxBuilderError, states::Preverified},
     },
     sdp::ActiveMessage,
@@ -58,13 +58,25 @@ pub trait SdpWalletAdapter {
         config: &SdpWalletConfig,
     ) -> Result<SignedOps<Preverified, StandardMode>, SdpWalletError>;
 
-    /// Returns the signed transaction and the fee it pays.
+    /// Returns the signed transaction, the fee it pays and the notes the wallet
+    /// reserved to fund it.
     async fn active_tx(
         &self,
         tx_builder: MantleTxBuilder,
         active_message: ActiveMessage,
         config: &SdpWalletConfig,
-    ) -> Result<(SignedOps<Preverified, StandardMode>, GasCost), SdpWalletError>;
+    ) -> Result<
+        (
+            SignedOps<Preverified, StandardMode>,
+            GasCost,
+            Vec<NoteNullifier>,
+        ),
+        SdpWalletError,
+    >;
+
+    /// Lets the wallet fund other transactions with `notes`, which it reserved
+    /// for a transaction that won't be included.
+    async fn release_notes(&self, notes: Vec<NoteNullifier>);
 
     // The wallet spends the service note `declaration.service_note` back to
     // `config.funding_pk`.
