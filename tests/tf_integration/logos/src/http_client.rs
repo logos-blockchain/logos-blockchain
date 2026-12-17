@@ -57,6 +57,11 @@ use tokio::time::timeout;
 /// builds and publishes that claim, and a retry queues another one behind it.
 const POW_CLAIM_TIMEOUT: Duration = Duration::from_mins(2);
 
+/// How long a ZK channel deposit takes to prepare: the node proves the deposit
+/// and its funding before it answers, which on a small CI runner busy with the
+/// nodes of the test outlasts the timeout of the other requests.
+const ZK_CHANNEL_DEPOSIT_TIMEOUT: Duration = Duration::from_mins(2);
+
 #[derive(Clone)]
 pub struct NodeHttpClient {
     base_url: Url,
@@ -338,8 +343,9 @@ impl NodeHttpClient {
         &self,
         body: ZkChannelDepositRequestBody,
     ) -> Result<ZkChannelPrepareDepositResponseBody, Error> {
-        self.with_timeout(
+        Self::with_timeout_of(
             "Prepare ZK channel deposit request",
+            ZK_CHANNEL_DEPOSIT_TIMEOUT,
             self.http_client
                 .prepare_zk_channel_deposit(self.base_url.clone(), body),
         )

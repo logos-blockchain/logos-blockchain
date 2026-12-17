@@ -327,7 +327,13 @@ fn zk_channel_wallet_config() -> (WalletConfig, ZkPublicKey) {
     (WalletConfig::new(vec![deposit_note, fee_note]), funding_pk)
 }
 
+/// How long the node may take to answer a request. Preparing the ZK channel
+/// deposit proves it and its funding, which on a small CI runner busy with the
+/// nodes of the test outlasts the default.
+const API_TIMEOUT: Duration = Duration::from_mins(2);
+
 fn zk_channel_test_config(mut config: RunConfig) -> RunConfig {
+    config.user.api.backend.timeout = API_TIMEOUT;
     config
         .deployment
         .update_genesis_era_parameters(|parameters| {
