@@ -11,36 +11,31 @@ use lb_chain_service::{
 };
 use lb_core::{
     header::HeaderId,
-    mantle::Utxo,
-    proofs::leader_proof::{
-        Error as LeaderProofError, Groth16LeaderProof, LeaderPrivate, LeaderPublic,
-    },
+    mantle::note_set::NoteSets,
+    proofs::leader_proof::{LeaderPublic, LeaderWitnessError, pol_wallet_inputs},
     sdp::blend::{PolEpochState, PolEpochStateSource},
 };
 use lb_cryptarchia_engine::{Epoch, Slot};
-use lb_key_management_system_service::{
-    api::KmsServiceApi, backend::preload::KeyId, keys::Ed25519Key,
-    operators::zk::leader::BuildPrivateInputsWithLeaderKey,
-};
+use lb_key_management_system_service::{api::KmsServiceApi, backend::preload::KeyId};
 use lb_ledger::{
-    ConsensusExcludedKeys, EpochState, UtxoTree,
+    EpochState,
     config::{EraScheduledConfig, config_for_epoch},
 };
 use lb_log_targets::{chain, diagnostic::BLEND_REACHABILITY};
+use lb_pol::PolWalletInputsData;
 use lb_time_service::{EpochSlotTickStream, SlotTick, TimeServiceMessage};
 use lb_utils::tokio::task::spawn_blocking;
 use lb_wallet_service::{
-    UtxoWithKeyId,
-    api::{WalletApi, WalletApiError, WalletServiceData},
+    AgedNote,
+    api::{WalletApi, WalletServiceData},
 };
-use overwatch::services::{AsServiceId, relay::OutboundRelay};
+use overwatch::{
+    DynError,
+    services::{AsServiceId, relay::OutboundRelay},
+};
 #[cfg(test)]
-pub use pol_tests::{single_era, test_config};
-use rand::{rand_core::UnwrapErr, rngs::SysRng};
-use tokio::{
-    sync::{mpsc, oneshot},
-    task::JoinError,
-};
+pub use pol_tests::{genesis_parameters, single_era, test_config};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     WinningPolEpochSlots, WinningPolSlotStream, WinningSlotFuture,
@@ -50,176 +45,140 @@ use crate::{
 
 const LOG_TARGET: &str = chain::leader::LEADERSHIP;
 
-/// Return a leadership proof and signing key if the current slot is a winning
-/// one for any of the eligible UTXOs, for use in a block proposal.
-///
-/// If the slot is not a winning one, it returns `Ok(None)`.
+// An aged note of the wallet winning the slot, with the public inputs it wins
+// and its wallet witness.
+#[derive(Debug)]
+pub struct WinningNote {
+    pub note: AgedNote,
+    pub public_inputs: LeaderPublic,
+    pub wallet_inputs: PolWalletInputsData,
+}
+
+// The first aged note winning `slot` whose witness can be built, checked
+// against C_LEAD and the latest eligible root.
 #[expect(
     clippy::cognitive_complexity,
-    reason = "TODO: address this in a dedicated refactor"
+    reason = "The lottery check and the witness of each note, with a log for each outcome"
 )]
-pub async fn build_proof_for<Wallet, RuntimeServiceId>(
-    utxos: &[UtxoWithKeyId],
-    latest_tree: &UtxoTree,
+pub async fn find_winning_note<RuntimeServiceId>(
+    aged: &[AgedNote],
     epoch_state: &EpochState,
+    latest: &NoteSets,
     slot: Slot,
-    wallet: &WalletApi<Wallet, RuntimeServiceId>,
     kms: &(impl KmsAdapter<RuntimeServiceId, KeyId = KeyId> + Sync),
-) -> Result<Option<(Groth16LeaderProof, Ed25519Key)>, BuildProofError>
-where
-    Wallet: WalletServiceData,
-    RuntimeServiceId: Debug + Display + Sync + AsServiceId<Wallet>,
-{
-    let (mut non_winning_utxos, mut winning_utxos, start) = (0usize, 0usize, Instant::now());
-    for UtxoWithKeyId { utxo, key_id } in utxos {
-        let public_inputs = public_inputs_for_slot(epoch_state, slot, latest_tree);
-        let winning = match kms
-            .check_winning_with_key(key_id.clone(), utxo, &public_inputs)
+) -> Option<WinningNote> {
+    let (mut non_winning_notes, start) = (0usize, Instant::now());
+    let public_inputs = public_inputs_for_slot(epoch_state, slot, latest);
+    for note in aged {
+        match kms
+            .check_winning_with_key(note.key_id.clone(), &note.note.note, &public_inputs)
             .await
         {
-            Ok(winning) => winning,
+            Ok(true) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    "leader for slot {:?}, {:?}/{:?}",
+                    slot,
+                    note.note.note.value,
+                    epoch_state.total_stake()
+                );
+                // A winning note whose witness fails, such as one spent since
+                // the epoch snapshot, leaves the slot to the next winning note.
+                let Some(wallet_inputs) =
+                    leader_wallet_inputs(note, epoch_state, latest, slot).await
+                else {
+                    continue;
+                };
+                return Some(WinningNote {
+                    note: AgedNote {
+                        note: note.note.clone(),
+                        aged_path: note.aged_path.clone(),
+                        key_id: note.key_id.clone(),
+                    },
+                    public_inputs,
+                    wallet_inputs,
+                });
+            }
+            Ok(false) => non_winning_notes += 1,
             Err(e) => {
                 metrics::consensus_proposals_create_failed("leadership_check");
                 tracing::error!(
                     target: LOG_TARGET,
-                    "Failed to check winning utxo {:?} for {slot:?}: {e:?}",
-                    utxo.id(),
+                    "Failed to check winning note {:?} for {slot:?}: {e:?}",
+                    note.note.note.commitment(),
                 );
-                continue;
             }
-        };
-
-        if winning {
-            winning_utxos += 1;
-            tracing::debug!(
-                target: LOG_TARGET,
-                "leader for slot {:?}, {:?}/{:?}",
-                slot,
-                utxo.note.value,
-                epoch_state.total_stake()
-            );
-
-            let (private_inputs, leader_signing_key) = match kms
-                .build_private_inputs_for_winning_utxo_and_slot(
-                    key_id.clone(),
-                    utxo,
-                    epoch_state,
-                    public_inputs,
-                    latest_tree,
-                )
-                .await
-            {
-                Ok(result) => result,
-                Err(e) => {
-                    metrics::consensus_proposals_create_failed("private_inputs");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to build private inputs for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                    continue;
-                }
-            };
-
-            let voucher_cm = match wallet.generate_new_voucher().await {
-                Ok(voucher_cm) => voucher_cm,
-                Err(e) => {
-                    metrics::consensus_proposals_create_failed("voucher_generation");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to generate voucher for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                    continue;
-                }
-            };
-
-            let res = spawn_blocking("logos/chain/leader-proof-blocking", move || {
-                Groth16LeaderProof::prove(private_inputs, voucher_cm)
-            })
-            .await;
-            match res {
-                Ok(Ok(proof)) => return Ok(Some((proof, leader_signing_key))),
-                Ok(Err(e)) => {
-                    metrics::consensus_proposals_create_failed("proof_generation");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to build proof for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                }
-                Err(e) => {
-                    metrics::consensus_proposals_create_failed("proof_task");
-                    tracing::error!(
-                        target: LOG_TARGET,
-                        "Failed to wait for proof task for winning utxo {:?} for {slot:?}: {e:?}",
-                        utxo.id(),
-                    );
-                }
-            }
-        } else {
-            non_winning_utxos += 1;
         }
     }
 
     tracing::trace!(
         target: LOG_TARGET,
-        "Leadership scan completed in {:.2?} - slot: {}, eligible: {}, winning: {winning_utxos}, \
-        non winning: {non_winning_utxos}",
+        "Leadership scan completed in {:.2?} - slot: {}, eligible: {}, winning: 0, \
+        non winning: {non_winning_notes}",
         start.elapsed(),
         slot.into_inner(),
-        utxos.len(),
+        aged.len(),
     );
 
-    Ok(None)
+    None
 }
 
-pub fn operator_for_private_inputs_arguments_for_winning_utxo_and_slot(
-    utxo: &Utxo,
+// The wallet half of the PoL witness of an aged note, proven against the aged
+// note sets of the epoch and the `latest` note sets, or `None` if it fails.
+async fn leader_wallet_inputs(
+    aged: &AgedNote,
     epoch_state: &EpochState,
-    public_inputs: LeaderPublic,
-    latest_tree: &UtxoTree,
-) -> Result<
-    (
-        BuildPrivateInputsWithLeaderKey,
-        oneshot::Receiver<LeaderPrivate>,
-        Ed25519Key,
-    ),
-    PrivateInputsError,
-> {
-    let (sender, receiver) = oneshot::channel();
-    let aged_path = epoch_state
-        .utxo_merkle_path(utxo)
-        .ok_or(PrivateInputsError::AgedNoteNotFound)?;
-    let latest_path = latest_tree
-        .path(&utxo.id())
-        .ok_or(PrivateInputsError::LatestNoteNotFound)?;
-    // Generate a random one-time Ed25519 key for P_LEAD (as per PoL spec)
-    let leader_signing_key = Ed25519Key::generate(&mut UnwrapErr(SysRng));
-    let leader_pk = leader_signing_key.public_key();
-
-    Ok((
-        BuildPrivateInputsWithLeaderKey::new(
-            sender,
-            *utxo,
-            public_inputs,
-            aged_path,
-            latest_path,
-            leader_pk,
-        ),
-        receiver,
-        leader_signing_key,
-    ))
+    latest: &NoteSets,
+    slot: Slot,
+) -> Option<PolWalletInputsData> {
+    pol_wallet_inputs_off_loop(aged, &epoch_state.note_sets, latest)
+        .await
+        .inspect_err(|e| {
+            metrics::consensus_proposals_create_failed("private_inputs");
+            tracing::error!(
+                target: LOG_TARGET,
+                "Failed to build the witness of winning note {:?} for {slot:?}: {e}",
+                aged.note.note.commitment(),
+            );
+        })
+        .ok()
 }
 
-fn public_inputs_for_slot(
+// The wallet half of the PoL witness of `aged`, proven against the `aged_sets`
+// and the `latest` note sets. Its paths are read from the nullifier store, so
+// it's built on the blocking pool.
+async fn pol_wallet_inputs_off_loop(
+    aged: &AgedNote,
+    aged_sets: &NoteSets,
+    latest: &NoteSets,
+) -> Result<PolWalletInputsData, DynError> {
+    let note = aged.note.clone();
+    let aged_path = aged.aged_path.clone();
+    let (aged_sets, latest) = (aged_sets.clone(), latest.clone());
+    spawn_blocking("logos/chain/leader-witness-blocking", move || {
+        pol_wallet_inputs(
+            &note.note,
+            note.note_set,
+            &note.nullifier,
+            &aged_path,
+            &aged_sets,
+            &latest,
+        )
+    })
+    .await
+    .map_err(DynError::from)?
+    .map_err(DynError::from)
+}
+
+// C_LEAD and eligible_LATEST.
+pub fn public_inputs_for_slot(
     epoch_state: &EpochState,
     slot: Slot,
-    latest_tree: &UtxoTree,
+    latest: &NoteSets,
 ) -> LeaderPublic {
     LeaderPublic::new(
-        epoch_state.utxo_merkle_root(),
-        latest_tree.root(),
+        epoch_state.eligible_root(),
+        latest.eligible_root(),
         epoch_state.nonce,
         slot.into(),
         epoch_state.lottery_0,
@@ -229,26 +188,12 @@ fn public_inputs_for_slot(
 
 #[derive(thiserror::Error, Debug)]
 pub enum PrivateInputsError {
-    #[error("Aged note not found from merkle tree")]
-    AgedNoteNotFound,
-    #[error("Latest note not found from merkle tree")]
-    LatestNoteNotFound,
+    #[error("Leader witness error: {0}")]
+    Witness(#[from] LeaderWitnessError),
     #[error("KMS API error: {0}")]
-    KmsApi(#[from] overwatch::DynError),
+    KmsApi(#[from] DynError),
     #[error("KMS API did not respond")]
     KmsResponse,
-}
-
-#[derive(thiserror::Error, Debug)]
-pub enum BuildProofError {
-    #[error("Wallet API error: {0}")]
-    Wallet(#[from] WalletApiError),
-    #[error("Private input generation failed: {0}")]
-    PrivateInputs(#[from] PrivateInputsError),
-    #[error("Proof generation failed: {0}")]
-    Proof(#[from] LeaderProofError),
-    #[error("Proof generation task failed: {0}")]
-    ProofTask(#[from] JoinError),
 }
 
 /// The per-epoch chain state needed to check winning slots, shared by the
@@ -258,13 +203,13 @@ pub enum BuildProofError {
 /// aged UTXO tree) and the wallet's leader-eligible notes (aged at the end of
 /// the previous epoch). The block-proposal path additionally needs the *latest*
 /// ledger state (to prove a note is still unspent), which it fetches separately
-/// per slot; the Blend winning-slot scan does not, since the leadership quota
-/// proof only attests that a note was aged, not that it is unspent.
+/// per won slot; the Blend winning-slot scan does not, since the leadership
+/// quota proof only attests that a note was aged, not that it is unspent.
 pub struct SlotContext {
     /// Tip explicitly passed to `get_leader_aged_notes` for the wallet query.
     pub wallet_tip: HeaderId,
     pub epoch_state: EpochState,
-    pub eligible_aged: Vec<UtxoWithKeyId>,
+    pub eligible_aged: Vec<AgedNote>,
     /// Tip/LIB provenance of the chain-derived epoch state.
     pub source: PolEpochStateSource,
 }
@@ -290,7 +235,6 @@ pub async fn search_for_winning_slots<CryptarchiaService, Wallet, RuntimeService
     kms: KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>,
     time_relay: OutboundRelay<TimeServiceMessage>,
     era_schedule: Arc<EraScheduledConfig>,
-    consensus_excluded_keys: ConsensusExcludedKeys,
     epoch_handoff_sender: mpsc::Sender<WinningPolEpochSlots>,
 ) where
     CryptarchiaService: CryptarchiaServiceData<Tx: Send>,
@@ -325,13 +269,7 @@ pub async fn search_for_winning_slots<CryptarchiaService, Wallet, RuntimeService
     // when the tick stream ends (which ends the loop).
     let mut current_slot_tick = slot_timer.next().await;
     while let Some(SlotTick { slot, epoch, .. }) = current_slot_tick {
-        let Some(slot_context) = fetch_slot_context(
-            &cryptarchia_api,
-            &wallet_api,
-            &consensus_excluded_keys,
-            slot,
-        )
-        .await
+        let Some(slot_context) = fetch_slot_context(&cryptarchia_api, &wallet_api, slot).await
         else {
             tracing::debug!(target: LOG_TARGET, "Could not fetch slot context for slot {slot:?}; retrying on the next tick.");
             current_slot_tick = slot_timer.next().await;
@@ -351,12 +289,12 @@ pub async fn search_for_winning_slots<CryptarchiaService, Wallet, RuntimeService
             slot = ?slot,
             epoch = ?epoch,
             note_count = eligible_aged.len(),
-            total_value = eligible_aged.iter().map(|note| note.utxo.note.value).sum::<u64>(),
+            total_value = eligible_aged.iter().map(|note| note.note.note.value).sum::<u64>(),
             "Eligible notes for the winning slot scan"
         );
         let state = PolEpochState {
             nonce: epoch_state.nonce,
-            aged_utxo_root: epoch_state.utxo_merkle_root(),
+            eligible_aged: epoch_state.eligible_root(),
             lottery_0: epoch_state.lottery_0,
             lottery_1: epoch_state.lottery_1,
             source,
@@ -374,7 +312,7 @@ pub async fn search_for_winning_slots<CryptarchiaService, Wallet, RuntimeService
             source_lib_slot = u64::from(state.source.lib_slot),
             wallet_tip_matches_epoch_state_source = wallet_tip == state.source.tip_id,
             nonce = ?state.nonce,
-            aged_utxo_root = ?state.aged_utxo_root,
+            eligible_aged = ?state.eligible_aged,
             lottery_0 = ?state.lottery_0,
             lottery_1 = ?state.lottery_1,
             "Frozen ChainLeader epoch state for winning PoL slots"
@@ -431,12 +369,11 @@ async fn next_epoch_tick(
 }
 
 /// Fetches the [`SlotContext`] for `slot` from the tip: the tip header, the
-/// slot's epoch state, and the wallet's eligible leader UTXOs (with the
-/// consensus-excluded UTXOs filtered out). Returns `None` if any lookup fails.
+/// slot's epoch state, and the wallet's eligible leader UTXOs. Returns `None`
+/// if any lookup fails.
 pub async fn fetch_slot_context<CryptarchiaService, Wallet, RuntimeServiceId>(
     cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
     wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
-    consensus_excluded_keys: &ConsensusExcludedKeys,
     slot: Slot,
 ) -> Option<SlotContext>
 where
@@ -461,18 +398,13 @@ where
     // the one of the tip's epoch: on the first slots of an epoch, before any
     // block of it is on the chain, the two differ.
     let eligible_utxos = wallet_api
-        .get_leader_aged_notes(wallet_tip, epoch_state.utxos.clone())
+        .get_leader_aged_notes(Some(wallet_tip), epoch_state.epoch)
         .await
         .ok()?;
-    let eligible = eligible_utxos
-        .response
-        .into_iter()
-        .filter(|utxo| !consensus_excluded_keys.contains(&utxo.utxo.note.pk))
-        .collect();
     Some(SlotContext {
         wallet_tip,
         epoch_state,
-        eligible_aged: eligible,
+        eligible_aged: eligible_utxos.response,
         source: PolEpochStateSource {
             tip_id: source_tip_id,
             tip_slot: source_tip_slot,
@@ -499,7 +431,7 @@ where
 fn epoch_winning_slots_stream<RuntimeServiceId>(
     era_schedule: &EraScheduledConfig,
     epoch_state: EpochState,
-    eligible_aged: &[UtxoWithKeyId],
+    eligible_aged: &[AgedNote],
     kms: impl KmsAdapter<RuntimeServiceId, KeyId = KeyId> + Send + Sync + 'static,
     start_slot: Slot,
 ) -> WinningPolSlotStream {
@@ -516,13 +448,16 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
     let scan_starting_slot = u64::from(start_slot).max(epoch_first_slot);
 
     // Share the read-only per-epoch inputs across all per-slot futures.
-    // `UtxoWithKeyId` is not `Clone`, so collect owned `(Utxo, KeyId)` pairs
-    // (`Utxo` is `Copy`, `KeyId` is `Clone`).
+    // `AgedNote` is not `Clone`, so collect owned copies of its fields.
     let epoch_state = Arc::new(epoch_state);
-    let eligible_aged: Arc<Vec<(Utxo, KeyId)>> = Arc::new(
+    let eligible_aged: Arc<Vec<AgedNote>> = Arc::new(
         eligible_aged
             .iter()
-            .map(|UtxoWithKeyId { utxo, key_id }| (*utxo, key_id.clone()))
+            .map(|note| AgedNote {
+                note: note.note.clone(),
+                aged_path: note.aged_path.clone(),
+                key_id: note.key_id.clone(),
+            })
             .collect(),
     );
     let kms = Arc::new(kms);
@@ -532,18 +467,21 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
         let eligible_aged = Arc::clone(&eligible_aged);
         let kms = Arc::clone(&kms);
         let is_slot_winning_task: WinningSlotFuture = Box::pin(async move {
-            let public_inputs = public_inputs_for_slot(&epoch_state, slot.into(), &epoch_state.utxos);
-            for (utxo, key_id) in eligible_aged.iter() {
+            // Only the aged half of the witness reaches the PoQ, so the latest
+            // note sets are the aged ones and the msg is 0.
+            let latest = &epoch_state.note_sets;
+            let public_inputs = public_inputs_for_slot(&epoch_state, slot.into(), latest);
+            for note in eligible_aged.iter() {
                 let winning = match kms
-                    .check_winning_with_key(key_id.clone(), utxo, &public_inputs)
+                    .check_winning_with_key(note.key_id.clone(), &note.note.note, &public_inputs)
                     .await
                 {
                     Ok(winning) => winning,
                     Err(e) => {
                         tracing::error!(
                             target: LOG_TARGET,
-                            "Failed to check winning utxo {:?} at slot {slot}: {e:?}",
-                            utxo.id(),
+                            "Failed to check winning note {:?} at slot {slot}: {e:?}",
+                            note.note.note.commitment(),
                         );
                         continue;
                     }
@@ -551,22 +489,29 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
                 if !winning {
                     continue;
                 }
-                tracing::trace!(target: LOG_TARGET, "Found winning utxo with ID {:?} for slot {slot}", utxo.id());
-                match kms
-                    .build_private_inputs_for_winning_utxo_and_slot(
-                        key_id.clone(),
-                        utxo,
-                        &epoch_state,
-                        public_inputs,
-                        &epoch_state.utxos,
-                    )
+                tracing::trace!(target: LOG_TARGET, "Found winning note {:?} for slot {slot}", note.note.note.commitment());
+                let wallet = match pol_wallet_inputs_off_loop(note, &epoch_state.note_sets, latest)
                     .await
                 {
-                    Ok((leader_private, _)) => return Some(leader_private),
+                    Ok(wallet) => wallet,
+                    Err(e) => {
+                        tracing::error!(
+                            target: LOG_TARGET,
+                            "Failed to build the witness of winning note {:?} at slot {slot}: {e:?}",
+                            note.note.note.commitment(),
+                        );
+                        continue;
+                    }
+                };
+                match kms
+                    .build_private_inputs(note.key_id.clone(), public_inputs, wallet, 0)
+                    .await
+                {
+                    Ok(leader_private) => return Some(leader_private),
                     Err(e) => tracing::error!(
                         target: LOG_TARGET,
-                        "Failed to build private inputs for winning utxo {:?} at slot {slot}: {e:?}",
-                        utxo.id(),
+                        "Failed to build private inputs for winning note {:?} at slot {slot}: {e:?}",
+                        note.note.note.commitment(),
                     ),
                 }
             }
@@ -584,22 +529,25 @@ mod pol_tests {
     use std::{
         fmt::Formatter,
         num::{NonZero, NonZeroU32},
-        slice,
     };
 
     use lb_core::{
         era::{AcceptedForkDigests, ForkDigest},
         mantle::{
-            ledger::{Inputs, Note, Outputs},
-            ops::{leader_claim::VoucherCm, transfer::TransferOp},
+            GenesisParameters, GenesisTime, Note, Value,
+            gas::{Gas, GasProfile},
+            note_set::{CommitmentMmr, NoteSetIndex},
+            notes::derive_note_nullifier,
+            ops::channel::ChannelId,
         },
-        proofs::leader_proof::{LeaderProof as _, check_winning},
+        proofs::leader_proof::{LeaderPrivate, check_winning},
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::EpochConfig;
-    use lb_groth16::{Fr, fr_from_bytes_unchecked};
+    use lb_groth16::Fr;
     use lb_key_management_system_service::keys::{UnsecuredZkKey, ZkKey};
     use lb_ledger::{
+        LedgerState,
         config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
         mantle::sdp::{
             Config as SdpConfig, ServiceRewardsParameters, rewards::blend::RewardsParameters,
@@ -607,107 +555,9 @@ mod pol_tests {
     };
     use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
     use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
-    use lb_wallet_service::{WalletMsg, WalletServiceSettings};
-    use overwatch::services::{
-        ServiceData,
-        state::{NoOperator, NoState},
-    };
+    use lb_wallet::OwnedNote;
 
     use super::*;
-
-    /// Test that [`Leader::build_proof_for`] generates `PoL` which can be
-    /// verified successfully.
-    #[tokio::test]
-    async fn test_build_proof_for() {
-        let config = test_config();
-
-        // Create secret key and leader
-        let kms = DummyKms;
-        let key_id = KeyId::from("0");
-        let sk = UnsecuredZkKey::new(Fr::from(0u64));
-        let pk = sk.to_public_key();
-
-        // Create a UTXO
-        let transfer = TransferOp::new(Inputs::empty(), Outputs::new([Note::new(1000u64, pk)]));
-        let utxo = transfer.outputs.utxo_by_index(0, &transfer).unwrap();
-
-        // Create aged/latest UTXO trees
-        let aged_tree = UtxoTree::new().insert(utxo.id(), utxo).0;
-        let latest_tree = UtxoTree::new().insert(utxo.id(), utxo).0;
-
-        // Create EpochState
-        let total_stake = utxo.note.value;
-        let (lottery_0, lottery_1) = config
-            .lottery_constants()
-            .compute_lottery_values(total_stake);
-        let epoch_state = EpochState {
-            epoch: 1.into(),
-            nonce: Fr::from(999u64),
-            blend_pow_difficulty: Fr::from(0u64),
-            utxos: aged_tree.clone(),
-            total_stake,
-            lottery_0,
-            lottery_1,
-            active_declarations: Arc::new(lb_core::sdp::Declarations::default()),
-        };
-
-        // Create dummy wallet service
-        let wallet = DummyWallet::spawn();
-
-        // Find a winning slot by calling `build_proof_for` until it succeeds
-        let (proof, winning_slot) = find_winning_slot_and_build_proof(
-            (0..1000).map(Slot::from),
-            UtxoWithKeyId { utxo, key_id },
-            &epoch_state,
-            &latest_tree,
-            &wallet,
-            &kms,
-        )
-        .await
-        .expect("should find a winning slot and build a proof");
-        assert_eq!(proof.voucher_cm(), &dummy_voucher_cm());
-
-        // Verify proof
-        let public_inputs = LeaderPublic::new(
-            aged_tree.root(),
-            latest_tree.root(),
-            epoch_state.nonce,
-            winning_slot.into(),
-            epoch_state.lottery_0,
-            epoch_state.lottery_1,
-        );
-        assert!(
-            proof.verify(&public_inputs),
-            "proof verification should succeed"
-        );
-    }
-
-    /// Find a winning slot by calling `build_proof_for` until it succeeds
-    async fn find_winning_slot_and_build_proof(
-        slots: impl Iterator<Item = Slot>,
-        utxo: UtxoWithKeyId,
-        epoch_state: &EpochState,
-        latest_tree: &UtxoTree,
-        wallet: &WalletApi<DummyWallet, TestRuntimeServiceId>,
-        kms: &(impl KmsAdapter<TestRuntimeServiceId, KeyId = KeyId> + Sync),
-    ) -> Option<(Groth16LeaderProof, Slot)> {
-        for slot in slots {
-            if let Some((proof, _signing_key)) = build_proof_for(
-                slice::from_ref(&utxo),
-                latest_tree,
-                epoch_state,
-                slot,
-                wallet,
-                kms,
-            )
-            .await
-            .expect("proof build should not fail")
-            {
-                return Some((proof, slot));
-            }
-        }
-        None
-    }
 
     /// `config` as the only era, from genesis.
     pub fn single_era(config: lb_ledger::Config) -> EraScheduledConfig {
@@ -727,8 +577,8 @@ mod pol_tests {
     fn scan_test_fixtures() -> (
         lb_ledger::Config,
         DummyKms,
-        Vec<UtxoWithKeyId>,
-        UtxoTree,
+        Vec<AgedNote>,
+        NoteSets,
         EpochState,
     ) {
         let config = test_config();
@@ -737,13 +587,15 @@ mod pol_tests {
         let sk = UnsecuredZkKey::new(Fr::from(0u64));
         let pk = sk.to_public_key();
 
-        let transfer = TransferOp::new(Inputs::empty(), Outputs::new([Note::new(1000u64, pk)]));
-        let utxo = transfer.outputs.utxo_by_index(0, &transfer).unwrap();
+        let note = Note::new(1000u64, Fr::from(11u64), pk);
+        let (_, aged_path) = CommitmentMmr::new()
+            .push_with_paths(note.commitment(), &mut [])
+            .unwrap();
+        let note_sets = LedgerState::from_notes([note], &config, &genesis_parameters())
+            .latest_note_sets()
+            .clone();
 
-        let aged_tree = UtxoTree::new().insert(utxo.id(), utxo).0;
-        let latest_tree = UtxoTree::new().insert(utxo.id(), utxo).0;
-
-        let total_stake = utxo.note.value;
+        let total_stake = note.value;
         let (lottery_0, lottery_1) = config
             .lottery_constants()
             .compute_lottery_values(total_stake);
@@ -751,18 +603,28 @@ mod pol_tests {
             epoch: 1.into(),
             nonce: Fr::from(999u64),
             blend_pow_difficulty: Fr::from(0u64),
-            utxos: aged_tree,
+            note_sets: note_sets.clone(),
             total_stake,
             lottery_0,
             lottery_1,
             active_declarations: Arc::new(lb_core::sdp::Declarations::default()),
         };
 
+        let owned = OwnedNote {
+            note,
+            note_set: NoteSetIndex::Ledger,
+            nullifier: derive_note_nullifier(&note.commitment(), &sk.nullifier_key()),
+            path: aged_path.clone(),
+        };
         (
             config,
             kms,
-            vec![UtxoWithKeyId { utxo, key_id }],
-            latest_tree,
+            vec![AgedNote {
+                note: owned,
+                aged_path,
+                key_id,
+            }],
+            note_sets,
             epoch_state,
         )
     }
@@ -822,6 +684,68 @@ mod pol_tests {
         );
     }
 
+    /// A winning note whose witness fails leaves the slot to the next winning
+    /// note.
+    #[tokio::test]
+    async fn a_winning_note_without_a_witness_leaves_the_slot_to_the_next() {
+        let (_, kms, eligible, note_sets, epoch_state) = scan_test_fixtures();
+        let good = &eligible[0];
+        let slot = slot_won_by(good, &epoch_state, &note_sets, &kms).await;
+        let aged = [in_unknown_set(good), clone_aged(good)];
+
+        let winning = find_winning_note(&aged, &epoch_state, &note_sets, slot, &kms)
+            .await
+            .expect("the second note wins the slot");
+        assert_eq!(winning.note.aged_path, good.aged_path);
+    }
+
+    /// No winning note leads a slot if none has a witness.
+    #[tokio::test]
+    async fn no_note_wins_a_slot_without_a_witness() {
+        let (_, kms, eligible, note_sets, epoch_state) = scan_test_fixtures();
+        let slot = slot_won_by(&eligible[0], &epoch_state, &note_sets, &kms).await;
+        let aged = [in_unknown_set(&eligible[0])];
+
+        let winning = find_winning_note(&aged, &epoch_state, &note_sets, slot, &kms).await;
+        assert!(winning.is_none());
+    }
+
+    /// The first slot `aged` wins.
+    async fn slot_won_by(
+        aged: &AgedNote,
+        epoch_state: &EpochState,
+        note_sets: &NoteSets,
+        kms: &DummyKms,
+    ) -> Slot {
+        for slot in 0..1000u64 {
+            let public_inputs = public_inputs_for_slot(epoch_state, slot.into(), note_sets);
+            if kms
+                .check_winning_with_key(aged.key_id.clone(), &aged.note.note, &public_inputs)
+                .await
+                .unwrap()
+            {
+                return slot.into();
+            }
+        }
+        panic!("the note wins no slot of the first 1000");
+    }
+
+    /// `aged` in a channel set the chain doesn't hold: it still wins, but its
+    /// witness fails.
+    fn in_unknown_set(aged: &AgedNote) -> AgedNote {
+        let mut aged = clone_aged(aged);
+        aged.note.note_set = NoteSetIndex::Channel(ChannelId::from([7; 32]));
+        aged
+    }
+
+    fn clone_aged(aged: &AgedNote) -> AgedNote {
+        AgedNote {
+            note: aged.note.clone(),
+            aged_path: aged.aged_path.clone(),
+            key_id: aged.key_id.clone(),
+        }
+    }
+
     /// A reward config with claiming disabled, standing in for a real
     /// deployment config in tests.
     fn disabled_reward_config() -> RewardPoWConfig {
@@ -837,6 +761,63 @@ mod pol_tests {
             slot_window: core::num::NonZeroU64::new(100).unwrap(),
         }
     }
+
+    /// The costs of the deployments' current gas profile.
+    const GAS_PROFILE: GasProfile = GasProfile {
+        transfer: Gas::new(10),
+        channel_config: Gas::new(24),
+        channel_inscribe: Gas::new(26),
+        channel_deposit: Gas::new(26),
+        channel_withdraw: Gas::new(33),
+        sdp_declare: Gas::new(1693),
+        sdp_withdraw: Gas::new(0),
+        sdp_active: Gas::new(15117),
+        claim_pow_reward: Gas::new(1506),
+        kilobyte: Gas::new(30),
+        note_set: Gas::new(8961),
+        proof: Gas::new(4177),
+        root: Gas::new(2332),
+        buffered: Gas::new(60),
+        nullifier: Gas::new(1758),
+        commitment: Gas::new(58),
+        signature: Gas::new(557),
+        user_step: Gas::new(28),
+    };
+
+    /// The genesis parameters of a test chain: the supply cap and the genesis
+    /// gas prices of the deployments.
+    pub fn genesis_parameters() -> GenesisParameters {
+        GenesisParameters {
+            chain_id: "test".to_owned().try_into().unwrap(),
+            start_time: GenesisTime::new(0),
+            epoch_nonce: Fr::from(0u64),
+            max_supply: 10_000_000_000_000_000_000,
+            pow_reward_pool: 0,
+            rewards_reserve: 1_000_000_000_000_000_000,
+            storage_gas_price: 1_000_000_000.try_into().unwrap(),
+            execution_gas_price: 1_000_000_000.try_into().unwrap(),
+        }
+    }
+
+    /// The block rewards of the specification, on the supply cap of the
+    /// deployments and a block every 30 seconds.
+    const BLOCK_REWARDS: lb_ledger::config::BlockRewardsConfig =
+        lb_ledger::config::BlockRewardsConfig::new(
+            lb_ledger::config::BlockRewardsParameters {
+                max_emission_rate: ProperFraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+                min_emission_rate: NonNegativeRatio::new(0, NonZero::new(1).unwrap()),
+                stake_target: ProperFraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                stake_deviation_weight: NonNegativeRatio::new(1, NonZero::new(4).unwrap()),
+                pooled_fees_weight: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                pooled_fees_window: NonZero::new(120).unwrap(),
+                blend_share: ProperFraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+            },
+            10_000_000_000_000_000_000,
+            NonZero::new(1).unwrap(),
+            ProperFraction::new(1, NonZero::new(30).unwrap()).unwrap(),
+        )
+        .unwrap();
 
     pub fn test_config() -> lb_ledger::Config {
         lb_ledger::Config {
@@ -879,8 +860,10 @@ mod pol_tests {
             max_transactions: 1024,
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
             execution_market: lb_ledger::config::ExecutionMarketConfig {
-                max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_193_460).unwrap(),
+                max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
                 fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                 ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
@@ -888,27 +871,8 @@ mod pol_tests {
                 max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                 ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
-            block_rewards: lb_ledger::config::BlockRewardsConfig::new(
-                3_000_000_000,
-                120_000_000.try_into().unwrap(),
-                10_512,
-                NonNegativeRatio::new(62_500, 657.try_into().unwrap()),
-                ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
-            )
-            .unwrap(),
-            gas_profile: lb_core::mantle::gas::GasProfile {
-                transfer: 590.into(),
-                channel_config: 56.into(),
-                channel_inscribe: 56.into(),
-                channel_deposit: 590.into(),
-                channel_withdraw: 56.into(),
-                channel_transfer: 56.into(),
-                sdp_declare: 646.into(),
-                sdp_withdraw: 590.into(),
-                sdp_active: 590.into(),
-                leader_claim: 580.into(),
-                claim_pow_reward: 1.into(),
-            },
+            block_rewards: BLOCK_REWARDS,
+            gas_profile: GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),
@@ -932,91 +896,42 @@ mod pol_tests {
         async fn check_winning_with_key(
             &self,
             _: Self::KeyId,
-            utxo: &Utxo,
+            note: &Note,
             leader_public: &LeaderPublic,
-        ) -> Result<bool, overwatch::DynError> {
-            let sk = ZkKey::new(Fr::from(0u64));
+        ) -> Result<bool, DynError> {
+            let nullifier_key = ZkKey::new(Fr::from(0u64)).nullifier_key();
             Ok(check_winning(
-                *utxo,
+                note,
                 *leader_public,
-                &sk.to_public_key(),
-                Fr::from(0u64),
+                nullifier_key,
+                nullifier_key,
             ))
         }
 
-        async fn build_private_inputs_for_winning_utxo_and_slot(
+        async fn build_private_inputs(
             &self,
             _: Self::KeyId,
-            utxo: &Utxo,
-            epoch_state: &EpochState,
             public_inputs: LeaderPublic,
-            latest_tree: &UtxoTree,
-        ) -> Result<(LeaderPrivate, Ed25519Key), PrivateInputsError> {
-            let aged_path = epoch_state
-                .utxo_merkle_path(utxo)
-                .ok_or(PrivateInputsError::AgedNoteNotFound)?;
-            let latest_path = latest_tree
-                .path(&utxo.id())
-                .ok_or(PrivateInputsError::LatestNoteNotFound)?;
-            // Generate a random one-time Ed25519 key for P_LEAD (as per PoL
-            // spec)
-            let leader_signing_key = Ed25519Key::generate(&mut UnwrapErr(SysRng));
-            let leader_pk = leader_signing_key.public_key();
-            let leader_private = LeaderPrivate::new(
+            wallet: PolWalletInputsData,
+            reward_value: Value,
+        ) -> Result<LeaderPrivate, PrivateInputsError> {
+            let nullifier_key = ZkKey::new(Fr::from(0u64)).nullifier_key();
+            let wallet = PolWalletInputsData {
+                nullifier_key,
+                staking_secret_key: nullifier_key,
+                ..wallet
+            };
+            Ok(LeaderPrivate::new(
                 public_inputs,
-                *utxo,
-                &aged_path,
-                &latest_path,
+                wallet,
                 Fr::from(0u64),
-                &leader_pk,
-            );
-            Ok((leader_private, leader_signing_key))
+                reward_value,
+            ))
         }
-    }
-
-    struct DummyWallet;
-
-    impl ServiceData for DummyWallet {
-        type Settings = WalletServiceSettings;
-        type State = NoState<Self::Settings>;
-        type StateOperator = NoOperator<Self::State>;
-        type Message = WalletMsg;
-    }
-
-    impl WalletServiceData for DummyWallet {
-        type Kms = ();
-        type Cryptarchia = ();
-        type Tx = ();
-    }
-
-    impl DummyWallet {
-        fn spawn() -> WalletApi<Self, TestRuntimeServiceId> {
-            let (msg_sender, mut msg_receiver) = mpsc::channel(10);
-
-            tokio::spawn(async move {
-                while let Some(msg) = msg_receiver.recv().await {
-                    if let WalletMsg::GenerateNewVoucherSecret { resp_tx } = msg {
-                        drop(resp_tx.send(Ok(dummy_voucher_cm())));
-                    }
-                }
-            });
-
-            WalletApi::<Self, TestRuntimeServiceId>::new(OutboundRelay::new(msg_sender))
-        }
-    }
-
-    const DUMMY_VOUCHER_CM_BYTES: [u8; 32] = [99u8; 32];
-
-    fn dummy_voucher_cm() -> VoucherCm {
-        fr_from_bytes_unchecked(&DUMMY_VOUCHER_CM_BYTES).into()
     }
 
     #[derive(Debug)]
     struct TestRuntimeServiceId;
-
-    impl AsServiceId<DummyWallet> for TestRuntimeServiceId {
-        const SERVICE_ID: Self = Self;
-    }
 
     impl Display for TestRuntimeServiceId {
         fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

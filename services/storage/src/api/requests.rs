@@ -14,12 +14,6 @@ use tokio::sync::oneshot::Sender;
 
 use crate::{backend::StorageTransaction, rocksdb::Transaction};
 
-/// A key and its value, ready to write to storage.
-pub struct KeyValuePair {
-    pub key: Bytes,
-    pub value: Bytes,
-}
-
 /// Messages accepted by the storage service.
 pub enum StorageMsg {
     Load {
@@ -37,6 +31,18 @@ pub enum StorageMsg {
         key: Bytes,
         value: Bytes,
     },
+    /// A [`Self::Store`] answered once the value is written, with the result of
+    /// the write.
+    StoreConfirmed {
+        key: Bytes,
+        value: Bytes,
+        reply_channel: Sender<Result<(), String>>,
+    },
+    /// One atomic batch, answered once all entries have been written.
+    BulkStoreConfirmed {
+        items: HashMap<Bytes, Bytes>,
+        reply_channel: Sender<Result<(), String>>,
+    },
     Remove {
         key: Bytes,
         reply_channel: Sender<Option<Bytes>>,
@@ -50,18 +56,17 @@ pub enum StorageMsg {
         header_id: HeaderId,
         response_tx: Sender<Option<Bytes>>,
     },
-    StoreBlockDataAndRecovery {
+    StoreBlockData {
         header_id: HeaderId,
         parent_id: HeaderId,
         block: Bytes,
         events: Bytes,
         immutable_ids: BTreeMap<Slot, HeaderId>,
-        recovery_writes: Vec<KeyValuePair>,
         response_tx: Sender<Result<(), String>>,
     },
-    RemoveBlock {
-        header_id: HeaderId,
-        response_tx: Sender<Option<Bytes>>,
+    RemoveBlocks {
+        header_ids: Vec<HeaderId>,
+        response_tx: Sender<Result<(), String>>,
     },
     GetBlockParent {
         header_id: HeaderId,
@@ -71,9 +76,8 @@ pub enum StorageMsg {
         header_id: HeaderId,
         response_tx: Sender<Option<Bytes>>,
     },
-    StoreImmutableBlockIdsAndRecovery {
+    StoreImmutableBlockIds {
         ids: BTreeMap<Slot, HeaderId>,
-        recovery_writes: Vec<KeyValuePair>,
         response_tx: Sender<Result<(), String>>,
     },
     GetImmutableBlockId {
@@ -116,11 +120,13 @@ impl StorageMsg {
             | Self::ScanImmutableBlockIdsReverse { .. }
             | Self::GetTransactions { .. } => true,
             Self::Store { .. }
+            | Self::StoreConfirmed { .. }
+            | Self::BulkStoreConfirmed { .. }
             | Self::Remove { .. }
             | Self::Execute { .. }
-            | Self::StoreBlockDataAndRecovery { .. }
-            | Self::RemoveBlock { .. }
-            | Self::StoreImmutableBlockIdsAndRecovery { .. }
+            | Self::StoreBlockData { .. }
+            | Self::RemoveBlocks { .. }
+            | Self::StoreImmutableBlockIds { .. }
             | Self::StoreTransactions { .. }
             | Self::RemoveTransactions { .. } => false,
         }
@@ -148,20 +154,23 @@ impl Debug for StorageMsg {
             Self::Store { key, value } => {
                 write!(f, "Store {{ {key:?}, {value:?}}}")
             }
+            Self::StoreConfirmed { key, value, .. } => {
+                write!(f, "StoreConfirmed {{ {key:?}, {value:?}}}")
+            }
+            Self::BulkStoreConfirmed { items, .. } => f
+                .debug_struct("BulkStoreConfirmed")
+                .field("entries", &items.len())
+                .finish(),
             Self::Remove { key, .. } => {
                 write!(f, "Remove {{ {key:?} }}")
             }
             Self::Execute { .. } => write!(f, "Execute transaction"),
             Self::GetBlock { .. } => write!(f, "GetBlock {{ .. }}"),
-            Self::StoreBlockDataAndRecovery { .. } => {
-                write!(f, "StoreBlockDataAndRecovery {{ .. }}")
-            }
-            Self::RemoveBlock { .. } => write!(f, "RemoveBlock {{ .. }}"),
+            Self::StoreBlockData { .. } => write!(f, "StoreBlockData {{ .. }}"),
+            Self::RemoveBlocks { .. } => write!(f, "RemoveBlocks {{ .. }}"),
             Self::GetBlockParent { .. } => write!(f, "GetBlockParent {{ .. }}"),
             Self::GetBlockEvents { .. } => write!(f, "GetBlockEvents {{ .. }}"),
-            Self::StoreImmutableBlockIdsAndRecovery { .. } => {
-                write!(f, "StoreImmutableBlockIdsAndRecovery {{ .. }}")
-            }
+            Self::StoreImmutableBlockIds { .. } => write!(f, "StoreImmutableBlockIds {{ .. }}"),
             Self::GetImmutableBlockId { .. } => write!(f, "GetImmutableBlockId {{ .. }}"),
             Self::ScanImmutableBlockIds { .. } => write!(f, "ScanImmutableBlockIds {{ .. }}"),
             Self::ScanImmutableBlockIdsReverse { .. } => {

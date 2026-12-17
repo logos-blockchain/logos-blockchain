@@ -375,6 +375,11 @@ where
                             "Gateway changed from {old_gateway:?} to {new_gateway:?}, triggering address re-mapping",
                         );
 
+                        // The mapping is the old gateway's: drop it before the
+                        // state machine reacts, so that no result of it reaches
+                        // the state machine after the change.
+                        self.address_mapper_behaviour.stop();
+
                         let local_address = self.gateway_facing_listen_address().cloned();
                         self.state_machine.on_event(
                             &address_mapper::Event::DefaultGatewayChanged {
@@ -402,7 +407,22 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        net::IpAddr,
+        sync::Arc,
+        task::Waker,
+    };
+
+    use libp2p::core::transport::ListenerId;
+    use rand::{SeedableRng as _, rngs::StdRng};
+    use tokio::{sync::Notify, time};
+
     use super::*;
+    use crate::{
+        behaviour::nat::address_mapper::errors::AddressMapperError,
+        config::{GatewaySettings, NatMappingSettings},
+    };
 
     #[test]
     fn first_listen_address_on_the_default_interface_is_selected() {
@@ -469,6 +489,245 @@ mod tests {
                 !is_plausible_candidate(&candidate.parse().unwrap(), &listen_addresses),
                 "{candidate}"
             );
+        }
+    }
+
+    const OLD_GATEWAY: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 1);
+    const OLD_INTERFACE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 10);
+    const NEW_GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
+    const NEW_INTERFACE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 10);
+    /// An interface that the node does not listen on.
+    const UNLISTENED_INTERFACE: Ipv4Addr = Ipv4Addr::new(172, 16, 0, 10);
+    const EXTERNAL_ADDRESS: &str = "/ip4/1.2.3.4/udp/3000/quic-v1";
+
+    thread_local! {
+        /// The default gateway and the address of the interface that faces it.
+        static NETWORK: Cell<(Ipv4Addr, Ipv4Addr)> =
+            const { Cell::new((OLD_GATEWAY, OLD_INTERFACE)) };
+        /// How the gateway answers the mapping requests to come.
+        static ANSWER: Cell<Answer> = const { Cell::new(Answer::Mapped) };
+        /// The local addresses of the mapping requests, in order.
+        static REQUESTS: RefCell<Vec<Multiaddr>> = const { RefCell::new(Vec::new()) };
+        /// Notified whenever the node looks up the default gateway.
+        static GATEWAY_LOOKUP: Arc<Notify> = Arc::new(Notify::new());
+    }
+
+    /// How the gateway answers a mapping request.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// It maps the address at once.
+        Mapped,
+        /// It refuses at once.
+        Refused,
+        /// It maps the address when the node next looks up the default
+        /// gateway: in the poll that notices a gateway change, after the
+        /// address mapper's turn.
+        MappedOnGatewayLookup,
+    }
+
+    struct MockDetector;
+
+    impl GatewayDetector for MockDetector {
+        fn detect() -> Result<IpAddr, String> {
+            GATEWAY_LOOKUP.with(|lookup| lookup.notify_waiters());
+            Ok(NETWORK.get().0.into())
+        }
+
+        fn default_interface_addresses() -> Result<Vec<Ipv4Addr>, String> {
+            Ok(vec![NETWORK.get().1])
+        }
+    }
+
+    struct MockMapper;
+
+    #[async_trait::async_trait]
+    impl NatMapper for MockMapper {
+        async fn map_address(
+            address: &Multiaddr,
+            _settings: NatMappingSettings,
+        ) -> Result<Multiaddr, AddressMapperError> {
+            REQUESTS.with_borrow_mut(|requests| requests.push(address.clone()));
+            match ANSWER.get() {
+                Answer::Mapped => {}
+                Answer::Refused => {
+                    return Err(AddressMapperError::PortMappingFailed(
+                        "Mock refusal".to_owned(),
+                    ));
+                }
+                Answer::MappedOnGatewayLookup => {
+                    let lookup = GATEWAY_LOOKUP.with(Arc::clone);
+                    lookup.notified().await;
+                }
+            }
+            Ok(EXTERNAL_ADDRESS.parse().unwrap())
+        }
+    }
+
+    type TestBehaviour = InnerNatBehaviour<StdRng, MockMapper, MockDetector>;
+
+    /// What the address mapper is doing for the listen address on the old
+    /// network when the default gateway changes.
+    #[derive(Debug, Clone, Copy)]
+    enum MapperState {
+        /// Nothing: the state machine is testing whether the address is public.
+        Idle,
+        /// Waiting for the gateway to map the address.
+        Mapping,
+        /// Keeping up the mapping, whose external address `AutoNAT` reached.
+        Active,
+        /// Waiting to retry the mapping that the gateway refused.
+        WaitRetry,
+    }
+
+    const MAPPER_STATES: [MapperState; 4] = [
+        MapperState::Idle,
+        MapperState::Mapping,
+        MapperState::Active,
+        MapperState::WaitRetry,
+    ];
+
+    fn listen_address(ip: Ipv4Addr) -> Multiaddr {
+        Multiaddr::empty()
+            .with(Protocol::Ip4(ip))
+            .with(Protocol::Udp(3000))
+            .with(Protocol::QuicV1)
+    }
+
+    /// The event of a mapping of `local_address`.
+    fn mapped(local_address: Multiaddr) -> address_mapper::Event {
+        address_mapper::Event::NewExternalMappedAddress {
+            local_address,
+            external_address: EXTERNAL_ADDRESS.parse().unwrap(),
+        }
+    }
+
+    /// Polls `behaviour` until it is pending and returns the events of the
+    /// address mapper meanwhile.
+    fn poll_mapper_events(behaviour: &mut TestBehaviour) -> Vec<address_mapper::Event> {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut events = Vec::new();
+        while let Poll::Ready(to_swarm) = behaviour.poll(&mut cx) {
+            if let ToSwarm::GenerateEvent(Either::Right(event)) = to_swarm {
+                events.push(event);
+            }
+        }
+        events
+    }
+
+    /// Settings under which the node notices a gateway change before the
+    /// address mapper retries a mapping that the gateway refused.
+    fn traversal_settings() -> TraversalSettings {
+        TraversalSettings {
+            gateway_monitor: GatewaySettings {
+                check_interval: Duration::from_secs(1),
+            },
+            ..TraversalSettings::default()
+        }
+    }
+
+    /// A behaviour on the old network, listening on an address there and on
+    /// one at `NEW_INTERFACE`, whose address mapper is in `mapper_state` for
+    /// the former.
+    fn behaviour_with(mapper_state: MapperState) -> TestBehaviour {
+        NETWORK.set((OLD_GATEWAY, OLD_INTERFACE));
+        let settings = traversal_settings();
+        let mut behaviour = InnerNatBehaviour::create(
+            StdRng::seed_from_u64(0),
+            &settings,
+            AddressMapperBehaviour::new(settings.mapping),
+            GatewayMonitor::new(settings.gateway_monitor),
+        );
+        for address in [listen_address(OLD_INTERFACE), listen_address(NEW_INTERFACE)] {
+            behaviour.on_swarm_event(FromSwarm::NewListenAddr(NewListenAddr {
+                listener_id: ListenerId::next(),
+                addr: &address,
+            }));
+        }
+
+        let answer = match mapper_state {
+            MapperState::Idle => return behaviour,
+            MapperState::Mapping => Answer::MappedOnGatewayLookup,
+            MapperState::Active => Answer::Mapped,
+            MapperState::WaitRetry => Answer::Refused,
+        };
+        ANSWER.set(answer);
+        // The state machine learns of the gateway, and has the address mapped.
+        behaviour
+            .state_machine
+            .on_event(&address_mapper::Event::DefaultGatewayChanged {
+                old_gateway: None,
+                new_gateway: OLD_GATEWAY.into(),
+                local_address: Some(listen_address(OLD_INTERFACE)),
+            });
+        let events = poll_mapper_events(&mut behaviour);
+        assert_eq!(REQUESTS.take(), [listen_address(OLD_INTERFACE)]);
+
+        if matches!(mapper_state, MapperState::Active) {
+            assert_eq!(events, [mapped(listen_address(OLD_INTERFACE))]);
+            behaviour
+                .state_machine
+                .on_event(&autonat::v2::client::Event {
+                    tested_addr: EXTERNAL_ADDRESS.parse().unwrap(),
+                    bytes_sent: 0,
+                    server: PeerId::random(),
+                    result: Ok(()),
+                });
+            poll_mapper_events(&mut behaviour);
+        }
+        behaviour
+    }
+
+    /// Moves the node to the network of `gateway`, on the interface at
+    /// `interface`, where the gateway maps addresses at once. Returns the
+    /// events of the address mapper from the change on, for long enough to
+    /// renew or retry the old mapping.
+    async fn change_network(
+        behaviour: &mut TestBehaviour,
+        gateway: Ipv4Addr,
+        interface: Ipv4Addr,
+    ) -> Vec<address_mapper::Event> {
+        NETWORK.set((gateway, interface));
+        ANSWER.set(Answer::Mapped);
+        let settings = traversal_settings();
+        time::advance(settings.gateway_monitor.check_interval).await;
+        let mut events = poll_mapper_events(behaviour);
+        time::advance(settings.mapping.lease_duration).await;
+        events.extend(poll_mapper_events(behaviour));
+        events
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gateway_change_maps_only_the_listen_address_facing_the_new_gateway() {
+        for mapper_state in MAPPER_STATES {
+            let mut behaviour = behaviour_with(mapper_state);
+
+            let events = change_network(&mut behaviour, NEW_GATEWAY, NEW_INTERFACE).await;
+
+            assert_eq!(
+                events,
+                [mapped(listen_address(NEW_INTERFACE))],
+                "{mapper_state:?}"
+            );
+            let requests = REQUESTS.take();
+            assert!(
+                requests
+                    .iter()
+                    .all(|address| address == &listen_address(NEW_INTERFACE)),
+                "{mapper_state:?}: {requests:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gateway_change_without_listen_address_facing_the_new_gateway_stops_mapping() {
+        for mapper_state in MAPPER_STATES {
+            let mut behaviour = behaviour_with(mapper_state);
+
+            let events = change_network(&mut behaviour, NEW_GATEWAY, UNLISTENED_INTERFACE).await;
+
+            assert!(events.is_empty(), "{mapper_state:?}: {events:?}");
+            let requests = REQUESTS.take();
+            assert!(requests.is_empty(), "{mapper_state:?}: {requests:?}");
         }
     }
 }

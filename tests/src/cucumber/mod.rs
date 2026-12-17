@@ -3,6 +3,7 @@ pub mod defaults;
 pub mod deployment;
 pub mod error;
 pub mod fee_reserve;
+pub mod k8s;
 pub mod runner;
 pub mod shared_steps;
 pub mod steps;

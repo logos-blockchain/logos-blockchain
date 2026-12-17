@@ -10,6 +10,7 @@
 use lb_core::mantle::Value as LogosBlockchainValue;
 
 // FFI-visible type (emitted by cbindgen)
+/// A token amount, counted in LEPTA: one LOGOS is `10^9` LEPTA.
 pub type Value = u64;
 
 // Compile-time type identity check

@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 lb-core                       = { features = ["openapi"], workspace = true }
+lb-groth16                    = { workspace = true }
 lb-key-management-system-keys = { features = ["openapi"], workspace = true }
 serde                         = { features = ["alloc", "derive"], workspace = true }
 serde_urlencoded              = { workspace = true }
@@ -21,7 +22,6 @@ serde_with                    = { features = ["macros"], workspace = true }
 time                          = { features = ["serde-well-known"], workspace = true }
 url                           = { workspace = true }
 utoipa                        = { features = ["macros"], workspace = true }
-validator                     = { features = ["derive"], workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

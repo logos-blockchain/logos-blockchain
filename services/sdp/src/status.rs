@@ -306,7 +306,7 @@ impl SdpBlendStatus {
 mod tests {
     use lb_core::{
         header::HeaderId,
-        mantle::{NoteId, TxHash},
+        mantle::{TxHash, notes::NoteCommitment},
         sdp::{Locator, Nonce, ProviderId, SNAPSHOT_FINALIZATION_DELAY, ServiceType},
     };
     use lb_key_management_system_keys::keys::{Ed25519Key, ZkPublicKey};
@@ -318,9 +318,11 @@ mod tests {
         Declaration {
             service_type: ServiceType::BlendNetwork,
             provider_id: ProviderId(Ed25519Key::from_bytes(&[1; 32]).public_key()),
-            service_note_id: NoteId(*ZkPublicKey::zero().as_fr()),
+            service_note: NoteCommitment(*ZkPublicKey::zero().as_fr()),
             locators: "/ip4/1.1.1.1/udp/3000".parse::<Locator>().unwrap().into(),
             zk_id: ZkPublicKey::zero(),
+            note_pk: ZkPublicKey::zero(),
+            note_stake_pk: ZkPublicKey::zero(),
             created,
             active: created.strict_add(SNAPSHOT_FINALIZATION_DELAY),
             withdraw_at,

@@ -21,9 +21,11 @@ mod v0_3_2;
 use core::{fmt, str::FromStr};
 use std::sync::LazyLock;
 
-use color_eyre::eyre::{Result, WrapErr as _, eyre};
+use anyhow::{Context as _, Result, anyhow};
 use regex::Regex;
 use serde_yaml::Value;
+
+use crate::config::keystore::Keystore;
 
 /// The top-level key holding a config's version.
 pub const VERSION_KEY: &str = "version";
@@ -69,7 +71,7 @@ impl fmt::Display for ConfigVersion {
 }
 
 impl FromStr for ConfigVersion {
-    type Err = color_eyre::Report;
+    type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
         /// A release tag as the release workflow accepts them, with the
@@ -86,7 +88,7 @@ impl FromStr for ConfigVersion {
         let (_, [major, minor, patch]) = RELEASE
             .captures(s)
             .ok_or_else(|| {
-                eyre!("`{s}` is not a version, expected `<major>.<minor>.<patch>` or `master`")
+                anyhow!("`{s}` is not a version, expected `<major>.<minor>.<patch>` or `master`")
             })?
             .extract();
         Ok(Self::Release(
@@ -102,7 +104,8 @@ pub struct Migration {
     /// The first release with the new format, or [`ConfigVersion::Master`]
     /// while unreleased.
     pub to: ConfigVersion,
-    pub migrate: fn(&mut Value) -> Result<()>,
+    /// Rewrites the config, with the keystore next to it when there is one.
+    pub migrate: fn(&mut Value, Option<&Keystore>) -> Result<()>,
 }
 
 /// Every migration, oldest first. Only the last may be unreleased.
@@ -113,24 +116,24 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
 
 /// Upgrades `config` to the format of this build and takes its `version` out.
 /// Returns the version it was in if a migration changed it.
-pub fn upgrade(config: &mut Value) -> Result<Option<ConfigVersion>> {
+pub fn upgrade(config: &mut Value, keystore: Option<&Keystore>) -> Result<Option<ConfigVersion>> {
     let current = ConfigVersion::current();
     let from = match config.as_mapping_mut().and_then(|c| c.remove(VERSION_KEY)) {
         None => UNVERSIONED,
         Some(version) => version
             .as_str()
-            .ok_or_else(|| eyre!("the config `{VERSION_KEY}` is not a string"))?
+            .ok_or_else(|| anyhow!("the config `{VERSION_KEY}` is not a string"))?
             .parse()?,
     };
     if from > current {
-        return Err(eyre!(
+        return Err(anyhow!(
             "the config was written by a newer node, {from}; this one is {current}"
         ));
     }
     let original = config.clone();
     for migration in pending(MIGRATIONS, from, current) {
-        (migration.migrate)(config)
-            .wrap_err_with(|| format!("upgrading the config from {from} to {}", migration.to))?;
+        (migration.migrate)(config, keystore)
+            .with_context(|| format!("upgrading the config from {from} to {}", migration.to))?;
     }
     Ok((*config != original).then_some(from))
 }
@@ -229,11 +232,11 @@ mod tests {
         let migrations = [
             Migration {
                 to: Release(0, 4, 0),
-                migrate: |_| Ok(()),
+                migrate: |_, _| Ok(()),
             },
             Migration {
                 to: Master,
-                migrate: |_| Ok(()),
+                migrate: |_, _| Ok(()),
             },
         ];
         let runs = |from, current| pending(&migrations, from, current).count();

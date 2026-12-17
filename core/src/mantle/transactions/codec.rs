@@ -6,8 +6,9 @@ use crate::{
     mantle::{
         OpRef,
         gas::ThresholdSource as _,
+        ops::{ChannelInscribeProof, zk_channel::prove::ZkChannelProveProof},
         transactions::{
-            thresholds::RunningThresholds,
+            thresholds::TxGasState,
             tx_list::{OpRefs, ops::OpsGasContext},
         },
     },
@@ -24,11 +25,18 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
     let encoded_ops_size = op_refs.encoded_length();
 
     let (_, ops_proofs_size) = op_refs.iter().fold(
-        (RunningThresholds::new(context), 0),
+        (TxGasState::new(context), 0),
         |(mut thresholds, total), op| {
             let proof_size = match op {
-                // Ed25519SigProof = Ed25519Signature
-                OpRef::ChannelInscribe(_) => ED25519_SIGNATURE_SIZE,
+                // ChannelInscribeOpProof = Ed25519Signature *ZkTransfer
+                OpRef::ChannelInscribe(operation) => {
+                    ChannelInscribeProof::encoded_length_for(operation)
+                }
+
+                // ZkChannelProveOpProof = *ZkTransfer Groth16Proof
+                OpRef::ZkChannelProve(operation) => {
+                    ZkChannelProveProof::encoded_length_for(operation)
+                }
 
                 // ChannelMultiSigProof
                 //
@@ -38,27 +46,21 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
                     thresholds.configuration_threshold(&operation.channel()),
                 ),
 
-                // ZkAndEd25519SigsProof = ZkSignature Ed25519Signature
-                OpRef::SDPDeclare(_) => COMPRESSED_PROOF_SIZE + ED25519_SIGNATURE_SIZE,
+                // ZkTransferAndEd25519SigProof = ZkTransfer Ed25519Signature
+                OpRef::SDPDeclare(_) | OpRef::SDPWithdraw(_) => {
+                    COMPRESSED_PROOF_SIZE + ED25519_SIGNATURE_SIZE
+                }
 
-                // ZkSigProof = ZkSignature = ProofOfClaimProof = Groth16
-                OpRef::SDPWithdraw(_)
-                | OpRef::SDPActive(_)
-                | OpRef::LeaderClaim(_)
-                | OpRef::Transfer(_)
-                | OpRef::ChannelDeposit(_) => COMPRESSED_PROOF_SIZE,
+                // Ed25519SigProof = Ed25519Signature
+                OpRef::SDPActive(_) | OpRef::ZkChannelInscribe(_) => ED25519_SIGNATURE_SIZE,
 
-                // ChannelMultiSigProof
-                OpRef::ChannelWithdraw(operation) => calculate_channel_multi_sig_proof_byte_size(
-                    thresholds.transfer_threshold(&operation.channel_id),
-                ),
+                // ZkTransferProof = ZkTransfer = Groth16Proof
+                OpRef::Transfer(_)
+                | OpRef::ChannelDeposit(_)
+                | OpRef::ChannelWithdraw(_)
+                | OpRef::ZkChannelDeposit(_) => COMPRESSED_PROOF_SIZE,
 
-                // ChannelMultiSigProof
-                OpRef::ChannelTransfer(operation) => calculate_channel_multi_sig_proof_byte_size(
-                    thresholds.transfer_threshold(&operation.channel_id),
-                ),
-
-                OpRef::ClaimPowReward(_) => 0, // no proof
+                OpRef::ClaimPowReward(_) | OpRef::ZkChannelCreate(_) => 0, // no proof
             };
             thresholds.apply(*op);
             (thresholds, total + proof_size)
@@ -72,37 +74,44 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
 mod tests {
     use std::collections::HashMap;
 
+    use ark_ff::{AdditiveGroup as _, Field as _};
     use lb_binary_codec::canonical::{
         BinaryDecode as _, CodecExamples as _, DecodeError, decode_fixture_hex,
     };
     use lb_groth16::Fr;
+    use lb_key_management_system_keys::keys::Ed25519Signature;
     use lb_utils::bounded::BoundedError;
 
     use super::*;
     use crate::mantle::{
-        Note, NoteId, Op, OpProof,
+        Op, OpProof,
         fixtures::{
             ops::op_values::{
-                CHANNEL_CONFIG, CHANNEL_CONFIG_HEX, CHANNEL_TRANSFER, CHANNEL_TRANSFER_HEX,
-                CHANNEL_WITHDRAW, CHANNEL_WITHDRAW_HEX, CLAIM_POW_REWARD, CLAIM_POW_REWARD_HEX,
-                DEPOSIT, DEPOSIT_HEX, EMPTY_COLUMN_HEX, FORK_DIGEST, FORK_DIGEST_HEX, INSCRIPTION,
-                INSCRIPTION_HEX, INSCRIPTION_PAYLOAD_HEX, LEADER_CLAIM, LEADER_CLAIM_HEX,
-                SDP_ACTIVE, SDP_ACTIVE_HEX, SDP_DECLARE, SDP_DECLARE_HEX, SDP_WITHDRAW,
-                SDP_WITHDRAW_HEX, TRANSFER, TRANSFER_HEX,
+                CHANNEL_CONFIG, CHANNEL_CONFIG_HEX, CHANNEL_WITHDRAW, CHANNEL_WITHDRAW_HEX,
+                CLAIM_POW_REWARD, CLAIM_POW_REWARD_HEX, DEPOSIT, DEPOSIT_HEX, EMPTY_COLUMN_HEX,
+                FORK_DIGEST, FORK_DIGEST_HEX, INSCRIPTION, INSCRIPTION_HEX,
+                INSCRIPTION_PAYLOAD_HEX, SDP_ACTIVE, SDP_ACTIVE_HEX, SDP_DECLARE, SDP_DECLARE_HEX,
+                SDP_WITHDRAW, SDP_WITHDRAW_HEX, TRANSFER, TRANSFER_HEX, ZK_CHANNEL_CREATE,
+                ZK_CHANNEL_CREATE_PAYLOAD_HEX, ZK_CHANNEL_DEPOSIT, ZK_CHANNEL_DEPOSIT_PAYLOAD_HEX,
+                ZK_CHANNEL_INSCRIBE, ZK_CHANNEL_INSCRIBE_PAYLOAD_HEX, ZK_CHANNEL_PROVE,
+                ZK_CHANNEL_PROVE_PAYLOAD_HEX,
             },
             proofs::proof_values::{
-                ED25519_SIG, ED25519_SIG_HEX, POC_HEX, ZK_AND_ED25519_SIGS_HEX, ZK_SIG, ZK_SIG_HEX,
+                CHANNEL_INSCRIBE_PROOF, CHANNEL_INSCRIBE_PROOF_HEX, ED25519_SIG_HEX,
+                ZK_AND_ED25519_SIGS_HEX, ZK_TRANSFER, ZK_TRANSFER_HEX,
             },
         },
         gas::test_utils::GAS_PROFILE,
-        ledger::{BoundedInputs, BoundedOutputs, Outputs, verification_mode::StandardMode},
+        ledger::verification_mode::StandardMode,
+        notes::{InputNullifiers, NoteCommitment, NoteNullifier, OutputCommitments},
         ops::{
+            ZkTransferProof,
             channel::{
-                channel_transfer::ChannelTransferOp,
+                ChannelId,
                 deposit::Metadata,
-                inscribe::{Inscription, InscriptionOp},
-                withdraw::ChannelWithdrawOp,
+                inscribe::{Inscription, InscriptionOp, MiniBlock, Step},
             },
+            op_proof::samples::SampleProof as _,
             transfer::TransferOp,
         },
         transactions::{GasPrices, OpProofs, Ops, SignedOps, TxList, states::Unverified},
@@ -111,16 +120,13 @@ mod tests {
     // Both the empty and single-operation transactions have a one-byte count.
     const TRANSACTION_PREFIX_BYTES: usize = FORK_DIGEST_HEX.len() / 2 + EMPTY_COLUMN_HEX.len() / 2;
 
+    fn context(configuration_thresholds: HashMap<ChannelId, u16>) -> OpsGasContext {
+        OpsGasContext::new(configuration_thresholds, GasPrices::new(0, 0), GAS_PROFILE)
+    }
+
     #[test]
     fn minimum_signed_transaction_size_matches_fixtures() {
-        let gas_context = OpsGasContext::new(
-            [CHANNEL_WITHDRAW.channel_id, CHANNEL_TRANSFER.channel_id]
-                .map(|channel| (channel, 2))
-                .into(),
-            [(CHANNEL_CONFIG.channel(), 2)].into(),
-            GasPrices::new(0, 0),
-            GAS_PROFILE,
-        );
+        let gas_context = context([(CHANNEL_CONFIG.channel(), 2)].into());
         for fixture in SignedOps::<Unverified, StandardMode>::fixtures() {
             assert_eq!(
                 minimum_signed_transaction_size(&fixture.value.op_refs(), &gas_context),
@@ -131,77 +137,82 @@ mod tests {
 
     #[test]
     fn minimum_signed_transaction_size_counts_each_proof_type() {
-        let gas_context = OpsGasContext::new(
-            [
-                (CHANNEL_WITHDRAW.channel_id, 1),
-                (CHANNEL_TRANSFER.channel_id, 2),
-            ]
-            .into(),
-            HashMap::new(),
-            GasPrices::new(0, 0),
-            GAS_PROFILE,
-        );
-        for (op, op_hex, proof_bytes) in [
+        let gas_context = context(HashMap::new());
+        // An operation without a full vector is its opcode and its payload.
+        let zk_channel_op_bytes = |payload_hex: &str| 1 + payload_hex.len() / 2;
+        for (op, op_bytes, proof_bytes) in [
             (
                 Op::Transfer(TRANSFER.clone()),
-                TRANSFER_HEX,
-                ZK_SIG_HEX.len() / 2,
+                TRANSFER_HEX.len() / 2,
+                ZK_TRANSFER_HEX.len() / 2,
             ),
             (
                 Op::ChannelConfig(CHANNEL_CONFIG.clone()),
-                CHANNEL_CONFIG_HEX,
+                CHANNEL_CONFIG_HEX.len() / 2,
                 2,
             ),
             (
                 Op::ChannelInscribe(INSCRIPTION.clone()),
-                INSCRIPTION_HEX,
-                ED25519_SIG_HEX.len() / 2,
+                INSCRIPTION_HEX.len() / 2,
+                CHANNEL_INSCRIBE_PROOF_HEX.len() / 2,
             ),
             (
                 Op::ChannelDeposit(DEPOSIT.clone()),
-                DEPOSIT_HEX,
-                ZK_SIG_HEX.len() / 2,
+                DEPOSIT_HEX.len() / 2,
+                ZK_TRANSFER_HEX.len() / 2,
             ),
             (
                 Op::ChannelWithdraw(CHANNEL_WITHDRAW.clone()),
-                CHANNEL_WITHDRAW_HEX,
-                2 + 66,
-            ),
-            (
-                Op::ChannelTransfer(CHANNEL_TRANSFER.clone()),
-                CHANNEL_TRANSFER_HEX,
-                2 + 2 * 66,
+                CHANNEL_WITHDRAW_HEX.len() / 2,
+                ZK_TRANSFER_HEX.len() / 2,
             ),
             (
                 Op::SDPDeclare(SDP_DECLARE.clone()),
-                SDP_DECLARE_HEX,
+                SDP_DECLARE_HEX.len() / 2,
                 ZK_AND_ED25519_SIGS_HEX.len() / 2,
             ),
             (
-                Op::SDPWithdraw(*SDP_WITHDRAW),
-                SDP_WITHDRAW_HEX,
-                ZK_SIG_HEX.len() / 2,
+                Op::SDPWithdraw(SDP_WITHDRAW.clone()),
+                SDP_WITHDRAW_HEX.len() / 2,
+                ZK_AND_ED25519_SIGS_HEX.len() / 2,
             ),
             (
                 Op::SDPActive(SDP_ACTIVE.clone()),
-                SDP_ACTIVE_HEX,
-                ZK_SIG_HEX.len() / 2,
-            ),
-            (
-                Op::LeaderClaim(LEADER_CLAIM.clone()),
-                LEADER_CLAIM_HEX,
-                POC_HEX.len() / 2,
+                SDP_ACTIVE_HEX.len() / 2,
+                ED25519_SIG_HEX.len() / 2,
             ),
             (
                 Op::ClaimPowReward(CLAIM_POW_REWARD.clone()),
-                CLAIM_POW_REWARD_HEX,
+                CLAIM_POW_REWARD_HEX.len() / 2,
                 0,
+            ),
+            (
+                Op::ZkChannelCreate(ZK_CHANNEL_CREATE.clone()),
+                zk_channel_op_bytes(ZK_CHANNEL_CREATE_PAYLOAD_HEX),
+                0,
+            ),
+            (
+                Op::ZkChannelInscribe(ZK_CHANNEL_INSCRIBE.clone()),
+                zk_channel_op_bytes(ZK_CHANNEL_INSCRIBE_PAYLOAD_HEX),
+                ED25519_SIG_HEX.len() / 2,
+            ),
+            (
+                Op::ZkChannelDeposit(ZK_CHANNEL_DEPOSIT.clone()),
+                zk_channel_op_bytes(ZK_CHANNEL_DEPOSIT_PAYLOAD_HEX),
+                ZK_TRANSFER_HEX.len() / 2,
+            ),
+            // One ZK transfer for its one transfer, and the proof of its state
+            // transition.
+            (
+                Op::ZkChannelProve(ZK_CHANNEL_PROVE.clone()),
+                zk_channel_op_bytes(ZK_CHANNEL_PROVE_PAYLOAD_HEX),
+                2 * ZK_TRANSFER_HEX.len() / 2,
             ),
         ] {
             let tx = Ops::new(FORK_DIGEST, [op]);
             assert_eq!(
                 minimum_signed_transaction_size(&tx.by_ref(), &gas_context),
-                TRANSACTION_PREFIX_BYTES + op_hex.len() / 2 + proof_bytes,
+                TRANSACTION_PREFIX_BYTES + op_bytes + proof_bytes,
                 "operation {:?}",
                 tx.iter().next().unwrap(),
             );
@@ -215,53 +226,29 @@ mod tests {
             channel_id: channel,
             ..INSCRIPTION.clone()
         });
-        let withdraw = Op::ChannelWithdraw(ChannelWithdrawOp {
-            channel_id: channel,
-            ..CHANNEL_WITHDRAW.clone()
-        });
-        let transfer = Op::ChannelTransfer(ChannelTransferOp {
-            channel_id: channel,
-            ..CHANNEL_TRANSFER.clone()
-        });
         let config = Op::ChannelConfig(CHANNEL_CONFIG.clone());
 
         // A multisig has a two-byte count and 66 bytes per indexed signature.
-        // The configuration fixture sets the configuration and transfer
-        // thresholds to 2 and 22.
-        let cases = [
-            (
-                OpsGasContext::new(
-                    HashMap::new(),
-                    HashMap::new(),
-                    GasPrices::new(0, 0),
-                    GAS_PROFILE,
-                ),
-                1,
-                1,
-            ),
-            (
-                OpsGasContext::new(
-                    [(channel, 3)].into(),
-                    [(channel, 4)].into(),
-                    GasPrices::new(0, 0),
-                    GAS_PROFILE,
-                ),
-                3,
-                4,
-            ),
-        ];
-        for (context, transfer_before, config_before) in cases {
+        // The configuration fixture sets the configuration threshold to 2, and
+        // an inscription leaves the thresholds as they are.
+        for (context, config_before) in [
+            (context(HashMap::new()), 0),
+            (context([(channel, 3)].into()), 3),
+        ] {
             let mut expected_size = TRANSACTION_PREFIX_BYTES;
             let mut tx = Ops::new(FORK_DIGEST, TxList::empty());
             for (operation, op_hex, proof_bytes) in [
-                (inscribe.clone(), INSCRIPTION_HEX, ED25519_SIG_HEX.len() / 2),
                 (
-                    withdraw.clone(),
-                    CHANNEL_WITHDRAW_HEX,
-                    2 + transfer_before * 66,
+                    inscribe.clone(),
+                    INSCRIPTION_HEX,
+                    CHANNEL_INSCRIBE_PROOF_HEX.len() / 2,
                 ),
                 (config.clone(), CHANNEL_CONFIG_HEX, 2 + config_before * 66),
-                (transfer.clone(), CHANNEL_TRANSFER_HEX, 2 + 22 * 66),
+                (
+                    inscribe.clone(),
+                    INSCRIPTION_HEX,
+                    CHANNEL_INSCRIBE_PROOF_HEX.len() / 2,
+                ),
                 (config.clone(), CHANNEL_CONFIG_HEX, 2 + 2 * 66),
             ] {
                 tx.try_push(operation).unwrap();
@@ -279,17 +266,12 @@ mod tests {
     #[test]
     fn minimum_signed_transaction_size_tracks_large_variable_payloads() {
         const LARGE_PAYLOAD_SIZE: usize = 1_835_008;
-        let gas_context = OpsGasContext::new(
-            HashMap::new(),
-            HashMap::new(),
-            GasPrices::new(0, 0),
-            GAS_PROFILE,
-        );
+        let gas_context = context(HashMap::new());
         let fixed_bytes = TRANSACTION_PREFIX_BYTES
             + (INSCRIPTION_HEX.len()
                 + DEPOSIT_HEX.len()
-                + ED25519_SIG_HEX.len()
-                + ZK_SIG_HEX.len())
+                + CHANNEL_INSCRIBE_PROOF_HEX.len()
+                + ZK_TRANSFER_HEX.len())
                 / 2
             - INSCRIPTION.inscription.len()
             - DEPOSIT.metadata.len();
@@ -323,8 +305,8 @@ mod tests {
             );
 
             let proofs = OpProofs::from([
-                OpProof::Ed25519Sig(*ED25519_SIG),
-                OpProof::ZkSig(ZK_SIG.clone()),
+                OpProof::ChannelInscribe(CHANNEL_INSCRIBE_PROOF.clone()),
+                OpProof::ZkTransfer(*ZK_TRANSFER),
             ]);
             let tx = SignedOps::<Unverified, StandardMode>::from_parts(ops, proofs).unwrap();
             let encoded = tx.encode();
@@ -333,6 +315,39 @@ mod tests {
                 .unwrap_or_else(|error| panic!("decoding failed for {case}: {error}"));
             assert!(decoded == tx, "decoded transaction differs for {case}");
         }
+    }
+
+    #[test]
+    fn minimum_size_counts_one_zk_transfer_per_step() {
+        let step = Step {
+            inputs: [NoteNullifier(Fr::ONE)].into(),
+            outputs: OutputCommitments::default(),
+            commitment_merkle_root: Fr::ZERO,
+            inscription: Inscription::default(),
+        };
+        let ops = Ops::new(
+            FORK_DIGEST,
+            [Op::ChannelInscribe(InscriptionOp {
+                mini_blocks: [MiniBlock::from([step.clone(), step])].into(),
+                ..InscriptionOp::sample()
+            })],
+        );
+        let proof = ChannelInscribeProof::new(
+            Ed25519Signature::zero(),
+            vec![ZkTransferProof::sample(), ZkTransferProof::sample()],
+        );
+        let signed = SignedOps::<Unverified, StandardMode>::from_parts(
+            ops.clone(),
+            OpProofs::from([OpProof::ChannelInscribe(proof)]),
+        )
+        .unwrap();
+        assert_eq!(
+            minimum_signed_transaction_size(
+                &ops.by_ref(),
+                &OpsGasContext::new(HashMap::new(), GasPrices::new(0, 0), GAS_PROFILE)
+            ),
+            signed.encode().len()
+        );
     }
 
     #[test]
@@ -367,36 +382,31 @@ mod tests {
     #[test]
     fn transfer_accepts_full_one_byte_input_and_output_columns() {
         let count = usize::from(u8::MAX);
-        let note = Note::new(2, Fr::from(3u64).into());
         let inputs =
-            BoundedInputs::try_from_iter((0..u8::MAX).map(|i| NoteId(Fr::from(u64::from(i)))))
+            InputNullifiers::try_from_iter((0..u8::MAX).map(|i| NoteNullifier(Fr::from(i))))
                 .unwrap();
-        let outputs = BoundedOutputs::from([note; u8::MAX as usize]);
-        let transfer = TransferOp::new(inputs.into(), Outputs::new(outputs));
+        let outputs =
+            OutputCommitments::try_from(vec![NoteCommitment(Fr::from(3u64)); count]).unwrap();
+        let transfer = TransferOp::new(inputs, outputs, Fr::ZERO, 0);
         let mut wire = vec![u8::MAX];
         for index in 0..u8::MAX {
-            let mut note_id = [0; 32];
-            note_id[0] = index;
-            wire.extend_from_slice(&note_id);
+            let mut nullifier = [0; 32];
+            nullifier[0] = index;
+            wire.extend_from_slice(&nullifier);
         }
         wire.push(u8::MAX);
-        let note_bytes = decode_fixture_hex(
-            "02000000000000000300000000000000000000000000000000000000000000000000000000000000",
-        );
-        wire.extend(note_bytes.repeat(count));
+        let mut commitment = [0; 32];
+        commitment[0] = 3;
+        wire.extend(commitment.repeat(count));
+        // The commitment Merkle root and the excess value.
+        wire.extend([0; 32 + 8]);
         assert_eq!(TransferOp::decode_all(&wire, &()).unwrap(), transfer);
         assert_eq!(transfer.encode_to_vec(), wire);
 
-        let context = OpsGasContext::new(
-            HashMap::new(),
-            HashMap::new(),
-            GasPrices::new(0, 0),
-            GAS_PROFILE,
-        );
         let tx = Ops::new(FORK_DIGEST, [Op::Transfer(transfer)]);
         assert_eq!(
-            minimum_signed_transaction_size(&tx.by_ref(), &context),
-            TRANSACTION_PREFIX_BYTES + 1 + wire.len() + ZK_SIG_HEX.len() / 2,
+            minimum_signed_transaction_size(&tx.by_ref(), &context(HashMap::new())),
+            TRANSACTION_PREFIX_BYTES + 1 + wire.len() + ZK_TRANSFER_HEX.len() / 2,
         );
     }
 
@@ -419,12 +429,16 @@ mod tests {
 
     #[test]
     fn test_decode_accept_max_inscription_size() {
-        let data = vec![0x42; MAX_INSCRIPTION_SIZE as usize];
+        // The era limit holds the inscription and the inscriptions of its
+        // steps together.
+        let steps_inscriptions = INSCRIPTION.inscriptions_len() - INSCRIPTION.inscription.len();
+        let data = vec![0x42; MAX_INSCRIPTION_SIZE as usize - steps_inscriptions];
         let mut wire = decode_fixture_hex(INSCRIPTION_PAYLOAD_HEX);
         // Replace the length and payload between the channel and parent IDs.
         wire.splice(
             32..36 + INSCRIPTION.inscription.len(),
-            MAX_INSCRIPTION_SIZE
+            u32::try_from(data.len())
+                .unwrap()
                 .to_le_bytes()
                 .into_iter()
                 .chain(data.iter().copied()),

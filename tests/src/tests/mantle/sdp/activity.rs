@@ -11,6 +11,7 @@ use std::{
 
 use lb_chain_service::Epoch;
 use lb_common_http_client::Slot;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
     mantle::Value,
     sdp::{Declaration, NumberOfEpochs, ProviderId, ServiceType},
@@ -19,6 +20,7 @@ use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
 use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, NodeHttpClient, TopologyConfig as TfTopologyConfig,
+    configs::deployment::SdpFundingConfig,
 };
 use lb_utils::math::NonNegativeRatio;
 use logos_blockchain_tests::{
@@ -48,7 +50,11 @@ async fn sdp_blend_activity() {
         "mantle-sdp",
         DeploymentBuilder::new(
             TfTopologyConfig::with_node_numbers(NODE_COUNT)
-                .with_test_context(Some("sdp_blend_activity".to_owned())),
+                .with_test_context(Some("sdp_blend_activity".to_owned()))
+                .with_sdp_funding_config(SdpFundingConfig::new(
+                    SDP_FUNDING_VALUE_PER_NODE,
+                    SDP_FUNDING_NOTES_PER_NODE,
+                )),
         ),
         NODE_COUNT,
         ManualNodeLayout::SelectNodeSeed(0),
@@ -73,9 +79,10 @@ async fn sdp_blend_activity() {
         declarations.len()
     );
 
-    // Snapshot each provider's wallet initial balance.
-    let provider_zk_ids: Vec<ZkPublicKey> = declarations.values().map(|d| d.zk_id).collect();
-    let initial_balances = collect_provider_balances(&nodes, &provider_zk_ids).await;
+    // Snapshot each provider's wallet initial balance, under the public key of
+    // its service note, which its rewards are paid to.
+    let provider_note_pks: Vec<ZkPublicKey> = declarations.values().map(|d| d.note_pk).collect();
+    let initial_balances = collect_provider_balances(&nodes, &provider_note_pks).await;
 
     // Wait past `inactivity_period` so any activity messages produced by the
     // nodes have to refresh the `active` field on the declarations.
@@ -113,10 +120,10 @@ async fn sdp_blend_activity() {
     }
 
     // At least one provider's wallet balance must have grown.
-    let final_balances = collect_provider_balances(&nodes, &provider_zk_ids).await;
-    let anyone_paid = provider_zk_ids.iter().any(|zk_id| {
-        let before = initial_balances.get(zk_id).copied().unwrap_or(0);
-        let after = final_balances.get(zk_id).copied().unwrap_or(0);
+    let final_balances = collect_provider_balances(&nodes, &provider_note_pks).await;
+    let anyone_paid = provider_note_pks.iter().any(|note_pk| {
+        let before = initial_balances.get(note_pk).copied().unwrap_or(0);
+        let after = final_balances.get(note_pk).copied().unwrap_or(0);
         after > before
     });
     assert!(
@@ -125,13 +132,25 @@ async fn sdp_blend_activity() {
     );
 }
 
+/// What each provider's SDP wallet holds at genesis.
+const SDP_FUNDING_VALUE_PER_NODE: u64 = 10_000 * LEPTA_PER_LOGOS;
+/// The notes it is split into. An activity transaction holds its funding note
+/// until it is included or given up on, and reward notes alone cannot pay an
+/// activity fee at the genesis storage gas price, so with a single note the
+/// provider could not fund the next activity while one is still pending.
+const SDP_FUNDING_NOTES_PER_NODE: usize = 8;
+
+/// Long enough for a node on a small CI runner to apply and propose blocks in
+/// real time, so its activity proofs land within their target epoch.
+const SLOT_DURATION_IN_SECONDS: u64 = 2;
+
 const INACTIVITY_PERIOD: NumberOfEpochs = NumberOfEpochs::new(2);
 
 fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig {
     config
         .deployment
         .update_genesis_era_parameters(|parameters| {
-            parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
+            parameters.time.slot_duration_in_seconds = SLOT_DURATION_IN_SECONDS.try_into().unwrap();
 
             // Set the epoch length not too long to speed up the test,
             // but also not too short because we want blend nodes to collect
@@ -140,7 +159,9 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             parameters.cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
-                epoch_period_nonce_stabilization: 1.try_into().unwrap(),
+                // A longer window to settle the epoch nonce, so both nodes
+                // agree on it before they prove their activity with it.
+                epoch_period_nonce_stabilization: 2.try_into().unwrap(),
             };
             parameters.cryptarchia.security_param = NonZero::new(4).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
@@ -182,7 +203,7 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
     config
 }
 
-/// For each `zk_id`, ask every node for the wallet balance.
+/// For each key, ask every node for the wallet balance.
 async fn collect_provider_balances(
     nodes: &[StartedNode<LbcEnv>],
     zk_ids: &[ZkPublicKey],

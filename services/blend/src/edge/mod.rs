@@ -201,6 +201,11 @@ where
         )
         .await?;
 
+        // Chain-network takes requests once it's ready, which it is after the
+        // initial block download, however long that takes.
+        wait_until_services_are_ready!(&overwatch_handle, None, Dispatcher::ChainNetworkService)
+            .await?;
+
         let kms = KmsServiceApi::<PreloadKmsService<_>, RuntimeServiceId>::new(
             overwatch_handle.relay::<PreloadKmsService<_>>().await?,
         );
@@ -209,10 +214,10 @@ where
         // anymore, i.e., when we have libp2p integration with KMS.
         let non_ephemeral_signing_key = {
             let (sender, receiver) = oneshot::channel();
-            kms.execute(
+            Box::pin(kms.execute(
                 non_ephemeral_signing_key_id,
                 KeyOperators::Ed25519(Box::new(LeakSecretKeyOperator::new(sender))),
-            )
+            ))
             .await
             .expect("Failed to interact with KMS to fetch non-ephemeral signing key.");
             receiver

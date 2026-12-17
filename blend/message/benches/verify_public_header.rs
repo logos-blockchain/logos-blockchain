@@ -50,7 +50,7 @@ const NUM_BLEND_LAYERS: usize = 1;
 
 /// The size the payload body is padded to: the largest block proposal of an
 /// era that allows four uncles, so the signed message has its production size.
-const PAYLOAD_BODY_SIZE: u16 = 18_187;
+const PAYLOAD_BODY_SIZE: u16 = 18_197;
 
 /// Quota advertised by the proof fixture; the proven key index must stay below
 /// it.
@@ -116,10 +116,12 @@ static FIXTURE: LazyLock<(EncapsulatedMessage, RealProofsVerifier)> = LazyLock::
         // benchmark optimistic compared to production values.
         leader: LeaderInputs {
             pol_epoch_nonce: full_width_value(1001),
-            pol_ledger_aged: full_width_value(1002),
+            pol_eligible_aged: full_width_value(1002),
             message_quota: Quota::ONE,
             lottery_0: full_width_value(1003),
             lottery_1: full_width_value(1004),
+            pol_window_first_slot: 648_000,
+            pol_window_last_slot: 1_295_999,
         },
         pow: PowInputs::disabled(),
     };

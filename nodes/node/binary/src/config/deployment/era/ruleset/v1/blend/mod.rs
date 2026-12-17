@@ -9,7 +9,6 @@ use lb_blend_service::settings::{EraTimingSettings, max_data_message_delay_in_ro
 use lb_core::blend::core_quota;
 use lb_ledger::mantle::sdp::rewards::blend::RewardsParameters;
 use lb_utils::math::{NonNegativeRatio, PositiveRatio};
-use nutype::nutype;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -280,18 +279,33 @@ pub struct CommonSettings {
     pub data_replication_factor: u64,
 }
 
-#[nutype(
-    validate(greater_or_equal = 2),
-    derive(Serialize, Deserialize, Debug, Clone, Copy)
-)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "u64", into = "u64")]
 pub struct MinimumNetworkSize(u64);
 
+impl TryFrom<u64> for MinimumNetworkSize {
+    type Error = String;
+
+    fn try_from(size: u64) -> Result<Self, Self::Error> {
+        if size >= 2 {
+            Ok(Self(size))
+        } else {
+            Err(format!(
+                "The minimum network size, {size}, must be at least 2."
+            ))
+        }
+    }
+}
+
+impl From<MinimumNetworkSize> for u64 {
+    fn from(size: MinimumNetworkSize) -> Self {
+        size.0
+    }
+}
+
 impl From<MinimumNetworkSize> for NonZeroU64 {
-    fn from(value: MinimumNetworkSize) -> Self {
-        value
-            .into_inner()
-            .try_into()
-            .expect("Minimum network size is at least 2, which is > than 0.")
+    fn from(size: MinimumNetworkSize) -> Self {
+        Self::new(size.0).expect("Minimum network size is at least 2, which is > than 0.")
     }
 }
 
@@ -478,9 +492,9 @@ mod tests {
         );
     }
 
-    /// 3 blending layers, holding a message 3 rounds each and carrying it 2 at
-    /// each hop, take 15 rounds to cross the network: a period of 30 slots
-    /// covers them, and one of 10 grows to 16.
+    /// 3 blending layers holding a message 3 rounds each, and 4 sendings of 2
+    /// rounds each, the last the broadcast of its payload, take 17 rounds: a
+    /// period of 30 slots covers them, and one of 10 grows to 18.
     #[test]
     fn the_transition_period_outlasts_a_message_traversal_by_a_round() {
         let mut settings = DeploymentSettings::default()
@@ -496,7 +510,7 @@ mod tests {
             .maximum_release_delay_in_rounds = NonZeroU64::new(3).unwrap();
 
         assert_eq!(settings.epoch_transition_slots(30), 30);
-        assert_eq!(settings.epoch_transition_slots(10), 16);
+        assert_eq!(settings.epoch_transition_slots(10), 18);
     }
 
     #[test]

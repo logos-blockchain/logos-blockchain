@@ -407,8 +407,6 @@ fn default_node_binary_provider() -> BinaryProviderRef {
                 "--release",
                 "-p",
                 "logos-blockchain-node",
-                "--features",
-                "testing",
             ]),
             output_path: release_node_binary_path(),
             working_dir: Some(workspace_root()),
@@ -434,7 +432,7 @@ fn tokio_console_node_binary_provider() -> BinaryProviderRef {
             "-p".to_owned(),
             "logos-blockchain-node".to_owned(),
             "--features".to_owned(),
-            "testing,tokio-console".to_owned(),
+            "tokio-console".to_owned(),
         ]),
         output_path: release_profiling_node_binary_path(),
         working_dir: Some(workspace_root()),
@@ -585,7 +583,6 @@ fn plan_local_node_config(
         .first()
         .ok_or_else(|| io::Error::other("generated topology must include at least one node"))?;
 
-    let base_consensus = &base_node.general.consensus_config;
     let base_time = &base_node.general.time_config;
 
     if let Some(node) = descriptors.nodes().get(index) {
@@ -639,7 +636,6 @@ fn plan_local_node_config(
             network_port,
             initial_peers,
             blend_port,
-            base_consensus,
             base_time,
             descriptors.config.test_context.as_deref(),
             descriptors.config.genesis_time(),
@@ -853,11 +849,9 @@ fn build_cryptarchia_user_config(
                         .expect("block_provider batch_size must be non-zero"),
                 },
             },
-            ..ServiceConfig::default()
         },
         leader: LeaderConfig {
             wallet: leader::WalletConfig {
-                max_tx_fee: mantle::Value::MAX.into(),
                 funding_pk: consensus.funding_pk,
             },
         },

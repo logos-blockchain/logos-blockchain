@@ -88,7 +88,7 @@ Feature: Cryptarchia
       | NODE_A    | 1             | WALLET_A    |              |
       | NODE_A    | 2             | WALLET_B    |              |
     When node "NODE_A" is at height 4 in 120 seconds
-    And I submit funded transfer transaction "TRANSFER" of 10000 LGO from wallet "WALLET_A" to wallet "WALLET_B"
+    And I submit funded transfer transaction "TRANSFER" of 10000 LOGOS from wallet "WALLET_A" to wallet "WALLET_B"
     Then transaction "TRANSFER" is included on node "NODE_A" in 120 seconds
     When I start node "NODE_B"
     And node "NODE_B" is at height 2 in 120 seconds

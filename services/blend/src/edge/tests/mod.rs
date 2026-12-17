@@ -413,7 +413,7 @@ fn test_pol_epoch_info(epoch: Epoch) -> PolEpochInfo {
         epoch,
         state: PolEpochState {
             nonce: Fr::ZERO,
-            aged_utxo_root: Fr::ZERO,
+            eligible_aged: Fr::ZERO,
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
             source: PolEpochStateSource {
@@ -426,10 +426,14 @@ fn test_pol_epoch_info(epoch: Epoch) -> PolEpochInfo {
         winning_pol_info_stream: Box::pin(repeat(ProofOfLeadershipQuotaInputs {
             slot: 1,
             note_value: 1,
-            transaction_hash: ZkHash::ZERO,
-            output_number: 1,
-            aged_path_and_selectors: [(ZkHash::ZERO, false); _],
-            secret_key: ZkHash::ZERO,
+            note_nonce: ZkHash::ZERO,
+            commitment_aged_path_and_selectors: [(ZkHash::ZERO, false); _],
+            low_leaf_aged_nullifier: ZkHash::ZERO,
+            low_leaf_aged_next_nullifier: ZkHash::ZERO,
+            low_leaf_aged_path_and_selectors: [(ZkHash::ZERO, false); _],
+            set_aged_path_and_selectors: [(ZkHash::ZERO, false); _],
+            nullifier_key: ZkHash::ZERO,
+            staking_secret_key: ZkHash::ZERO,
         })),
     }
 }
@@ -480,6 +484,8 @@ fn test_blend_epoch_state(epoch: Epoch, membership: Membership<NodeId>) -> Blend
         BlendEpochState {
             pow_difficulty: ZkHash::ZERO,
             epoch,
+            first_slot: Slot::from(0),
+            last_slot: Slot::from(0),
             nonce: Fr::ZERO,
             aged: Fr::ZERO,
             lottery_0: Fr::ZERO,

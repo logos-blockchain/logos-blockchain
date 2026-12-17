@@ -1,7 +1,11 @@
-use std::num::{NonZero, NonZeroU32, NonZeroU64, NonZeroU128};
+use std::{
+    num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128},
+    ops::RangeInclusive,
+};
 
 use lb_binary_codec::canonical::{BinaryEncode, codec_fixtures};
 use lb_core::{
+    block::BlockNumber,
     era::AcceptedForkDigests,
     mantle::{
         Value,
@@ -15,13 +19,13 @@ use lb_pol::LotteryConstants;
 use lb_time::era::EpochLength;
 use lb_utils::math::{NonNegativeRatio, ProperFraction};
 
+use crate::block_rewards::fraction_of_supply;
+
 /// The config of every era: each block is applied under the config of the era
 /// of its slot, and each epoch is settled under the config of its era.
 pub type EraScheduledConfig = EraSchedule<Config>;
 
-pub use lb_core::mantle::ConsensusExcludedKeys;
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub epoch_config: lb_cryptarchia_engine::EpochConfig,
     pub consensus_config: lb_cryptarchia_engine::Config,
@@ -33,6 +37,12 @@ pub struct Config {
     /// The most bytes of data an Operation may carry: an inscription, or a
     /// deposit's metadata.
     pub max_op_data_size: u32,
+    /// `ROOT_WINDOW`: how many blocks a commitment root stays referenceable
+    /// once a block supersedes it.
+    pub root_window: BlockNumber,
+    /// `WITHDRAW_DELAY`: the slots between a channel withdrawal and its
+    /// release.
+    pub channel_withdraw_delay: Slot,
     pub sdp_config: crate::mantle::sdp::Config,
     pub pow_config: PoWConfig,
     pub accepted_fork_digests: AcceptedForkDigests,
@@ -57,6 +67,16 @@ impl Config {
     pub const fn epoch_length(&self) -> u64 {
         self.epoch_config
             .epoch_length(self.consensus_config.base_period_length())
+    }
+
+    /// The slots of the genesis epoch, when this is the config of the genesis
+    /// era.
+    #[must_use]
+    pub fn genesis_epoch_slots(&self) -> RangeInclusive<Slot> {
+        Slot::genesis()
+            ..=self
+                .epoch_config
+                .last_slot(Epoch::genesis(), self.base_period_length())
     }
 
     /// `N_b`: the number of blocks a full epoch is expected to produce.
@@ -180,7 +200,7 @@ pub struct PoWConfig {
 ///
 /// Covers the reward-difficulty (`d_reward`) EMA controller, the per-epoch
 /// payout rate, and the claim acceptance window. The pool the payout draws on
-/// starts with the genesis parameters' `pow_reward_pool`.
+/// starts with what the genesis inscribes.
 /// There is deliberately no `Default`: every value must be supplied by the
 /// deployment configuration. A `rate_num` of `0` disables claiming entirely;
 /// the shipped deployments enable it.
@@ -223,7 +243,7 @@ pub struct RewardPoWConfig {
     /// Denominator scale of the per-epoch payout rate.
     pub rate_den: NonZeroU64,
     /// `POW_SHARE`: numerator of the share of each block's collected fees
-    /// diverted to the `PoW` reward pool. `0` disables refilling.
+    /// diverted to the `PoW` reward pool. `0` disables the credit.
     /// Must not exceed [`Self::share_den`].
     pub pow_share: u64,
     /// `SHARE_DEN`: denominator of the share of each block's collected fees
@@ -633,230 +653,405 @@ codec_fixtures!(
     } => STORAGE_MARKET_CONFIG_HEX
 );
 
-/// How each block is rewarded, per the
+/// The block rewards an era states, per the
 /// [block rewards](https://lip.logos.co/blockchain/raw/block-rewards.html).
 ///
-/// A block's reward mixes an emission from the reserve with the fee the block
-/// pooled: the further the stake falls short of its target, and the more fees
-/// the window pooled, the more of it is emission. The reward is split between
-/// the Blend nodes and the block's leader.
+/// They are the parameters of the specification that do not depend on how
+/// often blocks come: [`BlockRewardsConfig::new`] derives the values of a block
+/// from them, the supply cap, and the slot duration and slot activation
+/// coefficient of the era.
 ///
-/// Its values keep every step of a reward within a `u128`, whatever the fees.
-#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
-#[serde(try_from = "BlockRewardsFields", into = "BlockRewardsFields")]
+/// A node's era digest commits to these fields through their derived encoding,
+/// in declaration order.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, BinaryEncode)]
+pub struct BlockRewardsParameters {
+    /// `I_max`: the largest share of the supply cap the reserve releases in a
+    /// year.
+    pub max_emission_rate: ProperFraction,
+    /// `I_min`: the share of the supply cap a year the release's weight adds to
+    /// its response to the stake and the fees.
+    pub min_emission_rate: NonNegativeRatio,
+    /// `D_0,target / S_cap`: the total stake the release steers towards, as a
+    /// share of the supply cap.
+    pub stake_target: ProperFraction,
+    /// `D_1,target / S_cap`: what the release measures the fees the window
+    /// pooled against, as a share of the supply cap.
+    pub pooled_fees_target: NonNegativeRatio,
+    /// `α_d`: how strongly the release responds to the shortfall of the stake
+    /// from its target.
+    pub stake_deviation_weight: NonNegativeRatio,
+    /// `α_a`: how strongly the release responds to the fees the window pooled.
+    pub pooled_fees_weight: NonNegativeRatio,
+    /// `T`: the blocks whose pooled fees the window averages. An era that
+    /// shrinks it drops the oldest blocks, and one that grows it starts the
+    /// window over empty.
+    pub pooled_fees_window: NonZeroU16,
+    /// The Blend nodes' share of a reward, the leader taking the rest with the
+    /// tips.
+    pub blend_share: ProperFraction,
+}
+
+/// The encoding of the fixture below, one field per group.
+const BLOCK_REWARDS_PARAMETERS_HEX: &str = "35000000 36000000 37000000 38000000 39000000 3a000000 \
+     3b000000 3d000000 3e000000 3f000000 40000000 41000000 3c00 42000000 43000000";
+
+codec_fixtures!(
+    BlockRewardsParameters,
+    encode_only,
+    BlockRewardsParameters {
+        max_emission_rate: ProperFraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
+        min_emission_rate: NonNegativeRatio::new(55, NonZeroU32::new(56).unwrap()),
+        stake_target: ProperFraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
+        pooled_fees_target: NonNegativeRatio::new(59, NonZeroU32::new(61).unwrap()),
+        stake_deviation_weight: NonNegativeRatio::new(62, NonZeroU32::new(63).unwrap()),
+        pooled_fees_weight: NonNegativeRatio::new(64, NonZeroU32::new(65).unwrap()),
+        pooled_fees_window: NonZeroU16::new(60).unwrap(),
+        blend_share: ProperFraction::new(66, NonZeroU32::new(67).unwrap()).unwrap(),
+    } => BLOCK_REWARDS_PARAMETERS_HEX
+);
+
+/// A block's release in full, `numerator / denominator` units wider than a
+/// `NonNegativeRatio`, whose `u32` numerator holds less than one release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmissionRatio {
+    pub numerator: u64,
+    pub denominator: NonZeroU64,
+}
+
+/// How each block of a chain is rewarded, per the
+/// [block rewards](https://lip.logos.co/blockchain/raw/block-rewards.html): the
+/// block rewards of an era on the supply cap of the chain.
+///
+/// A block's reward mixes a release from the rewards reserve with a payout from
+/// the rewards pool: the further the stake falls short of its target, and the
+/// more fees the window pooled, the more of it is release. The reward is split
+/// between the Blend nodes and the block's leader.
+///
+/// Its values keep every step of a reward within an `i128`, for any fees the
+/// supply cap allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockRewardsConfig {
-    /// `STAKE_TARGET`: the total stake the emission steers towards.
+    /// `STAKE_TARGET`: the total stake the release steers towards.
     stake_target: Value,
     /// `A_SCALE`: the shortfall from the stake target at which a block's
-    /// emission is in full, and the scale of the emission's weight in a
+    /// release is in full, and the scale of the release's weight `A_t` in a
     /// reward.
     emission_factor_scale: NonZeroU64,
+    /// What `I_min` adds to the release's weight, on its scale.
+    min_emission_offset: Value,
+    /// `T`: the blocks whose pooled fees the window averages. An era that
+    /// shrinks it drops the oldest blocks, and one that grows it starts the
+    /// window over empty.
+    pooled_fees_window: NonZeroU16,
     /// `FEE_AVG_NUMERATOR`: how much each unit of the fees pooled over the
-    /// window adds to the emission's weight.
+    /// window adds to the release's weight.
     fee_average_numerator: u64,
-    /// `INFLATION_NUMERATOR / INFLATION_DENOMINATOR`, `I_max · S_cap · Δt / f`:
-    /// a block's emission in full.
-    max_emission_per_block: NonNegativeRatio,
+    /// `I_max · S_cap · Δt / f`: a block's release in full.
+    max_emission_per_block: EmissionRatio,
     /// The Blend nodes' share of a reward, the leader taking the rest with the
     /// tips.
     blend_share: ProperFraction,
 }
 
-/// The values of a [`BlockRewardsConfig`], as a deployment states them.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct BlockRewardsFields {
-    stake_target: Value,
-    emission_factor_scale: NonZeroU64,
-    fee_average_numerator: u64,
-    max_emission_per_block: NonNegativeRatio,
-    blend_share: ProperFraction,
-}
-
 impl BlockRewardsConfig {
-    /// The block rewards of these values, unless a reward could overflow a
-    /// `u128` at some fee: the emission's denominator, the scale and the
-    /// share's denominator must multiply to at most `u128::MAX / Value::MAX`.
+    /// The block rewards of `parameters` on a chain capped at `max_supply`,
+    /// whose slots last `slot_duration` seconds and hold a block with
+    /// probability `slot_activation_coeff`.
+    ///
+    /// With `Δt / f` the years a block takes, its values are, each rounded
+    /// down:
+    /// - `STAKE_TARGET = D_0,target`;
+    /// - `A_SCALE = D_0,target · I_max / α_d`;
+    /// - what `I_min` adds to the release's weight, `D_0,target · I_min / α_d`;
+    /// - `FEE_AVG_NUMERATOR = (α_a / α_d) · (D_0,target / D_1,target) · f / (Δt
+    ///   · T)`;
+    /// - a block's release in full, `I_max · S_cap · Δt / f`.
+    ///
+    /// None if one of them does not fit, `A_SCALE` rounds down to zero, or a
+    /// step of a reward could overflow an `i128` while the window pools at
+    /// most `pooled_fees_window` times the cap.
     #[must_use]
     pub const fn new(
-        stake_target: Value,
-        emission_factor_scale: NonZeroU64,
-        fee_average_numerator: u64,
-        max_emission_per_block: NonNegativeRatio,
-        blend_share: ProperFraction,
+        parameters: BlockRewardsParameters,
+        max_supply: Value,
+        slot_duration: NonZeroU64,
+        slot_activation_coeff: ProperFraction,
     ) -> Option<Self> {
-        // A reward's numerator reaches the emission's denominator times the
-        // scale times a block's fee, at most a `Value`, and the split then
-        // multiplies it by less than the share's denominator.
-        let bound = match (max_emission_per_block.denominator.get() as u128)
-            .checked_mul(emission_factor_scale.get() as u128)
-        {
-            Some(bound) => bound.checked_mul(blend_share.get().denominator.get() as u128),
+        let (
+            Some(stake_target),
+            Some(emission_factor_scale),
+            Some(min_emission_offset),
+            Some(fee_average_numerator),
+            Some(max_emission_per_block),
+        ) = (
+            fraction_of_supply(parameters.stake_target, max_supply),
+            emission_factor_scale(&parameters, max_supply),
+            min_emission_offset(&parameters, max_supply),
+            fee_average_numerator(&parameters, slot_duration, slot_activation_coeff.get()),
+            max_emission_per_block(
+                parameters.max_emission_rate,
+                max_supply,
+                slot_duration,
+                slot_activation_coeff.get(),
+            ),
+        )
+        else {
+            return None;
+        };
+        let config = Self {
+            stake_target,
+            emission_factor_scale,
+            min_emission_offset,
+            pooled_fees_window: parameters.pooled_fees_window,
+            fee_average_numerator,
+            max_emission_per_block,
+            blend_share: parameters.blend_share,
+        };
+        if config.fits_in_i128(max_supply) {
+            Some(config)
+        } else {
+            None
+        }
+    }
+
+    /// Whether no step of a reward overflows an `i128` while the window pools
+    /// at most `pooled_fees_window` times `max_supply`.
+    const fn fits_in_i128(&self, max_supply: Value) -> bool {
+        let pooled_fees = self.pooled_fees_window.get() as i128 * max_supply as i128;
+        let scale = self.emission_factor_scale.get() as i128;
+        // The release's weight, its release and the pool's payout.
+        let weight = match (self.fee_average_numerator as i128).checked_mul(pooled_fees) {
+            Some(fees) => match fees.checked_add(self.stake_target as i128) {
+                Some(weight) => weight.checked_add(self.min_emission_offset as i128),
+                None => None,
+            },
             None => None,
         };
-        match bound {
-            Some(bound) if bound <= u128::MAX / Value::MAX as u128 => Some(Self {
-                stake_target,
-                emission_factor_scale,
-                fee_average_numerator,
-                max_emission_per_block,
-                blend_share,
+        let release = (self.max_emission_per_block.numerator as i128).checked_mul(scale);
+        let release_denominator =
+            (self.max_emission_per_block.denominator.get() as i128).checked_mul(scale);
+        let payout = scale.checked_mul(pooled_fees);
+        weight.is_some() && release.is_some() && release_denominator.is_some() && payout.is_some()
+    }
+
+    /// `STAKE_TARGET`.
+    #[must_use]
+    pub const fn stake_target(&self) -> Value {
+        self.stake_target
+    }
+
+    /// `A_SCALE`.
+    #[must_use]
+    pub const fn emission_factor_scale(&self) -> NonZeroU64 {
+        self.emission_factor_scale
+    }
+
+    /// What `I_min` adds to the release's weight.
+    #[must_use]
+    pub const fn min_emission_offset(&self) -> Value {
+        self.min_emission_offset
+    }
+
+    /// `T`.
+    #[must_use]
+    pub const fn pooled_fees_window(&self) -> NonZeroU16 {
+        self.pooled_fees_window
+    }
+
+    /// `FEE_AVG_NUMERATOR`.
+    #[must_use]
+    pub const fn fee_average_numerator(&self) -> u64 {
+        self.fee_average_numerator
+    }
+
+    /// A block's release in full.
+    #[must_use]
+    pub const fn max_emission_per_block(&self) -> EmissionRatio {
+        self.max_emission_per_block
+    }
+
+    /// The Blend nodes' share of a reward.
+    #[must_use]
+    pub const fn blend_share(&self) -> ProperFraction {
+        self.blend_share
+    }
+}
+
+/// The seconds of a year of 365 days, the time `I_max` and `I_min` are stated
+/// over.
+const SECONDS_PER_YEAR: u128 = 365 * 24 * 60 * 60;
+
+/// `A_SCALE = D_0,target · I_max / α_d` of a chain capped at `max_supply`,
+/// unless it does not fit or rounds down to zero.
+const fn emission_factor_scale(
+    parameters: &BlockRewardsParameters,
+    max_supply: Value,
+) -> Option<NonZeroU64> {
+    let (share, rate, deviation) = (
+        parameters.stake_target.get(),
+        parameters.max_emission_rate.get(),
+        parameters.stake_deviation_weight,
+    );
+    match to_u64(quotient_of_products(
+        &[
+            max_supply as u128,
+            share.numerator as u128,
+            rate.numerator as u128,
+            deviation.denominator.get() as u128,
+        ],
+        &[
+            share.denominator.get() as u128,
+            rate.denominator.get() as u128,
+            deviation.numerator as u128,
+        ],
+    )) {
+        Some(scale) => NonZeroU64::new(scale),
+        None => None,
+    }
+}
+
+/// What `I_min` adds to the release's weight on a chain capped at
+/// `max_supply`, `D_0,target · I_min / α_d`, unless it does not fit.
+const fn min_emission_offset(
+    parameters: &BlockRewardsParameters,
+    max_supply: Value,
+) -> Option<Value> {
+    let (share, rate, deviation) = (
+        parameters.stake_target.get(),
+        parameters.min_emission_rate,
+        parameters.stake_deviation_weight,
+    );
+    to_u64(quotient_of_products(
+        &[
+            max_supply as u128,
+            share.numerator as u128,
+            rate.numerator as u128,
+            deviation.denominator.get() as u128,
+        ],
+        &[
+            share.denominator.get() as u128,
+            rate.denominator.get() as u128,
+            deviation.numerator as u128,
+        ],
+    ))
+}
+
+/// `FEE_AVG_NUMERATOR = (α_a / α_d) · (D_0,target / D_1,target) · f / (Δt · T)`
+/// of an era whose slots last `slot_duration` seconds and hold a block with
+/// probability `slot_activation_coeff`, unless it does not fit.
+const fn fee_average_numerator(
+    parameters: &BlockRewardsParameters,
+    slot_duration: NonZeroU64,
+    slot_activation_coeff: NonNegativeRatio,
+) -> Option<u64> {
+    let (average, deviation, share, target) = (
+        parameters.pooled_fees_weight,
+        parameters.stake_deviation_weight,
+        parameters.stake_target.get(),
+        parameters.pooled_fees_target,
+    );
+    to_u64(quotient_of_products(
+        &[
+            average.numerator as u128,
+            deviation.denominator.get() as u128,
+            share.numerator as u128,
+            target.denominator.get() as u128,
+            SECONDS_PER_YEAR,
+            slot_activation_coeff.numerator as u128,
+        ],
+        &[
+            average.denominator.get() as u128,
+            deviation.numerator as u128,
+            share.denominator.get() as u128,
+            target.numerator as u128,
+            slot_duration.get() as u128,
+            slot_activation_coeff.denominator.get() as u128,
+            parameters.pooled_fees_window.get() as u128,
+        ],
+    ))
+}
+
+/// `I_max · S_cap · Δt / f` in lowest terms: a block's release in full on a
+/// chain capped at `max_supply` whose slots last `slot_duration` seconds and
+/// hold a block with probability `slot_activation_coeff`, unless its terms do
+/// not fit.
+const fn max_emission_per_block(
+    rate: ProperFraction,
+    max_supply: Value,
+    slot_duration: NonZeroU64,
+    slot_activation_coeff: NonNegativeRatio,
+) -> Option<EmissionRatio> {
+    let rate = rate.get();
+    let (Some(numerator), Some(denominator)) = (
+        product(&[
+            max_supply as u128,
+            rate.numerator as u128,
+            slot_duration.get() as u128,
+            slot_activation_coeff.denominator.get() as u128,
+        ]),
+        product(&[
+            rate.denominator.get() as u128,
+            SECONDS_PER_YEAR,
+            slot_activation_coeff.numerator as u128,
+        ]),
+    ) else {
+        return None;
+    };
+    let divisor = gcd(numerator, denominator);
+    match (
+        to_u64(numerator.checked_div(divisor)),
+        to_u64(denominator.checked_div(divisor)),
+    ) {
+        (Some(numerator), Some(denominator)) => match NonZeroU64::new(denominator) {
+            Some(denominator) => Some(EmissionRatio {
+                numerator,
+                denominator,
             }),
-            _ => None,
-        }
+            None => None,
+        },
+        _ => None,
     }
+}
 
-    /// A block's rewards, to the Blend nodes then to its leader, before its
-    /// tips: `pooled_fees` sums the fees pooled over the window, `block_fee`,
-    /// the block's own, included, and `total_stake` is the inferred total
-    /// stake.
-    pub(crate) fn rewards(
-        &self,
-        pooled_fees: u128,
-        block_fee: Value,
-        total_stake: Value,
-    ) -> (Value, Value) {
-        let Self {
-            stake_target,
-            emission_factor_scale,
-            fee_average_numerator,
-            max_emission_per_block,
-            blend_share,
-        } = *self;
-        let scale = NonZeroU128::from(emission_factor_scale);
-        // `A_t'`: the emission's weight in the reward, out of `scale`.
-        let emission_weight = u128::from(stake_target)
-            .saturating_add(u128::from(fee_average_numerator).saturating_mul(pooled_fees))
-            .saturating_sub(u128::from(total_stake))
-            .min(scale.get());
-        let emission_denominator = NonZeroU128::from(max_emission_per_block.denominator);
-        let reward_numerator = u128::from(max_emission_per_block.numerator) * emission_weight
-            + emission_denominator.get() * (scale.get() - emission_weight) * u128::from(block_fee);
-        let NonNegativeRatio {
-            numerator: blend_numerator,
-            denominator: share_denominator,
-        } = blend_share.get();
-        let share_denominator = NonZeroU128::from(share_denominator);
-        // The reward's denominator, split: within a `u128`, as `Self::new`
-        // checks, so the product never saturates.
-        let denominator = emission_denominator
-            .saturating_mul(scale)
-            .saturating_mul(share_denominator);
-        let share = |numerator: u128| {
-            Value::try_from(reward_numerator * numerator / denominator).expect(
-                "A reward is at most the larger of a block's emission in full and its fee, both \
-                 within a Value.",
-            )
+/// `value` as a `u64`, if there is one and it fits.
+const fn to_u64(value: Option<u128>) -> Option<u64> {
+    match value {
+        Some(value) if value <= u64::MAX as u128 => Some(value as u64),
+        _ => None,
+    }
+}
+
+/// The product of `factors`, unless it overflows a `u128`.
+const fn product(factors: &[u128]) -> Option<u128> {
+    let mut product: u128 = 1;
+    let mut index = 0;
+    while index < factors.len() {
+        product = match product.checked_mul(factors[index]) {
+            Some(product) => product,
+            None => return None,
         };
-        let blend_numerator = u128::from(blend_numerator);
-        (
-            share(blend_numerator),
-            share(share_denominator.get() - blend_numerator),
-        )
+        index += 1;
+    }
+    Some(product)
+}
+
+/// The product of `numerators` over the product of `denominators`, rounded
+/// down, unless a product overflows a `u128` or the denominators multiply to
+/// zero.
+const fn quotient_of_products(numerators: &[u128], denominators: &[u128]) -> Option<u128> {
+    match (product(numerators), product(denominators)) {
+        (Some(numerator), Some(denominator)) => numerator.checked_div(denominator),
+        _ => None,
     }
 }
 
-impl TryFrom<BlockRewardsFields> for BlockRewardsConfig {
-    type Error = String;
-
-    fn try_from(
-        BlockRewardsFields {
-            stake_target,
-            emission_factor_scale,
-            fee_average_numerator,
-            max_emission_per_block,
-            blend_share,
-        }: BlockRewardsFields,
-    ) -> Result<Self, Self::Error> {
-        Self::new(
-            stake_target,
-            emission_factor_scale,
-            fee_average_numerator,
-            max_emission_per_block,
-            blend_share,
-        )
-        .ok_or_else(|| {
-            format!(
-                "The block rewards' emission denominator, {}, scale, {emission_factor_scale}, and \
-                 Blend share denominator, {}, must multiply to at most {}, or a reward could \
-                 overflow.",
-                max_emission_per_block.denominator,
-                blend_share.get().denominator,
-                u128::MAX / u128::from(Value::MAX)
-            )
-        })
+/// The greatest common divisor of `a` and `b`, zero if both are.
+const fn gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
     }
+    a
 }
-
-impl From<BlockRewardsConfig> for BlockRewardsFields {
-    fn from(
-        BlockRewardsConfig {
-            stake_target,
-            emission_factor_scale,
-            fee_average_numerator,
-            max_emission_per_block,
-            blend_share,
-        }: BlockRewardsConfig,
-    ) -> Self {
-        Self {
-            stake_target,
-            emission_factor_scale,
-            fee_average_numerator,
-            max_emission_per_block,
-            blend_share,
-        }
-    }
-}
-
-// The block rewards' parameters: every field in declaration order. A node's era
-// digest commits to them through this encoding.
-impl BinaryEncode for BlockRewardsConfig {
-    fn encoded_length(&self) -> usize {
-        let Self {
-            stake_target,
-            emission_factor_scale,
-            fee_average_numerator,
-            max_emission_per_block,
-            blend_share,
-        } = self;
-        stake_target.encoded_length()
-            + emission_factor_scale.encoded_length()
-            + fee_average_numerator.encoded_length()
-            + max_emission_per_block.encoded_length()
-            + blend_share.encoded_length()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        let Self {
-            stake_target,
-            emission_factor_scale,
-            fee_average_numerator,
-            max_emission_per_block,
-            blend_share,
-        } = self;
-        stake_target.encode_into(out);
-        emission_factor_scale.encode_into(out);
-        fee_average_numerator.encode_into(out);
-        max_emission_per_block.encode_into(out);
-        blend_share.encode_into(out);
-    }
-}
-
-/// The encoding of the fixture below, one field per group.
-const BLOCK_REWARDS_CONFIG_HEX: &str =
-    "3500000000000000 3600000000000000 3700000000000000 38000000 39000000 3a000000 3b000000";
-
-codec_fixtures!(
-    BlockRewardsConfig,
-    encode_only,
-    BlockRewardsConfig::new(
-        53,
-        NonZeroU64::new(54).unwrap(),
-        55,
-        NonNegativeRatio::new(56, NonZeroU32::new(57).unwrap()),
-        ProperFraction::new(58, NonZeroU32::new(59).unwrap()).unwrap(),
-    )
-    .unwrap() => BLOCK_REWARDS_CONFIG_HEX
-);
 
 #[cfg(test)]
 mod tests {
@@ -1068,8 +1263,10 @@ mod tests {
             max_transactions: 1024,
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
-                max_gas_per_block: crate::config::MaxGasPerBlock::new(3_193_460).unwrap(),
+                max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
                 fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                 ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
@@ -1078,11 +1275,19 @@ mod tests {
                 ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
-                3_000_000_000,
-                120_000_000.try_into().unwrap(),
-                10_512,
-                NonNegativeRatio::new(62_500, 657.try_into().unwrap()),
-                ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                crate::config::BlockRewardsParameters {
+                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    pooled_fees_window: 120.try_into().unwrap(),
+                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                },
+                10_000_000_000_000_000_000,
+                1.try_into().unwrap(),
+                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
@@ -1158,8 +1363,10 @@ mod tests {
             max_transactions: 1024,
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
-                max_gas_per_block: crate::config::MaxGasPerBlock::new(3_193_460).unwrap(),
+                max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
                 fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                 ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
@@ -1168,11 +1375,19 @@ mod tests {
                 ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
-                3_000_000_000,
-                120_000_000.try_into().unwrap(),
-                10_512,
-                NonNegativeRatio::new(62_500, 657.try_into().unwrap()),
-                ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                crate::config::BlockRewardsParameters {
+                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    pooled_fees_window: 120.try_into().unwrap(),
+                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                },
+                10_000_000_000_000_000_000,
+                1.try_into().unwrap(),
+                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
@@ -1264,8 +1479,10 @@ mod tests {
             max_transactions: 1024,
             max_transactions_size: 2 * 1024 * 1024,
             max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
-                max_gas_per_block: crate::config::MaxGasPerBlock::new(3_193_460).unwrap(),
+                max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
                 fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
                 ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
@@ -1274,11 +1491,19 @@ mod tests {
                 ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
-                3_000_000_000,
-                120_000_000.try_into().unwrap(),
-                10_512,
-                NonNegativeRatio::new(62_500, 657.try_into().unwrap()),
-                ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                crate::config::BlockRewardsParameters {
+                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    pooled_fees_window: 120.try_into().unwrap(),
+                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                },
+                10_000_000_000_000_000_000,
+                1.try_into().unwrap(),
+                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,

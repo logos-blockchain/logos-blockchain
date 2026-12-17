@@ -10,9 +10,12 @@ const LOG_TARGET: &str = lb_log_targets_libp2p::behaviour::nat::state_machine::T
 /// to a public-facing address on the NAT-box. If the mapping is successful, it
 /// transitions to the `TestIfMappedPublic` state to verify if the mapped
 /// address is indeed public. If the mapping fails, it transitions to the
-/// `Private` state. If the address mapper resolves a different local address
-/// than the one currently tracked, the state machine adopts that mapper result
-/// so it can move forward instead of panicking. If `AutoNAT` reaches an address
+/// `Private` state. A change of the default gateway ends the mapping in
+/// progress: the state machine maps the listen address that faces the new
+/// gateway instead, or transitions to the `Private` state if there is none. If
+/// the address mapper resolves a different local address than the one
+/// currently tracked, the state machine adopts that mapper result so it can
+/// move forward instead of panicking. If `AutoNAT` reaches an address
 /// meanwhile, the node is reachable as it is: the state machine confirms that
 /// address and transitions to the `Public` state.
 impl OnEvent for State<TryMapAddress> {
@@ -53,8 +56,10 @@ impl OnEvent for State<TryMapAddress> {
             Event::DefaultGatewayChanged { local_address, .. } => {
                 if let Some(addr) = local_address {
                     command_tx.force_send(Command::MapAddress(addr));
+                    self
+                } else {
+                    self.boxed(TryMapAddress::into_private)
                 }
-                self
             }
             _ => self,
         }
@@ -71,8 +76,9 @@ mod tests {
         states::{Private, Public, TestIfMappedPublic, TryMapAddress},
         transitions::fixtures::{
             ADDR, ADDR_1, all_events, autonat_ok, autonat_ok_address_mismatch,
-            default_gateway_changed, mapping_failed, mapping_failed_address_mismatch, mapping_ok,
-            mapping_ok_address_mismatch, mapping_ok_new_external_address,
+            default_gateway_changed, default_gateway_changed_no_local_address, mapping_failed,
+            mapping_failed_address_mismatch, mapping_ok, mapping_ok_address_mismatch,
+            mapping_ok_new_external_address,
         },
     };
 
@@ -173,6 +179,19 @@ mod tests {
     }
 
     #[test]
+    fn default_gateway_changed_event_without_local_address_causes_transition_to_private() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut state_machine = StateMachine::new(tx);
+        state_machine.inner = Some(TryMapAddress::for_test(ADDR.clone()));
+        state_machine.on_test_event(default_gateway_changed_no_local_address());
+        assert_eq!(
+            state_machine.inner.as_ref().unwrap(),
+            &Private::for_test(ADDR.clone())
+        );
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
     fn other_events_are_ignored() {
         let (tx, mut rx) = unbounded_channel();
         let mut state_machine = StateMachine::new(tx);
@@ -187,6 +206,7 @@ mod tests {
         other_events.remove(&mapping_failed());
         other_events.remove(&mapping_failed_address_mismatch());
         other_events.remove(&default_gateway_changed());
+        other_events.remove(&default_gateway_changed_no_local_address());
         other_events.remove(&mapping_failed_address_mismatch());
 
         for event in other_events {

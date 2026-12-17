@@ -1,14 +1,12 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::StatusCode,
-    response::{IntoResponse as _, Response},
+    response::Response,
 };
 use lb_api_common::{
     bodies::wallet::{
-        fund::WalletFundRequestBody,
-        sign::{WalletSignTxEd25519RequestBody, WalletSignTxZkRequestBody},
-        transfer_funds::WalletTransferFundsRequestBody,
+        fund::WalletFundRequestBody, import::WalletImportNoteRequestBody,
+        sign::WalletSignTxEd25519RequestBody, transfer_funds::WalletTransferFundsRequestBody,
     },
     paths,
 };
@@ -57,37 +55,21 @@ pub async fn get_leader_aged_notes(
     make_request_and_return_response!(wallet::leader_aged_notes(&handle, query.tip))
 }
 
+/// Builds and signs a transfer without submitting it. Save the whole response
+/// before publishing `transaction` through `/mempool/add/tx`.
 #[utoipa::path(
-get,
-path = paths::LEADER_CLAIM_VOUCHERS,
-responses(
-    (status = 200, description = "Get claimable wallet vouchers"),
-    (status = 500, description = "Internal server error", body = ErrorBody),
-)
+    post,
+    path = paths::wallet::TRANSACTIONS_PREPARE_TRANSFER_FUNDS,
+    responses(
+        (status = 200, description = "Signed transfer and recipient opening; not submitted"),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
 )]
-pub async fn get_claimable_vouchers(
-    State(handle): State<Handle>,
-    Query(query): Query<TipQuery>,
-) -> Response {
-    make_request_and_return_response!(wallet::claimable_vouchers(&handle, query.tip))
-}
-
-#[utoipa::path(
-post,
-path = paths::wallet::TRANSACTIONS_TRANSFER_FUNDS,
-responses(
-    (status = 200, description = "Make transfer"),
-    (status = 500, description = "Internal server error", body = ErrorBody),
-)
-)]
-pub async fn post_transactions_transfer_funds(
+pub async fn prepare_transfer_funds(
     State(handle): State<Handle>,
     Json(body): Json<WalletTransferFundsRequestBody>,
 ) -> Response {
-    match wallet::transfer_funds(&handle, body).await {
-        Ok(response) => (StatusCode::CREATED, Json(response)).into_response(),
-        Err(error) => error.into_response(),
-    }
+    make_request_and_return_response!(wallet::prepare_transfer(&handle, body))
 }
 
 #[utoipa::path(
@@ -107,21 +89,6 @@ pub async fn sign_tx_ed25519(
 
 #[utoipa::path(
     post,
-    path = paths::wallet::SIGN_TX_ZK,
-    responses(
-        (status = 200, description = "Signed transaction"),
-        (status = 500, description = "Internal server error", body = ErrorBody),
-    )
-)]
-pub async fn sign_tx_zk(
-    State(handle): State<Handle>,
-    Json(req): Json<WalletSignTxZkRequestBody>,
-) -> Response {
-    make_request_and_return_response!(wallet::sign_tx_zk(&handle, req))
-}
-
-#[utoipa::path(
-    post,
     path = paths::wallet::FUND,
     responses(
         (status = 200, description = "Funded transaction with fee transfer proof"),
@@ -133,4 +100,19 @@ pub async fn fund(
     Json(req): Json<WalletFundRequestBody>,
 ) -> Response {
     make_request_and_return_response!(wallet::fund(&handle, req))
+}
+
+#[utoipa::path(
+    post,
+    path = paths::wallet::IMPORT_NOTE,
+    responses(
+        (status = 200, description = "Note registered, adopted once its commitment is appended"),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn import_note(
+    State(handle): State<Handle>,
+    Json(req): Json<WalletImportNoteRequestBody>,
+) -> Response {
+    make_request_and_return_response!(wallet::import_note(&handle, req.note, req.note_set))
 }
