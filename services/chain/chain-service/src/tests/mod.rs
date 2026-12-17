@@ -91,9 +91,12 @@ use crate::{
     service::{get_block_ids, go_online, process_block, store_immutable_blocks_index},
 };
 
-type TestTx = SignedOps<Preverified, StandardMode>;
-type RecoveryConsensus =
-    CryptarchiaConsensus<TestTx, SystemTimeBackend, MemKv, TestRuntimeServiceId>;
+type RecoveryConsensus = CryptarchiaConsensus<
+    SignedOps<Preverified, StandardMode>,
+    SystemTimeBackend,
+    MemKv,
+    TestRuntimeServiceId,
+>;
 
 /// A bootstrapping chain `G -- B1 -- B2 -- B3` with `k = 1`, and the slots and
 /// IDs of its blocks: going online finalizes `B2` and prunes `G` and `B1` as
@@ -1017,148 +1020,12 @@ const fn tx_in_block<Tx>(tx: Tx, slot: Slot) -> TxInBlock<Tx> {
 /// that the adopted branch does not carry.
 #[tokio::test(flavor = "multi_thread")]
 async fn fork_switch_reports_newly_canonical_and_reorged_transactions() {
-    let (mut node, blocks) = fork_switch_fixture();
-    let ForkBlocks {
-        local,
-        competing,
-        winning,
-        shared,
-        adopted,
-        displaced,
-    } = blocks;
-    let local_slot = local.header().slot();
-    let competing_slot = competing.header().slot();
-    let winning_slot = winning.header().slot();
-    let winning_id = winning.header().id();
-
-    let outcome = node.apply(local).await;
-    assert_eq!(
-        outcome.newly_canonical_txs,
-        HashMap::from([(shared.hash(), local_slot), (displaced.hash(), local_slot)])
-    );
-    assert_eq!(outcome.reorged_txs, Vec::new());
-
-    // The competing block only ties the local block, so nothing enters the
-    // chain.
-    let outcome = node.apply(competing).await;
-    assert!(outcome.newly_canonical_txs.is_empty());
-    assert_eq!(outcome.reorged_txs, Vec::new());
-
-    // The shared transaction is carried by both branches.
-    let outcome = node.apply(winning).await;
-    assert_eq!(
-        outcome.newly_canonical_txs,
-        HashMap::from([
-            (shared.hash(), competing_slot),
-            (adopted.hash(), winning_slot)
-        ])
-    );
-    assert_eq!(
-        outcome.reorged_txs,
-        vec![tx_in_block(displaced, local_slot)]
-    );
-    assert_eq!(node.chain.tip(), winning_id);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn fork_switch_adopts_tip_when_a_displaced_block_is_unreadable() {
-    let (mut node, blocks) = fork_switch_fixture();
-    let local_id = blocks.local.header().id();
-    let competing_slot = blocks.competing.header().slot();
-    let winning_slot = blocks.winning.header().slot();
-    let winning_id = blocks.winning.header().id();
-
-    node.apply(blocks.local).await;
-    node.apply(blocks.competing).await;
-    node.corrupt_body(local_id).await;
-
-    let outcome = node.apply(blocks.winning).await;
-
-    assert_eq!(node.chain.tip(), winning_id);
-    assert_eq!(outcome.reorged_block_ids, vec![local_id]);
-    assert_eq!(
-        outcome.newly_canonical_txs,
-        HashMap::from([
-            (blocks.shared.hash(), competing_slot),
-            (blocks.adopted.hash(), winning_slot),
-        ])
-    );
-    assert_eq!(outcome.reorged_txs, Vec::new());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn fork_switch_skips_readmission_when_a_newly_canonical_block_is_unreadable() {
-    let (mut node, blocks) = fork_switch_fixture();
-    let local_id = blocks.local.header().id();
-    let competing_id = blocks.competing.header().id();
-    let winning_slot = blocks.winning.header().slot();
-    let winning_id = blocks.winning.header().id();
-
-    node.apply(blocks.local).await;
-    node.apply(blocks.competing).await;
-    node.corrupt_body(competing_id).await;
-
-    let outcome = node.apply(blocks.winning).await;
-
-    assert_eq!(node.chain.tip(), winning_id);
-    assert_eq!(outcome.reorged_block_ids, vec![local_id]);
-    assert_eq!(
-        outcome.newly_canonical_txs,
-        HashMap::from([(blocks.adopted.hash(), winning_slot)])
-    );
-    // The unreadable winning branch block carries the shared transaction.
-    assert_eq!(outcome.reorged_txs, Vec::new());
-}
-
-struct ForkSwitchNode {
-    chain: Cryptarchia,
-    relays: CryptarchiaConsensusRelays<TestTx>,
-    new_block_tx: broadcast::Sender<crate::ProcessedBlockEvent>,
-    lib_tx: broadcast::Sender<crate::LibUpdate>,
-    _storage_svc: (JoinHandle<()>, TempDir),
-}
-
-impl ForkSwitchNode {
-    async fn apply(&mut self, block: Block<TestTx>) -> crate::service::ProcessBlockOutcome<TestTx> {
-        let slot = block.header().slot();
-        verify_and_process_block(
-            &mut self.chain,
-            block,
-            slot,
-            &self.relays,
-            &self.new_block_tx,
-            &self.lib_tx,
-        )
-        .await
-        .unwrap()
-    }
-
-    async fn corrupt_body(&self, id: HeaderId) {
-        let key = <[u8; 32]>::from(id).to_vec().into();
-        self.relays.storage().store(key, 0u8).await.unwrap();
-        assert!(matches!(
-            self.relays.storage().try_get_block(&id).await,
-            Err(StorageApiError::Decode(_))
-        ));
-    }
-}
-
-struct ForkBlocks {
-    local: Block<TestTx>,
-    competing: Block<TestTx>,
-    winning: Block<TestTx>,
-    shared: TestTx,
-    adopted: TestTx,
-    displaced: TestTx,
-}
-
-fn fork_switch_fixture() -> (ForkSwitchNode, ForkBlocks) {
     // G - b1(tx1, tx3)       (local chain)
     //   \
     //    f1(tx1) - f2(tx2)   (f2 becomes the new tip)
     let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
     let (storage_tx, storage_rx) = mpsc::channel(10);
-    let storage_svc = spawn_storage_service(storage_rx);
+    let _storage_svc = spawn_storage_service(storage_rx);
     let (time_tx, _time_rx) = mpsc::channel(10);
     let relays = CryptarchiaConsensusRelays::<_>::new(
         OutboundRelay::new(broadcast_tx),
@@ -1216,8 +1083,9 @@ fn fork_switch_fixture() -> (ForkSwitchNode, ForkBlocks) {
     )
     .unwrap();
 
+    let mut cryptarchia = genesis;
     let (b1, _) = try_build_block_with_transactions(
-        &genesis,
+        &cryptarchia,
         genesis_id,
         &leader_note,
         secret_key,
@@ -1228,22 +1096,42 @@ fn fork_switch_fixture() -> (ForkSwitchNode, ForkBlocks) {
     )
     .unwrap();
 
-    let node = ForkSwitchNode {
-        chain: genesis,
-        relays,
-        new_block_tx,
-        lib_tx,
-        _storage_svc: storage_svc,
+    let mut apply = async |block: Block<SignedOps<Preverified, StandardMode>>| {
+        let slot = block.header().slot();
+        verify_and_process_block(
+            &mut cryptarchia,
+            block,
+            slot,
+            &relays,
+            &new_block_tx,
+            &lib_tx,
+        )
+        .await
+        .unwrap()
     };
-    let blocks = ForkBlocks {
-        local: b1,
-        competing: f1,
-        winning: f2,
-        shared: tx1,
-        adopted: tx2,
-        displaced: tx3,
-    };
-    (node, blocks)
+
+    let (b1_slot, f1_slot, f2_slot) = (b1.header().slot(), f1.header().slot(), f2.header().slot());
+
+    let outcome = apply(b1).await;
+    assert_eq!(
+        outcome.newly_canonical_txs,
+        HashMap::from([(tx1.hash(), b1_slot), (tx3.hash(), b1_slot)])
+    );
+    assert_eq!(outcome.reorged_txs, vec![]);
+
+    // f1 only ties b1, so the local chain is kept and nothing enters it.
+    let outcome = apply(f1).await;
+    assert_eq!(outcome.newly_canonical_txs, HashMap::new());
+    assert_eq!(outcome.reorged_txs, vec![]);
+
+    // tx1 is carried by both branches, so only tx3 leaves the canonical chain.
+    let outcome = apply(f2.clone()).await;
+    assert_eq!(
+        outcome.newly_canonical_txs,
+        HashMap::from([(tx1.hash(), f1_slot), (tx2.hash(), f2_slot)])
+    );
+    assert_eq!(outcome.reorged_txs, vec![tx_in_block(tx3, b1_slot)]);
+    assert_eq!(cryptarchia.tip(), f2.header().id());
 }
 
 #[test]

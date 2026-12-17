@@ -1276,20 +1276,9 @@ where
             );
         }
     }
-    let reorged_txs = if newly_canonical.len() == newly_canonical_blocks.len() {
-        reorged_txs(reorged_blocks.iter(), &newly_canonical_txs, storage)
-            .await
-            .collect()
-    } else {
-        // A transaction from a displaced block may also be in an unreadable
-        // canonical block. Do not send those transactions back to the mempool.
-        warn!(
-            target: LOG_TARGET,
-            block_id = %header.id(),
-            "Skipped reorg transaction readmission because canonical block bodies were unavailable"
-        );
-        Vec::new()
-    };
+    let reorged_txs = reorged_txs(reorged_blocks.iter(), &newly_canonical_txs, storage)
+        .await
+        .collect();
 
     Ok(PreparedBlock {
         candidate,
