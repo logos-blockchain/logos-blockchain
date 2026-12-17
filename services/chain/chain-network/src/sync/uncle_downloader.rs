@@ -29,6 +29,7 @@ use crate::{
     network::{BoxedStream, NetworkAdapter},
     sync::{
         LOG_TARGET,
+        local_tips::LocalTips,
         uncle_schedule::{Entry, UncleSchedule},
     },
 };
@@ -160,8 +161,6 @@ where
             self.active = Some(Active {
                 blocks: uncle_blocks::<Cryptarchia, NetAdapter, RuntimeServiceId>(
                     next.clone(),
-                    missing.best_tip,
-                    missing.lib,
                     network.clone(),
                     cryptarchia.clone(),
                 ),
@@ -189,8 +188,8 @@ type BlocksResponse<Tx> = BoxedStream<Result<(HeaderId, Block<Tx>), DynError>>;
 /// Where a download of an uncle is.
 struct Download<Cryptarchia: CryptarchiaServiceData, NetAdapter> {
     entry: MissingUncle,
-    best_tip: HeaderId,
-    lib: HeaderId,
+    /// The known blocks each request sends.
+    local_tips: LocalTips,
     network: NetAdapter,
     cryptarchia: CryptarchiaServiceApi<Cryptarchia>,
     /// The response being read.
@@ -202,14 +201,13 @@ struct Download<Cryptarchia: CryptarchiaServiceData, NetAdapter> {
 
 /// The blocks of a download of the uncle of `entry`, with the parent of its
 /// block as a known block, so that a response starts after the fork point of
-/// the uncle. `best_tip` and `lib` are the requester's known blocks.
+/// the uncle. Each request also sends the `best_tip()` and the LIB read when it
+/// is built.
 ///
 /// The blocks end before a block outside the window of the uncle, and when a
 /// request returns no block or fails.
 fn uncle_blocks<Cryptarchia, NetAdapter, RuntimeServiceId>(
     entry: MissingUncle,
-    best_tip: HeaderId,
-    lib: HeaderId,
     network: NetAdapter,
     cryptarchia: CryptarchiaServiceApi<Cryptarchia>,
 ) -> BoxStream<'static, Block<Cryptarchia::Tx>>
@@ -223,8 +221,7 @@ where
 {
     let download = Download {
         entry,
-        best_tip,
-        lib,
+        local_tips: LocalTips::of(cryptarchia.clone()),
         network,
         cryptarchia,
         blocks: None,
@@ -238,6 +235,10 @@ where
     .boxed()
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "Reading the local tips, the request and each response end a download on their own"
+)]
 async fn next_block<Cryptarchia, NetAdapter, RuntimeServiceId>(
     mut download: Download<Cryptarchia, NetAdapter>,
 ) -> Option<(Block<Cryptarchia::Tx>, Download<Cryptarchia, NetAdapter>)>
@@ -256,9 +257,16 @@ where
                 core::iter::once(download.entry.block_parent).chain(download.latest_downloaded),
             )
             .expect("two known blocks are within the limit");
+            let tips = match download.local_tips.read().await {
+                Ok(tips) => tips,
+                Err(error) => {
+                    error!(target: LOG_TARGET, ?uncle, %error, "uncle download failed to read the local tips");
+                    return None;
+                }
+            };
             match download
                 .network
-                .request_blocks_from_peers(uncle, download.best_tip, download.lib, known_blocks)
+                .request_blocks_from_peers(uncle, tips.best_tip, tips.lib, known_blocks)
                 .await
             {
                 Ok(blocks) => {

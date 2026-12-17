@@ -11,10 +11,7 @@ use futures::{
     StreamExt as _,
     future::{join_all, try_join_all},
 };
-use lb_chain_service::{
-    CryptarchiaInfo,
-    api::{CryptarchiaServiceApi, CryptarchiaServiceData},
-};
+use lb_chain_service::api::{CryptarchiaServiceApi, CryptarchiaServiceData};
 use lb_core::{
     block::Block,
     header::HeaderId,
@@ -35,13 +32,15 @@ use crate::{
     ingestion::UncleDownloadStart,
     mempool::adapter::MempoolAdapter,
     network::{NetworkAdapter, ended_with_its_era},
-    sync::orphan_handler::OrphanBlocksDownloader,
+    sync::{local_tips::LocalTips, orphan_handler::OrphanBlocksDownloader},
 };
 
 const LOG_TARGET: &str = chain::network::bootstrap::IBD;
 
 pub trait IbdBlockProcessor<B> {
-    async fn info(&self) -> Result<CryptarchiaInfo, Error>;
+    /// The known blocks of the local tree, which each request for blocks
+    /// reads when it is built.
+    fn local_tips(&self) -> LocalTips;
     async fn process_block(&mut self, block: B) -> Result<(), Error>;
     async fn has_processed_block(&self, header: HeaderId) -> Result<bool, Error>;
     /// Downloads the uncles that the node lacks, as Downloading Uncles
@@ -68,8 +67,8 @@ where
     Mempool:
         RecoverableMempool<BlockId = HeaderId, Key = TxHash, Item = Cryptarchia::Tx> + Send + Sync,
 {
-    async fn info(&self) -> Result<CryptarchiaInfo, Error> {
-        Ok(self.cryptarchia.info().await?.cryptarchia_info)
+    fn local_tips(&self) -> LocalTips {
+        LocalTips::of(self.cryptarchia.clone())
     }
 
     async fn process_block(&mut self, block: Block<Cryptarchia::Tx>) -> Result<(), Error> {
@@ -170,6 +169,7 @@ where
     ) -> Result<(), Error> {
         let mut downloader = OrphanBlocksDownloader::new(
             self.network.clone(),
+            self.block_processor.local_tips(),
             config
                 .peers
                 .len()
@@ -202,8 +202,7 @@ where
             if retryable_tips.is_empty() {
                 return finish(synced, unsynced_tips.len());
             }
-            let info = self.block_processor.info().await?;
-            enqueue_tips(&mut downloader, retryable_tips, &info);
+            enqueue_tips(&mut downloader, retryable_tips);
 
             self.drain_downloader(&mut downloader).await;
 
@@ -371,13 +370,12 @@ fn finish(synced: usize, abandoned: usize) -> Result<(), Error> {
 fn enqueue_tips<NetAdapter, RuntimeServiceId>(
     downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
     tips: HashSet<HeaderId>,
-    info: &CryptarchiaInfo,
 ) where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Clone + Send + Sync + 'static,
     RuntimeServiceId: Send + Sync,
 {
     for tip in tips {
-        if let Err(e) = downloader.enqueue_orphan(tip, None, info.tip, info.lib) {
+        if let Err(e) = downloader.enqueue_orphan(tip, None) {
             debug!(target: LOG_TARGET, "failed to enqueue tip {tip:?}: {e}");
         } else {
             debug!(target: LOG_TARGET, "enqueued tip {tip:?} for download");
@@ -441,7 +439,7 @@ mod tests {
     use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
     use super::*;
-    use crate::network::BoxedStream;
+    use crate::{network::BoxedStream, sync::local_tips::KnownTips};
 
     #[tokio::test]
     async fn no_peers_configured() {
@@ -773,6 +771,53 @@ mod tests {
         );
     }
 
+    /// Each request of a download of IBD sends the `best_tip()` read when it
+    /// is built, not the tip of `c_loc`, nor a value kept from an earlier
+    /// request.
+    #[tokio::test]
+    async fn a_download_sends_the_best_tip_as_its_local_tip() {
+        // b1 references the missing u(1), so `best_tip()` is b1 while `c_loc`
+        // stays at genesis.
+        let mut processor = MockBlockProcessor::new();
+        let b1 = Block::new(1, GENESIS_ID, 4, 1);
+        let missing = lb_cryptarchia_engine::UncleEntry {
+            id: [9; 32].into(),
+            slot: 1.into(),
+        };
+        processor
+            .cryptarchia
+            .consensus
+            .receive_block(b1.id, b1.parent, b1.slot, &[missing])
+            .unwrap();
+        assert_eq!(processor.cryptarchia.consensus.tip(), Block::genesis().id);
+        assert_eq!(processor.cryptarchia.consensus.best_tip().id(), b1.id);
+
+        // The peer sends one block per response: c1, then c2, then c3. Once
+        // applied, c1 becomes `c_loc` and `best_tip()`, then c2 does. The c
+        // chain precedes b1 in slots, so it also wins the density comparison
+        // that bootstrapping makes once it is more than `k` blocks past the
+        // fork.
+        let c1 = Block::new(2, GENESIS_ID, 1, 1);
+        let c2 = Block::new(3, 2, 2, 2);
+        let c3 = Block::new(4, 3, 3, 3);
+        let peer = BlockProvider::new(
+            vec![Block::genesis(), c1.clone(), c2.clone(), c3.clone()],
+            Ok(c3),
+        );
+        let network = MockNetworkAdapter::<()>::new(vec![(NodeId(0), peer)]).with_batch(1);
+        let local_tips = Arc::clone(&network.local_tips);
+        let ibd = InitialBlockDownload::new(processor, network);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ibd.run(config([NodeId(0)].into()), &orphan_config()),
+        )
+        .await
+        .expect("IBD test timed out")
+        .expect("IBD should complete");
+
+        assert_eq!(*local_tips.lock().unwrap(), [b1.id, c1.id, c2.id]);
+    }
+
     /// First round succeeds (peer returns a tip we sync), second round the
     /// peer goes dark. Since the synced tip is already local, the only
     /// remaining peer fails tip fetch -> `AllPeersFailed`.
@@ -807,21 +852,38 @@ mod tests {
         process_block_failures: Arc<AtomicUsize>,
         /// The blocks a download of a missing uncle finds.
         uncle_source: Vec<Block>,
+        /// The known blocks of `cryptarchia`, as of its last change.
+        tips: Arc<std::sync::Mutex<KnownTips>>,
     }
 
     impl MockBlockProcessor {
         fn new() -> Self {
-            Self {
+            let processor = Self {
                 cryptarchia: new_cryptarchia(),
                 process_block_failures: Arc::new(AtomicUsize::new(0)),
                 uncle_source: Vec::new(),
-            }
+                tips: Arc::new(std::sync::Mutex::new(KnownTips {
+                    best_tip: [GENESIS_ID; 32].into(),
+                    lib: [GENESIS_ID; 32].into(),
+                })),
+            };
+            processor.refresh_tips();
+            processor
+        }
+
+        fn refresh_tips(&self) {
+            *self.tips.lock().unwrap() = KnownTips {
+                best_tip: self.cryptarchia.consensus.best_tip().id(),
+                lib: self.cryptarchia.info().lib,
+            };
         }
     }
 
     impl IbdBlockProcessor<Block> for MockBlockProcessor {
-        fn info(&self) -> impl Future<Output = Result<CryptarchiaInfo, Error>> {
-            ready(Ok(self.cryptarchia.info()))
+        fn local_tips(&self) -> LocalTips {
+            self.refresh_tips();
+            let tips = Arc::clone(&self.tips);
+            LocalTips::new(move || ready(Ok(*tips.lock().unwrap())))
         }
 
         fn process_block(&mut self, block: Block) -> impl Future<Output = Result<(), Error>> {
@@ -831,18 +893,19 @@ mod tests {
                 ))));
             }
 
-            ready(
-                self.cryptarchia
-                    .consensus
-                    .receive_block(block.id, block.parent, block.slot, &block.uncles)
-                    .map_err(|e| {
-                        self.process_block_failures.fetch_add(1, Ordering::SeqCst);
-                        Error::BlockProcessing(ChainError::InvalidBlock(format!(
-                            "Consensus error: {e:?}"
-                        )))
-                    })
-                    .map(|_| ()),
-            )
+            let result = self
+                .cryptarchia
+                .consensus
+                .receive_block(block.id, block.parent, block.slot, &block.uncles)
+                .map_err(|e| {
+                    self.process_block_failures.fetch_add(1, Ordering::SeqCst);
+                    Error::BlockProcessing(ChainError::InvalidBlock(format!(
+                        "Consensus error: {e:?}"
+                    )))
+                })
+                .map(|_| ());
+            self.refresh_tips();
+            ready(result)
         }
 
         fn has_processed_block(
@@ -861,6 +924,7 @@ mod tests {
                         .expect("the uncle applies");
                 }
             }
+            self.refresh_tips();
         }
     }
 
@@ -981,6 +1045,10 @@ mod tests {
     #[derive(Clone)]
     struct MockNetworkAdapter<RuntimeServiceId> {
         providers: Arc<[(NodeId, BlockProvider)]>,
+        /// The local tip of each request for blocks, in order.
+        local_tips: Arc<std::sync::Mutex<Vec<HeaderId>>>,
+        /// The most blocks a response holds.
+        batch: usize,
         _phantom: PhantomData<RuntimeServiceId>,
     }
 
@@ -988,8 +1056,15 @@ mod tests {
         fn new(providers: Vec<(NodeId, BlockProvider)>) -> Self {
             Self {
                 providers: providers.into(),
+                local_tips: Arc::default(),
+                batch: usize::MAX,
                 _phantom: PhantomData,
             }
+        }
+
+        const fn with_batch(mut self, batch: usize) -> Self {
+            self.batch = batch;
+            self
         }
     }
 
@@ -1073,6 +1148,7 @@ mod tests {
             latest_immutable_block: HeaderId,
             additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+            self.local_tips.lock().unwrap().push(local_tip);
             let mut known_blocks: HashSet<HeaderId> = additional_blocks.iter().copied().collect();
             known_blocks.insert(local_tip);
             known_blocks.insert(latest_immutable_block);
@@ -1085,6 +1161,7 @@ mod tests {
 
             let items = blocks
                 .into_iter()
+                .take(self.batch)
                 .map(|b| Ok((b.id, b)))
                 .collect::<Vec<_>>();
             Ok(Box::new(tokio_stream::iter(items)))

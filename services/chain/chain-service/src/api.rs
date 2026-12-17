@@ -685,6 +685,19 @@ where
     }
 
     /// The missing uncles to download, as Downloading Uncles defines.
+    /// Returns `best_tip()`: the block the fork choice rule would select if
+    /// every chain containing the LIB were adoptable.
+    pub async fn best_tip(&self) -> Result<HeaderId, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(Query::BestTip { reply_channel }.into())
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending BestTip")))?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving BestTip"))
+        })
+    }
+
     pub async fn missing_uncles(&self) -> Result<MissingUncles, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
         self.relay

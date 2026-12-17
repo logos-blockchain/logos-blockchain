@@ -905,6 +905,12 @@ where
                         error!(target: LOG_TARGET, "Could not send whether rule 7 admits a slot through channel");
                     });
             }
+            Query::BestTip { reply_channel } => {
+                let best_tip = self.cryptarchia.consensus.best_tip().id();
+                reply_channel.send(best_tip).unwrap_or_else(|_| {
+                    error!(target: LOG_TARGET, "Could not send the best tip through channel");
+                });
+            }
             Query::MissingUncles { reply_channel } => {
                 let missing_uncles = self.missing_uncles();
                 self.pending_queries.push(Box::pin(async move {
@@ -957,7 +963,6 @@ where
                 (block, block_parent, uncle)
             })
             .collect::<Vec<_>>();
-        let (best_tip, lib) = (consensus.best_tip().id(), consensus.lib());
         let storage = self.relays.storage().clone();
         async move {
             let mut wins = HashMap::new();
@@ -985,11 +990,7 @@ where
                     uncle,
                 });
             }
-            MissingUncles {
-                best_tip,
-                lib,
-                entries,
-            }
+            MissingUncles { entries }
         }
     }
 

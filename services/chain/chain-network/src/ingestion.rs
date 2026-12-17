@@ -758,17 +758,15 @@ where
     )]
     fn handle_proposal_processing_error(&mut self, err: Error, block_id: HeaderId) {
         match err {
-            Error::Cryptarchia(ApiError::ParentMissing { parent, info }) => {
+            Error::Cryptarchia(ApiError::ParentMissing { parent, .. }) => {
                 debug!(
                     target: LOG_TARGET, ?block_id, ?parent,
                     "Parent block missing. Trying to enqueue block for orphan processing",
                 );
-                if let Err(e) = self.orphan_downloader().enqueue_orphan(
-                    block_id,
-                    Some(parent),
-                    info.tip,
-                    info.lib,
-                ) {
+                if let Err(e) = self
+                    .orphan_downloader()
+                    .enqueue_orphan(block_id, Some(parent))
+                {
                     error!(
                         target: LOG_TARGET, %e, ?block_id, ?parent,
                         "Failed to enqueue block for orphan processing",
@@ -800,10 +798,7 @@ where
     /// record the outcome.
     fn enqueue_polled_tip(&mut self, polled: PolledTip) {
         let PolledTip { tip, height, local } = polled;
-        match self
-            .orphan_downloader()
-            .enqueue_orphan(tip, None, local.tip, local.lib)
-        {
+        match self.orphan_downloader().enqueue_orphan(tip, None) {
             Ok(()) => {
                 info!(
                     target: LOG_TARGET,
@@ -853,8 +848,8 @@ mod tests {
     };
 
     use lb_chain_service::{
-        AppliedBlock, ConsensusMsg, CryptarchiaInfo, Error as ChainError, LotteryWin, MissingUncle,
-        MissingUncles, Query, VerifiedBlockHeader,
+        AppliedBlock, ChainServiceInfo, ConsensusMsg, CryptarchiaInfo, Error as ChainError,
+        LotteryWin, MissingUncle, MissingUncles, PhaseTag, Query, VerifiedBlockHeader,
     };
     use lb_core::{
         block::BlockTransactionReferences,
@@ -874,7 +869,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        sync::orphan_handler::OrphanEnqueueError,
+        sync::{local_tips::LocalTips, orphan_handler::OrphanEnqueueError},
         tests::{NoopNetworkAdapter, block, child},
     };
 
@@ -939,7 +934,12 @@ mod tests {
         let ingestion = BlockIngestion::new(
             CryptarchiaServiceApi::new(chain_relay),
             MempoolAdapter::new(mempool_relay),
-            OrphanBlocksDownloader::new(NoopNetworkAdapter::new(download), NonZeroUsize::MIN, 1),
+            OrphanBlocksDownloader::new(
+                NoopNetworkAdapter::new(download),
+                LocalTips::fixed(genesis(), genesis()),
+                NonZeroUsize::MIN,
+                1,
+            ),
             block_limits(),
             uncle_settings(NoopNetworkAdapter::new(Vec::new())),
         );
@@ -1116,6 +1116,7 @@ mod tests {
         ) = channels::<Tx>();
         let mut orphan_downloader = Box::pin(OrphanBlocksDownloader::new(
             NoopNetworkAdapter::new(Vec::new()),
+            LocalTips::fixed(genesis(), genesis()),
             NonZeroUsize::MIN,
             1,
         ));
@@ -1162,6 +1163,8 @@ mod tests {
         missing: Vec<MissingUncle>,
         missing_uncles_queries: usize,
         mempool_requests: usize,
+        /// What the `BestTip` query answers: the latest block applied, if any.
+        best_tip: Option<HeaderId>,
     }
 
     /// A chain service that keeps a set of blocks: it verifies a header and
@@ -1223,6 +1226,7 @@ mod tests {
                     Err(parent_missing(parent))
                 } else {
                     state.tree.insert(id);
+                    state.best_tip = Some(id);
                     Ok(AppliedBlock {
                         tip: id,
                         newly_canonical_txs: HashMap::new(),
@@ -1250,14 +1254,25 @@ mod tests {
                     .retain(|entry| !tree.contains(&entry.uncle.id));
                 reply_channel
                     .send(MissingUncles {
-                        best_tip: genesis(),
-                        lib: genesis(),
                         entries: state.missing.clone(),
                     })
                     .unwrap_or_default();
             }
             ConsensusMsg::Query(Query::UncleDownloadStops { reply_channel, .. }) => {
                 reply_channel.send(false).unwrap_or_default();
+            }
+            ConsensusMsg::Query(Query::BestTip { reply_channel }) => {
+                reply_channel
+                    .send(state.best_tip.unwrap_or_else(genesis))
+                    .unwrap_or_default();
+            }
+            ConsensusMsg::Query(Query::Info { reply_channel }) => {
+                reply_channel
+                    .send(ChainServiceInfo {
+                        cryptarchia_info: polled_tip(genesis()).local,
+                        phase: PhaseTag::Following,
+                    })
+                    .unwrap_or_default();
             }
             _ => {}
         }
@@ -1331,7 +1346,12 @@ mod tests {
         let ingestion = BlockIngestion::new(
             CryptarchiaServiceApi::new(chain_relay),
             MempoolAdapter::new(mempool_relay),
-            OrphanBlocksDownloader::new(NoopNetworkAdapter::new(orphans), NonZeroUsize::MIN, 1),
+            OrphanBlocksDownloader::new(
+                NoopNetworkAdapter::new(orphans),
+                LocalTips::fixed(genesis(), genesis()),
+                NonZeroUsize::MIN,
+                1,
+            ),
             block_limits(),
             uncle_settings(uncle_network),
         );
@@ -1570,6 +1590,49 @@ mod tests {
         );
     }
 
+    /// Each request of an uncle download sends the `best_tip()` read when it
+    /// is built: the request for the next batch sends the block the first
+    /// batch made the best tip.
+    #[tokio::test]
+    async fn an_uncle_request_sends_the_best_tip_read_when_it_is_built() {
+        // g - b1(1) - holder(4, uncles=[uncle])
+        //  \- a(2) - uncle(3), both missing
+        let b1 = block::<Tx>(1);
+        let holder = child::<Tx>(b1.header().id(), 4);
+        let a = block::<Tx>(2);
+        let uncle = child::<Tx>(a.header().id(), 3);
+        let (a_id, uncle_id) = (a.header().id(), uncle.header().id());
+        let network =
+            NoopNetworkAdapter::new(vec![(a_id, a), (uncle_id, uncle)]).ending_after_a_block(1);
+        let local_tips = Arc::clone(&network.local_tips);
+        let (chain, ingestion, _tasks) = with_fake_chain_and_uncle_network(
+            &[b1.header().id(), holder.header().id()],
+            Slot::genesis(),
+            Vec::new(),
+            network,
+        );
+        chain.state().missing.push(MissingUncle {
+            block: holder.header().id(),
+            block_parent: b1.header().id(),
+            lottery_win: LotteryWin {
+                slot: Slot::new(4),
+                entropy: Fr::default(),
+            },
+            uncle: UncleEntry {
+                id: uncle_id,
+                slot: Slot::new(3),
+            },
+        });
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+
+        senders.download_uncles.try_send(()).unwrap();
+
+        chain.until(|state| state.tree.contains(&uncle_id)).await;
+        assert_eq!(*local_tips.lock().unwrap(), [genesis(), a_id]);
+    }
+
     /// The chain service admits the slots from 5 on, as it does when the
     /// uncle window of its LIB starts there, and has no block between
     /// genesis and the LIB. A block at slot 6 on genesis, below the LIB, is
@@ -1612,9 +1675,7 @@ mod tests {
         ingestion.apply_prepared(prepared).await;
 
         assert!(matches!(
-            ingestion
-                .orphan_downloader()
-                .enqueue_orphan(old_id, None, genesis(), genesis()),
+            ingestion.orphan_downloader().enqueue_orphan(old_id, None),
             Err(OrphanEnqueueError::Rejected)
         ));
         assert_eq!(chain.state().verified, Vec::<HeaderId>::new());

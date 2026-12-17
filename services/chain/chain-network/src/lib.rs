@@ -71,6 +71,7 @@ use crate::{
     mempool::{MempoolAdapter as MempoolAdapterTrait, adapter::MempoolAdapter},
     relays::ChainNetworkRelays,
     sync::{
+        local_tips::LocalTips,
         orphan_handler::OrphanBlocksDownloader,
         tip_poll::{TipPollParams, poll_peer_tips_if_behind},
     },
@@ -365,6 +366,7 @@ where
             relays.mempool_adapter().clone(),
             OrphanBlocksDownloader::new(
                 network_adapter.clone(),
+                LocalTips::of(relays.cryptarchia().clone()),
                 sync_config.orphan.max_orphan_cache_size,
                 sync_config.orphan.max_rejected_cache_size,
             ),
@@ -1334,6 +1336,8 @@ mod tests {
         ended_after_a_block: Arc<AtomicUsize>,
         /// The known blocks each request names, in order.
         pub known_blocks: Arc<std::sync::Mutex<Vec<Vec<HeaderId>>>>,
+        /// The local tip each request sends, in order.
+        pub local_tips: Arc<std::sync::Mutex<Vec<HeaderId>>>,
         /// The target block of each request, in order.
         pub targets: Arc<std::sync::Mutex<Vec<HeaderId>>>,
     }
@@ -1344,6 +1348,7 @@ mod tests {
                 download,
                 ended_after_a_block: Arc::new(AtomicUsize::new(0)),
                 known_blocks: Arc::default(),
+                local_tips: Arc::default(),
                 targets: Arc::default(),
             }
         }
@@ -1415,10 +1420,11 @@ mod tests {
         async fn request_blocks_from_peers(
             &self,
             target_block: HeaderId,
-            _local_tip: HeaderId,
+            local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
             additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+            self.local_tips.lock().unwrap().push(local_tip);
             self.targets.lock().unwrap().push(target_block);
             self.known_blocks
                 .lock()
