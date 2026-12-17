@@ -1,7 +1,7 @@
 use core::time::Duration;
-use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
 
-use lb_blend::message::encap::MessageLayout;
+use lb_blend::{message::encap::MessageLayout, primitives::time::RoundCount};
 use lb_core::blend::core_quota;
 use lb_cryptarchia_engine::EraSchedule;
 use lb_key_management_system_service::backend::preload::KeyId;
@@ -27,11 +27,11 @@ pub struct CoreServiceSettings<BackendSettings, DispatcherSettings> {
 pub struct CoreServiceEraSettings {
     pub scheduler: EraSchedulerSettings,
     pub time: EraTimingSettings,
-    pub num_blend_layers: NonZeroU64,
+    pub num_blend_layers: NonZeroUsize,
     pub payload_body_size: u16,
-    pub minimum_network_size: NonZeroU64,
+    pub minimum_network_size: NonZeroUsize,
     pub data_replication_factor: u64,
-    pub activity_threshold_sensitivity: u64,
+    pub activity_threshold_sensitivity: usize,
 }
 
 impl CoreServiceEraSettings {
@@ -45,7 +45,7 @@ impl CoreServiceEraSettings {
     }
 
     #[must_use]
-    pub fn epoch_core_quota(&self, membership_size: usize) -> Quota {
+    pub fn epoch_core_quota(&self, membership_size: NonZeroUsize) -> Quota {
         self.scheduler
             .cover
             .epoch_core_quota(self.num_blend_layers, &self.time, membership_size)
@@ -91,7 +91,7 @@ impl CoreServiceEraSettings {
     }
 
     #[must_use]
-    pub const fn max_data_message_delay_in_rounds(&self) -> NonZeroU64 {
+    pub const fn max_data_message_delay_in_rounds(&self) -> RoundCount {
         max_data_message_delay_in_rounds(
             self.num_blend_layers,
             self.scheduler.delayer.maximum_release_delay_in_rounds,
@@ -104,7 +104,7 @@ impl CoreServiceEraSettings {
     #[must_use]
     pub const fn max_data_message_delay(&self) -> Duration {
         self.time
-            .duration_of(self.max_data_message_delay_in_rounds().get())
+            .duration_of(self.max_data_message_delay_in_rounds())
     }
 }
 
@@ -130,7 +130,7 @@ pub struct EraCoverTrafficSettings {
     pub message_frequency_per_round: PositiveU32Ratio,
     /// `R_c`: the redundancy of cover messages. A core node's quota, and so the
     /// cover messages it sends, grow to `1 + R_c` times what `F_c` gives.
-    pub replication_factor: u64,
+    pub replication_factor: usize,
 }
 
 #[cfg(test)]
@@ -148,9 +148,9 @@ impl EraCoverTrafficSettings {
     #[must_use]
     pub(crate) fn epoch_core_quota(
         &self,
-        num_blend_layers: NonZeroU64,
+        num_blend_layers: NonZeroUsize,
         timings: &EraTimingSettings,
-        membership_size: usize,
+        membership_size: NonZeroUsize,
     ) -> Quota {
         core_quota(
             timings.rounds_per_epoch,
@@ -165,7 +165,7 @@ impl EraCoverTrafficSettings {
 
 #[derive(Clone, Debug)]
 pub struct EraMessageDelayerSettings {
-    pub maximum_release_delay_in_rounds: NonZeroU64,
+    pub maximum_release_delay_in_rounds: RoundCount,
 }
 
 #[derive(Clone, Debug)]

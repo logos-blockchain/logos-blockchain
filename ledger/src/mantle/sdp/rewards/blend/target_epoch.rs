@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, collections::HashMap, iter::once, num::NonZeroU64};
+use std::{cmp::Ordering, collections::HashMap, iter::once, num::NonZeroUsize};
 
 use lb_blend_message::{
     encap::ProofsVerifier as ProofsVerifierTrait,
@@ -26,11 +26,11 @@ pub struct TargetEpochState<ProofsVerifier> {
     /// The target epoch
     epoch: Epoch,
     /// The providers in the target epoch (their public keys and indices).
-    providers: HashTrieMapSync<ProviderId, (ZkPublicKey, u64)>,
+    providers: HashTrieMapSync<ProviderId, (ZkPublicKey, usize)>,
     /// The keys the rewards of each provider are created under.
     reward_keys: HashTrieMapSync<ProviderId, RewardKeys>,
     /// The minimum network size of the era the target epoch belongs to.
-    minimum_network_size: NonZeroU64,
+    minimum_network_size: NonZeroUsize,
     /// Parameters for evaluating activity proofs in the target epoch
     token_evaluation: BlendingTokenEvaluation,
     /// Verifier for `PoQ` and `PoSel` in the target epoch.
@@ -42,9 +42,9 @@ pub struct TargetEpochState<ProofsVerifier> {
 impl<ProofsVerifier> TargetEpochState<ProofsVerifier> {
     pub const fn new(
         epoch: Epoch,
-        providers: HashTrieMapSync<ProviderId, (ZkPublicKey, u64)>,
+        providers: HashTrieMapSync<ProviderId, (ZkPublicKey, usize)>,
         reward_keys: HashTrieMapSync<ProviderId, RewardKeys>,
-        minimum_network_size: NonZeroU64,
+        minimum_network_size: NonZeroUsize,
         token_evaluation: BlendingTokenEvaluation,
         proof_verifier: ProofsVerifier,
         epoch_income: Value,
@@ -68,15 +68,12 @@ impl<ProofsVerifier> TargetEpochState<ProofsVerifier> {
         self.epoch_income
     }
 
-    pub fn providers(&self) -> impl Iterator<Item = (&ProviderId, &(ZkPublicKey, u64))> {
+    pub fn providers(&self) -> impl Iterator<Item = (&ProviderId, &(ZkPublicKey, usize))> {
         self.providers.iter()
     }
 
-    fn num_providers(&self) -> u64 {
-        self.providers
-            .size()
-            .try_into()
-            .expect("number of providers must fit in u64")
+    fn num_providers(&self) -> usize {
+        self.providers.size()
     }
 }
 
@@ -97,11 +94,9 @@ where
             });
         }
 
-        let num_providers = self.num_providers();
-        assert!(
-            num_providers >= self.minimum_network_size.get(),
-            "number of providers must be >= minimum_network_size"
-        );
+        let num_providers = NonZeroUsize::new(self.num_providers())
+            .filter(|num_providers| *num_providers >= self.minimum_network_size)
+            .expect("number of providers must be >= minimum_network_size");
         let &(zk_id, index) = self
             .providers
             .get(provider_id)
@@ -221,7 +216,7 @@ impl TargetEpochTracker {
 
         let network = Network {
             size: target_epoch_state.num_providers(),
-            proofs: self.submitted_proofs.size() as u64,
+            proofs: self.submitted_proofs.size(),
         };
 
         RewardEstimate {
@@ -294,9 +289,9 @@ impl TargetEpochTracker {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Network {
     /// Number of core nodes in the activity epoch
-    pub size: u64,
+    pub size: usize,
     /// Number of activity proofs submitted
-    pub proofs: u64,
+    pub proofs: usize,
 }
 
 /// A provider's estimated Blend reward for the activity epoch, based on the

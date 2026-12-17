@@ -27,7 +27,7 @@ impl EpochInfo {
     pub fn new(
         epoch: Epoch,
         pol_epoch_nonce: &ZkHash,
-        num_core_nodes: u64,
+        num_core_nodes: NonZeroUsize,
         node_core_quota: Quota,
         activity_threshold_sensitivity: usize,
     ) -> Self {
@@ -195,19 +195,13 @@ mod tests {
 
     #[test]
     fn test_activity_threshold() {
-        let network_size = 127;
+        let network_size = NonZeroUsize::new(127).unwrap();
         let token_count_bit_len = 10;
         let threshold = activity_threshold(token_count_bit_len, network_size, 1);
         // 10 - log2(127+1) - 1
         assert_eq!(threshold, 2.into());
 
-        let network_size = 0;
-        let token_count_bit_len = 10;
-        let threshold = activity_threshold(token_count_bit_len, network_size, 1).unwrap();
-        // 10 - log2(0+1) - 1
-        assert_eq!(threshold, 9.into());
-
-        let network_size = 127;
+        let network_size = NonZeroUsize::new(127).unwrap();
         let token_count_bit_len = 0;
         let threshold = activity_threshold(token_count_bit_len, network_size, 1);
         // 0 - log2(127+1) - 1 (by saturated_sub)
@@ -217,7 +211,7 @@ mod tests {
     #[test]
     fn test_token_count_bit_len() {
         let core_quota: Quota = Quota::new::<5>();
-        let num_core_nodes = 2;
+        let num_core_nodes = NonZeroUsize::new(2).unwrap();
         // ceil(log2(10 + 1))
         assert_eq!(token_count_bit_len(core_quota, num_core_nodes), 4);
 

@@ -1,4 +1,4 @@
-use core::{fmt::Debug, hash::Hash, marker::PhantomData, num::NonZeroU64};
+use core::{fmt::Debug, hash::Hash, marker::PhantomData, num::NonZeroUsize};
 use std::fmt::Display;
 
 use async_trait::async_trait;
@@ -243,7 +243,7 @@ async fn run<NodeId, Dispatcher, RuntimeServiceId>(
     payload_dispatcher: &mut Dispatcher,
     mut era: Era,
     local_node_id: &NodeId,
-    minimum_network_sizes: &EraSchedule<NonZeroU64>,
+    minimum_network_sizes: &EraSchedule<NonZeroUsize>,
 ) where
     NodeId: Clone + Eq + Hash + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
@@ -341,8 +341,8 @@ mod tests {
     const LOCAL: NodeId = [99; 32];
     const OTHER: NodeId = [1; 32];
 
-    fn minimum(n: u64) -> NonZeroU64 {
-        NonZeroU64::new(n).expect("test minimum is non-zero")
+    fn minimum(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).expect("test minimum is non-zero")
     }
 
     fn epoch(number: u32, members: &[NodeId]) -> EpochEvent<(Epoch, MembershipInfo<NodeId>)> {

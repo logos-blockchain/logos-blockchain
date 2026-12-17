@@ -1,4 +1,4 @@
-use core::num::{NonZeroU64, NonZeroUsize};
+use core::num::NonZeroUsize;
 use std::{
     collections::{HashSet, VecDeque},
     convert::Infallible,
@@ -70,9 +70,9 @@ pub struct Config {
     /// moment its connection is accepted.
     pub connection_timeout: Duration,
     /// `Φ_CE^Max`: the edge connections this node holds at once.
-    pub max_incoming_connections: usize,
+    pub max_incoming_connections: NonZeroUsize,
     /// `r_E`: the edge connections this node accepts in one round.
-    pub accepted_connections_per_round: NonZeroU64,
+    pub accepted_connections_per_round: NonZeroUsize,
 }
 
 /// A [`NetworkBehaviour`]:
@@ -96,7 +96,7 @@ pub struct Behaviour<ProofsVerifier> {
     // Timeout to close connection with an edge node if a message is not received on time.
     connection_timeout: Duration,
     upgraded_edge_peers: HashSet<(PeerId, ConnectionId)>,
-    max_incoming_connections: usize,
+    max_incoming_connections: NonZeroUsize,
     /// `r_E`: what is left of this round's allowance of new edge connections.
     accept_share: RoundShare,
     round_clock: RoundClock,
@@ -122,7 +122,7 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
             proofs_verifier: Arc::new(proofs_verifier),
             pending_poq_verifications: PendingPoQVerifications::new(),
             connection_timeout: edge_config.connection_timeout,
-            upgraded_edge_peers: HashSet::with_capacity(edge_config.max_incoming_connections),
+            upgraded_edge_peers: HashSet::with_capacity(edge_config.max_incoming_connections.get()),
             max_incoming_connections: edge_config.max_incoming_connections,
             accept_share: RoundShare::new(
                 edge_config.accepted_connections_per_round,
@@ -207,6 +207,7 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
     #[must_use]
     fn available_connection_slots(&self) -> usize {
         self.max_incoming_connections
+            .get()
             .saturating_sub(self.upgraded_edge_peers.len())
     }
 
@@ -329,7 +330,7 @@ where
     ) -> Result<THandler<Self>, ConnectionDenied> {
         // If the new peer makes the set of incoming connections too large, do
         // not try to upgrade the connection.
-        if self.upgraded_edge_peers.len() >= self.max_incoming_connections {
+        if self.upgraded_edge_peers.len() >= self.max_incoming_connections.get() {
             tracing::trace!(target: LOG_TARGET, "Connected peer {peer:?} with addr {remote_addr:?} on connection {connection_id:?} will not be upgraded since we are already at maximum incoming connection capacity.");
             return Ok(Either::Right(DummyConnectionHandler));
         }

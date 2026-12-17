@@ -1,7 +1,4 @@
-use core::{
-    num::{NonZeroU64, NonZeroUsize},
-    pin::Pin,
-};
+use core::{num::NonZeroUsize, pin::Pin};
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     time::Duration,
@@ -29,7 +26,7 @@ pub struct DialAttempt {
     /// Address of peer being dialed.
     address: Multiaddr,
     /// The latest (ongoing) attempt number.
-    attempt_number: NonZeroU64,
+    attempt_number: NonZeroUsize,
     /// The message to send once the peer is successfully dialed.
     message: EncapsulatedMessageWithVerifiedPublicHeader,
 }
@@ -40,7 +37,7 @@ impl DialAttempt {
         &self.address
     }
 
-    pub const fn attempt_number(&self) -> NonZeroU64 {
+    pub const fn attempt_number(&self) -> NonZeroUsize {
         self.attempt_number
     }
 
@@ -90,7 +87,7 @@ where
     command_receiver: mpsc::Receiver<Command>,
     membership: Membership<PeerId>,
     rng: Rng,
-    max_dial_attempts_per_connection: NonZeroU64,
+    max_dial_attempts_per_connection: NonZeroUsize,
     pending_dials: HashMap<(PeerId, ConnectionId), DialAttempt>,
     /// Pending retry timers and in-flight stream-open/send futures. Both are
     /// polled off the main `select!` loop so that one unresponsive peer cannot
@@ -114,8 +111,8 @@ where
     Rng: rand::Rng + 'static,
 {
     pub(super) fn new(
-        max_dial_attempts_per_connection: NonZeroU64,
-        replication_factor: NonZeroU64,
+        max_dial_attempts_per_connection: NonZeroUsize,
+        replication_factor: NonZeroUsize,
         protocol_name: StreamProtocol,
         membership: Membership<PeerId>,
         rng: Rng,
@@ -141,7 +138,6 @@ where
 
         let stream_control = swarm.behaviour().new_control();
 
-        let replication_factor: NonZeroUsize = replication_factor.try_into().unwrap();
         let membership_size = membership.size();
 
         if membership_size < replication_factor.get() {
@@ -168,7 +164,7 @@ where
         identity: &Keypair,
         membership: Membership<PeerId>,
         command_receiver: mpsc::Receiver<Command>,
-        max_dial_attempts_per_connection: NonZeroU64,
+        max_dial_attempts_per_connection: NonZeroUsize,
         rng: Rng,
         protocol_name: StreamProtocol,
         replication_factor: NonZeroUsize,

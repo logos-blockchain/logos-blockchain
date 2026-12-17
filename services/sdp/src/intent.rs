@@ -161,10 +161,11 @@ pub enum Error {
 mod tests {
     use std::{
         convert::Infallible,
-        num::{NonZero, NonZeroU32},
+        num::{NonZero, NonZeroU32, NonZeroUsize},
         sync::{Arc, Mutex},
     };
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         era::{AcceptedForkDigests, ForkDigest},
         mantle::{
@@ -596,12 +597,12 @@ mod tests {
                     ),
                     service_rewards_params: ServiceRewardsParameters {
                         blend: rewards::blend::RewardsParameters {
-                            rounds_per_epoch: epoch_length.try_into().unwrap(),
-                            message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                            rounds_per_epoch: RoundCount::new(epoch_length),
+                            message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                                 .unwrap(),
                             cover_replication_factor: 0,
-                            num_blend_layers: NonZeroU64::new(3).unwrap(),
-                            minimum_network_size: NonZeroU64::new(1).unwrap(),
+                            num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                            minimum_network_size: NonZeroUsize::new(1).unwrap(),
                             data_replication_factor: 0,
                             activity_threshold_sensitivity: 1,
                         },

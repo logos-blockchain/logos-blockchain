@@ -1,6 +1,6 @@
 //! The epoch this node is blending under, and what belongs to it alone.
 
-use core::{hash::Hash, num::NonZeroU64};
+use core::{hash::Hash, num::NonZeroUsize};
 
 use lb_blend::{
     message::{
@@ -74,7 +74,7 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 
     /// Queues a proposal to be sent `copies` times, to go out under this epoch
     /// or not at all.
-    pub fn queue_proposal(&mut self, proposal: Vec<u8>, copies: NonZeroU64) {
+    pub fn queue_proposal(&mut self, proposal: Vec<u8>, copies: NonZeroUsize) {
         self.awaiting_mut().proposals.queue(proposal, copies);
     }
 
@@ -214,7 +214,7 @@ where
                 quota: settings.cover.epoch_core_quota(
                     settings.num_blend_layers,
                     &settings.time,
-                    awaiting.membership.membership.size(),
+                    awaiting.membership.size,
                 ),
                 zk_root: awaiting.membership.zk_root,
             },

@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 use std::pin::Pin;
 
 use async_trait::async_trait;
@@ -6,15 +6,18 @@ use futures::{
     Stream, StreamExt as _,
     future::{AbortHandle, Abortable},
 };
-use lb_blend::message::encap::{
-    MessageLayout, ProofsVerifier as ProofsVerifierTrait, encapsulated_message_encoded_size,
-    validated::EncapsulatedMessageWithVerifiedPublicHeader,
+use lb_blend::{
+    message::encap::{
+        MessageLayout, ProofsVerifier as ProofsVerifierTrait, encapsulated_message_encoded_size,
+        validated::EncapsulatedMessageWithVerifiedPublicHeader,
+    },
+    primitives::time::RoundCount,
 };
 use lb_chain_service::Epoch;
 use lb_cryptarchia_engine::{Era, EraSchedule};
 use lb_key_management_system_service::keys::UnsecuredEd25519Key;
 use lb_log_targets::{blend, diagnostic::BLEND_REACHABILITY};
-use lb_utils::tokio::task::spawn_on;
+use lb_utils::{num::LosslessFrom as _, tokio::task::spawn_on};
 use libp2p::PeerId;
 use overwatch::overwatch::handle::OverwatchHandle;
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -62,18 +65,19 @@ const CHANNEL_SIZE: usize = 64;
 /// costs nothing, and one longer than it is felt within a round or two instead
 /// of being swallowed by buffer.
 fn connection_receive_window(
-    connection_share_per_round: NonZeroU64,
-    network_absorption_in_rounds: NonZeroU64,
+    connection_share_per_round: NonZeroUsize,
+    network_absorption_in_rounds: RoundCount,
     message_layout: MessageLayout,
 ) -> u32 {
     let frame_size = encapsulated_message_encoded_size(message_layout).get();
 
-    let rounds_of_slack = network_absorption_in_rounds.get().saturating_add(1);
+    let rounds_of_slack =
+        usize::lossless_from(network_absorption_in_rounds.get()).saturating_add(1);
     u32::try_from(
         connection_share_per_round
             .get()
             .saturating_mul(rounds_of_slack)
-            .saturating_mul(u64::try_from(frame_size).unwrap()),
+            .saturating_mul(frame_size),
     )
     .unwrap_or(u32::MAX)
 }
@@ -103,7 +107,7 @@ where
             .get(current_era)
             .expect("The current era is scheduled.")
             .parameters;
-        let minimum_network_size = era_settings.minimum_network_size.try_into().unwrap();
+        let minimum_network_size = era_settings.minimum_network_size;
         // The transport is built once, so its receive window is the largest
         // any era needs.
         // TODO: Look into what's actually possible to achieve, given the libp2p

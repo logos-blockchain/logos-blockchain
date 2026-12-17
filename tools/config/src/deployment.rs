@@ -1,5 +1,6 @@
-use core::num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128};
+use core::num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize};
 
+use lb_blend_primitives::time::RoundCount;
 use lb_core::{
     block::genesis::GenesisBlock,
     mantle::gas::{Gas, GasProfile},
@@ -16,6 +17,7 @@ use lb_node::config::deployment::{
                 CommonSettings as BlendCommonSettings, CoreSettings as BlendCoreSettings,
                 CoverReplicationFactor, CoverTrafficSettings, MessageDelayerSettings,
                 MinimumNetworkSize, SchedulerSettings, Settings as BlendDeploymentSettings,
+                TargetPeeringDegree,
             },
             cryptarchia::{
                 BlockRewardsParameters, EpochConfig, MaxGasPerBlock, ServiceParameters,
@@ -31,26 +33,29 @@ use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 use crate::time::{CONSENSUS_SLOT_TIME_VAR, DEFAULT_SLOT_TIME_IN_SECS};
 
 /// `T_E`: the rounds an edge node is given to send its message.
-const BLEND_EDGE_NODE_SEND_DEADLINE_IN_ROUNDS: u64 = 1;
+const BLEND_EDGE_NODE_SEND_DEADLINE_IN_ROUNDS: RoundCount =
+    RoundCount::new(NonZeroU64::new(1).unwrap());
 /// `T_H`: the rounds a core handshake is given to complete.
-const BLEND_CORE_HANDSHAKE_DEADLINE_IN_ROUNDS: u128 = 2;
+const BLEND_CORE_HANDSHAKE_DEADLINE_IN_ROUNDS: RoundCount =
+    RoundCount::new(NonZeroU64::new(2).unwrap());
 /// `λ`: the messages a neighbour is expected to deliver to a node in one
 /// observation window, which sizes the window with the peering degree.
-const BLEND_EXPECTED_DELIVERIES_PER_OBSERVATION_WINDOW: u64 = 60;
+const BLEND_EXPECTED_DELIVERIES_PER_OBSERVATION_WINDOW: NonZeroUsize =
+    NonZeroUsize::new(60).unwrap();
 /// `V`: the messages per second the slowest targeted node can verify.
-const BLEND_VERIFICATION_RATE_PER_SECOND: u32 = 156;
+const BLEND_VERIFICATION_RATE_PER_SECOND: NonZeroUsize = NonZeroUsize::new(156).unwrap();
 /// `η`: the rounds a message spends crossing the network at one hop.
-const BLEND_NETWORK_ABSORPTION_IN_ROUNDS: u64 = 2;
-const BLEND_PEERING_DEGREE: NonZeroU32 = NonZeroU32::new(4).unwrap();
-const MINIMUM_BLEND_NETWORK_SIZE: u64 = 2;
-const NUM_BLEND_LAYERS: u64 = 3;
-const DATA_REPLICATION_FACTOR: u64 = 0;
+const BLEND_NETWORK_ABSORPTION_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(2).unwrap());
+const BLEND_PEERING_DEGREE: TargetPeeringDegree = TargetPeeringDegree::new(4).unwrap();
+const MINIMUM_BLEND_NETWORK_SIZE: MinimumNetworkSize = MinimumNetworkSize::new(2).unwrap();
+const NUM_BLEND_LAYERS: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+const DATA_REPLICATION_FACTOR: usize = 0;
 
 const COVER_MESSAGE_FREQUENCY_PER_ROUND: PositiveU32Ratio =
     PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap();
 const COVER_REPLICATION_FACTOR: CoverReplicationFactor = CoverReplicationFactor::new(0).unwrap();
-const MAXIMUM_RELEASE_DELAY_IN_ROUNDS: u64 = 3;
-const ACTIVITY_THRESHOLD_SENSITIVITY: u64 = 1;
+const MAXIMUM_RELEASE_DELAY_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(3).unwrap());
+const ACTIVITY_THRESHOLD_SENSITIVITY: usize = 1;
 
 const SECURITY_PARAM: u32 = 20;
 const UNCLE_REFERENCE_WINDOW_IN_BLOCK: u32 = 12;
@@ -158,44 +163,25 @@ pub fn e2e_deployment_settings_with_genesis_block(
         &EraDeclarations::new_genesis(EraRuleset::V1(v1::Parameters {
             blend: BlendDeploymentSettings {
                 common: BlendCommonSettings {
-                    minimum_network_size: MinimumNetworkSize::try_from(MINIMUM_BLEND_NETWORK_SIZE)
-                        .expect("Minimum network size cannot be less than 2."),
-                    num_blend_layers: NonZeroU64::try_from(NUM_BLEND_LAYERS)
-                        .expect("Number of blend layers cannot be zero."),
-                    network_absorption_in_rounds: NonZeroU64::try_from(
-                        BLEND_NETWORK_ABSORPTION_IN_ROUNDS,
-                    )
-                    .expect("Network absorption cannot be zero."),
+                    minimum_network_size: MINIMUM_BLEND_NETWORK_SIZE,
+                    num_blend_layers: NUM_BLEND_LAYERS,
+                    network_absorption_in_rounds: BLEND_NETWORK_ABSORPTION_IN_ROUNDS,
                     data_replication_factor: DATA_REPLICATION_FACTOR,
                 },
                 core: BlendCoreSettings {
                     target_peering_degree: BLEND_PEERING_DEGREE,
-                    verification_rate_per_second: NonZeroU32::try_from(
-                        BLEND_VERIFICATION_RATE_PER_SECOND,
-                    )
-                    .expect("Verification rate cannot be zero."),
-                    edge_node_send_deadline_in_rounds: NonZeroU64::try_from(
-                        BLEND_EDGE_NODE_SEND_DEADLINE_IN_ROUNDS,
-                    )
-                    .expect("`T_E` cannot be zero."),
-                    core_handshake_deadline_in_rounds: NonZeroU128::try_from(
-                        BLEND_CORE_HANDSHAKE_DEADLINE_IN_ROUNDS,
-                    )
-                    .expect("`T_H` cannot be zero."),
-                    expected_deliveries_per_observation_window: NonZeroU64::try_from(
+                    verification_rate_per_second: BLEND_VERIFICATION_RATE_PER_SECOND,
+                    edge_node_send_deadline_in_rounds: BLEND_EDGE_NODE_SEND_DEADLINE_IN_ROUNDS,
+                    core_handshake_deadline_in_rounds: BLEND_CORE_HANDSHAKE_DEADLINE_IN_ROUNDS,
+                    expected_deliveries_per_observation_window:
                         BLEND_EXPECTED_DELIVERIES_PER_OBSERVATION_WINDOW,
-                    )
-                    .expect("The expected deliveries per observation window cannot be zero."),
                     scheduler: SchedulerSettings {
                         cover: CoverTrafficSettings {
                             message_frequency_per_round: COVER_MESSAGE_FREQUENCY_PER_ROUND,
                             replication_factor: COVER_REPLICATION_FACTOR,
                         },
                         delayer: MessageDelayerSettings {
-                            maximum_release_delay_in_rounds: NonZeroU64::try_from(
-                                MAXIMUM_RELEASE_DELAY_IN_ROUNDS,
-                            )
-                            .expect("Maximum release delay between rounds cannot be zero."),
+                            maximum_release_delay_in_rounds: MAXIMUM_RELEASE_DELAY_IN_ROUNDS,
                         },
                     },
                     activity_threshold_sensitivity: ACTIVITY_THRESHOLD_SENSITIVITY,
