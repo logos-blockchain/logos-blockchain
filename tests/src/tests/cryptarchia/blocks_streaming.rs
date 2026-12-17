@@ -352,7 +352,7 @@ fn ids_in_slot_range(
     blocks_limit: Option<NonZero<usize>>,
 ) -> Vec<HeaderId> {
     let blocks_limit = blocks_limit
-        .unwrap_or_else(|| NonZero::new(DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM).unwrap())
+        .unwrap_or(DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM)
         .get();
     let iter: Box<dyn Iterator<Item = (&u64, &u64)>> = if descending {
         Box::new(chain.heights_by_slot.range(slot_from..=slot_to).rev())
