@@ -3472,7 +3472,7 @@ mod tests {
     fn zk_channel_create() -> ZkChannelCreateOp {
         ZkChannelCreateOp {
             zk_channel: ChannelId::from([0x40; 32]),
-            parent: MsgId::from([0x3f; 32]),
+            parent: MsgId::from([0x3F; 32]),
             config: sample_config([Ed25519Key::from_bytes(&[0x41; 32]).public_key()].into()),
             state_root: Fr::from(0x43u64),
         }
@@ -3655,8 +3655,8 @@ mod tests {
             inputs: [NoteNullifier(Fr::ONE)].into(),
             commitment_merkle_root: ledger_root(&state),
             excess_value: 0x49,
-            value: 0x4a,
-            intent: Fr::from(0x4bu64),
+            value: 0x4A,
+            intent: Fr::from(0x4Bu64),
             inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
         };
         let tx = SignedOps::from_parts(
@@ -3750,8 +3750,8 @@ mod tests {
             inputs: [NoteNullifier(Fr::ONE)].into(),
             commitment_merkle_root: ledger_root(&state),
             excess_value: 0x49,
-            value: 0x4a,
-            intent: Fr::from(0x4bu64),
+            value: 0x4A,
+            intent: Fr::from(0x4Bu64),
             inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
         };
         let (state, ..) = state

@@ -51,7 +51,7 @@ impl Ipv4MappedIpv6 {
 impl From<Ipv4Addr> for Ipv4MappedIpv6 {
     fn from(ipv4: Ipv4Addr) -> Self {
         let [a, b, c, d] = ipv4.octets();
-        Self([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, a, b, c, d])
+        Self([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, a, b, c, d])
     }
 }
 

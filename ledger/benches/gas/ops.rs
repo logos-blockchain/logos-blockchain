@@ -369,7 +369,7 @@ pub fn inscription_of_mini_blocks(
     let fixture = filled_state();
     InscriptionOp {
         channel_id: fixture.channel,
-        inscription: Inscription::new_unchecked(vec![0xa5; payload]),
+        inscription: Inscription::new_unchecked(vec![0xA5; payload]),
         parent,
         signer: fixture.channel_key.public_key().into_unverified(),
         mini_blocks: MiniBlocks::try_from(
@@ -546,7 +546,7 @@ pub const CONFIG_KEYS: [u16; 6] = [1, 64, 256, 1024, 4096, 16_384];
 
 /// The key `index` of a channel of the key series, each distinct.
 pub fn config_key(index: u16) -> Ed25519Key {
-    let mut bytes = [0x5a; 32];
+    let mut bytes = [0x5A; 32];
     bytes[..2].copy_from_slice(&index.to_le_bytes());
     Ed25519Key::from_bytes(&bytes)
 }
@@ -795,7 +795,7 @@ pub fn sdp_withdraw() -> OpShape {
 }
 
 // The block a claim anchors to.
-const ANCHOR: HeaderId = [0xc1; 32];
+const ANCHOR: HeaderId = [0xC1; 32];
 
 // The fixture has a reward difficulty of 2^-26, which a claim would grind for
 // minutes to meet: the claim applies on the fixture note sets under a ledger

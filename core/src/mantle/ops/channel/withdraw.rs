@@ -287,7 +287,7 @@ impl ChannelWithdrawOp {
         Self {
             channel_id: ChannelId::from([18u8; 32]),
             inputs: [NoteNullifier(Fr::from(0x13u64))].into(),
-            outputs: [NoteCommitment(Fr::from(0x2au64))].into(),
+            outputs: [NoteCommitment(Fr::from(0x2Au64))].into(),
             commitment_merkle_root: Fr::from(0x29u64),
         }
     }

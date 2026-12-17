@@ -16,16 +16,16 @@ use time::Duration;
 ///
 /// # Examples
 /// ```rust
-///     use serde_with::serde_as;
-///     use time::Duration;
-///     use logos_blockchain_utils::bounded_duration::{SECOND, MinimalBoundedDuration};
+/// use logos_blockchain_utils::bounded_duration::{MinimalBoundedDuration, SECOND};
+/// use serde_with::serde_as;
+/// use time::Duration;
 ///
-///     #[serde_as]
-///     #[derive(serde::Serialize, serde::Deserialize)]
-///     struct Foo {
-///         #[serde_as(as = "MinimalBoundedDuration<1, SECOND>")]
-///         duration: Duration,
-///     }
+/// #[serde_as]
+/// #[derive(serde::Serialize, serde::Deserialize)]
+/// struct Foo {
+///     #[serde_as(as = "MinimalBoundedDuration<1, SECOND>")]
+///     duration: Duration,
+/// }
 /// ```
 #[expect(
     private_bounds,

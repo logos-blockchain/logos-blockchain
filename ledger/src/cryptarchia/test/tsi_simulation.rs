@@ -78,7 +78,7 @@ const MAX_FORK_DEPTH: u32 = 3;
 /// The stake the inference is expected to converge back to, held in full by
 /// the single leader the simulation runs with.
 const TOTAL_STAKE: Value = 10_000;
-const SEED: u64 = 0x5eed;
+const SEED: u64 = 0x5EED;
 
 #[test]
 #[ignore = "long-running simulation"]
