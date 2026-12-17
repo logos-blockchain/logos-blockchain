@@ -60,7 +60,6 @@ use lb_key_management_system_service::{
 };
 use lb_ledger::LedgerState;
 use lb_log_targets::wallet;
-use lb_mmr::MerklePath;
 use lb_services_utils::{
     overwatch::{RecoveryData, RecoveryOperator, StorageRecoverySettings},
     wait_until_services_are_ready,
@@ -69,7 +68,7 @@ use lb_storage_service::{api::StorageApi, recovery::StorageRecoveryBackend};
 use lb_time::era::{EpochLength, EraSchedule};
 use lb_time_service::{EraEvent, TimeService, api::TimeServiceApi};
 use lb_utils::{bounded::BoundedError, tokio::task::spawn_blocking};
-pub use lb_wallet::{DEFAULT_FEE_MARGIN_PERCENT, SPEND_ROOT_DEPTH};
+pub use lb_wallet::{AgedOwnedNote, DEFAULT_FEE_MARGIN_PERCENT, SPEND_ROOT_DEPTH};
 use lb_wallet::{
     KnownNote, KnownNotes, OwnedNote, WalletBalance, WalletBlock, WalletError, WalletState,
     transaction::{OpWitness, WitnessContext, op_witness_at, op_witnesses},
@@ -301,10 +300,9 @@ pub struct TipResponse<R> {
 }
 
 // An owned note of the aged snapshot, with the key that spends it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AgedNote {
-    pub note: OwnedNote,
-    pub aged_path: MerklePath,
+    pub note: AgedOwnedNote,
     pub key_id: KeyId,
 }
 
@@ -402,15 +400,15 @@ impl From<Vec<AgedNote>> for LeaderAgedNotesInfo {
     }
 }
 
-impl<'a> FromIterator<&'a OwnedNote> for LeaderAgedNotesInfo {
-    fn from_iter<I: IntoIterator<Item = &'a OwnedNote>>(owned_notes: I) -> Self {
+impl<'a> FromIterator<&'a AgedOwnedNote> for LeaderAgedNotesInfo {
+    fn from_iter<I: IntoIterator<Item = &'a AgedOwnedNote>>(owned_notes: I) -> Self {
         let mut total_value: Value = 0;
         let notes = owned_notes
             .into_iter()
             .map(|owned| {
                 total_value = total_value.saturating_add(owned.note.value);
                 LeaderAgedNoteInfo {
-                    commitment: owned.note.commitment(),
+                    commitment: owned.commitment,
                     note_set: owned.note_set,
                     value: owned.note.value,
                     public_key: owned.note.public_key,
@@ -1561,7 +1559,7 @@ where
         wallet: &Wallet,
         cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
     ) -> Result<TipResponse<Vec<AgedNote>>, WalletServiceError> {
-        Self::leader_notes_with(tip, wallet, cryptarchia, WalletState::aged_notes).await
+        Self::leader_notes_with(tip, wallet, cryptarchia, |state| Ok(state.aged_notes())).await
     }
 
     // The leader's eligible notes for a slot of `epoch`, which can be past the
@@ -1579,7 +1577,7 @@ where
         tip: Option<HeaderId>,
         wallet: &Wallet,
         cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
-        aged_notes: impl FnOnce(&WalletState) -> Result<Vec<(OwnedNote, MerklePath)>, WalletError>,
+        aged_notes: impl FnOnce(&WalletState) -> Result<Vec<AgedOwnedNote>, WalletError>,
     ) -> Result<TipResponse<Vec<AgedNote>>, WalletServiceError> {
         let tip = Self::msg_tip_or_latest(tip, cryptarchia).await?;
 
@@ -1590,13 +1588,12 @@ where
 
         let eligible_notes = aged_notes(&wallet_state)?
             .into_iter()
-            .filter_map(|(note, aged_path)| {
+            .filter_map(|note| {
                 wallet
                     .known_keys()
                     .get(&note.note.public_key)
                     .map(|key_id| AgedNote {
                         note,
-                        aged_path,
                         key_id: key_id.clone(),
                     })
             })

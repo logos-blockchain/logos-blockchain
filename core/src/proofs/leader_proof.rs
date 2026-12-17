@@ -9,7 +9,7 @@ use lb_binary_codec::{
 use lb_dynamic_merkle::{MerkleNode, MerklePath};
 use lb_groth16::{COMPRESSED_PROOF_SIZE, FR_BYTES_SIZE, Fr, fr_from_bytes, serde::serde_fr};
 use lb_imt::store::LowLeaf;
-use lb_key_management_system_keys::keys::kdf_public_key;
+use lb_key_management_system_keys::keys::{ZkPublicKey, kdf_public_key};
 use lb_log_targets::proofs;
 use lb_poseidon2::{Digest as _, Poseidon2Bn254Hasher};
 use serde::{Deserialize, Serialize};
@@ -254,9 +254,62 @@ pub fn check_winning(
     nullifier_key: Fr,
     staking_secret_key: Fr,
 ) -> bool {
-    note.public_key == kdf_public_key(&nullifier_key)
-        && note.stake_public_key == kdf_public_key(&staking_secret_key)
-        && public_inputs.check_winning(note.value, note.commitment().0, staking_secret_key)
+    SlotLottery::new(public_inputs, nullifier_key, staking_secret_key)
+        .is_winning(note, &note.commitment())
+}
+
+/// The lottery of one slot for the notes of one key, as [`check_winning`].
+///
+/// What the notes share is computed once: the public keys of the key, and the
+/// ticket's hash of the slot, which comes before the note in it. A ticket then
+/// takes 3 permutations of the sponge, where [`check_winning`] takes 15 with
+/// the commitment and the public keys.
+#[derive(Clone)]
+pub struct SlotLottery {
+    public_key: ZkPublicKey,
+    stake_public_key: ZkPublicKey,
+    staking_secret_key: Fr,
+    lottery: (Fr, Fr),
+    ticket_prefix: ZkHasher,
+}
+
+impl SlotLottery {
+    #[must_use]
+    pub fn new(public_inputs: LeaderPublic, nullifier_key: Fr, staking_secret_key: Fr) -> Self {
+        Self {
+            public_key: kdf_public_key(&nullifier_key),
+            stake_public_key: kdf_public_key(&staking_secret_key),
+            staking_secret_key,
+            lottery: (public_inputs.lottery_0, public_inputs.lottery_1),
+            ticket_prefix: LeaderPublic::ticket_prefix(
+                public_inputs.epoch_nonce,
+                Fr::from(public_inputs.slot),
+            ),
+        }
+    }
+
+    /// Whether `note` leads with the key and wins the slot. `commitment` is
+    /// the note's, which the caller usually holds already.
+    #[must_use]
+    pub fn is_winning(&self, note: &notes::Note, commitment: &NoteCommitment) -> bool {
+        debug_assert_eq!(
+            note.commitment(),
+            *commitment,
+            "the commitment of another note"
+        );
+        if note.public_key != self.public_key || note.stake_public_key != self.stake_public_key {
+            return false;
+        }
+        let threshold =
+            LeaderPublic::phi_approx(&Fr::from(note.value), &self.lottery).into_bigint();
+        let ticket = LeaderPublic::ticket_from_prefix(
+            self.ticket_prefix.clone(),
+            commitment.0,
+            self.staking_secret_key,
+        )
+        .into_bigint();
+        ticket < threshold
+    }
 }
 
 impl LeaderPublic {
@@ -294,7 +347,23 @@ impl LeaderPublic {
     }
 
     fn ticket(note_id: Fr, sk: Fr, epoch_nonce: Fr, slot: Fr) -> Fr {
-        Poseidon2Bn254Hasher::digest(&[*LEAD_V1, epoch_nonce, slot, note_id, sk])
+        Self::ticket_from_prefix(Self::ticket_prefix(epoch_nonce, slot), note_id, sk)
+    }
+
+    // The sponge absorbs one element per permutation, so the elements of the
+    // ticket before the note can be absorbed once for all the notes of a slot.
+    fn ticket_prefix(epoch_nonce: Fr, slot: Fr) -> Poseidon2Bn254Hasher {
+        let mut hasher = <Poseidon2Bn254Hasher as lb_poseidon2::Digest>::new();
+        for input in [*LEAD_V1, epoch_nonce, slot] {
+            lb_poseidon2::Digest::update(&mut hasher, &input);
+        }
+        hasher
+    }
+
+    fn ticket_from_prefix(mut prefix: Poseidon2Bn254Hasher, note_id: Fr, sk: Fr) -> Fr {
+        lb_poseidon2::Digest::update(&mut prefix, &note_id);
+        lb_poseidon2::Digest::update(&mut prefix, &sk);
+        lb_poseidon2::Digest::finalize(prefix)
     }
 }
 
@@ -596,7 +665,7 @@ mod tests {
     use std::str::FromStr as _;
 
     use ark_ff::Field as _;
-    use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
+    use lb_key_management_system_keys::keys::UnsecuredZkKey;
     use lb_pol::LotteryConstants;
     use lb_utils::math::ProperFraction;
     use rand::Rng as _;
@@ -650,7 +719,8 @@ mod tests {
 
         let n = hoeffding_sample_size(
             eps,
-            // fails with probability at most 1e-6 if the observed rate is within EPS of target
+            // fails with probability at most 1e-6 if the observed rate is
+            // within EPS of target
             1e-6,
         );
         println!("Sampling n = {n}");
@@ -841,6 +911,37 @@ mod tests {
                 crate::mantle::ops::channel::ChannelId::from([7; 32])
             ))
         );
+    }
+
+    /// The lottery of a slot decides as [`check_winning`] does, for notes of
+    /// the key and of other keys.
+    #[test]
+    fn slot_lottery_decides_as_check_winning() {
+        let key = UnsecuredZkKey::new(Fr::from(7u64));
+        let nullifier_key = key.nullifier_key();
+        let other = UnsecuredZkKey::new(Fr::from(8u64)).to_public_key();
+        let constants =
+            LotteryConstants::new(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
+        let (lottery_0, lottery_1) = constants.compute_lottery_values(10_000);
+        let mut wins = 0;
+        for slot in 0..20 {
+            let public =
+                LeaderPublic::new(Fr::ONE, Fr::ONE, Fr::from(3u64), slot, lottery_0, lottery_1);
+            let lottery = SlotLottery::new(public, nullifier_key, nullifier_key);
+            for nonce in 0..20u64 {
+                let pk = if nonce % 5 == 0 {
+                    other
+                } else {
+                    key.to_public_key()
+                };
+                let note = notes::Note::new(1_000 + nonce, Fr::from(nonce), pk);
+                let expected = check_winning(&note, public, nullifier_key, nullifier_key);
+                assert_eq!(lottery.is_winning(&note, &note.commitment()), expected);
+                wins += usize::from(expected);
+            }
+        }
+        // Both outcomes are covered.
+        assert!(wins > 0 && wins < 400);
     }
 
     #[test]
