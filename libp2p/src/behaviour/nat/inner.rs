@@ -71,7 +71,7 @@ where
 
 pub type NatBehaviour<Rng> = InnerNatBehaviour<Rng, ProtocolManager, SystemGatewayDetector>;
 
-impl<Rng: rand::Rng + 'static> NatBehaviour<Rng> {
+impl<Rng: rand::Rng> NatBehaviour<Rng> {
     pub fn new(rng: Rng, settings: &TraversalSettings) -> Self {
         let address_mapper_behaviour =
             AddressMapperBehaviour::<ProtocolManager>::new(settings.mapping);

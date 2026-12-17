@@ -199,8 +199,7 @@ where
 impl<BlockId, Item, Storage, RuntimeServiceId> Debug
     for Mempool<BlockId, Item, Storage, RuntimeServiceId>
 where
-    BlockId: Debug,
-    Item: Debug + Hashable<Hash: Debug + PrefixedKey<Prefix: Debug>>,
+    Item: Hashable<Hash: Debug + PrefixedKey<Prefix: Debug>>,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Mempool")
@@ -226,7 +225,6 @@ where
         + for<'de> Deserialize<'de>
         + MantleTx
         + StorageSize,
-    ItemKey<Item>: Ord + PrefixedKey<Prefix: Eq + Hash + Send + Sync>,
     BlockId: Hash
         + Eq
         + Copy
@@ -488,8 +486,6 @@ where
         + for<'de> Deserialize<'de>
         + MantleTx
         + StorageSize,
-    ItemKey<Item>:
-        Ord + PrefixedKey<Prefix: Eq + Hash + Send + Sync> + Serialize + for<'de> Deserialize<'de>,
     BlockId: Hash
         + Eq
         + Copy

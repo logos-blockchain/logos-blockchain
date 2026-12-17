@@ -143,8 +143,8 @@ impl TicketGenerator {
     ) -> Result<Self, lb_chain_service::api::ApiError>
     where
         CryptarchiaServiceData:
-            Send + Sync + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
-        Tx: Send + 'static,
+            Send + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
+        Tx: Send,
     {
         let stream = BroadcastStream::new(cryptarchia_api.subscribe_new_blocks().await?);
         let processed_block_stream: Pin<
@@ -258,8 +258,8 @@ async fn process_block_event<Tx, CryptarchiaServiceData>(
 ) -> Option<(EpochState, LedgerState, ProcessedBlockEvent)>
 where
     CryptarchiaServiceData:
-        Send + Sync + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
-    Tx: Send + 'static,
+        Send + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
+    Tx: Send,
 {
     match event {
         Ok(event @ ProcessedBlockEvent { block_id, .. }) => {

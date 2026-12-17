@@ -946,8 +946,7 @@ async fn get_slot_clock<TimeBackendType, RuntimeServiceId>(
     overwatch_handle: &OverwatchHandle<RuntimeServiceId>,
 ) -> Result<(SlotTick, EpochSlotTickStream), PoWError>
 where
-    TimeBackendType: TimeBackend + Send + Sync + 'static,
-    TimeBackendType::Settings: Send + Sync,
+    TimeBackendType: TimeBackend,
     RuntimeServiceId:
         Debug + Sync + Display + AsServiceId<TimeService<TimeBackendType, RuntimeServiceId>>,
 {

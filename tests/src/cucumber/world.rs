@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env,
     fmt::Debug,
-    hash::BuildHasher,
     num::NonZero,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicUsize},
@@ -1889,7 +1888,7 @@ impl CucumberWorld {
             .len()
     }
 
-    pub fn missing_observed_transaction_hashes<S: BuildHasher>(
+    pub fn missing_observed_transaction_hashes<S>(
         &self,
         expected: &HashSet<TxHash, S>,
     ) -> Vec<TxHash> {

@@ -36,8 +36,7 @@ where
 
 impl<S, R> SdpWalletAdapter<S, R>
 where
-    S: WalletServiceData + Send + Sync,
-    S::Message: Send,
+    S: WalletServiceData,
     R: AsServiceId<S> + std::fmt::Debug + std::fmt::Display + Sync,
 {
     // Rejects a funded transaction whose fee exceeds the configured maximum,
@@ -68,7 +67,6 @@ where
 impl<S, R> SdpWalletAdapterTrait for SdpWalletAdapter<S, R>
 where
     S: WalletServiceData + Send + Sync,
-    S::Message: Send,
     R: AsServiceId<S> + std::fmt::Debug + std::fmt::Display + Sync,
 {
     type WalletService = S;

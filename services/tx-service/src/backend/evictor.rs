@@ -18,10 +18,7 @@ use crate::backend::{
 ///
 /// Composes eviction policies and drives their lifecycle; it never removes
 /// anything itself — the pool executes the key lists it returns.
-pub struct Evictor<Tx, BlockId>
-where
-    Tx: Hashable,
-{
+pub struct Evictor<Tx, BlockId> {
     policies: Vec<Box<dyn EvictionPolicy<Tx, BlockId>>>,
     /// Highest slot of any processed block, `None` until the first one.
     slot: Option<Slot>,
