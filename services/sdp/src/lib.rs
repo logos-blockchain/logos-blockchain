@@ -171,18 +171,25 @@ enum Submission {
     },
     Activity {
         activity: Activity,
-        submission: Result<ActivitySubmission, ActivityProofSubmissionError>,
+        submission: ActivityOutcome,
         reply_channel: Option<oneshot::Sender<Result<SdpSubmission, DynError>>>,
     },
     ActivityResubmission {
         epoch: Epoch,
-        submission: Result<ActivitySubmission, ActivityProofSubmissionError>,
+        submission: ActivityOutcome,
     },
     Withdrawal {
         declaration_id: DeclarationId,
         result: Result<TxHash, DynError>,
         reply_channel: oneshot::Sender<Result<SdpSubmission, DynError>>,
     },
+}
+
+/// Expired proofs are skipped before funding, so they have no submission
+/// result to report or retry.
+enum ActivityOutcome {
+    Expired,
+    Attempted(Result<ActivitySubmission, ActivityProofSubmissionError>),
 }
 
 type PendingSubmission<'adapters> = BoxFuture<'adapters, Submission>;
@@ -610,6 +617,15 @@ where
                 submission,
                 reply_channel,
             } => {
+                let ActivityOutcome::Attempted(submission) = submission else {
+                    Self::reply(
+                        reply_channel,
+                        Err("Activity proof expired".into()),
+                        "post activity",
+                    );
+                    return;
+                };
+
                 let declaration_id = activity.declaration_id;
                 self.record_activity_submission(activity.metadata.origin_epoch(), submission);
                 let tip = submission.ok().map(|ActivitySubmission { tip, .. }| tip);
@@ -638,9 +654,16 @@ where
                     "post activity",
                 );
             }
-            Submission::ActivityResubmission { epoch, submission } => {
-                self.record_activity_submission(epoch, submission);
-            }
+            Submission::ActivityResubmission { epoch, submission } => match submission {
+                ActivityOutcome::Attempted(result) => {
+                    self.record_activity_submission(epoch, result);
+                }
+                ActivityOutcome::Expired => {
+                    // `drop_superseded` cancels retries for replaced trackers.
+                    self.active_message_tracker = None;
+                    self.update_state();
+                }
+            },
             Submission::Withdrawal {
                 declaration_id,
                 result,
@@ -962,34 +985,71 @@ where
         }))
     }
 
-    #[expect(
-        clippy::cognitive_complexity,
-        clippy::too_many_lines,
-        reason = "TODO: address this in a dedicated refactor"
-    )]
+    /// Checks the window for both the initial submission and every retry
+    /// before the wallet reserves notes for the transaction.
     async fn submit_activity(
         activity: Activity,
         wallet_adapter: &WalletAdapter,
         mempool_adapter: &MempoolAdapter,
         chain_api: &CryptarchiaServiceApi<ChainService>,
         wallet_config: &SdpWalletConfig,
-    ) -> Result<ActivitySubmission, ActivityProofSubmissionError> {
+    ) -> ActivityOutcome {
         trace!(
             target: LOG_TARGET,
             epoch = ?activity.metadata.submission_epoch(),
             "submitting activity message"
         );
 
-        let Ok(RuntimeDeclarationContext {
+        let Ok(context) =
+            Self::try_fetch_runtime_declaration(activity.declaration_id, chain_api).await
+        else {
+            error!(target: LOG_TARGET, "Can't find declaration. Cannot post activity without declaration.");
+            return ActivityOutcome::Attempted(Err(
+                ActivityProofSubmissionError::DeclarationNotFound,
+            ));
+        };
+
+        if activity.is_expired(context.chain_epoch.into()) {
+            debug!(
+                target: LOG_TARGET,
+                submission_epoch = ?activity.metadata.submission_epoch(),
+                chain_epoch = context.chain_epoch,
+                "Skipping expired activity proof"
+            );
+            return ActivityOutcome::Expired;
+        }
+
+        ActivityOutcome::Attempted(
+            Self::fund_and_post_activity(
+                activity,
+                context,
+                wallet_adapter,
+                mempool_adapter,
+                wallet_config,
+            )
+            .await,
+        )
+    }
+
+    /// Funds and posts the activity after checking its submission window.
+    #[expect(
+        clippy::cognitive_complexity,
+        clippy::too_many_lines,
+        reason = "TODO: address this in a dedicated refactor"
+    )]
+    async fn fund_and_post_activity(
+        activity: Activity,
+        context: RuntimeDeclarationContext,
+        wallet_adapter: &WalletAdapter,
+        mempool_adapter: &MempoolAdapter,
+        wallet_config: &SdpWalletConfig,
+    ) -> Result<ActivitySubmission, ActivityProofSubmissionError> {
+        let RuntimeDeclarationContext {
             declaration,
             chain_epoch,
             chain_slot,
             provider_id,
-        }) = Self::try_fetch_runtime_declaration(activity.declaration_id, chain_api).await
-        else {
-            error!(target: LOG_TARGET, "Can't find declaration. Cannot post activity without declaration.");
-            return Err(ActivityProofSubmissionError::DeclarationNotFound);
-        };
+        } = context;
 
         let Some(nonce) = next_message_nonce(declaration.nonce) else {
             error!(target: LOG_TARGET, "SDP nonce sequence exhausted; cannot post activity");
@@ -1256,6 +1316,16 @@ impl Activity {
         nonce.sequence() > 0 && active >= self.metadata.submission_epoch()
     }
 
+    /// Returns whether the chain tip has passed the proof's submission epoch.
+    ///
+    /// Blend can send a proof while the tip is still in the previous epoch.
+    /// Both live submissions and recovery use the tip epoch, so a lagging
+    /// node can still fund a proof after the local clock has passed the
+    /// submission epoch.
+    fn is_expired(&self, tip_epoch: Epoch) -> bool {
+        self.metadata.submission_epoch() < tip_epoch
+    }
+
     /// Validates [`Activity`] against `declaration_id` and `tip_epoch`.
     ///
     /// If the activity has a different declaration ID or has the submission
@@ -1272,10 +1342,9 @@ impl Activity {
             return Err(InvalidActiveMessageError::AnotherDeclaration);
         }
 
-        let submission_epoch = self.metadata.submission_epoch();
-        if submission_epoch < tip_epoch {
+        if self.is_expired(tip_epoch) {
             return Err(InvalidActiveMessageError::Stale {
-                submission_epoch,
+                submission_epoch: self.metadata.submission_epoch(),
                 tip_epoch,
             });
         }
@@ -1360,6 +1429,15 @@ mod tests {
         assert!(!proof.is_applied(Epoch::new(1), nonce));
         assert!(proof.is_applied(Epoch::new(2), nonce));
         assert!(proof.is_applied(Epoch::new(3), nonce));
+    }
+
+    #[test]
+    fn activity_expires_only_after_its_submission_epoch() {
+        let proof = activity(1);
+
+        assert!(!proof.is_expired(Epoch::new(1)));
+        assert!(!proof.is_expired(Epoch::new(2)));
+        assert!(proof.is_expired(Epoch::new(3)));
     }
 
     #[test]
