@@ -492,9 +492,9 @@ mod tests {
         );
     }
 
-    /// 3 blending layers, holding a message 3 rounds each and carrying it 2 at
-    /// each hop, take 15 rounds to cross the network: a period of 30 slots
-    /// covers them, and one of 10 grows to 16.
+    /// 3 blending layers holding a message 3 rounds each, and 4 sendings of 2
+    /// rounds each, the last the broadcast of its payload, take 17 rounds: a
+    /// period of 30 slots covers them, and one of 10 grows to 18.
     #[test]
     fn the_transition_period_outlasts_a_message_traversal_by_a_round() {
         let mut settings = DeploymentSettings::default()
@@ -510,7 +510,7 @@ mod tests {
             .maximum_release_delay_in_rounds = NonZeroU64::new(3).unwrap();
 
         assert_eq!(settings.epoch_transition_slots(30), 30);
-        assert_eq!(settings.epoch_transition_slots(10), 16);
+        assert_eq!(settings.epoch_transition_slots(10), 18);
     }
 
     #[test]
