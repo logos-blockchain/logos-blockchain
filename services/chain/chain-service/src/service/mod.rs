@@ -1410,7 +1410,7 @@ async fn load_uncles<Tx>(
         .expect("at most as many uncles as the era allows are selected")
 }
 
-/// Loads blocks for the transaction update, skipping unavailable bodies.
+/// Blocks of `block_ids`, loaded from storage.
 async fn load_blocks<'a, Tx>(
     block_ids: impl Iterator<Item = &'a HeaderId>,
     storage: &StorageApi<Tx>,
@@ -1454,21 +1454,12 @@ where
     spawn_blocking("logos/chain/block-decoding-blocking", move || {
         stored
             .into_iter()
-            .filter_map(|(block_id, bytes)| match decode_stored_block::<Tx>(&bytes) {
-                Ok(block) if block.header().id() == block_id => Some(block),
-                Ok(block) => {
-                    warn!(
-                        target: LOG_TARGET,
-                        %block_id,
-                        actual_block_id = %block.header().id(),
-                        "Stored block does not match the requested ID"
-                    );
-                    None
-                }
-                Err(error) => {
-                    warn!(target: LOG_TARGET, %block_id, %error, "Could not decode a stored block");
-                    None
-                }
+            .filter_map(|(block_id, bytes)| {
+                decode_stored_block(&bytes)
+                    .inspect_err(|error| {
+                        warn!(target: LOG_TARGET, %block_id, %error, "Could not decode a stored block");
+                    })
+                    .ok()
             })
             .collect::<Vec<_>>()
     })
