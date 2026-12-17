@@ -26,7 +26,7 @@ where
 impl<Service, RuntimeServiceId> OnDemandServiceMode<Service, RuntimeServiceId>
 where
     Service: ServiceData<Message: Send + 'static>,
-    RuntimeServiceId: AsServiceId<Service> + Debug + Display + Send + Sync + 'static,
+    RuntimeServiceId: AsServiceId<Service> + Debug + Display + Sync,
 {
     #[expect(
         clippy::cognitive_complexity,

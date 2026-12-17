@@ -168,10 +168,8 @@ pub async fn drive_for<One, Other>(
     other: &mut TestSwarm<Other>,
     duration: Duration,
 ) where
-    One: NetworkBehaviour + Send,
-    One::ToSwarm: Debug,
-    Other: NetworkBehaviour + Send,
-    Other::ToSwarm: Debug,
+    One: NetworkBehaviour,
+    Other: NetworkBehaviour,
 {
     let _: Result<(), _> = tokio::time::timeout(duration, async {
         loop {

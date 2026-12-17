@@ -140,7 +140,7 @@ where
 impl<NodeId, CorePoQGenerator, ProofsGenerator>
     EpochCryptographicProcessor<NodeId, CorePoQGenerator, ProofsGenerator>
 where
-    NodeId: Eq + Hash + 'static,
+    NodeId: Eq + Hash,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
 {
     pub async fn encapsulate_cover_payload(

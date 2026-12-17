@@ -101,17 +101,13 @@ pub async fn subscribe<ChainService, NodeId, TimeRuntimeBackend, RuntimeServiceI
 ) -> BlendEpochStateStream<NodeId>
 where
     ChainService: CryptarchiaServiceData<Tx: Send>,
-    NodeId: node_id::TryFrom + Clone + Debug + Hash + Eq + Send + Sync + 'static,
-    TimeRuntimeBackend: TimeBackend + Send,
+    NodeId: node_id::TryFrom + Clone + Debug + Hash + Eq,
+    TimeRuntimeBackend: TimeBackend,
     RuntimeServiceId: AsServiceId<ChainService>
         + AsServiceId<TimeService<TimeRuntimeBackend, RuntimeServiceId>>
-        + Clone
         + Debug
         + Display
-        + Sync
-        + Send
-        + Unpin
-        + 'static,
+        + Sync,
 {
     let chain_service =
         CryptarchiaServiceApi::<ChainService>::from_overwatch_handle(overwatch_handle).await;

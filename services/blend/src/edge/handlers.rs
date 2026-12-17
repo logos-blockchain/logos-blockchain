@@ -31,10 +31,6 @@ pub struct MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId> {
 
 impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
-where
-    Backend: BlendBackend<NodeId, RuntimeServiceId>,
-    NodeId: Clone,
-    ProofsGenerator: LeaderAndPowProofsGenerator,
 {
 }
 
@@ -42,7 +38,7 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId>,
-    NodeId: Clone + Send + 'static,
+    NodeId: Clone,
     ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// Creates a [`MessageHandler`] with the given membership.
@@ -90,7 +86,7 @@ where
 impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
-    NodeId: Eq + Hash + Clone + Send + 'static,
+    NodeId: Eq + Hash + Clone,
     Backend: BlendBackend<NodeId, RuntimeServiceId> + Sync,
     ProofsGenerator: LeaderAndPowProofsGenerator,
 {

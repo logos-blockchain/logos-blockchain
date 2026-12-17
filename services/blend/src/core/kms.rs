@@ -66,7 +66,7 @@ impl<RuntimeServiceId> CoreProofOfQuotaGenerator
     for PreloadKMSBackendCorePoQGenerator<RuntimeServiceId>
 where
     RuntimeServiceId:
-        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync + 'static,
+        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync,
 {
     fn generate_poq(
         &self,
@@ -107,8 +107,7 @@ async fn generate_kms_poq<RuntimeServiceId>(
     core_path_and_selectors: &CorePathAndSelectors,
 ) -> Result<(VerifiedProofOfQuota, ZkHash), quota::Error>
 where
-    RuntimeServiceId:
-        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync + 'static,
+    RuntimeServiceId: AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Sync,
 {
     let (result_sender, result_receiver) = oneshot::channel();
 
