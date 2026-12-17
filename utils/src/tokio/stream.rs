@@ -179,7 +179,7 @@ where
 impl<WrappedStream, const BUFFER_BYTES: usize, const MAX_ITEMS: usize> Unpin
     for ReadAhead<WrappedStream, BUFFER_BYTES, MAX_ITEMS>
 where
-    WrappedStream: Stream + Unpin,
+    WrappedStream: Stream,
 {
 }
 

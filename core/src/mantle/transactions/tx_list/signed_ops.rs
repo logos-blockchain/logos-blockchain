@@ -43,7 +43,7 @@ pub enum Error {
 /// A signed transaction: the fork digest it is signed under, then each of its
 /// operations with its proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedOps<State: VerificationState, Mode: VerificationMode> {
+pub struct SignedOps<State, Mode> {
     pub(crate) fork_digest: ForkDigest,
     pub(crate) ops: TxList<SignedOp<State, Mode>>,
 }
@@ -178,7 +178,7 @@ impl SignedOps<Preverified, StandardMode> {
     }
 }
 
-impl<State: VerificationState, Mode: VerificationMode> SignedOps<State, Mode> {
+impl<State, Mode: VerificationMode> SignedOps<State, Mode> {
     #[must_use]
     pub fn op_refs(&self) -> OpRefs<'_> {
         OpRefs::new(
@@ -223,7 +223,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOps<State, Mode> {
     }
 }
 
-impl<State: VerificationState, Mode: VerificationMode> Deref for SignedOps<State, Mode> {
+impl<State, Mode> Deref for SignedOps<State, Mode> {
     type Target = TxList<SignedOp<State, Mode>>;
 
     fn deref(&self) -> &Self::Target {
@@ -231,7 +231,7 @@ impl<State: VerificationState, Mode: VerificationMode> Deref for SignedOps<State
     }
 }
 
-impl<State: VerificationState, Mode: VerificationMode> IntoIterator for SignedOps<State, Mode> {
+impl<State, Mode> IntoIterator for SignedOps<State, Mode> {
     type Item = SignedOp<State, Mode>;
     type IntoIter = <TxList<SignedOp<State, Mode>> as IntoIterator>::IntoIter;
 
@@ -395,9 +395,7 @@ mod mantle_spec {
         ops_proofs: OpProofRefs<'a>,
     }
 
-    impl<'a, State: VerificationState, Mode: VerificationMode> From<&'a SignedOps<State, Mode>>
-        for SignedOpsSerde<'a>
-    {
+    impl<'a, State, Mode: VerificationMode> From<&'a SignedOps<State, Mode>> for SignedOpsSerde<'a> {
         fn from(signed_ops: &'a SignedOps<State, Mode>) -> Self {
             Self {
                 op_refs: signed_ops.op_refs(),

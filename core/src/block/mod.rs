@@ -152,7 +152,7 @@ pub struct Block<Tx> {
 
 impl<'de, Tx> Deserialize<'de> for Block<Tx>
 where
-    Tx: Clone + Eq + Deserialize<'de> + Hashable<Hash = TxHash> + StorageSize,
+    Tx: Deserialize<'de>,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

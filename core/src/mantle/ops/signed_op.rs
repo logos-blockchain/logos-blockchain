@@ -36,7 +36,7 @@ use crate::mantle::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
+pub enum SignedOp<State, Mode> {
     ChannelInscribe(SignedOperation<InscriptionOp, State, Mode>),
     ChannelConfig(SignedOperation<ChannelConfigOp, State, Mode>),
     ChannelDeposit(SignedOperation<DepositOp, State, Mode>),
@@ -52,7 +52,7 @@ pub enum SignedOp<State: VerificationState, Mode: VerificationMode> {
     ZkChannelProve(SignedOperation<ZkChannelProveOp, State, Mode>),
 }
 
-impl<State: VerificationState, Mode: VerificationMode> SignedOp<State, Mode> {
+impl<State, Mode: VerificationMode> SignedOp<State, Mode> {
     #[must_use]
     pub fn operation(&self) -> OpRef<'_> {
         match self {

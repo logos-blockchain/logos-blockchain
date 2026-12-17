@@ -37,10 +37,7 @@ use crate::mantle::{
     },
 };
 
-impl<State: VerificationState, Mode: VerificationMode> lb_binary_codec::canonical::sealed::Sealed
-    for SignedOps<State, Mode>
-{
-}
+impl<State, Mode> lb_binary_codec::canonical::sealed::Sealed for SignedOps<State, Mode> {}
 
 const SIGNED_INSCRIPTION_HEX: &str = concat!(
     "1111111111111111111111111111111111111111111111111111111111111111", // fork digest
@@ -106,7 +103,7 @@ const TWO_OPS_HEX: &str = concat!(
     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 );
 
-fn two_ops<State: VerificationState, Mode: VerificationMode>() -> SignedOps<State, Mode> {
+fn two_ops<State, Mode>() -> SignedOps<State, Mode> {
     let transfer = SignedOperation::<TransferOp, Unverified, Mode>::new(
         TransferOp::new(
             [NoteNullifier(Fr::ZERO)].into(),
@@ -163,7 +160,7 @@ fn all_ops_hex() -> String {
     .concat()
 }
 
-fn all_ops<State: VerificationState, Mode: VerificationMode>() -> SignedOps<State, Mode> {
+fn all_ops<State, Mode>() -> SignedOps<State, Mode> {
     macro_rules! signed {
         ($variant:ident, $op:ident, $proof:expr) => {
             SignedOp::$variant(SignedOperation::new($op.clone(), $proof).into_state())
