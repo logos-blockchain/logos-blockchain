@@ -417,10 +417,10 @@ async fn reward_keys_wait_for_the_saved_count_and_are_registered_again_on_startu
             () = &mut handle => panic!("responded before the key count was written"),
             message = writes.recv() => message.unwrap(),
         };
-        let StorageMsg::StoreConfirmed {
+        let StorageMsg::Store {
             key,
             value,
-            reply_channel,
+            response_tx: reply_channel,
         } = message
         else {
             panic!("expected a confirmed reward-key count write");

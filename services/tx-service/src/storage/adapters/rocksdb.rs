@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     backend::MempoolError,
-    storage::{BlockSlotLookup, MempoolStorageAdapter},
+    storage::{BlockSlotLookup, MempoolStorageAdapter, WriteReply},
 };
 
 /// How many block lookups [`RocksStorageAdapter::get_block_slots`] keeps in
@@ -66,15 +66,23 @@ where
 
     async fn complete_era_transition(&mut self, _ended_era: Era) {}
 
-    async fn store_items<Items>(&mut self, items: Items) -> Result<(), Self::Error>
+    async fn store_items<Items>(
+        &mut self,
+        items: Items,
+    ) -> Result<WriteReply<Self::Error>, Self::Error>
     where
         Items: IntoIterator<Item = (Self::Key, Self::Item)> + Send,
         Items::IntoIter: Send,
     {
-        self.storage
-            .store_keyed_transactions(items.into_iter().map(|(key, item)| (key.into(), item)))
+        let reply = self
+            .storage
+            .enqueue_store_transactions(items.into_iter().map(|(key, item)| (key.into(), item)))
             .await
-            .map_err(MempoolError::DynamicPoolError)
+            .map_err(MempoolError::DynamicPoolError)?;
+
+        Ok(Box::pin(async move {
+            reply.await.map_err(MempoolError::DynamicPoolError)
+        }))
     }
 
     async fn get_items(
@@ -93,12 +101,27 @@ where
         Ok(items)
     }
 
-    async fn remove_items(&mut self, keys: &[Self::Key]) -> Result<(), Self::Error> {
-        let hashes: Vec<TxHash> = keys.iter().cloned().map(Into::into).collect();
+    async fn contains_item(&self, key: &Self::Key) -> Result<bool, Self::Error> {
         self.storage
-            .remove_transactions(&hashes)
+            .contains_transaction(key.clone().into())
             .await
             .map_err(MempoolError::DynamicPoolError)
+    }
+
+    async fn remove_items(
+        &mut self,
+        keys: &[Self::Key],
+    ) -> Result<WriteReply<Self::Error>, Self::Error> {
+        let hashes: Vec<TxHash> = keys.iter().cloned().map(Into::into).collect();
+        let reply = self
+            .storage
+            .enqueue_remove_transactions(&hashes)
+            .await
+            .map_err(MempoolError::DynamicPoolError)?;
+
+        Ok(Box::pin(async move {
+            reply.await.map_err(MempoolError::DynamicPoolError)
+        }))
     }
 
     async fn get_block_slots(

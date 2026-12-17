@@ -1,9 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    num::NonZeroUsize,
-    ops::RangeInclusive,
-    pin::Pin,
-};
+use std::{collections::BTreeMap, num::NonZeroUsize, ops::RangeInclusive, pin::Pin};
 
 use bytes::Bytes;
 use futures::Stream;
@@ -29,26 +24,19 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             limit,
             reply_channel,
         } => {
-            return handle_load_prefix(
-                backend,
-                &prefix,
-                start_key.as_deref(),
-                end_key.as_deref(),
-                limit,
-                reply_channel,
-            );
+            let (start, end) = (start_key.as_deref(), end_key.as_deref());
+            return handle_load_prefix(backend, &prefix, start, end, limit, reply_channel);
         }
-        StorageMsg::Store { key, value } => return handle_store(backend, key, value),
-        StorageMsg::StoreConfirmed {
+        StorageMsg::Store {
             key,
             value,
-            reply_channel,
-        } => return handle_store_confirmed(backend, key, value, reply_channel),
+            response_tx,
+        } => return report_write_result(backend.store(key, value), response_tx),
         StorageMsg::BulkStoreConfirmed {
             items,
             reply_channel,
         } => {
-            return handle_bulk_store_confirmed(backend, items, reply_channel);
+            return report_write_result(backend.bulk_store(items), reply_channel);
         }
         StorageMsg::Remove { key, reply_channel } => {
             return handle_remove(backend, &key, reply_channel);
@@ -116,8 +104,11 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             response_tx,
         } => handle_scan_immutable_block_ids_reverse(backend, slot_range, limit, response_tx),
 
-        StorageMsg::StoreTransactions { transactions } => {
-            handle_store_transactions(backend, transactions)
+        StorageMsg::StoreTransactions {
+            transactions,
+            response_tx,
+        } => {
+            return report_write_result(backend.store_transactions(transactions), response_tx);
         }
 
         StorageMsg::GetTransactions {
@@ -125,8 +116,11 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             response_tx,
         } => handle_get_transactions(backend, tx_hashes, response_tx),
 
-        StorageMsg::RemoveTransactions { tx_hashes } => {
-            handle_remove_transactions(backend, &tx_hashes)
+        StorageMsg::RemoveTransactions {
+            tx_hashes,
+            response_tx,
+        } => {
+            return report_write_result(backend.remove_transactions(&tx_hashes), response_tx);
         }
     }
     .map_err(|error| StorageServiceError::BackendError(error.into()))
@@ -183,46 +177,18 @@ fn handle_remove(
         })
 }
 
-/// Handle store message
-fn handle_store(
-    backend: &RocksBackend,
-    key: Bytes,
-    value: Bytes,
+/// Sends the database result to the caller and returns it for service logging
+/// and metrics.
+fn report_write_result(
+    result: Result<(), impl std::error::Error + Send + Sync + 'static>,
+    response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
-    backend
-        .store(key, value)
-        .map_err(|e| StorageServiceError::BackendError(e.into()))
-}
+    let response = result.as_ref().map_err(ToString::to_string).copied();
 
-fn handle_store_confirmed(
-    backend: &RocksBackend,
-    key: Bytes,
-    value: Bytes,
-    reply_channel: Sender<Result<(), String>>,
-) -> Result<(), StorageServiceError> {
-    let result = handle_store(backend, key, value);
-    reply_channel
-        .send(result.as_ref().map_err(ToString::to_string).copied())
-        .map_err(|_| StorageServiceError::ReplyError {
-            message: "Store confirmed".to_owned(),
-        })?;
-    result
-}
+    // A caller that stopped waiting cannot undo the completed database write.
+    drop(response_tx.send(response));
 
-fn handle_bulk_store_confirmed(
-    backend: &RocksBackend,
-    items: HashMap<Bytes, Bytes>,
-    reply_channel: Sender<Result<(), String>>,
-) -> Result<(), StorageServiceError> {
-    let result = backend
-        .bulk_store(items)
-        .map_err(|error| StorageServiceError::BackendError(error.into()));
-    reply_channel
-        .send(result.as_ref().map_err(ToString::to_string).copied())
-        .map_err(|_| StorageServiceError::ReplyError {
-            message: "Bulk store confirmed".to_owned(),
-        })?;
-    result
+    result.map_err(|error| StorageServiceError::BackendError(error.into()))
 }
 
 /// Handle execute message
@@ -426,16 +392,6 @@ fn handle_scan_immutable_block_ids_reverse(
     Ok(())
 }
 
-fn handle_store_transactions(
-    backend: &RocksBackend,
-    transactions: HashMap<TxHash, Bytes>,
-) -> Result<(), StorageServiceError> {
-    backend
-        .store_transactions(transactions)
-        .map_err(|e| StorageServiceError::BackendError(e.into()))?;
-    Ok(())
-}
-
 fn handle_get_transactions(
     backend: &RocksBackend,
     tx_hashes: Vec<TxHash>,
@@ -449,15 +405,5 @@ fn handle_get_transactions(
         });
     }
 
-    Ok(())
-}
-
-fn handle_remove_transactions(
-    backend: &RocksBackend,
-    tx_hashes: &[TxHash],
-) -> Result<(), StorageServiceError> {
-    backend
-        .remove_transactions(tx_hashes)
-        .map_err(|e| StorageServiceError::BackendError(e.into()))?;
     Ok(())
 }

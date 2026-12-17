@@ -7,7 +7,6 @@ pub mod openapi {
 use std::{
     collections::{BTreeSet, HashMap},
     fmt::{Debug, Display},
-    iter,
     marker::PhantomData,
     mem,
     pin::Pin,
@@ -41,10 +40,14 @@ use tokio_stream::wrappers::IntervalStream;
 
 use crate::{
     MempoolMetrics, MempoolMsg, TxsByPrefix,
-    backend::{self, MemPool as MemPoolTrait, MempoolError, RecoverableMempool},
+    backend::{self, MemPool as MemPoolTrait, MempoolError, QueuedWrite, RecoverableMempool},
     network::NetworkAdapter as NetworkAdapterTrait,
     storage::MempoolStorageAdapter,
-    tx::{settings::TxMempoolSettings, state::TxMempoolState},
+    tx::{
+        pending_writes::{AddReply, LocalAdds, PendingWrite, PendingWrites},
+        settings::TxMempoolSettings,
+        state::TxMempoolState,
+    },
 };
 
 const LOG_TARGET: &str = mempool::SERVICE;
@@ -57,6 +60,12 @@ const LOG_TARGET: &str = mempool::SERVICE;
 /// Overwatch persists the last state it was given, then aborts the service
 /// without notice, so there is no point at which to flush.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(250);
+
+struct LocalAdd<Key, Item> {
+    key: Key,
+    item: Item,
+    reply: AddReply,
+}
 
 type TxMempoolRecoveryState<Pool, NetworkAdapter, RuntimeServiceId> = TxMempoolState<
     <Pool as RecoverableMempool>::RecoveryState,
@@ -355,18 +364,31 @@ where
         housekeeping_ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut housekeeping_ticks = IntervalStream::new(housekeeping_ticks);
         let mut state_changed = false;
+        let mut pending_writes = PendingWrites::new();
 
         loop {
-            match next_event(
+            let local_add = match next_event(
                 era_events,
                 &mut housekeeping_ticks,
                 &mut self.service_resources_handle.inbound_relay,
                 network_items,
+                &mut pending_writes.results,
             )
             .await
             {
                 Event::Era(era_event) => {
                     Self::handle_era_event(pool, network_adapter, era_event).await;
+                    None
+                }
+                Event::WriteResult(result) => {
+                    state_changed |= Self::handle_write_result(
+                        pool,
+                        &mut pending_writes,
+                        result,
+                        network_adapter,
+                        accepted_items_channel_sender,
+                    );
+                    None
                 }
                 Event::Housekeeping => {
                     state_changed |= pool.release_retained().await;
@@ -375,23 +397,93 @@ where
                             .state_updater
                             .update(Some(<Pool as RecoverableMempool>::save(pool).into()));
                     }
+                    None
                 }
                 Event::Inbound(Inbound::Relay(relay_msg)) => {
-                    state_changed |= Self::handle_mempool_message(
+                    Self::handle_mempool_message(
                         pool,
                         relay_msg,
-                        network_adapter,
+                        &mut state_changed,
                         accepted_items_channel_sender,
                     )
-                    .await;
+                    .await
                 }
                 Event::Inbound(Inbound::Network(key, item)) => {
                     state_changed |=
                         Self::handle_network_item(pool, key, item, accepted_items_channel_sender)
                             .await;
+                    None
+                }
+            };
+
+            pending_writes.track(pool.take_queued_writes());
+
+            if let Some(LocalAdd { key, item, reply }) = local_add {
+                if let Some(store) = pending_writes.latest_store(&key) {
+                    store
+                        .local_adds
+                        .entry(key)
+                        .or_insert_with(|| LocalAdds {
+                            item,
+                            replies: Vec::new(),
+                        })
+                        .replies
+                        .push(reply);
+                } else {
+                    // Re-gossip duplicates with no pending store.
+                    Self::publish_local_add(item, network_adapter, accepted_items_channel_sender);
+                    Self::reply_to_add(reply, Ok(()));
                 }
             }
         }
+    }
+
+    fn handle_write_result(
+        pool: &mut Pool,
+        pending_writes: &mut PendingWrites<Pool::Key, Pool::Item>,
+        result: Result<(), MempoolError>,
+        network_adapter: &NetworkAdapter,
+        accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
+    ) -> bool {
+        let PendingWrite {
+            mut write,
+            local_adds,
+        } = pending_writes.settle_next();
+
+        let Err(error) = result else {
+            for (key, LocalAdds { item, replies }) in local_adds {
+                // A later admission owns publication of this key.
+                if !pending_writes.has_newer_store(&key)
+                    && pool.status(&[key]) != [backend::Status::Unknown]
+                {
+                    Self::publish_local_add(item, network_adapter, accepted_items_channel_sender);
+                }
+                for reply in replies {
+                    Self::reply_to_add(reply, Ok(()));
+                }
+            }
+            return false;
+        };
+
+        tracing::warn!(target: LOG_TARGET, "Storage failed a write of the mempool: {error}");
+
+        // A newer batch can supersede only some of the failed batch's keys.
+        if let QueuedWrite::Store(keys) = &mut write {
+            keys.retain(|key| !pending_writes.has_newer_store(key));
+        }
+        pool.on_write_failed(&write);
+
+        let reason = match error {
+            MempoolError::StorageError(reason) => reason,
+            error => error.to_string(),
+        };
+        for adds in local_adds.into_values() {
+            for reply in adds.replies {
+                Self::reply_to_add(reply, Err(MempoolError::StorageError(reason.clone())));
+            }
+        }
+
+        true
     }
 
     async fn handle_era_event(
@@ -413,33 +505,24 @@ where
         }
     }
 
-    /// Handles `message`, and tells whether it changed the pool, so that only
-    /// then is its state persisted again.
     async fn handle_mempool_message(
         pool: &mut Pool,
         message: MempoolMsg<Pool::BlockId, Pool::Item, Pool::Item, Pool::Key>,
-        network_adapter: &NetworkAdapter,
+        state_changed: &mut bool,
         accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
-    ) -> bool
+    ) -> Option<LocalAdd<Pool::Key, Pool::Item>>
     where
         Pool::Settings: Send + Sync,
         NetworkAdapter::Settings: Send + Sync,
     {
-        match message {
+        let changed = match message {
             MempoolMsg::Add {
                 payload,
                 key,
                 reply_channel,
             } => {
-                Self::handle_add_message(
-                    pool,
-                    key,
-                    payload,
-                    reply_channel,
-                    network_adapter,
-                    accepted_items_channel_sender,
-                )
-                .await
+                return Self::handle_add_message(pool, key, payload, reply_channel, state_changed)
+                    .await;
             }
             MempoolMsg::View {
                 ancestor_hint,
@@ -501,7 +584,10 @@ where
                 }
                 false
             }
-        }
+        };
+        *state_changed |= changed;
+
+        None
     }
 
     async fn handle_canonical_chain_updated_message(
@@ -522,44 +608,24 @@ where
         }
     }
 
-    /// Adds a submitted item, and tells whether it went into the pool.
     async fn handle_add_message(
         pool: &mut Pool,
         key: Pool::Key,
         item: Pool::Item,
-        reply_channel: oneshot::Sender<Result<(), MempoolError>>,
-        network_adapter: &NetworkAdapter,
-        accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
-    ) -> bool
-    where
-        Pool::Settings: Send + Sync,
-        NetworkAdapter::Settings: Send + Sync,
-    {
-        match pool.add_item(key, item.clone()).await {
-            Ok(_id) => {
-                Self::notify_about_accepted_item(accepted_items_channel_sender, item.clone());
-                Self::handle_add_success(network_adapter.clone(), item, reply_channel);
-                true
-            }
-            Err(MempoolError::ExistingItem) => {
-                // Tx already in pool, but since this came from a local
-                // submission (not gossip), re-gossip it so
-                // leader nodes can pick it up.
-                Self::notify_about_accepted_item(accepted_items_channel_sender, item.clone());
-                let network_adapter = network_adapter.clone();
-                spawn("logos/mempool/transaction-regossip", async move {
-                    network_adapter.send(item).await;
-                });
-                if let Err(e) = reply_channel.send(Ok(())) {
-                    tracing::debug!(target: LOG_TARGET, "Failed to send add reply: {:?}", e);
-                }
-                false
-            }
-            Err(e) => {
-                Self::handle_add_error(e, reply_channel);
-                false
+        reply: AddReply,
+        state_changed: &mut bool,
+    ) -> Option<LocalAdd<Pool::Key, Pool::Item>> {
+        match pool.add_item(key.clone(), item.clone()).await {
+            Ok(()) => *state_changed = true,
+            Err(MempoolError::ExistingItem) => {}
+            Err(error) => {
+                tracing::debug!(target: LOG_TARGET, "Could not add item to the pool: {error}");
+                Self::reply_to_add(reply, Err(error));
+                return None;
             }
         }
+
+        Some(LocalAdd { key, item, reply })
     }
 
     async fn handle_view_message(
@@ -626,38 +692,22 @@ where
             .map_err(|e| MempoolError::StorageError(format!("Failed to get items by keys: {e:?}")))
     }
 
-    fn handle_add_success(
-        network_adapter: NetworkAdapter,
-        item_for_broadcast: Pool::Item,
-        reply_channel: oneshot::Sender<Result<(), MempoolError>>,
-    ) {
-        Self::broadcast_items(network_adapter, iter::once(item_for_broadcast));
-
-        if let Err(e) = reply_channel.send(Ok(())) {
-            tracing::debug!(target: LOG_TARGET, "Failed to send add reply: {:?}", e);
+    fn reply_to_add(reply: AddReply, result: Result<(), MempoolError>) {
+        if let Err(error) = reply.send(result) {
+            tracing::debug!(target: LOG_TARGET, "Failed to send add reply: {error:?}");
         }
     }
 
-    fn broadcast_items(
-        network_adapter: NetworkAdapter,
-        items: impl IntoIterator<Item = Pool::Item, IntoIter: Send + 'static>,
+    fn publish_local_add(
+        item: Pool::Item,
+        network_adapter: &NetworkAdapter,
+        accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
     ) {
-        let items = items.into_iter();
+        Self::notify_about_accepted_item(accepted_items_channel_sender, item.clone());
+        let network_adapter = network_adapter.clone();
         spawn("logos/mempool/transaction-broadcast", async move {
-            for item in items {
-                network_adapter.send(item).await;
-            }
+            network_adapter.send(item).await;
         });
-    }
-
-    fn handle_add_error(
-        error: MempoolError,
-        reply_channel: oneshot::Sender<Result<(), MempoolError>>,
-    ) {
-        tracing::debug!(target: LOG_TARGET, "Could not add item to the pool: {}", error);
-        if let Err(e) = reply_channel.send(Err(error)) {
-            tracing::debug!(target: LOG_TARGET, "Failed to send error reply: {:?}", e);
-        }
     }
 
     fn notify_about_accepted_item(
@@ -723,8 +773,9 @@ where
 
 /// An event of the mempool's event loop.
 #[derive(Debug, PartialEq, Eq)]
-enum Event<Msg, Key, Item> {
+enum Event<Msg, Key, Item, WriteResult> {
     Era(EraEvent),
+    WriteResult(WriteResult),
     /// Time to release what's due and persist the state.
     Housekeeping,
     Inbound(Inbound<Msg, Key, Item>),
@@ -743,17 +794,21 @@ enum Inbound<Msg, Key, Item> {
 /// switch to a new era before processing them. It is safe to drain era events
 /// first because they are not frequent.
 ///
-/// Housekeeping comes next, for the same reason: it ticks too rarely to hold up
-/// inbound, whereas behind inbound it would never run under load.
-async fn next_event<Msg, Key, Item>(
+/// Handle ready write results before housekeeping saves the pool.
+///
+/// Housekeeping comes before inbound, for the same reason: it ticks too rarely
+/// to hold up inbound, whereas behind inbound it would never run under load.
+async fn next_event<Msg, Key, Item, WriteResult>(
     era_events: &mut (impl futures::Stream<Item = EraEvent> + Unpin + ?Sized),
     housekeeping_ticks: &mut (impl futures::Stream + Unpin + ?Sized),
     inbound_relay: &mut (impl futures::Stream<Item = Msg> + Unpin + ?Sized),
     network_items: &mut (impl futures::Stream<Item = (Key, Item)> + Unpin + ?Sized),
-) -> Event<Msg, Key, Item> {
+    write_results: &mut (impl futures::Stream<Item = WriteResult> + Unpin + ?Sized),
+) -> Event<Msg, Key, Item, WriteResult> {
     tokio::select! {
         biased; // to drain `era_events` first
         Some(era_event) = era_events.next() => Event::Era(era_event),
+        Some(result) = write_results.next() => Event::WriteResult(result),
         Some(_) = housekeeping_ticks.next() => Event::Housekeeping,
         inbound = next_inbound(inbound_relay, network_items) => Event::Inbound(inbound),
     }
@@ -802,6 +857,7 @@ mod tests {
             &mut housekeeping_ticks,
             &mut inbound_relay,
             &mut network_items,
+            &mut stream::empty::<()>(),
         )
         .now_or_never()
         {
@@ -834,6 +890,7 @@ mod tests {
                 &mut housekeeping_ticks,
                 &mut inbound_relay,
                 &mut network_items,
+                &mut stream::empty::<()>(),
             )
             .await
         };
@@ -841,5 +898,19 @@ mod tests {
         assert!(matches!(next().await, Event::Era(_)));
         assert_eq!(next().await, Event::Housekeeping);
         assert_eq!(next().await, Event::Inbound(Inbound::Relay("relay")));
+    }
+
+    #[tokio::test]
+    async fn a_ready_write_result_precedes_housekeeping() {
+        let event = next_event(
+            &mut stream::empty(),
+            &mut stream::iter([()]),
+            &mut stream::repeat("relay"),
+            &mut stream::empty::<(u8, &str)>(),
+            &mut stream::iter(["stored"]),
+        )
+        .await;
+
+        assert_eq!(event, Event::WriteResult("stored"));
     }
 }

@@ -94,22 +94,10 @@ impl<Tx> StorageApi<Tx> {
 
     pub async fn store<Value: Serialize>(&self, key: Bytes, value: Value) -> Result<(), DynError> {
         let value = value.to_bytes()?;
-        self.relay.send(StorageMsg::Store { key, value }).await?;
-        Ok(())
-    }
-
-    /// Like [`Self::store`], returning once the value is written, with the
-    /// result of the write.
-    pub async fn store_confirmed<Value: Serialize>(
-        &self,
-        key: Bytes,
-        value: Value,
-    ) -> Result<(), DynError> {
-        let value = value.to_bytes()?;
-        self.request(|reply_channel| StorageMsg::StoreConfirmed {
+        self.request(|response_tx| StorageMsg::Store {
             key,
             value,
-            reply_channel,
+            response_tx,
         })
         .await?
         .map_err(Into::into)
@@ -159,13 +147,33 @@ impl<Tx> StorageApi<Tx> {
             .collect()
     }
 
+    /// Check for a transaction body without decoding it.
+    ///
+    /// Returns an error when storage cannot complete the read.
+    pub async fn contains_transaction(&self, hash: TxHash) -> Result<bool, DynError> {
+        let bytes = self
+            .request(|reply_channel| StorageMsg::Load {
+                key: hash.into(),
+                reply_channel,
+            })
+            .await?;
+        Ok(bytes.is_some())
+    }
+
     async fn request<Reply>(
         &self,
         message: impl FnOnce(oneshot::Sender<Reply>) -> StorageMsg,
     ) -> Result<Reply, DynError> {
+        Ok(self.enqueue_request(message).await?.await?)
+    }
+
+    async fn enqueue_request<Reply>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<Reply>) -> StorageMsg,
+    ) -> Result<oneshot::Receiver<Reply>, DynError> {
         let (sender, receiver) = oneshot::channel();
         self.relay.send(message(sender)).await?;
-        Ok(receiver.await?)
+        Ok(receiver)
     }
 
     /// Return the stored block bytes.
@@ -263,12 +271,26 @@ impl<Tx> StorageApi<Tx> {
     where
         Tx: Hashable<Hash: Into<TxHash>>,
     {
-        self.relay
-            .send(StorageMsg::RemoveTransactions {
+        self.enqueue_remove_transactions(hashes).await?.await
+    }
+
+    /// Enqueue a transaction delete and return a future for the storage
+    /// result.
+    pub async fn enqueue_remove_transactions(
+        &self,
+        hashes: &[TxHash],
+    ) -> Result<impl Future<Output = Result<(), DynError>> + Send + Sync + 'static, DynError>
+    where
+        Tx: Hashable<Hash: Into<TxHash>>,
+    {
+        let response = self
+            .enqueue_request(|response_tx| StorageMsg::RemoveTransactions {
                 tx_hashes: hashes.to_vec(),
+                response_tx,
             })
             .await?;
-        Ok(())
+
+        Ok(async move { response.await?.map_err(Into::into) })
     }
 
     /// Stores `block`, a block in its canonical encoding, the one chain sync
@@ -305,14 +327,29 @@ impl<Tx: Serialize + Hashable<Hash: Into<TxHash>>> StorageApi<Tx> {
     where
         Transactions: IntoIterator<Item = (TxHash, Tx)>,
     {
+        self.enqueue_store_transactions(transactions).await?.await
+    }
+
+    /// Enqueues one batch and returns a future for its database result.
+    pub async fn enqueue_store_transactions<Transactions>(
+        &self,
+        transactions: Transactions,
+    ) -> Result<impl Future<Output = Result<(), DynError>> + Send + Sync + 'static, DynError>
+    where
+        Transactions: IntoIterator<Item = (TxHash, Tx)>,
+    {
         let transactions = transactions
             .into_iter()
             .map(|(hash, transaction)| transaction.to_bytes().map(|bytes| (hash, bytes)))
             .collect::<Result<_, _>>()?;
-        self.relay
-            .send(StorageMsg::StoreTransactions { transactions })
+        let response = self
+            .enqueue_request(|response_tx| StorageMsg::StoreTransactions {
+                transactions,
+                response_tx,
+            })
             .await?;
-        Ok(())
+
+        Ok(async move { response.await?.map_err(Into::into) })
     }
 }
 
@@ -355,14 +392,8 @@ where
 
 impl<Tx: Serialize + Hashable<Hash = TxHash>> StorageApi<Tx> {
     pub async fn store_transactions(&self, transactions: Vec<Tx>) -> Result<(), DynError> {
-        let transactions = transactions
-            .into_iter()
-            .map(|tx| tx.to_bytes().map(|bytes| (tx.hash(), bytes)))
-            .collect::<Result<_, _>>()?;
-        self.relay
-            .send(StorageMsg::StoreTransactions { transactions })
-            .await?;
-        Ok(())
+        self.store_keyed_transactions(transactions.into_iter().map(|tx| (tx.hash(), tx)))
+            .await
     }
 }
 

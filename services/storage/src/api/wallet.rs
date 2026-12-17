@@ -46,7 +46,7 @@ impl<Tx> StorageApi<Tx> {
     }
 
     pub async fn store_wallet_reward_key_count(&self, count: u64) -> Result<(), DynError> {
-        self.store_confirmed(Bytes::from_static(REWARD_KEY_COUNT), count)
+        self.store(Bytes::from_static(REWARD_KEY_COUNT), count)
             .await
     }
 
