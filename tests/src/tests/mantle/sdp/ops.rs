@@ -25,7 +25,7 @@ use lb_testing_framework::{
     DeploymentBuilder, LbcNodeConfig, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::wallet::{WalletAccount, WalletConfig},
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::{
         chain::wait_for_transactions_inclusion,
@@ -341,7 +341,8 @@ async fn start_sdp_manual_cluster(
                                 .deployment
                                 .genesis_era_parameters()
                                 .cryptarchia
-                                .slots_per_epoch(),
+                                .slots_per_epoch()
+                                .get(),
                             Ordering::Relaxed,
                         );
                         min_stake.store(
@@ -396,7 +397,7 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // The widest uncle reference window k allows, ⌊0.6k⌋.

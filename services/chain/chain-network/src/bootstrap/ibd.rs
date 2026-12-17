@@ -417,7 +417,7 @@ mod tests {
         message::{BackendNetworkMsg, ChainSyncEvent},
     };
     use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
-    use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
     use overwatch::{overwatch::OverwatchHandle, services::relay::OutboundRelay};
     use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
@@ -1110,18 +1110,18 @@ mod tests {
     const BLOCK_REWARDS: lb_ledger::config::BlockRewardsConfig =
         lb_ledger::config::BlockRewardsConfig::new(
             lb_ledger::config::BlockRewardsParameters {
-                max_emission_rate: ProperFraction::new(1, NonZero::new(100).unwrap()).unwrap(),
-                min_emission_rate: NonNegativeRatio::new(0, NonZero::new(1).unwrap()),
-                stake_target: ProperFraction::new(3, NonZero::new(10).unwrap()).unwrap(),
-                pooled_fees_target: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
-                stake_deviation_weight: NonNegativeRatio::new(1, NonZero::new(4).unwrap()),
-                pooled_fees_weight: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                max_emission_rate: ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+                min_emission_rate: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
+                stake_target: ProperU32Fraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
+                stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZero::new(4).unwrap()),
+                pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
                 pooled_fees_window: NonZero::new(120).unwrap(),
-                blend_share: ProperFraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+                blend_share: ProperU32Fraction::new(6, NonZero::new(10).unwrap()).unwrap(),
             },
             10_000_000_000_000_000_000,
             NonZero::new(1).unwrap(),
-            ProperFraction::new(1, NonZero::new(30).unwrap()).unwrap(),
+            ProperU32Fraction::new(1, NonZero::new(30).unwrap()).unwrap(),
         )
         .unwrap();
 
@@ -1133,11 +1133,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         lb_ledger::Config {
@@ -1174,12 +1175,12 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: lb_ledger::config::ExecutionMarketConfig {
                 max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: lb_ledger::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: BLOCK_REWARDS,
             gas_profile: GAS_PROFILE,

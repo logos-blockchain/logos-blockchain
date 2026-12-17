@@ -182,6 +182,7 @@ impl DiagnosticGeometry {
             .genesis_era_parameters()
             .cryptarchia
             .consensus_config()
+            .expect("A loaded deployment has a consensus config.")
             .base_period_length()
             .get();
         let snapshot_close_offset = base_period_length.saturating_mul(
@@ -194,7 +195,8 @@ impl DiagnosticGeometry {
         let slots_per_epoch = settings
             .genesis_era_parameters()
             .cryptarchia
-            .slots_per_epoch();
+            .slots_per_epoch()
+            .get();
 
         Self {
             base_period_length,
@@ -626,7 +628,8 @@ fn observation_timeout_secs(settings: &DeploymentSettings, transition_count: usi
             settings
                 .genesis_era_parameters()
                 .cryptarchia
-                .slots_per_epoch(),
+                .slots_per_epoch()
+                .get(),
         )
         .max(1)
         .saturating_mul((transition_count as u64).saturating_add(2))

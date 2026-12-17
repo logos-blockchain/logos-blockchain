@@ -51,7 +51,8 @@ const fn scheduler_settings() -> SchedulerSettings {
 
 const fn cover_traffic_settings() -> CoverTrafficSettings {
     CoverTrafficSettings {
-        message_frequency_per_round: PositiveRatio::new(5, NonZeroU32::new(13).unwrap()).unwrap(),
+        message_frequency_per_round: PositiveU32Ratio::new(5, NonZeroU32::new(13).unwrap())
+            .unwrap(),
         replication_factor: fixture_cover_replication_factor(),
     }
 }

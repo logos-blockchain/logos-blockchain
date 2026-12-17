@@ -80,10 +80,13 @@ where
         self.remaining_rounds = (non_zero_unconsumed_remaining_rounds.get() - 1).into();
 
         // Decide whether this round is a release round based on the ratio of
-        // messages still to emit over the rounds still available.
-        let is_release_round = self.rng.random_bool(
-            self.remaining_messages as f64 / non_zero_unconsumed_remaining_rounds.get() as f64,
-        );
+        // messages still to emit over the rounds still available: a round drawn
+        // uniformly among those is one of the first `remaining_messages` with
+        // exactly that probability.
+        let is_release_round = self
+            .rng
+            .random_range(0..non_zero_unconsumed_remaining_rounds.get())
+            < self.remaining_messages as u64;
 
         if !is_release_round {
             return false;
@@ -104,12 +107,11 @@ where
         // replace this cover message. The probability of skipping is
         // proportional to the number of unprocessed data messages relative to
         // the number of cover messages that were pending (before this one was
-        // consumed).
-        let should_skip = {
-            let threshold = self.unprocessed_data_messages as f64
-                / non_zero_unconsumed_remaining_messages.get() as f64;
-            self.rng.random_range(0f64..=1f64) <= threshold
-        };
+        // consumed), and certain once they are as many.
+        let should_skip = self
+            .rng
+            .random_range(0..non_zero_unconsumed_remaining_messages.get())
+            < self.unprocessed_data_messages;
         if should_skip {
             self.unprocessed_data_messages = self.unprocessed_data_messages.saturating_sub(1);
             trace!(target: LOG_TARGET, "Release skipped because of data message.");

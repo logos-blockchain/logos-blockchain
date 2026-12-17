@@ -826,7 +826,7 @@ mod tests {
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Ed25519Signature, ZkKey, ZkPublicKey, kdf_public_key,
     };
-    use lb_utils::math::PositiveRatio;
+    use lb_utils::math::PositiveU32Ratio;
     use num_bigint::BigUint;
 
     use super::*;

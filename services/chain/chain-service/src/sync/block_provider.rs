@@ -562,11 +562,11 @@ mod tests {
         },
         proofs::leader_proof::test_utils::note_set_leader_inputs,
     };
-    use lb_cryptarchia_engine::{Config, UncleSlots};
+    use lb_cryptarchia_engine::{Config, SlotActivationCoeff, UncleSlots};
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::PositiveU32Ratio;
     use overwatch::{
         derive_services,
         overwatch::{OverwatchRunner, Shutdown},
@@ -749,7 +749,7 @@ mod tests {
             let (service, storage_relay) = Self::setup_storage().await;
             let cryptarchia = Self::new_cryptarchia(
                 HeaderId::from([0; 32]),
-                ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+                SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
             );
             let proof = Self::make_test_proof();
             let provider = BlockProvider::new(
@@ -1055,18 +1055,21 @@ mod tests {
 
         fn new_cryptarchia(
             lib: HeaderId,
-            slot_activation_coeff: ProperFraction,
+            slot_activation_coeff: SlotActivationCoeff,
         ) -> lb_cryptarchia_engine::Cryptarchia<HeaderId> {
             <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
                 lib,
                 lib,
-                crate::tests::single_consensus_era(Config::new(
-                    NonZero::new(1).unwrap(),
-                    slot_activation_coeff,
-                    1f64.try_into().expect("1 > 0"),
-                    12.try_into().unwrap(),
-                    4,
-                )),
+                crate::tests::single_consensus_era(
+                    Config::new(
+                        NonZero::new(1).unwrap(),
+                        slot_activation_coeff,
+                        PositiveU32Ratio::ONE,
+                        12,
+                        4,
+                    )
+                    .unwrap(),
+                ),
                 lb_cryptarchia_engine::State::Bootstrapping,
                 0.into(),
                 0,

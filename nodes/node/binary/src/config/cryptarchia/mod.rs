@@ -12,7 +12,7 @@ use lb_services_utils::overwatch::RecoveryData;
 
 use crate::config::{
     cryptarchia::serde::Config,
-    deployment::{EraDefinition, era::ruleset::EraRuleset},
+    deployment::{EraDefinition, InvalidDeployment, era::ruleset::EraRuleset},
     state::Config as StateConfig,
 };
 
@@ -95,19 +95,26 @@ impl ServiceConfig {
     /// the fingerprint of the fork of each era of `eras`, from which it takes
     /// the node's schedule fingerprint in every epoch. The chain service keeps
     /// its nullifier store in the state folder of `state`.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// If the consensus config of an era of `eras` cannot be built, which the
+    /// checks of the deployment rule out.
     pub fn into_cryptarchia_services_settings(
         self,
         eras: &EraSchedule<EraDefinition>,
         genesis_block: &GenesisBlock,
         recovery_data: &RecoveryData,
         state: &StateConfig,
-    ) -> (
-        lb_chain_service::CryptarchiaSettings,
-        lb_chain_leader_service::LeaderSettings,
-    ) {
+    ) -> Result<
+        (
+            lb_chain_service::CryptarchiaSettings,
+            lb_chain_leader_service::LeaderSettings,
+        ),
+        InvalidDeployment,
+    > {
         let user = self.user;
-        let era_schedule = Arc::new(eras.map(|era| ledger_config_for_era(era.parameters)));
+        let era_schedule = Arc::new(eras.try_map(|era| ledger_config_for_era(era.parameters))?);
         let chain_service_settings = lb_chain_service::CryptarchiaSettings {
             bootstrap: lb_chain_service::BootstrapConfig {
                 force_bootstrap: user.service.bootstrap.force_bootstrap,
@@ -121,12 +128,12 @@ impl ServiceConfig {
                         .state_recording_interval,
                 },
             },
-            era_schedule: Arc::new(eras.map(|era| {
-                (
-                    ledger_config_for_era(era.parameters),
+            era_schedule: Arc::new(eras.try_map(|era| {
+                Ok::<_, InvalidDeployment>((
+                    ledger_config_for_era(era.parameters)?,
                     era.parameters.fork_digest,
-                )
-            })),
+                ))
+            })?),
             recovery_data: recovery_data.clone(),
             starting_state: genesis_block.clone().into(),
             sync: lb_chain_service::SyncConfig {
@@ -147,17 +154,19 @@ impl ServiceConfig {
             },
             recovery_data: recovery_data.clone(),
         };
-        (chain_service_settings, chain_leader_settings)
+        Ok((chain_service_settings, chain_leader_settings))
     }
 }
 
-/// The ledger config of an era.
-pub(crate) fn ledger_config_for_era(era: &EraDefinition) -> lb_ledger::Config {
+/// The ledger config of an era, unless its consensus config cannot be built.
+pub(crate) fn ledger_config_for_era(
+    era: &EraDefinition,
+) -> Result<lb_ledger::Config, InvalidDeployment> {
     let EraRuleset::V1(parameters) = &era.ruleset;
     let deployment = &parameters.cryptarchia;
     let blend_rewards_params = parameters.blend_reward_params();
-    lb_ledger::Config {
-        consensus_config: deployment.consensus_config(),
+    Ok(lb_ledger::Config {
+        consensus_config: deployment.consensus_config()?,
         max_transactions: deployment.max_transactions.get(),
         max_transactions_size: deployment.max_transactions_size,
         max_op_data_size: deployment.max_op_data_size(),
@@ -212,5 +221,5 @@ pub(crate) fn ledger_config_for_era(era: &EraDefinition) -> lb_ledger::Config {
         storage_market: deployment.storage_market,
         block_rewards: era.block_rewards,
         gas_profile: deployment.gas_profile,
-    }
+    })
 }

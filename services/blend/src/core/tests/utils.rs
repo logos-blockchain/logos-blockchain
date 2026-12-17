@@ -42,7 +42,7 @@ use lb_key_management_system_service::keys::{Ed25519PublicKey, UnsecuredEd25519K
 use lb_network_service::{backends::NetworkBackend, message::BackendNetworkMsg};
 use lb_poq::{CorePathAndSelectors, KeyIndex};
 use lb_sdp_service::SdpMessage;
-use lb_utils::math::PositiveRatio;
+use lb_utils::math::PositiveU32Ratio;
 use overwatch::{
     overwatch::{OverwatchHandle, commands::OverwatchCommand},
     services::{ServiceData, relay::OutboundRelay, state::StateUpdater},
@@ -104,7 +104,7 @@ pub fn settings(
         BlendConfig {
             scheduler: EraSchedulerSettings {
                 cover: EraCoverTrafficSettings {
-                    message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
+                    message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
                     replication_factor: 0,
                 },
                 delayer: EraMessageDelayerSettings {
@@ -519,7 +519,6 @@ pub fn reward_epoch_info(public_info: &CoreEpochPublicInfo<NodeId>) -> reward::E
         public_info.poq_core_public_inputs.quota,
         1,
     )
-    .expect("epoch info must be created successfully")
 }
 
 thread_local! {

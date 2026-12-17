@@ -7,9 +7,9 @@ use lb_core::{
     mantle::gas::{Gas, GasProfile},
     sdp::{InactivityPeriod, MinStake},
 };
-use lb_cryptarchia_engine::Epoch;
+use lb_cryptarchia_engine::SlotActivationCoeff;
 use lb_groth16::ModulusShift;
-use lb_utils::math::{NonNegativeF64, NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
 use super::{
     BlendPoWConfig, BlockRewardsParameters, EpochConfig, ExecutionMarketConfig, MaxGasPerBlock,
@@ -21,7 +21,7 @@ pub fn fixture_settings() -> Settings {
     Settings {
         epoch_config: fixture_epoch_config(),
         security_param: NonZeroU32::new(15).unwrap(),
-        slot_activation_coeff: fixture_slot_activation_coeff(),
+        slot_activation_coeff: SlotActivationCoeff::new(16, NonZeroU32::new(17).unwrap()).unwrap(),
         learning_rate: NonNegativeF64::try_from(18.0).unwrap(),
         uncle_reference_window_in_block: 19,
         max_uncles: 24,
@@ -33,22 +33,22 @@ pub fn fixture_settings() -> Settings {
         pow_config: fixture_pow_config(),
         execution_market: ExecutionMarketConfig {
             max_gas_per_block: MaxGasPerBlock::new(43).unwrap(),
-            fee_adjustment_rate: ProperFraction::new(44, 45.try_into().unwrap()).unwrap(),
-            ema_smoothing_factor: ProperFraction::new(46, 47.try_into().unwrap()).unwrap(),
+            fee_adjustment_rate: ProperU32Fraction::new(44, 45.try_into().unwrap()).unwrap(),
+            ema_smoothing_factor: ProperU32Fraction::new(46, 47.try_into().unwrap()).unwrap(),
         },
         storage_market: StorageMarketConfig {
-            max_adjustment_factor: ProperFraction::new(48, 49.try_into().unwrap()).unwrap(),
-            ema_smoothing_factor: ProperFraction::new(50, 51.try_into().unwrap()).unwrap(),
+            max_adjustment_factor: ProperU32Fraction::new(48, 49.try_into().unwrap()).unwrap(),
+            ema_smoothing_factor: ProperU32Fraction::new(50, 51.try_into().unwrap()).unwrap(),
         },
         block_rewards: BlockRewardsParameters {
-            max_emission_rate: ProperFraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
-            min_emission_rate: NonNegativeRatio::new(55, NonZeroU32::new(56).unwrap()),
-            stake_target: ProperFraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
-            pooled_fees_target: NonNegativeRatio::new(59, NonZeroU32::new(85).unwrap()),
-            stake_deviation_weight: NonNegativeRatio::new(86, NonZeroU32::new(87).unwrap()),
-            pooled_fees_weight: NonNegativeRatio::new(88, NonZeroU32::new(89).unwrap()),
+            max_emission_rate: ProperU32Fraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
+            min_emission_rate: NonNegativeU32Ratio::new(55, NonZeroU32::new(56).unwrap()),
+            stake_target: ProperU32Fraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
+            pooled_fees_target: NonNegativeU32Ratio::new(59, NonZeroU32::new(85).unwrap()),
+            stake_deviation_weight: NonNegativeU32Ratio::new(86, NonZeroU32::new(87).unwrap()),
+            pooled_fees_weight: NonNegativeU32Ratio::new(88, NonZeroU32::new(89).unwrap()),
             pooled_fees_window: NonZero::new(84).unwrap(),
-            blend_share: ProperFraction::new(90, NonZeroU32::new(91).unwrap()).unwrap(),
+            blend_share: ProperU32Fraction::new(90, NonZeroU32::new(91).unwrap()).unwrap(),
         },
         gas_profile: GasProfile {
             transfer: Gas::new(60),
