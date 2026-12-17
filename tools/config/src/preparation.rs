@@ -76,8 +76,7 @@ pub fn prepare_network(
         .collect::<Vec<_>>();
     fund_wallets(&mut transfer, &funding_keys, wallets, sdp_funding);
 
-    let declared = BLEND_DECLARATION_AMOUNT
-        * u64::try_from(blend_core_nodes).expect("the provider count fits in u64");
+    let declared = BLEND_DECLARATION_AMOUNT * blend_core_nodes as u64;
     fill_leader_stake(&mut transfer, &leader_keys, declared);
 
     consensus.allocations = transfer.as_slice().to_vec();

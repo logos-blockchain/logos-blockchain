@@ -629,11 +629,7 @@ fn observation_timeout_secs(settings: &DeploymentSettings, transition_count: usi
                 .slots_per_epoch(),
         )
         .max(1)
-        .saturating_mul(
-            u64::try_from(transition_count)
-                .unwrap_or(u64::MAX)
-                .saturating_add(2),
-        )
+        .saturating_mul((transition_count as u64).saturating_add(2))
 }
 
 fn observation_poll_interval(settings: &DeploymentSettings) -> Duration {
