@@ -25,7 +25,7 @@ use lb_cryptarchia_engine::Era;
 use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
 use lb_key_management_system_service::keys::Ed25519Key;
 use lb_poq::{CORE_MERKLE_TREE_HEIGHT, Quota};
-use lb_utils::math::PositiveRatio;
+use lb_utils::math::PositiveU32Ratio;
 use rand_chacha::ChaCha20Rng;
 use rayon::ThreadPoolBuilder;
 use tokio::{
@@ -2331,7 +2331,7 @@ async fn spawn_core_watching_the_broadcasting_channel() -> (
     // See the `PoW` liveness test for why this quota silences it.
     settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     settings.time.round_duration_in_seconds = FALLBACK_TEST_ROUND_IN_SECONDS;
     let deadline = Duration::from_secs(
         FALLBACK_TEST_ROUND_IN_SECONDS.get() * settings.max_data_message_delay_in_rounds().get(),
@@ -2506,7 +2506,7 @@ async fn a_proposal_arriving_before_the_pol_info_is_still_sent() {
     // See the `PoW` liveness test for why this quota silences it.
     settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
@@ -2653,7 +2653,7 @@ async fn the_previous_epoch_keeps_releasing_under_its_own_epoch() {
     // transaction. See the `PoW` liveness test for why this quota silences it.
     settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
     let (membership_stream, membership_sender) = new_stream();
@@ -2801,7 +2801,7 @@ async fn a_message_that_can_never_be_sent_does_not_block_the_rest() {
     // test expects. See the `PoW` liveness test for why this quota silences it.
     settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
@@ -2934,7 +2934,7 @@ async fn a_transaction_awaiting_a_pow_solution_does_not_stall_the_event_loop() {
     // float drift well clear of either rounding boundary.
     settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();

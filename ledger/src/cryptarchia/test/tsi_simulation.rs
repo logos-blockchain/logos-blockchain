@@ -36,7 +36,7 @@ use lb_core::{
 use lb_cryptarchia_engine::{Branch, Cryptarchia, Slot, State, UncleSlots};
 use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::ZkKey;
-use lb_utils::math::ProperFraction;
+use lb_utils::{math::PositiveU32Ratio, num::RoundingFrom as _};
 use num_bigint::BigUint;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
@@ -183,15 +183,16 @@ fn simulation_config() -> Config {
     let mut config = config();
     config.consensus_config = lb_cryptarchia_engine::Config::new(
         NonZero::new(SECURITY_PARAM).unwrap(),
-        ProperFraction::new(
+        lb_cryptarchia_engine::SlotActivationCoeff::new(
             SLOT_ACTIVATION_COEFF.0,
             NonZero::new(SLOT_ACTIVATION_COEFF.1).unwrap(),
         )
         .unwrap(),
-        1f64.try_into().expect("1 > 0"),
+        PositiveU32Ratio::ONE,
         UNCLE_REFERENCE_WINDOW_IN_BLOCK,
         4,
-    );
+    )
+    .unwrap();
     config
 }
 

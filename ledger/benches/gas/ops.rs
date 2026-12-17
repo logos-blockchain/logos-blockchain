@@ -936,8 +936,11 @@ fn activity_proof(
             pow_quota: message_quota,
         },
     };
-    let evaluation = BlendingTokenEvaluation::new(quota, 1, blend.activity_threshold_sensitivity)
-        .expect("the evaluation parameters are valid");
+    let evaluation = BlendingTokenEvaluation::new(
+        quota,
+        NonZero::<usize>::MIN,
+        blend.activity_threshold_sensitivity,
+    );
     public_inputs
         .core
         .quota

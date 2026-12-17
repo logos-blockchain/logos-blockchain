@@ -5,6 +5,7 @@ use lb_core::{
     mantle::gas::{Gas, GasProfile},
     sdp::NumberOfEpochs,
 };
+use lb_cryptarchia_engine::SlotActivationCoeff;
 use lb_groth16::ModulusShift;
 use lb_node::config::deployment::{
     DeploymentSettings, EraDeclarations,
@@ -25,7 +26,7 @@ use lb_node::config::deployment::{
         },
     },
 };
-use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
 use crate::time::{CONSENSUS_SLOT_TIME_VAR, DEFAULT_SLOT_TIME_IN_SECS};
 
@@ -45,8 +46,8 @@ const MINIMUM_BLEND_NETWORK_SIZE: u64 = 2;
 const NUM_BLEND_LAYERS: u64 = 3;
 const DATA_REPLICATION_FACTOR: u64 = 0;
 
-const COVER_MESSAGE_FREQUENCY_PER_ROUND: PositiveRatio =
-    PositiveRatio::new(1, NonZeroU32::MIN).unwrap();
+const COVER_MESSAGE_FREQUENCY_PER_ROUND: PositiveU32Ratio =
+    PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap();
 const COVER_REPLICATION_FACTOR: CoverReplicationFactor = CoverReplicationFactor::new(0).unwrap();
 const MAXIMUM_RELEASE_DELAY_IN_ROUNDS: u64 = 3;
 const ACTIVITY_THRESHOLD_SENSITIVITY: u64 = 1;
@@ -58,8 +59,8 @@ const MAX_TRANSACTIONS: NonZeroU16 = NonZeroU16::new(1024).unwrap();
 const MAX_TRANSACTIONS_SIZE: u32 = 2 * 1024 * 1024;
 const ROOT_WINDOW: u64 = 1024;
 const CHANNEL_WITHDRAW_DELAY: NonZeroU64 = NonZeroU64::new(86_400).unwrap();
-const SLOT_ACTIVATION_COEFF_NUMERATOR: u32 = 1;
-const SLOT_ACTIVATION_COEFF_DENOMINATOR: u32 = 10;
+const SLOT_ACTIVATION_COEFF: SlotActivationCoeff =
+    SlotActivationCoeff::new(1, NonZeroU32::new(10).unwrap()).unwrap();
 const EPOCH_STAKE_DISTRIBUTION_STABILIZATION: u8 = 3;
 const EPOCH_PERIOD_NONCE_BUFFER: u8 = 3;
 const EPOCH_PERIOD_NONCE_STABILIZATION: u8 = 4;
@@ -88,18 +89,18 @@ const REWARD_POW_SLOT_WINDOW: u64 = 100;
 /// target the execution base fee steers blocks towards.
 const EXECUTION_MARKET_MAX_GAS_PER_BLOCK: MaxGasPerBlock = MaxGasPerBlock::new(3_137_798).unwrap();
 /// `φ`: how fast the execution base fee follows demand.
-const EXECUTION_MARKET_FEE_ADJUSTMENT_RATE: ProperFraction =
-    ProperFraction::new(1, NonZeroU32::new(8).unwrap()).unwrap();
+const EXECUTION_MARKET_FEE_ADJUSTMENT_RATE: ProperU32Fraction =
+    ProperU32Fraction::new(1, NonZeroU32::new(8).unwrap()).unwrap();
 /// `q`: the weight of the previous average in the moving average of block
 /// usage.
-const EXECUTION_MARKET_EMA_SMOOTHING_FACTOR: ProperFraction =
-    ProperFraction::new(9, NonZeroU32::new(10).unwrap()).unwrap();
+const EXECUTION_MARKET_EMA_SMOOTHING_FACTOR: ProperU32Fraction =
+    ProperU32Fraction::new(9, NonZeroU32::new(10).unwrap()).unwrap();
 /// `α`: the largest fraction by which the storage price moves in an epoch.
-const STORAGE_MARKET_MAX_ADJUSTMENT_FACTOR: ProperFraction =
-    ProperFraction::new(1, NonZeroU32::new(8).unwrap()).unwrap();
+const STORAGE_MARKET_MAX_ADJUSTMENT_FACTOR: ProperU32Fraction =
+    ProperU32Fraction::new(1, NonZeroU32::new(8).unwrap()).unwrap();
 /// `β`: the weight of the latest epoch in the moving average of storage usage.
-const STORAGE_MARKET_EMA_SMOOTHING_FACTOR: ProperFraction =
-    ProperFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap();
+const STORAGE_MARKET_EMA_SMOOTHING_FACTOR: ProperU32Fraction =
+    ProperU32Fraction::new(1, NonZeroU32::new(2).unwrap()).unwrap();
 /// What each Operation costs, and the components of RFC-506 an Operation and a
 /// transaction add for what they carry, as measured on a Raspberry Pi 5.
 ///
@@ -129,14 +130,14 @@ pub const GAS_PROFILE: GasProfile = GasProfile {
 /// and the target of the pooled fees as shares of the supply cap, `α_d`, `α_a`,
 /// the window of the pooled fees, and the Blend nodes' share.
 const BLOCK_REWARDS: BlockRewardsParameters = BlockRewardsParameters {
-    max_emission_rate: ProperFraction::new(1, NonZeroU32::new(100).unwrap()).unwrap(),
-    min_emission_rate: NonNegativeRatio::new(0, NonZeroU32::new(1).unwrap()),
-    stake_target: ProperFraction::new(3, NonZeroU32::new(10).unwrap()).unwrap(),
-    pooled_fees_target: NonNegativeRatio::new(1, NonZeroU32::new(1).unwrap()),
-    stake_deviation_weight: NonNegativeRatio::new(1, NonZeroU32::new(4).unwrap()),
-    pooled_fees_weight: NonNegativeRatio::new(1, NonZeroU32::new(1).unwrap()),
+    max_emission_rate: ProperU32Fraction::new(1, NonZeroU32::new(100).unwrap()).unwrap(),
+    min_emission_rate: NonNegativeU32Ratio::new(0, NonZeroU32::new(1).unwrap()),
+    stake_target: ProperU32Fraction::new(3, NonZeroU32::new(10).unwrap()).unwrap(),
+    pooled_fees_target: NonNegativeU32Ratio::new(1, NonZeroU32::new(1).unwrap()),
+    stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZeroU32::new(4).unwrap()),
+    pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZeroU32::new(1).unwrap()),
     pooled_fees_window: NonZeroU16::new(120).unwrap(),
-    blend_share: ProperFraction::new(6, NonZeroU32::new(10).unwrap()).unwrap(),
+    blend_share: ProperU32Fraction::new(6, NonZeroU32::new(10).unwrap()).unwrap(),
 };
 const TRANSACTION_TTL_IN_SECONDS: u64 = 60 * 60;
 const RETIREMENT_GRACE_IN_SECONDS: u64 = 10 * 60;
@@ -208,12 +209,7 @@ pub fn e2e_deployment_settings_with_genesis_block(
                 max_transactions_size: MAX_TRANSACTIONS_SIZE,
                 root_window: ROOT_WINDOW,
                 channel_withdraw_delay: CHANNEL_WITHDRAW_DELAY,
-                slot_activation_coeff: NonNegativeRatio::new(
-                    SLOT_ACTIVATION_COEFF_NUMERATOR,
-                    NonZero::new(SLOT_ACTIVATION_COEFF_DENOMINATOR).unwrap(),
-                )
-                .try_into()
-                .expect("The e2e slot activation coefficient is valid."),
+                slot_activation_coeff: SLOT_ACTIVATION_COEFF,
                 epoch_config: EpochConfig {
                     epoch_stake_distribution_stabilization: NonZero::new(
                         EPOCH_STAKE_DISTRIBUTION_STABILIZATION,

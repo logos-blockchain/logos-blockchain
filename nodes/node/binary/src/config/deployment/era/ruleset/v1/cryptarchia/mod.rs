@@ -1,7 +1,4 @@
-use core::{
-    num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64},
-    ops::Deref,
-};
+use core::num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64};
 
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_core::{
@@ -10,16 +7,13 @@ use lb_core::{
     sdp::{InactivityPeriod, MinStake, ServiceType},
 };
 use lb_cryptarchia_engine::{
-    Config as ConsensusConfig, average_slots_for_blocks, base_period_length,
-    expected_blocks_per_epoch, genesis_density_window, max_allowed_uncle_reference_window_in_block,
-    time::epoch_length,
+    Config as ConsensusConfig, SlotActivationCoeff, average_slots_for_blocks, base_period_length,
 };
 use lb_groth16::ModulusShift;
-use lb_ledger::cryptarchia::STAKE_INFERENCE_PRECISION;
 use lb_libp2p::cryptarchia_sync::max_blocks_response_size;
 use lb_pow_service::single_claim_tx_size;
 use lb_utils::{
-    math::{NonNegativeF64, NonNegativeRatio, ProperFraction},
+    math::{NonNegativeU32Ratio, PositiveU32Ratio},
     net::MAX_WIRE_MESSAGE_SIZE,
 };
 use lb_wallet_service::SPEND_ROOT_DEPTH;
@@ -67,17 +61,9 @@ impl Settings {
     /// the era before it, `previous`, if there is one, refusing the first value
     /// found invalid.
     pub(super) fn validate(&self, previous: Option<&Self>) -> Result<(), InvalidDeployment> {
-        // Now rather than at the first fork choice, which measures block
-        // density over these slots.
-        let (security_param, slot_activation_coeff) =
-            (self.security_param, self.slot_activation_coeff.get());
-        ensure!(
-            genesis_density_window(security_param, slot_activation_coeff) > 0,
-            "The Genesis density window `s_gen = ⌊k/4f⌋` holds no slot at k = {security_param} \
-             and f = {}/{}.",
-            slot_activation_coeff.numerator,
-            slot_activation_coeff.denominator
-        );
+        // Refuses a Genesis density window without slots now rather than at
+        // the first fork choice, which measures block density over it.
+        let consensus_config = self.consensus_config()?;
 
         let window = self.uncle_reference_window_in_block;
         let widest = self.widest_uncle_reference_window();
@@ -88,8 +74,8 @@ impl Settings {
         // While the latest immutable block still lies in the previous era, an
         // uncle's parent must not lie below it.
         if let Some(previous) = previous {
-            let window = self.consensus_config().uncle_reference_window_in_slot();
-            let finalization_window = previous.consensus_config().slot_security_param().get();
+            let window = consensus_config.uncle_reference_window_in_slot();
+            let finalization_window = previous.consensus_config()?.slot_security_param().get();
             ensure!(
                 u128::from(window) * 5 <= u128::from(finalization_window),
                 "The uncle reference window of {window} slots is wider than a fifth of the \
@@ -290,68 +276,17 @@ impl Settings {
         Proposal::max_encoded_size(self.block_limits())
     }
 
-    #[must_use]
-    pub fn consensus_config(&self) -> ConsensusConfig {
+    /// The era's consensus config, unless its Genesis density window, `s_gen
+    /// = ⌊k/4f⌋`, holds no slot.
+    pub fn consensus_config(&self) -> Result<ConsensusConfig, InvalidDeployment> {
         ConsensusConfig::new(
             self.security_param,
-            self.slot_activation_coeff.get(),
+            self.slot_activation_coeff,
             self.learning_rate,
             self.uncle_reference_window_in_block,
             self.max_uncles,
         )
-    }
-}
-
-/// `f`, the slot activation coefficient.
-///
-/// Below 1, so that the lottery's `ln(1 - f)` is finite, and at least the
-/// inverse of the precision the total stake inference measures it with, so that
-/// the expected density it divides by is not zero.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
-#[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
-pub struct SlotActivationCoeff(ProperFraction);
-
-impl SlotActivationCoeff {
-    #[must_use]
-    pub const fn get(self) -> ProperFraction {
-        self.0
-    }
-}
-
-impl Deref for SlotActivationCoeff {
-    type Target = ProperFraction;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl TryFrom<NonNegativeRatio> for SlotActivationCoeff {
-    type Error = String;
-
-    fn try_from(coeff: NonNegativeRatio) -> Result<Self, Self::Error> {
-        let NonNegativeRatio {
-            numerator,
-            denominator,
-        } = coeff;
-        match ProperFraction::new(numerator, denominator) {
-            Some(fraction)
-                if (coeff.as_f64() * STAKE_INFERENCE_PRECISION as f64).trunc() >= 1.0 =>
-            {
-                Ok(Self(fraction))
-            }
-            _ => Err(format!(
-                "The slot activation coefficient {numerator}/{denominator} must be below 1, and \
-                 at least 1/{STAKE_INFERENCE_PRECISION}, the precision the total stake \
-                 inference measures it with."
-            )),
-        }
-    }
-}
-
-impl From<SlotActivationCoeff> for NonNegativeRatio {
-    fn from(coeff: SlotActivationCoeff) -> Self {
-        coeff.0.get()
+        .map_err(|error| InvalidDeployment::new(error.to_string()))
     }
 }
 

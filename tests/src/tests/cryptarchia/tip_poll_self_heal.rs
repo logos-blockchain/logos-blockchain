@@ -30,7 +30,7 @@ use lb_core::sdp::ServiceType;
 use lb_key_management_system_service::keys::{Ed25519Key, Key};
 use lb_node::config::RunConfig;
 use lb_testing_framework::{DeploymentBuilder, LbcEnv, TopologyConfig as TfTopologyConfig};
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::{
         key_id_for_preload_backend,
@@ -84,7 +84,7 @@ fn config(mut config: RunConfig) -> RunConfig {
             parameters.cryptarchia.uncle_reference_window_in_block = 3;
             // Fast block production to speed up the test
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // Below the minimum network size, Blend broadcasts proposals

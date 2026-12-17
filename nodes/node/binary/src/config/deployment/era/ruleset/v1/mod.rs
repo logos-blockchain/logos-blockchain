@@ -55,7 +55,7 @@ mod tests {
 
     use lb_core::mantle::gas::Gas;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::NonNegativeRatio;
+    use lb_utils::math::NonNegativeU32Ratio;
 
     use super::{Parameters, cryptarchia::SlotActivationCoeff};
     use crate::config::{DeploymentSettings, deployment::InvalidDeployment};
@@ -78,8 +78,8 @@ mod tests {
         validate(change).unwrap_err().to_string()
     }
 
-    fn ratio(numerator: u32, denominator: u32) -> NonNegativeRatio {
-        NonNegativeRatio::new(numerator, NonZero::new(denominator).unwrap())
+    fn ratio(numerator: u32, denominator: u32) -> NonNegativeU32Ratio {
+        NonNegativeU32Ratio::new(numerator, NonZero::new(denominator).unwrap())
     }
 
     fn coeff(numerator: u32, denominator: u32) -> SlotActivationCoeff {
@@ -97,11 +97,11 @@ mod tests {
     }
 
     #[test]
-    fn the_slot_activation_coeff_is_below_1_and_at_least_the_inference_precision() {
-        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2), (1, 1001)] {
+    fn the_slot_activation_coeff_is_above_0_and_below_1() {
+        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_err());
         }
-        for (numerator, denominator) in [(1, 1000), (999, 1000)] {
+        for (numerator, denominator) in [(1, 1001), (999, 1000)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_ok());
         }
     }

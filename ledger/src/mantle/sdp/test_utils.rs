@@ -87,8 +87,7 @@ pub fn generate_activity_proof(
         quota,
         SINGLE_NODE_SNAPSHOT_SIZE as u64,
         blend_params.activity_threshold_sensitivity,
-    )
-    .unwrap();
+    );
     // `current_epoch_state.nonce()` equals
     // `current_epoch_state.epoch_randomness()` in the rewards module.
     let epoch_randomness = (*current_epoch_state.nonce()).into();

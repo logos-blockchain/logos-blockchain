@@ -187,7 +187,8 @@ impl DeploymentSettings {
     /// applied under the genesis era's parameters, or why the ledger rejects
     /// it.
     pub fn genesis_ledger_state(&self) -> Result<LedgerState, LedgerError<HeaderId>> {
-        let config = ledger_config_for_era(self.eras.genesis().parameters);
+        let config = ledger_config_for_era(self.eras.genesis().parameters)
+            .expect("A loaded deployment has a consensus config for each of its eras.");
         LedgerState::from_genesis_tx(self.genesis_block.genesis_tx().clone(), &config)
             .map(|(state, _events)| state)
     }
@@ -377,7 +378,7 @@ mod tests {
     use lb_chain_service::TipEra;
     use lb_core::era::{AcceptedForkDigests, ForkDigest};
     use lb_time::{Epoch, Era, Slot, era::EpochLength as _};
-    use lb_utils::{math::NonNegativeRatio, yaml::INCLUDE_TAG};
+    use lb_utils::{math::NonNegativeU32Ratio, yaml::INCLUDE_TAG};
     use serde_yaml::Value;
 
     use super::{
@@ -430,16 +431,17 @@ mod tests {
     ) -> Result<DeploymentSettings, InvalidDeployment> {
         let genesis = ruleset(|parameters| {
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, NonZero::new(20).unwrap())
+                NonNegativeU32Ratio::new(1, NonZero::new(20).unwrap())
                     .try_into()
                     .unwrap();
         });
         let short_epochs = ruleset(|parameters| {
             let cryptarchia = &mut parameters.cryptarchia;
             cryptarchia.security_param = NonZero::new(2).unwrap();
-            cryptarchia.slot_activation_coeff = NonNegativeRatio::new(1, NonZero::new(2).unwrap())
-                .try_into()
-                .unwrap();
+            cryptarchia.slot_activation_coeff =
+                NonNegativeU32Ratio::new(1, NonZero::new(2).unwrap())
+                    .try_into()
+                    .unwrap();
             cryptarchia.uncle_reference_window_in_block = 1;
             cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),

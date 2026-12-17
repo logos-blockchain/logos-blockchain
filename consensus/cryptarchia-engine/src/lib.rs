@@ -1017,10 +1017,10 @@ pub mod tests {
     };
 
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::{math::PositiveU32Ratio, num::LosslessFrom as _};
 
     use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
-    use crate::{Config, EraSchedule, ReorgedBlocks, State};
+    use crate::{Config, EraSchedule, ReorgedBlocks, SlotActivationCoeff, State};
 
     /// The most uncles a block may reference in the tests' eras.
     pub const TEST_MAX_UNCLES: u8 = 4;
@@ -1073,11 +1073,12 @@ pub mod tests {
     pub fn config_with(security_param: u32) -> Config {
         Config::new(
             NonZero::new(security_param).unwrap(),
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             TEST_MAX_UNCLES,
         )
+        .unwrap()
     }
 
     fn hash<T: Hash>(t: &T) -> [u8; 32] {
@@ -1910,10 +1911,10 @@ mod uncle_tests {
         sync::Arc,
     };
 
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::PositiveU32Ratio;
 
     use crate::{
-        Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleSlots,
+        Branch, Config, Cryptarchia, EraSchedule, Slot, SlotActivationCoeff, State, UncleSlots,
         tests::{TEST_MAX_UNCLES, schedule, single_era},
     };
 
@@ -2310,11 +2311,12 @@ mod uncle_tests {
 
         Config::new(
             NonZero::new(10).unwrap(),
-            ProperFraction::new(f_numerator, f_denominator).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            SlotActivationCoeff::new(3, f_denominator).unwrap(),
+            PositiveU32Ratio::ONE,
             uncle_reference_window_in_block,
             max_uncles,
         )
+        .unwrap()
     }
 
     type HeaderId = u64;

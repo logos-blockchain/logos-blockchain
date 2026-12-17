@@ -17,7 +17,7 @@ use lb_core::{
 };
 use lb_cryptarchia_engine::Slot;
 use lb_log_targets::ledger;
-use lb_utils::math::PositiveRatio;
+use lb_utils::math::PositiveU32Ratio;
 pub use target_epoch::{Network, RewardEstimate};
 use tracing::debug;
 
@@ -269,7 +269,7 @@ where
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardsParameters {
     pub rounds_per_epoch: NonZeroU64,
-    pub message_frequency_per_round: PositiveRatio,
+    pub message_frequency_per_round: PositiveU32Ratio,
     pub cover_replication_factor: u64,
     pub num_blend_layers: NonZeroU64,
     pub data_replication_factor: u64,
@@ -280,8 +280,8 @@ pub struct RewardsParameters {
 impl RewardsParameters {
     fn core_quota_and_token_evaluation(
         &self,
-        num_core_nodes: u64,
-    ) -> Result<(Quota, BlendingTokenEvaluation), lb_blend_message::reward::Error> {
+        num_core_nodes: NonZeroUsize,
+    ) -> (Quota, BlendingTokenEvaluation) {
         let core_quota = core_quota(
             self.rounds_per_epoch,
             self.message_frequency_per_round,
@@ -290,14 +290,14 @@ impl RewardsParameters {
             num_core_nodes as usize,
         )
         .expect("The deployment checks that the Core Quota fits the `PoQ` circuit.");
-        Ok((
+        (
             core_quota,
             BlendingTokenEvaluation::new(
                 core_quota,
                 num_core_nodes,
                 self.activity_threshold_sensitivity,
-            )?,
-        ))
+            ),
+        )
     }
 
     fn encapsulations_per_message(&self) -> Quota {

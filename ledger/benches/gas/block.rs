@@ -531,8 +531,5 @@ fn mixed() -> BlockShape {
 }
 
 fn epoch_of(config: &EraScheduledConfig, slot: Slot) -> Epoch {
-    let parameters = parameters(config);
-    parameters
-        .epoch_config
-        .epoch(slot, parameters.base_period_length())
+    config.epoch_for_slot(slot)
 }

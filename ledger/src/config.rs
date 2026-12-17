@@ -17,7 +17,7 @@ use lb_cryptarchia_engine::{Epoch, EraSchedule, Slot};
 pub use lb_groth16::ModulusShift;
 use lb_pol::LotteryConstants;
 use lb_time::era::EpochLength;
-use lb_utils::math::{NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
 use crate::block_rewards::fraction_of_supply;
 
@@ -25,7 +25,7 @@ use crate::block_rewards::fraction_of_supply;
 /// of its slot, and each epoch is settled under the config of its era.
 pub type EraScheduledConfig = EraSchedule<Config>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub epoch_config: lb_cryptarchia_engine::EpochConfig,
     pub consensus_config: lb_cryptarchia_engine::Config,
@@ -563,10 +563,10 @@ pub struct ExecutionMarketConfig {
     /// `φ`: the fraction by which the base fee rises in a block whose average
     /// usage is twice the target, and falls in one whose average usage is
     /// zero.
-    pub fee_adjustment_rate: ProperFraction,
+    pub fee_adjustment_rate: ProperU32Fraction,
     /// `q`: the weight of the previous average in the moving average of the
     /// execution gas blocks consume.
-    pub ema_smoothing_factor: ProperFraction,
+    pub ema_smoothing_factor: ProperU32Fraction,
 }
 
 /// The storage market of an era: how the price of storage gas follows the
@@ -575,10 +575,10 @@ pub struct ExecutionMarketConfig {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageMarketConfig {
     /// `α`: the largest fraction by which the price moves in an epoch.
-    pub max_adjustment_factor: ProperFraction,
+    pub max_adjustment_factor: ProperU32Fraction,
     /// `β`: the weight of the latest epoch in the moving average of the storage
     /// gas epochs consume.
-    pub ema_smoothing_factor: ProperFraction,
+    pub ema_smoothing_factor: ProperU32Fraction,
 }
 
 // The execution market's parameters: every field in declaration order. A
@@ -615,8 +615,8 @@ codec_fixtures!(
     encode_only,
     ExecutionMarketConfig {
         max_gas_per_block: MaxGasPerBlock::new(43).unwrap(),
-        fee_adjustment_rate: ProperFraction::new(44, 45.try_into().unwrap()).unwrap(),
-        ema_smoothing_factor: ProperFraction::new(46, 47.try_into().unwrap()).unwrap(),
+        fee_adjustment_rate: ProperU32Fraction::new(44, 45.try_into().unwrap()).unwrap(),
+        ema_smoothing_factor: ProperU32Fraction::new(46, 47.try_into().unwrap()).unwrap(),
     } => EXECUTION_MARKET_CONFIG_HEX
 );
 
@@ -648,8 +648,8 @@ codec_fixtures!(
     StorageMarketConfig,
     encode_only,
     StorageMarketConfig {
-        max_adjustment_factor: ProperFraction::new(48, 49.try_into().unwrap()).unwrap(),
-        ema_smoothing_factor: ProperFraction::new(50, 51.try_into().unwrap()).unwrap(),
+        max_adjustment_factor: ProperU32Fraction::new(48, 49.try_into().unwrap()).unwrap(),
+        ema_smoothing_factor: ProperU32Fraction::new(50, 51.try_into().unwrap()).unwrap(),
     } => STORAGE_MARKET_CONFIG_HEX
 );
 
@@ -667,28 +667,28 @@ codec_fixtures!(
 pub struct BlockRewardsParameters {
     /// `I_max`: the largest share of the supply cap the reserve releases in a
     /// year.
-    pub max_emission_rate: ProperFraction,
+    pub max_emission_rate: ProperU32Fraction,
     /// `I_min`: the share of the supply cap a year the release's weight adds to
     /// its response to the stake and the fees.
-    pub min_emission_rate: NonNegativeRatio,
+    pub min_emission_rate: NonNegativeU32Ratio,
     /// `D_0,target / S_cap`: the total stake the release steers towards, as a
     /// share of the supply cap.
-    pub stake_target: ProperFraction,
+    pub stake_target: ProperU32Fraction,
     /// `D_1,target / S_cap`: what the release measures the fees the window
     /// pooled against, as a share of the supply cap.
-    pub pooled_fees_target: NonNegativeRatio,
+    pub pooled_fees_target: NonNegativeU32Ratio,
     /// `α_d`: how strongly the release responds to the shortfall of the stake
     /// from its target.
-    pub stake_deviation_weight: NonNegativeRatio,
+    pub stake_deviation_weight: NonNegativeU32Ratio,
     /// `α_a`: how strongly the release responds to the fees the window pooled.
-    pub pooled_fees_weight: NonNegativeRatio,
+    pub pooled_fees_weight: NonNegativeU32Ratio,
     /// `T`: the blocks whose pooled fees the window averages. An era that
     /// shrinks it drops the oldest blocks, and one that grows it starts the
     /// window over empty.
     pub pooled_fees_window: NonZeroU16,
     /// The Blend nodes' share of a reward, the leader taking the rest with the
     /// tips.
-    pub blend_share: ProperFraction,
+    pub blend_share: ProperU32Fraction,
 }
 
 /// The encoding of the fixture below, one field per group.
@@ -699,19 +699,19 @@ codec_fixtures!(
     BlockRewardsParameters,
     encode_only,
     BlockRewardsParameters {
-        max_emission_rate: ProperFraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
-        min_emission_rate: NonNegativeRatio::new(55, NonZeroU32::new(56).unwrap()),
-        stake_target: ProperFraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
-        pooled_fees_target: NonNegativeRatio::new(59, NonZeroU32::new(61).unwrap()),
-        stake_deviation_weight: NonNegativeRatio::new(62, NonZeroU32::new(63).unwrap()),
-        pooled_fees_weight: NonNegativeRatio::new(64, NonZeroU32::new(65).unwrap()),
+        max_emission_rate: ProperU32Fraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
+        min_emission_rate: NonNegativeU32Ratio::new(55, NonZeroU32::new(56).unwrap()),
+        stake_target: ProperU32Fraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
+        pooled_fees_target: NonNegativeU32Ratio::new(59, NonZeroU32::new(61).unwrap()),
+        stake_deviation_weight: NonNegativeU32Ratio::new(62, NonZeroU32::new(63).unwrap()),
+        pooled_fees_weight: NonNegativeU32Ratio::new(64, NonZeroU32::new(65).unwrap()),
         pooled_fees_window: NonZeroU16::new(60).unwrap(),
-        blend_share: ProperFraction::new(66, NonZeroU32::new(67).unwrap()).unwrap(),
+        blend_share: ProperU32Fraction::new(66, NonZeroU32::new(67).unwrap()).unwrap(),
     } => BLOCK_REWARDS_PARAMETERS_HEX
 );
 
 /// A block's release in full, `numerator / denominator` units wider than a
-/// `NonNegativeRatio`, whose `u32` numerator holds less than one release.
+/// `NonNegativeU32Ratio`, whose `u32` numerator holds less than one release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmissionRatio {
     pub numerator: u64,
@@ -750,7 +750,7 @@ pub struct BlockRewardsConfig {
     max_emission_per_block: EmissionRatio,
     /// The Blend nodes' share of a reward, the leader taking the rest with the
     /// tips.
-    blend_share: ProperFraction,
+    blend_share: ProperU32Fraction,
 }
 
 impl BlockRewardsConfig {
@@ -775,7 +775,7 @@ impl BlockRewardsConfig {
         parameters: BlockRewardsParameters,
         max_supply: Value,
         slot_duration: NonZeroU64,
-        slot_activation_coeff: ProperFraction,
+        slot_activation_coeff: ProperU32Fraction,
     ) -> Option<Self> {
         let (
             Some(stake_target),
@@ -872,7 +872,7 @@ impl BlockRewardsConfig {
 
     /// The Blend nodes' share of a reward.
     #[must_use]
-    pub const fn blend_share(&self) -> ProperFraction {
+    pub const fn blend_share(&self) -> ProperU32Fraction {
         self.blend_share
     }
 }
@@ -942,7 +942,7 @@ const fn min_emission_offset(
 const fn fee_average_numerator(
     parameters: &BlockRewardsParameters,
     slot_duration: NonZeroU64,
-    slot_activation_coeff: NonNegativeRatio,
+    slot_activation_coeff: NonNegativeU32Ratio,
 ) -> Option<u64> {
     let (average, deviation, share, target) = (
         parameters.pooled_fees_weight,
@@ -976,10 +976,10 @@ const fn fee_average_numerator(
 /// hold a block with probability `slot_activation_coeff`, unless its terms do
 /// not fit.
 const fn max_emission_per_block(
-    rate: ProperFraction,
+    rate: ProperU32Fraction,
     max_supply: Value,
     slot_duration: NonZeroU64,
-    slot_activation_coeff: NonNegativeRatio,
+    slot_activation_coeff: NonNegativeU32Ratio,
 ) -> Option<EmissionRatio> {
     let rate = rate.get();
     let (Some(numerator), Some(denominator)) = (
@@ -1066,7 +1066,7 @@ mod tests {
     };
     use lb_cryptarchia_engine::EpochConfig;
     pub use lb_groth16::ModulusShift;
-    use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
     use crate::{
         config::{
@@ -1226,11 +1226,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         let config = super::Config {
@@ -1267,27 +1268,27 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: crate::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
                 crate::config::BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
@@ -1327,11 +1328,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
         super::Config {
             epoch_config,
@@ -1367,27 +1369,27 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: crate::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
                 crate::config::BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
@@ -1442,11 +1444,12 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         let config = super::Config {
@@ -1483,27 +1486,27 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: crate::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
                 crate::config::BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,

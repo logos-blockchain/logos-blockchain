@@ -20,7 +20,7 @@ use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::Epoc
 use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, NodeHttpClient, TopologyConfig as TfTopologyConfig,
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::manual_cluster::{
         ManualNodeLayout, start_local_manual_cluster_with_layout, wait_for_nodes_tip_slot,
@@ -145,7 +145,7 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             };
             parameters.cryptarchia.security_param = NonZero::new(4).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // The widest uncle reference window k allows, ⌊0.6k⌋.
@@ -176,7 +176,8 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             .deployment
             .genesis_era_parameters()
             .cryptarchia
-            .slots_per_epoch(),
+            .slots_per_epoch()
+            .get(),
         Ordering::Relaxed,
     );
 
