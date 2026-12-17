@@ -168,7 +168,7 @@ pub(crate) fn ledger_config_for_era(
     Ok(lb_ledger::Config {
         consensus_config: deployment.consensus_config()?,
         max_transactions: deployment.max_transactions.get(),
-        max_transactions_size: deployment.max_transactions_size,
+        max_transactions_size: deployment.max_transactions_size as usize,
         max_op_data_size: deployment.max_op_data_size(),
         root_window: deployment.root_window,
         channel_withdraw_delay: deployment.channel_withdraw_delay.get().into(),

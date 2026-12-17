@@ -162,7 +162,7 @@ mod tests {
         Proposal::max_encoded_size(BlockLimits {
             max_uncles: 4,
             max_transactions: 1024,
-            max_transactions_size: MAX_TRANSACTION_SIZE as u32,
+            max_transactions_size: MAX_TRANSACTION_SIZE,
         })
     }
 

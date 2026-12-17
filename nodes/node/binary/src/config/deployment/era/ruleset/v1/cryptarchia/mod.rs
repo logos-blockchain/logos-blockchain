@@ -249,7 +249,7 @@ impl Settings {
         BlockLimits {
             max_uncles: self.max_uncles,
             max_transactions: self.max_transactions.get(),
-            max_transactions_size: self.max_transactions_size,
+            max_transactions_size: self.max_transactions_size as usize,
         }
     }
 
