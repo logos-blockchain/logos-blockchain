@@ -272,10 +272,9 @@ fn handle_store_block_data(
     immutable_ids: BTreeMap<Slot, HeaderId>,
     response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
-    let result = backend
-        .store_block_data(header_id, parent_id, block, events, immutable_ids)
-        .map_err(|e| StorageServiceError::BackendError(e.into()));
+    let result = backend.store_block_data(header_id, parent_id, block, events, immutable_ids);
 
+    // The reply carries the backend's own error, for the chain to report.
     let response = result.as_ref().map_err(ToString::to_string).copied();
 
     response_tx
@@ -286,7 +285,7 @@ fn handle_store_block_data(
             ),
         })?;
 
-    result
+    result.map_err(|e| StorageServiceError::BackendError(e.into()))
 }
 
 fn handle_get_block_parent(
@@ -354,10 +353,9 @@ fn handle_store_immutable_block_ids(
     ids: BTreeMap<Slot, HeaderId>,
     response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
-    let result = backend
-        .store_immutable_block_ids(ids)
-        .map_err(|e| StorageServiceError::BackendError(e.into()));
+    let result = backend.store_immutable_block_ids(ids);
 
+    // The reply carries the backend's own error, for the chain to report.
     let response = result.as_ref().map_err(ToString::to_string).copied();
 
     response_tx
@@ -366,7 +364,7 @@ fn handle_store_immutable_block_ids(
             message: "Failed to send reply for store immutable block ids request".to_owned(),
         })?;
 
-    result
+    result.map_err(|e| StorageServiceError::BackendError(e.into()))
 }
 
 fn handle_get_immutable_block_id(

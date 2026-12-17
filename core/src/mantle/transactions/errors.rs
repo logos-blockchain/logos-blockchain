@@ -60,6 +60,9 @@ impl VerificationError {
                         | ChannelError::InvalidSignatureIndex { .. }
                         | ChannelError::ThresholdUnmet { .. }
                         | ChannelError::StepProofCount { .. }
+                        | ChannelError::ZkChannelTransferProofCount { .. }
+                        | ChannelError::InvalidStfProof { .. }
+                        | ChannelError::StfProof(_)
                 )
                 | Self::SDPVerificationError(SdpError::InvalidEddsaSignature)
         )
@@ -77,6 +80,58 @@ impl VerificationError {
             | Self::ChannelMultiSigProofNotEnoughSignatures { .. }
             | Self::ChannelMultiSigProofInvalidSignature { .. }
             | Self::BoundsError(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lb_cryptarchia_engine::Slot;
+
+    use super::*;
+    use crate::mantle::zk_channel::StfProofError;
+
+    /// The proofs of a ZK channel step travel in the proofs of its transaction,
+    /// which its hash does not cover: like the other proof failures, they
+    /// condemn one copy of a block, not its ID.
+    #[test]
+    fn zk_channel_step_proof_failures_are_operation_proof_failures() {
+        let zk_channel = ChannelId::from([0; 32]);
+        for error in [
+            ChannelError::InvalidStfProof { zk_channel },
+            ChannelError::StfProof(StfProofError::Expansion),
+            ChannelError::ZkChannelTransferProofCount {
+                transfers: 1,
+                proofs: 0,
+            },
+            ChannelError::StepProofCount {
+                steps: 1,
+                proofs: 0,
+            },
+        ] {
+            assert!(
+                VerificationError::ChannelVerificationError(error.clone())
+                    .is_operation_proof_failure(),
+                "{error}"
+            );
+        }
+    }
+
+    /// A failure of what the transaction hash covers condemns the block.
+    #[test]
+    fn operation_failures_are_not_operation_proof_failures() {
+        for error in [
+            VerificationError::ChannelVerificationError(ChannelError::StfSlotAhead {
+                stf_slot: Slot::new(2),
+                block_slot: Slot::new(1),
+            }),
+            VerificationError::ChannelVerificationError(ChannelError::DepositOverflow),
+            VerificationError::SDPVerificationError(SdpError::InvalidNonceSequence {
+                nonce_sequence: 1,
+                declaration_sequence: 1,
+            }),
+        ] {
+            assert!(!error.is_operation_proof_failure(), "{error}");
         }
     }
 }
