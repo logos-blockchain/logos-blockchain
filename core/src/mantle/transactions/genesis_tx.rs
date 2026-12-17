@@ -716,6 +716,24 @@ mod tests {
     }
 
     #[test]
+    fn from_tx_rejects_a_fork_digest_other_than_zero() {
+        let parameters = parameters_op();
+        let mut tx = create_trusted_tx(
+            vec![
+                Op::ChannelInscribe(parameters.clone()),
+                Op::ChannelInscribe(distribution_op(&parameters, &allocations())),
+            ],
+            vec![inscription_proof(), inscription_proof()],
+        );
+        tx.fork_digest = ForkDigest::new([1; 32]);
+
+        assert_eq!(
+            GenesisTx::from_tx(tx),
+            Err(Error::UnexpectedForkDigest(ForkDigest::new([1; 32])))
+        );
+    }
+
+    #[test]
     fn test_genesis_inscription_ops() {
         let c = parameters_op();
         let d = distribution_op(&c, &allocations());

@@ -123,17 +123,17 @@ impl RocksBackend {
         let parent_value = Bytes::copy_from_slice(&<[u8; 32]>::from(parent_id));
         let events_key = key_bytes(BLOCK_EVENTS_PREFIX, header_bytes);
 
-        let db_transaction = self.txn(move |db| {
+        let batch = {
             let mut batch = WriteBatch::default();
             batch.put(block_key, block);
             batch.put(parent_key, parent_value);
             batch.put(events_key, events);
             insert_immutable_block_ids(&mut batch, immutable_ids);
-            db.write(batch)?;
-            Ok(None)
-        });
-        drop(self.execute(db_transaction)?);
-        Ok(())
+            batch
+        };
+        // The write result must reach the caller: the chain adopts a block only
+        // once it is on disk.
+        self.rocks.write(batch).map_err(Into::into)
     }
 
     /// Removes the blocks and all that's stored for them, in one write.
@@ -166,15 +166,9 @@ impl RocksBackend {
         &self,
         ids: BTreeMap<Slot, HeaderId>,
     ) -> Result<(), ChainError> {
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            insert_immutable_block_ids(&mut batch, ids);
-            db.write(batch)?;
-            Ok(None)
-        });
-        drop(self.execute(db_transaction)?);
-
-        Ok(())
+        let mut batch = WriteBatch::default();
+        insert_immutable_block_ids(&mut batch, ids);
+        self.rocks.write(batch).map_err(Into::into)
     }
 
     pub fn get_immutable_block_id(&self, slot: Slot) -> Result<Option<HeaderId>, ChainError> {
@@ -284,17 +278,11 @@ impl RocksBackend {
     pub fn remove_transactions(&self, tx_hashes: &[TxHash]) -> Result<(), ChainError> {
         let keys: Vec<Bytes> = tx_hashes.iter().map(|&tx_hash| tx_hash.into()).collect();
 
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            for key in keys {
-                batch.delete(key);
-            }
-            db.write(batch)?;
-            Ok(None)
-        });
-
-        drop(self.execute(db_transaction)?);
-        Ok(())
+        let mut batch = WriteBatch::default();
+        for key in keys {
+            batch.delete(key);
+        }
+        self.rocks.write(batch).map_err(Into::into)
     }
 }
 
