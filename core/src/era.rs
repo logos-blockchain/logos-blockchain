@@ -133,9 +133,10 @@ codec_fixtures!(ForkDigest, Self([0x22u8; 32]) => "22222222222222222222222222222
 /// A block header carries its proposer's schedule fingerprint: the
 /// fingerprint of the fork of the next era in the proposer's schedule, the
 /// first that has not begun at the block's slot, or of the era of that slot
-/// when the schedule holds no later era. A proposer changes the fingerprint it
-/// reports only at the first slot of an epoch, so in the epoch it starts in, it
-/// may report the one it reported before.
+/// when the schedule holds no later era. A proposer changes the schedule it
+/// reports from only at the first slot of an epoch, so in the epoch it starts
+/// in, it may report the fingerprint that the schedule it reported from before
+/// gives.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, BinaryEncode, BinaryDecode)]
 pub struct ForkFingerprint([u8; 2]);
 

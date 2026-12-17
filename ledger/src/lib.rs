@@ -36,10 +36,7 @@ use lb_core::{
         notes::{self, NoteCommitment},
         ops::{
             OpRef, SignedOp,
-            channel::{
-                deposit::DepositExecutionContext,
-                withdraw::{PendingWithdrawals, WithdrawExecutionContext},
-            },
+            channel::{deposit::DepositExecutionContext, withdraw::WithdrawExecutionContext},
             pow::ClaimPoWRewardExecutionContext,
             sdp::{SDPActiveOp, SDPDeclareOp},
         },
@@ -922,7 +919,10 @@ impl LedgerState {
     /// Replaces pending withdrawals for serialization benchmarks.
     #[cfg(feature = "test-utils")]
     #[must_use]
-    pub fn with_pending_withdrawals(mut self, pending_withdrawals: PendingWithdrawals) -> Self {
+    pub fn with_pending_withdrawals(
+        mut self,
+        pending_withdrawals: lb_core::mantle::ops::channel::withdraw::PendingWithdrawals,
+    ) -> Self {
         self.cryptarchia_ledger.pending_withdrawals = pending_withdrawals;
         self
     }
@@ -1785,7 +1785,7 @@ mod tests {
                     config::ChannelConfigOp,
                     deposit::{DepositOp, Metadata},
                     inscribe::{Inscription, InscriptionOp, MiniBlock, MiniBlocks, Step, step_id},
-                    withdraw::{ChannelWithdrawOp, PendingWithdrawal},
+                    withdraw::{ChannelWithdrawOp, PendingWithdrawal, PendingWithdrawals},
                 },
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},

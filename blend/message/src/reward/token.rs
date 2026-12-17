@@ -35,15 +35,19 @@ impl BlendingToken {
         }
     }
 
-    /// Computes the Hamming distance between this blending token and the next
-    /// epoch randomness, each hashed over its canonical encoding.
+    /// Computes the Hamming distance between this blending token, hashed over
+    /// the selection randomness of its proof of selection, and the next epoch
+    /// randomness, hashed over its canonical encoding.
     #[must_use]
     pub fn hamming_distance(
         &self,
         token_count_byte_len: u64,
         next_epoch_randomness: EpochRandomness,
     ) -> HammingDistance {
-        let token_hash = hash(&self.encode(), token_count_byte_len as usize);
+        let token_hash = hash(
+            &self.proof_of_selection.encode(),
+            token_count_byte_len as usize,
+        );
         let epoch_randomness_hash = hash(
             &next_epoch_randomness.encode(),
             token_count_byte_len as usize,
@@ -168,7 +172,17 @@ mod tests {
     #[test]
     fn test_blending_token_hamming_distance() {
         let token = blending_token(1, 1, 2);
-        assert_eq!(token.hamming_distance(1, Fr::ONE.into()), 5.into());
+        assert_eq!(token.hamming_distance(1, Fr::ONE.into()), 7.into());
+    }
+
+    #[test]
+    fn test_blending_token_hamming_distance_ignores_key_and_proof_of_quota() {
+        let token = blending_token(1, 1, 2);
+        let other_token = blending_token(3, 4, 2);
+        assert_eq!(
+            token.hamming_distance(32, Fr::ONE.into()),
+            other_token.hamming_distance(32, Fr::ONE.into())
+        );
     }
 
     fn blending_token(

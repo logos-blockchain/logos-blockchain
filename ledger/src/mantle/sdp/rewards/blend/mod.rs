@@ -583,7 +583,7 @@ mod tests {
         // provider2 submits an activity proof, which has the minimum
         // Hamming distance among all proofs.
         let rewards_tracker = rewards_tracker
-            .update_active(provider2, &new_activity_proof(0, 4))
+            .update_active(provider2, &new_activity_proof(0, 5))
             .unwrap();
 
         // provider3 submits an activity proof, the same one as provider1's.

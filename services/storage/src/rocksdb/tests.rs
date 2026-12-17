@@ -330,6 +330,89 @@ fn store_block_data_stores_block_and_indexes() {
     );
 }
 
+/// A chain write the database refuses is reported to the caller, which must
+/// not adopt a block that is not on disk.
+#[test]
+fn chain_data_reports_read_only_write_failures() {
+    let directory = TempDir::new().unwrap();
+    let mut settings = RocksBackendSettings {
+        db_path: directory.path().into(),
+        read_only: false,
+        column_family: None,
+    };
+    let backend = RocksBackend::new(settings.clone()).unwrap();
+
+    let existing_id = HeaderId::from([1; 32]);
+    let new_id = HeaderId::from([2; 32]);
+    let existing_block = Bytes::from_static(b"existing block");
+    let slot = Slot::new(7);
+
+    backend
+        .store_block_data(
+            existing_id,
+            HeaderId::from([0; 32]),
+            existing_block.clone(),
+            Bytes::new(),
+            [(slot, existing_id)].into(),
+        )
+        .unwrap();
+
+    drop(backend);
+
+    settings.read_only = true;
+    let read_only = RocksBackend::new(settings).unwrap();
+
+    let (response_tx, mut response_rx) = oneshot::channel();
+    let result = handle_request(
+        StorageMsg::StoreBlockData {
+            header_id: new_id,
+            parent_id: existing_id,
+            block: Bytes::from_static(b"new block"),
+            events: Bytes::new(),
+            immutable_ids: [(slot, new_id)].into(),
+            response_tx,
+        },
+        &read_only,
+    );
+
+    assert!(result.is_err());
+    assert!(
+        response_rx
+            .try_recv()
+            .unwrap()
+            .is_err_and(|reason| reason.contains("RocksDB error"))
+    );
+
+    let (response_tx, mut response_rx) = oneshot::channel();
+    let result = handle_request(
+        StorageMsg::StoreImmutableBlockIds {
+            ids: [(slot, new_id)].into(),
+            response_tx,
+        },
+        &read_only,
+    );
+
+    assert!(result.is_err());
+    assert!(
+        response_rx
+            .try_recv()
+            .unwrap()
+            .is_err_and(|reason| reason.contains("RocksDB error"))
+    );
+
+    assert!(read_only.remove_transactions(&[TxHash::default()]).is_err());
+
+    assert_eq!(
+        read_only.get_block(existing_id).unwrap(),
+        Some(existing_block)
+    );
+    assert_eq!(read_only.get_block(new_id).unwrap(), None);
+    assert_eq!(
+        read_only.get_immutable_block_id(slot).unwrap(),
+        Some(existing_id)
+    );
+}
+
 /// Nothing gets read: these two aren't even blocks.
 #[test]
 fn remove_blocks_removes_all_that_is_stored_for_them() {
