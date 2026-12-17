@@ -11,14 +11,17 @@ use lb_key_management_system_keys::keys::{
     ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey, UnverifiedEd25519PublicKey, ZkPublicKey,
 };
 use lb_log_targets::proofs;
-use lb_poseidon2::{Digest as _, Poseidon2Bn254Hasher};
+use lb_poseidon2::Poseidon2Bn254Hasher;
 use lb_utxotree::MerklePath;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::error;
 
 use crate::{
-    mantle::{ledger::Utxo, ops::leader_claim::VoucherCm},
+    mantle::{
+        ledger::{NoteId, Utxo},
+        ops::leader_claim::VoucherCm,
+    },
     proofs::merkle::merkle_path_to_witness,
 };
 
@@ -246,8 +249,54 @@ pub fn check_winning(
     publib_key: &ZkPublicKey,
     secret_key: Fr,
 ) -> bool {
-    utxo.note.pk == *publib_key
-        && public_inputs.check_winning(utxo.note.value, utxo.id().0, secret_key)
+    SlotLottery::new(public_inputs, *publib_key, secret_key).is_winning(&utxo, &utxo.id())
+}
+
+/// The lottery of one slot for the notes of one key, as [`check_winning`].
+///
+/// The ticket's hash of the slot, which comes before the note in it, is
+/// computed once for all the notes. A ticket then takes 3 permutations of the
+/// sponge, where [`check_winning`] takes 13 with the note ID.
+#[derive(Clone)]
+pub struct SlotLottery {
+    public_key: ZkPublicKey,
+    secret_key: Fr,
+    lottery: (Fr, Fr),
+    ticket_prefix: Poseidon2Bn254Hasher,
+}
+
+impl SlotLottery {
+    #[must_use]
+    pub fn new(public_inputs: LeaderPublic, public_key: ZkPublicKey, secret_key: Fr) -> Self {
+        Self {
+            public_key,
+            secret_key,
+            lottery: (public_inputs.lottery_0, public_inputs.lottery_1),
+            ticket_prefix: LeaderPublic::ticket_prefix(
+                public_inputs.epoch_nonce,
+                Fr::from(public_inputs.slot),
+            ),
+        }
+    }
+
+    /// Whether `utxo` is owned by the key and wins the slot. `note_id` is the
+    /// UTXO's, which the caller usually holds already.
+    #[must_use]
+    pub fn is_winning(&self, utxo: &Utxo, note_id: &NoteId) -> bool {
+        debug_assert_eq!(utxo.id(), *note_id, "the ID of another note");
+        if utxo.note.pk != self.public_key {
+            return false;
+        }
+        let threshold =
+            LeaderPublic::phi_approx(&Fr::from(utxo.note.value), &self.lottery).into_bigint();
+        let ticket = LeaderPublic::ticket_from_prefix(
+            self.ticket_prefix.clone(),
+            note_id.0,
+            self.secret_key,
+        )
+        .into_bigint();
+        ticket < threshold
+    }
 }
 
 impl LeaderPublic {
@@ -284,7 +333,23 @@ impl LeaderPublic {
     }
 
     fn ticket(note_id: Fr, sk: Fr, epoch_nonce: Fr, slot: Fr) -> Fr {
-        Poseidon2Bn254Hasher::digest(&[*LEAD_V1, epoch_nonce, slot, note_id, sk])
+        Self::ticket_from_prefix(Self::ticket_prefix(epoch_nonce, slot), note_id, sk)
+    }
+
+    // The sponge absorbs one element per permutation, so the elements of the
+    // ticket before the note can be absorbed once for all the notes of a slot.
+    fn ticket_prefix(epoch_nonce: Fr, slot: Fr) -> Poseidon2Bn254Hasher {
+        let mut hasher = <Poseidon2Bn254Hasher as lb_poseidon2::Digest>::new();
+        for input in [*LEAD_V1, epoch_nonce, slot] {
+            lb_poseidon2::Digest::update(&mut hasher, &input);
+        }
+        hasher
+    }
+
+    fn ticket_from_prefix(mut prefix: Poseidon2Bn254Hasher, note_id: Fr, sk: Fr) -> Fr {
+        lb_poseidon2::Digest::update(&mut prefix, &note_id);
+        lb_poseidon2::Digest::update(&mut prefix, &sk);
+        lb_poseidon2::Digest::finalize(prefix)
     }
 }
 
@@ -474,6 +539,45 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    /// The lottery of a slot decides as [`check_winning`] does, for notes of
+    /// the key and of other keys.
+    #[test]
+    fn slot_lottery_decides_as_check_winning() {
+        use crate::mantle::ledger::Note;
+
+        let secret_key = Fr::from(7u64);
+        let public_key = ZkPublicKey::new(Fr::from(70u64));
+        let other = ZkPublicKey::new(Fr::from(80u64));
+        let constants =
+            LotteryConstants::new(ProperFraction::new(1, 2.try_into().unwrap()).unwrap());
+        let (lottery_0, lottery_1) = constants.compute_lottery_values(10_000);
+        let mut wins = 0;
+        for slot in 0..20 {
+            let public = LeaderPublic::new(
+                Fr::from(1u64),
+                Fr::from(1u64),
+                Fr::from(3u64),
+                slot,
+                lottery_0,
+                lottery_1,
+            );
+            let lottery = SlotLottery::new(public, public_key, secret_key);
+            for index in 0..20usize {
+                let pk = if index % 5 == 0 { other } else { public_key };
+                let utxo = Utxo {
+                    op_id: [1; 32],
+                    output_index: index,
+                    note: Note::new(1_000 + index as u64, pk),
+                };
+                let expected = check_winning(utxo, public, &public_key, secret_key);
+                assert_eq!(lottery.is_winning(&utxo, &utxo.id()), expected);
+                wins += usize::from(expected);
+            }
+        }
+        // Both outcomes are covered.
+        assert!(wins > 0 && wins < 400, "{wins} wins");
     }
 
     #[test]

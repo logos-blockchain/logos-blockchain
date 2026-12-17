@@ -5050,6 +5050,7 @@ dependencies = [
  "logos-blockchain-poseidon2",
  "logos-blockchain-utils",
  "logos-blockchain-utxotree",
+ "rayon",
  "tokio",
  "tracing",
 ]

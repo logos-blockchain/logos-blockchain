@@ -228,9 +228,11 @@ pub struct TipResponse<R> {
     pub response: R,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct UtxoWithKeyId {
     pub utxo: Utxo,
+    /// The ID of `utxo`, which the leader's lottery takes for every slot.
+    pub note_id: NoteId,
     pub key_id: KeyId,
 }
 
@@ -1318,12 +1320,13 @@ where
             .utxos
             .iter()
             .filter(|(note_id, _)| aged_utxos.contains_key(note_id))
-            .filter_map(|(_, utxo)| {
+            .filter_map(|(note_id, utxo)| {
                 wallet
                     .known_keys()
                     .get(&utxo.note.pk)
                     .map(|key_id| UtxoWithKeyId {
                         utxo: *utxo,
+                        note_id: *note_id,
                         key_id: key_id.clone(),
                     })
             })
