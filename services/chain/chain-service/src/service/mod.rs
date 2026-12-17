@@ -2327,44 +2327,23 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_header_is_verified_after_rebuilding_the_state_of_its_parent() {
         // k=1
-        // G - b1 - b2 - b3 - b4
+        // G - b1 - b2 - b3 - ... - bn
         //           \
         //            f3
         let (secret_key, note) = note();
         let chain = genesis_cryptarchia_on(note, single_era(ledger_config(1.try_into().unwrap())));
-        let mut local = chain.clone();
-        let mut blocks = Vec::new();
-        let mut at_b2 = None;
-        for _ in 0..4 {
-            let tip = local.tip_branch();
-            let (block, _) = try_build_block(
-                &local,
-                tip.id(),
-                &note,
-                secret_key,
-                tip.slot().strict_add(1.into()),
-                Uncles::empty(),
-            )
-            .unwrap();
-            local
-                .try_apply_block(block.clone(), block.header().slot())
-                .unwrap();
-            if blocks.len() == 1 {
-                at_b2 = Some(local.clone());
-            }
-            blocks.push(block);
-        }
-        let at_b2 = at_b2.unwrap();
-        let (b2, b4) = (blocks[1].header().id(), blocks[3].header().id());
+        let (blocks, at_b2) = chain_past_the_window_of_b3(&chain, &note, secret_key);
+        let (b2, tip) = (blocks[1].header().id(), blocks.last().unwrap().header());
         let (f3, _) = try_build_block(
             &at_b2,
             b2,
             &note,
             secret_key,
-            blocks[3].header().slot().strict_add(1.into()),
+            tip.slot().strict_add(1.into()),
             Uncles::empty(),
         )
         .unwrap();
+        let tip = tip.id();
 
         let (service, handle) = service_in(Following, chain, f3.header().slot(), Duration::ZERO);
         tokio::spawn(service.process_following());
@@ -2388,7 +2367,7 @@ mod tests {
         assert!(replied(verified).await.is_ok());
 
         assert!(handle.ledger_state(b2).await.is_some());
-        assert_eq!(handle.info().await.tip, b4);
+        assert_eq!(handle.info().await.tip, tip);
     }
 
     /// While bootstrapping, a header that fails the checks needing no ledger
@@ -2396,29 +2375,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_header_of_an_applied_block_rebuilds_no_state() {
         // k=1
-        // G - b1 - b2 - b3 - b4
+        // G - b1 - b2 - b3 - ... - bn
         let (secret_key, note) = note();
         let chain = genesis_cryptarchia_on(note, single_era(ledger_config(1.try_into().unwrap())));
-        let mut local = chain.clone();
-        let mut blocks = Vec::new();
-        for _ in 0..4 {
-            let tip = local.tip_branch();
-            let (block, _) = try_build_block(
-                &local,
-                tip.id(),
-                &note,
-                secret_key,
-                tip.slot().strict_add(1.into()),
-                Uncles::empty(),
-            )
-            .unwrap();
-            local
-                .try_apply_block(block.clone(), block.header().slot())
-                .unwrap();
-            blocks.push(block);
-        }
+        let (blocks, _) = chain_past_the_window_of_b3(&chain, &note, secret_key);
         let (b1, b2) = (blocks[0].header().id(), blocks[1].header().clone());
-        let current_slot = blocks[3].header().slot();
+        let current_slot = blocks.last().unwrap().header().slot();
 
         let (service, handle) = service_in(Following, chain, current_slot, Duration::ZERO);
         tokio::spawn(service.process_following());
@@ -2444,6 +2406,50 @@ mod tests {
             Err(Error::AlreadyApplied(_))
         ));
         assert!(handle.ledger_state(b1).await.is_none());
+    }
+
+    /// Builds on `chain`, with `k = 1`, blocks `b1`, `b2`, ... up to a tip
+    /// whose base candidate is `b3` or newer, so that keeping the recent
+    /// ledger states drops those of `b1` and `b2`. Returns them with `chain`
+    /// at `b2`.
+    fn chain_past_the_window_of_b3(
+        chain: &Cryptarchia,
+        note: &Note,
+        secret_key: Fr,
+    ) -> (
+        Vec<Block<SignedOps<Preverified, StandardMode>>>,
+        Cryptarchia,
+    ) {
+        let mut local = chain.clone();
+        let mut blocks: Vec<Block<SignedOps<Preverified, StandardMode>>> = Vec::new();
+        let mut at_b2 = None;
+        // The LIB candidate of the tip is its parent.
+        while blocks.len() < 4
+            || blocks[2].header().slot().into_inner().saturating_add(
+                local
+                    .consensus
+                    .widest_uncle_window(blocks[blocks.len() - 2].header().slot()),
+            ) > blocks[blocks.len() - 2].header().slot().into_inner()
+        {
+            let tip = local.tip_branch();
+            let (block, _) = try_build_block(
+                &local,
+                tip.id(),
+                note,
+                secret_key,
+                tip.slot().strict_add(1.into()),
+                Uncles::empty(),
+            )
+            .unwrap();
+            local
+                .try_apply_block(block.clone(), block.header().slot())
+                .unwrap();
+            if blocks.len() == 1 {
+                at_b2 = Some(local.clone());
+            }
+            blocks.push(block);
+        }
+        (blocks, at_b2.unwrap())
     }
 
     #[tokio::test]

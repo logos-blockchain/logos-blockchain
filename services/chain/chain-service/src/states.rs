@@ -53,9 +53,9 @@ pub fn saved_tip_era(recovery_data: &RecoveryData) -> Result<Option<TipEra>, Dyn
 
 /// The state the chain service saves on a timer, to restart from.
 ///
-/// It does not hold the ledger state of the LIB: that is the
-/// [`lb_ledger::LibState`] saved in the nullifier DB each time the LIB
-/// moves, which a restart starts from. The LIB saved here may be older.
+/// It holds no ledger state: a restart starts from the
+/// [`lb_ledger::LibState`] saved in the nullifier DB each time the LIB moves,
+/// with the state of the base of the DB. The LIB saved here may be older.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CryptarchiaConsensusState {
     pub(crate) tip: HeaderId,

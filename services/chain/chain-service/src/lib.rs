@@ -486,8 +486,9 @@ impl Cryptarchia {
         ))
     }
 
-    /// Creates the chain from a LIB state read from the nullifier DB, with
-    /// that LIB as its only block (see [`lb_ledger::Ledger::restore`]).
+    /// Creates the chain from a LIB state read from the nullifier DB: the
+    /// consensus with the LIB as its only block, and the ledger with the base
+    /// of the DB as its only state (see [`lb_ledger::Ledger::restore`]).
     #[must_use]
     pub fn from_restored(
         restored: Restored<HeaderId, LibInfo>,
@@ -670,6 +671,19 @@ impl Cryptarchia {
         })
     }
 
+    /// Applies `block`, a canonical block between the base of the nullifier DB
+    /// and the LIB, on the ledger alone, after a restart (see
+    /// [`lb_ledger::Ledger::restore`]). Its proofs were verified before it was
+    /// stored.
+    fn replay_immutable_block<Tx>(&mut self, block: &StoredBlock<Tx>) -> Result<(), Error>
+    where
+        Tx: PreverifiedMantleTransaction + StorageSize + Clone,
+    {
+        let update = block.prepare_verified_update(self)?;
+        self.ledger.commit_immutable_update(update)?;
+        Ok(())
+    }
+
     fn epoch_state_for_slot(&self, slot: Slot) -> Result<EpochState, Error> {
         Ok(self.epoch_state_for_slot_with_source(slot)?.epoch_state)
     }
@@ -697,14 +711,13 @@ impl Cryptarchia {
         })
     }
 
-    /// Remove the ledger states associated with blocks that have been pruned by
-    /// the [`lb_cryptarchia_engine::Cryptarchia`], making the state of the
-    /// current LIB the finalized base of the nullifier trees.
+    /// Prunes the ledger states of the `pruned_blocks` and of the canonical
+    /// blocks the uncle window no longer reaches, moves the base of the
+    /// nullifier DB up behind the LIB (see [`lb_ledger::Ledger::prune`]), and
+    /// saves the LIB state.
     ///
     /// Details on which blocks are pruned can be found in the
     /// [`lb_cryptarchia_engine::Cryptarchia::receive_block`].
-    /// Prunes the ledger states of the `pruned_blocks`, moves the base of the
-    /// nullifier DB to the LIB, and saves the LIB state.
     pub(crate) fn prune_ledger_states(&mut self, pruned_blocks: &PrunedBlocks<HeaderId>) {
         let info = LibInfo::of(self.lib_branch());
         match self
@@ -725,8 +738,10 @@ impl Cryptarchia {
         }
     }
 
-    /// Keeps in memory only the ledger states of the LIB, and of the blocks
-    /// from every tip down to its LIB candidate.
+    /// Keeps in memory only the ledger states of the blocks from every tip
+    /// down to its base candidate, and those the ledger keeps (see
+    /// [`lb_ledger::Ledger::retain_states`]). The switch to Online then finds
+    /// the states of its new base and of the canonical blocks above it.
     ///
     /// It is for the Bootstrapping mode, in which the LIB does not move.
     pub(crate) fn keep_recent_ledger_states(&mut self) {
@@ -735,9 +750,8 @@ impl Cryptarchia {
             "only Bootstrapping, whose LIB does not move, keeps the recent ledger states"
         );
 
-        let mut blocks = self.consensus.blocks_down_to_lib_candidates();
-        blocks.insert(self.lib());
-        self.ledger.retain_states(&blocks);
+        self.ledger
+            .retain_states(&self.consensus.blocks_down_to_base_candidates());
     }
 
     /// Switches the engine to online, which prunes the blocks the switch
@@ -1187,6 +1201,32 @@ where
         }
     }
 
+    /// Replays the canonical blocks in (base, LIB] from storage on the ledger
+    /// alone: the consensus starts from the LIB. Without them the LIB has no
+    /// state, so a missing block fails the recovery.
+    async fn replay_immutable_blocks(
+        cryptarchia: &mut Cryptarchia,
+        storage: &StorageApi<Tx>,
+    ) -> Result<(), Error> {
+        let (base, lib) = (cryptarchia.ledger.base(), cryptarchia.lib());
+        if base == lib {
+            return Ok(());
+        }
+        let ids = Self::load_recovery_block_ids_from_storage(lib, base, storage.clone()).await?;
+        let blocks = Self::load_stored_blocks(ids, storage)
+            .try_collect::<Vec<_>>()
+            .await?;
+        info!(
+            target: LOG_TARGET, ?base, ?lib,
+            "replaying {} stored blocks from the base of the nullifier store to the LIB",
+            blocks.len()
+        );
+        for block in &blocks {
+            cryptarchia.replay_immutable_block(block)?;
+        }
+        Ok(())
+    }
+
     /// Initialize cryptarchia
     /// It initialize cryptarchia from the LIB (initially genesis) +
     /// (optionally) known blocks which were received before the service
@@ -1245,6 +1285,8 @@ where
                 "starting from the LIB of the nullifier store, newer than the saved one",
             );
         }
+
+        Self::replay_immutable_blocks(&mut cryptarchia, relays.storage()).await?;
 
         // Stream the already applied state.
         let init_tip = cryptarchia.tip_branch();
@@ -1328,7 +1370,8 @@ where
     }
 
     /// Creates [`Cryptarchia`] from the LIB state saved in the nullifier DB,
-    /// with that LIB as its only block. The LIB in `recovery_state` may be
+    /// with that LIB as the only block of the consensus and the base of the DB
+    /// as the only state of the ledger. The LIB in `recovery_state` may be
     /// older, since it is saved on a timer, and the DB may have deleted
     /// its trees.
     ///

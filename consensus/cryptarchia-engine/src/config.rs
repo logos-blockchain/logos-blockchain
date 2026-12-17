@@ -3,6 +3,8 @@ use std::num::NonZero;
 use lb_pol::LotteryConstants;
 use lb_utils::math::{NonNegativeF64, NonNegativeRatio, ProperFraction};
 
+use crate::{EraSchedule, Slot};
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Config {
     /// The `k` parameter in the Common Prefix property.
@@ -207,6 +209,24 @@ pub const fn expected_blocks_per_epoch(
     let blocks = (epoch_length as u128 * numerator as u128) / denominator.get() as u128;
     NonZero::new(blocks as u64)
         .expect("expected_blocks_per_epoch with proper configuration should never be zero")
+}
+
+/// `w(B)` of a block `B` of `slot`: the largest uncle reference window, in
+/// slots, over the era of `slot` and every later era of `era_schedule`.
+/// `config` reads the consensus config of an era.
+#[must_use]
+pub fn widest_uncle_window<Parameters>(
+    era_schedule: &EraSchedule<Parameters>,
+    slot: Slot,
+    config: impl Fn(&Parameters) -> &Config,
+) -> u64 {
+    let first_slot = era_schedule.at_slot(slot).first_slot;
+    era_schedule
+        .iter()
+        .filter(|era| era.first_slot >= first_slot)
+        .map(|era| config(era.parameters).uncle_reference_window_in_slot())
+        .max()
+        .expect("The era of `slot` is in the schedule.")
 }
 
 #[cfg(test)]

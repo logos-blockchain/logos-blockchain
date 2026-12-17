@@ -99,8 +99,9 @@ fn snapshot(backlog_size: usize) -> Snapshot {
     let state = ledger.state(&lib).unwrap().clone();
     LibState {
         lib,
-        state,
         info: 0,
+        base: lib,
+        base_state: state,
     }
 }
 
@@ -109,8 +110,9 @@ fn repeated_snapshots(backlog_size: usize) -> Vec<Snapshot> {
     (1..=REPEATED_LIB_ADVANCEMENTS)
         .map(|advancement| Snapshot {
             lib: [advancement as u8; 32],
-            state: base.state.clone(),
             info: advancement as u8,
+            base: base.base,
+            base_state: base.base_state.clone(),
         })
         .collect()
 }

@@ -412,6 +412,36 @@ where
         blocks.into_iter()
     }
 
+    /// The blocks from `tip` down to its base candidate: the newest block of
+    /// its chain at least `w` slots before its LIB candidate, `w` being the
+    /// widest uncle window of the LIB candidate. It is the block that would be
+    /// the base of the nullifier DB if the LIB candidate were the LIB. Ends
+    /// early at the oldest block in the tree.
+    fn blocks_down_to_base_candidate<'a>(
+        &'a self,
+        tip: &'a Branch<Id>,
+        era_schedule: &EraSchedule<Config>,
+    ) -> Vec<&'a Branch<Id>> {
+        let mut blocks: Vec<_> = self
+            .blocks_down_to_lib_candidate(tip, era_schedule)
+            .collect();
+        let mut block = *blocks
+            .last()
+            .expect("The tip is within the `k` of its era.");
+        let last_slot = block.slot.into_inner().saturating_sub(widest_uncle_window(
+            era_schedule,
+            block.slot,
+            |config| config,
+        ));
+        while block.slot.into_inner() > last_slot
+            && let Some(parent) = self.parent(block)
+        {
+            blocks.push(parent);
+            block = parent;
+        }
+        blocks
+    }
+
     /// Walks back from `branch`, newest first, while the slot is newer than
     /// `oldest_slot`. `branch` itself is yielded first if it qualifies.
     ///
@@ -695,6 +725,39 @@ where
         self.branches
             .branches()
             .flat_map(|tip| self.blocks_down_to_lib_candidate(tip))
+            .collect()
+    }
+
+    /// Returns `block` and its ancestors down to the base candidate of
+    /// `block`.
+    ///
+    /// The LIB candidate of `block` is the block that would be the LIB if
+    /// `block` were the tip of the local chain in Online mode. Its base
+    /// candidate is the newest ancestor at least `w(LIB candidate)` slots
+    /// before the LIB candidate: the block that would then be the base of the
+    /// nullifier DB.
+    pub fn blocks_down_to_base_candidate<'a>(
+        &'a self,
+        block: &'a Branch<Id>,
+    ) -> impl Iterator<Item = Id> + 'a {
+        self.branches
+            .blocks_down_to_base_candidate(block, &self.era_schedule)
+            .into_iter()
+            .map(Branch::id)
+    }
+
+    /// `w(B)` of a block `B` of `slot`, over the eras of the engine (see
+    /// [`crate::widest_uncle_window`]).
+    #[must_use]
+    pub fn widest_uncle_window(&self, slot: Slot) -> u64 {
+        widest_uncle_window(&self.era_schedule, slot, |config| config)
+    }
+
+    /// Returns the blocks from every tip down to its base candidate.
+    pub fn blocks_down_to_base_candidates(&self) -> HashSet<Id> {
+        self.branches
+            .branches()
+            .flat_map(|tip| self.blocks_down_to_base_candidate(tip))
             .collect()
     }
 
@@ -1025,7 +1088,7 @@ pub mod tests {
     use lb_utils::math::ProperFraction;
 
     use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
-    use crate::{Config, EraSchedule, ReorgedBlocks, State};
+    use crate::{Config, EraSchedule, ReorgedBlocks, State, widest_uncle_window};
 
     /// The most uncles a block may reference in the tests' eras.
     pub const TEST_MAX_UNCLES: u8 = 4;
@@ -1081,6 +1144,18 @@ pub mod tests {
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().expect("1 > 0"),
             12,
+            TEST_MAX_UNCLES,
+        )
+    }
+
+    /// [`config_with`] with `W = window`: at `f = 1/10`, `10·window` slots.
+    #[must_use]
+    pub fn config_with_window(security_param: u32, window: u32) -> Config {
+        Config::new(
+            NonZero::new(security_param).unwrap(),
+            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            1f64.try_into().expect("1 > 0"),
+            window,
             TEST_MAX_UNCLES,
         )
     }
@@ -1473,6 +1548,49 @@ pub mod tests {
         assert_eq!(
             cryptarchia.blocks_down_to_lib_candidates(),
             [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
+        );
+    }
+
+    #[test]
+    fn blocks_down_to_base_candidate_reach_w_slots_below_the_lib_candidate() {
+        // k=2, and `W = 1` at `f = 1/10`: a window of 10 slots. Block `i` is
+        // at slot `i`.
+        // b0(LIB) - ... - b17 - ... - b27 - b28 - b29
+        //                               \
+        //                                b100
+        let mut cryptarchia =
+            create_canonical_chain(30.try_into().unwrap(), Some(config_with_window(2, 1)));
+        cryptarchia
+            .receive_block(
+                hash(&100u64),
+                hash(&27u64),
+                28.into(),
+                UncleSlots::default(),
+            )
+            .expect("test block to be applied successfully.");
+
+        // The LIB candidate of b29 is b27, and its base candidate b17, the
+        // newest block at least 10 slots before b27.
+        assert_eq!(
+            cryptarchia
+                .blocks_down_to_base_candidate(cryptarchia.tip_branch())
+                .collect::<Vec<_>>(),
+            (17..=29u64).rev().map(|i| hash(&i)).collect::<Vec<_>>()
+        );
+        // b100's LIB candidate is b26, so its base candidate is b16.
+        assert_eq!(
+            cryptarchia.blocks_down_to_base_candidates(),
+            (16..=29u64).chain([100]).map(|i| hash(&i)).collect()
+        );
+
+        // Near genesis the walk ends at the oldest block in the tree.
+        let cryptarchia =
+            create_canonical_chain(6.try_into().unwrap(), Some(config_with_window(2, 1)));
+        assert_eq!(
+            cryptarchia
+                .blocks_down_to_base_candidate(cryptarchia.tip_branch())
+                .count(),
+            6
         );
     }
 
@@ -1904,6 +2022,39 @@ pub mod tests {
         assert_eq!(
             pruned_blocks.immutable_blocks,
             [(7.into(), hash(&7u64))].into(),
+        );
+    }
+
+    #[test]
+    fn the_widest_uncle_window_covers_the_later_eras() {
+        // 10 slots in era 0, 30 from slot 50 in era 1.
+        let widening = schedule(
+            50,
+            config_with_window(10, 1),
+            [(1, config_with_window(10, 3))],
+        );
+        assert_eq!(
+            widest_uncle_window(&widening, 10.into(), |config| config),
+            30
+        );
+        assert_eq!(
+            widest_uncle_window(&widening, 60.into(), |config| config),
+            30
+        );
+
+        // 30 slots in era 0, 10 from slot 50 in era 1.
+        let narrowing = schedule(
+            50,
+            config_with_window(10, 3),
+            [(1, config_with_window(10, 1))],
+        );
+        assert_eq!(
+            widest_uncle_window(&narrowing, 10.into(), |config| config),
+            30
+        );
+        assert_eq!(
+            widest_uncle_window(&narrowing, 60.into(), |config| config),
+            10
         );
     }
 }
