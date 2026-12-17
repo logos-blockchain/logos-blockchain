@@ -7,7 +7,7 @@ pub mod network;
 mod relays;
 mod sync;
 
-use core::{fmt::Debug, num::NonZeroUsize, pin::pin};
+use core::{fmt::Debug, num::NonZeroUsize, pin::pin, time::Duration};
 use std::{collections::HashMap, fmt::Display, hash::Hash};
 
 use bootstrap::ibd::ChainNetworkIbdBlockProcessor;
@@ -40,7 +40,11 @@ use lb_tx_service::{
     TxMempoolService, backend::RecoverableMempool,
     network::NetworkAdapter as MempoolNetworkAdapter, storage::MempoolStorageAdapter,
 };
-use lb_utils::{bounded::BoundedError, math::ProperFraction, tokio::task::spawn};
+use lb_utils::{
+    bounded::BoundedError,
+    math::{NonNegativeRatio, ProperFraction},
+    tokio::task::spawn,
+};
 use network::NetworkAdapter;
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
@@ -63,7 +67,7 @@ pub use crate::{
 };
 use crate::{
     bootstrap::ibd::InitialBlockDownload,
-    ingestion::{BlockIngestion, IngestionHandle},
+    ingestion::{BlockIngestion, IngestionHandle, UncleSettings},
     mempool::{MempoolAdapter as MempoolAdapterTrait, adapter::MempoolAdapter},
     relays::ChainNetworkRelays,
     sync::{
@@ -149,6 +153,8 @@ pub struct ChainNetworkEraSettings {
     /// apart, which sets how often the tip poll runs and how far the local tip
     /// may lag before it polls.
     pub slot_activation_coeff: ProperFraction,
+    /// The duration of a slot of the era.
+    pub slot_duration: Duration,
     /// The most uncles, transactions and transaction bytes a block of the era
     /// may hold: what a block rebuilt from a proposal of the era is held to.
     pub block_limits: BlockLimits,
@@ -351,14 +357,6 @@ where
         let mut network_adapter =
             NetAdapter::new(network_config, current_era, relays.network_relay().clone()).await;
 
-        let initial_block_download = InitialBlockDownload::new(
-            ChainNetworkIbdBlockProcessor::<_, Mempool> {
-                cryptarchia: relays.cryptarchia().clone(),
-                mempool_adapter: relays.mempool_adapter().clone(),
-            },
-            network_adapter.clone(),
-        );
-
         // Blocks go through ingestion from here on, a future the service polls
         // along with its other inputs, from the initial block download on, so
         // that the service only routes and is never held up by a block.
@@ -371,9 +369,25 @@ where
                 sync_config.orphan.max_rejected_cache_size,
             ),
             era_schedule.map(|era| era.parameters.block_limits),
+            UncleSettings {
+                network: network_adapter.clone(),
+                // `T_round`: the delay between IBD rounds.
+                first_wait: bootstrap_config.ibd.round_delay,
+                wait_caps: era_schedule.map(|era| uncle_wait_cap(era.parameters)),
+                era: current_era,
+            },
         )
         .start();
         let mut ingestion_run = pin!(ingestion_run);
+
+        let initial_block_download = InitialBlockDownload::new(
+            ChainNetworkIbdBlockProcessor::<_, Mempool> {
+                cryptarchia: relays.cryptarchia().clone(),
+                mempool_adapter: relays.mempool_adapter().clone(),
+                uncle_downloads: ingestion.uncle_download_start(),
+            },
+            network_adapter.clone(),
+        );
 
         // The adapters keep following the clock while the initial block
         // download runs, so they never fall behind its eras. The download
@@ -409,6 +423,7 @@ where
                 if let Err(e) = relays.cryptarchia().notify_ibd_completed().await {
                     error!(target: LOG_TARGET, "Failed to notify chain-service of IBD completion: {e:?}");
                 }
+                ingestion.ibd_completed();
             }
             Err(e) => {
                 error!(
@@ -665,8 +680,8 @@ where
     Cryptarchia: CryptarchiaServiceData,
     Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
 {
-    if !is_after_lib(cryptarchia, block_id, block_slot).await {
-        return Err(DoNotProcessBlock::OlderThanLib);
+    if !admits_block(cryptarchia, block_id, block_slot).await {
+        return Err(DoNotProcessBlock::OutsideUncleWindow);
     }
 
     match cryptarchia.has_block(block_id).await {
@@ -684,11 +699,44 @@ where
 /// Errors that indicate why a block should not be processed.
 #[derive(Debug)]
 enum DoNotProcessBlock {
-    OlderThanLib,
+    /// Rule 7 of Block Header Validation refuses the block whatever its
+    /// parent.
+    OutsideUncleWindow,
     AlreadyApplied,
 }
 
-async fn is_after_lib<Cryptarchia>(
+/// The longest wait before a failed download of an uncle is repeated in an
+/// era: `f⁻¹` slots, with the `f` of the era.
+fn uncle_wait_cap(settings: &ChainNetworkEraSettings) -> Duration {
+    let NonNegativeRatio {
+        numerator,
+        denominator,
+    } = settings.slot_activation_coeff.get();
+    settings.slot_duration.saturating_mul(denominator.get()) / numerator.max(1)
+}
+
+/// Records that `broadcast` holds for `block`, a block of the block tree.
+async fn mark_broadcast<Cryptarchia>(
+    cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
+    block: HeaderId,
+) where
+    Cryptarchia: CryptarchiaServiceData,
+    Cryptarchia::Tx: Send,
+{
+    match cryptarchia.mark_broadcast(block).await {
+        Ok(true) => {}
+        Ok(false) => {
+            debug!(target: LOG_TARGET, ?block, "Not recording that a block outside the block tree was broadcast");
+        }
+        Err(error) => {
+            error!(target: LOG_TARGET, ?block, %error, "Failed to record that a block was broadcast");
+        }
+    }
+}
+
+/// Whether rule 7 of Block Header Validation can admit a block at
+/// `block_slot`, with some parent. Blocks it cannot admit are not downloaded.
+async fn admits_block<Cryptarchia>(
     cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
     block_id: HeaderId,
     block_slot: Slot,
@@ -697,24 +745,17 @@ where
     Cryptarchia: CryptarchiaServiceData,
     Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
 {
-    match cryptarchia.info().await {
-        Ok(info) => {
-            if !is_at_or_before_lib(block_slot, info.cryptarchia_info.lib_slot) {
-                return true;
-            }
-
+    match cryptarchia.admits_block_at(block_slot).await {
+        Ok(true) => true,
+        Ok(false) => {
             trace!(
-                target: LOG_TARGET,
-                ?block_id,
-                ?block_slot,
-                lib = ?info.cryptarchia_info.lib,
-                lib_slot = ?info.cryptarchia_info.lib_slot,
-                "Ignoring block at or before local LIB"
+                target: LOG_TARGET, ?block_id, ?block_slot,
+                "Ignoring block outside the uncle window of the local LIB"
             );
             false
         }
         Err(err) => {
-            error!(target: LOG_TARGET, err = ?err, "Failure when checking local LIB");
+            error!(target: LOG_TARGET, err = ?err, "Failure when checking the uncle window of the local LIB");
             true
         }
     }
@@ -1007,6 +1048,11 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use futures::stream;
     use lb_binary_codec::canonical::BinaryDecodeExt as _;
     use lb_core::{
@@ -1023,6 +1069,24 @@ mod tests {
 
     use super::*;
     use crate::network::BoxedStream;
+
+    /// The longest wait before a failed download of an uncle is repeated is
+    /// `f⁻¹` slots of the era in force, as a duration.
+    #[test]
+    fn the_uncle_wait_cap_is_f_inverse_slots_of_the_era() {
+        let settings = |numerator, denominator: u32, slot_secs| ChainNetworkEraSettings {
+            slot_activation_coeff: ProperFraction::new(numerator, denominator.try_into().unwrap())
+                .unwrap(),
+            slot_duration: Duration::from_secs(slot_secs),
+            block_limits: BlockLimits {
+                max_uncles: 4,
+                max_transactions: 1024,
+                max_transactions_size: 2_097_152,
+            },
+        };
+        assert_eq!(uncle_wait_cap(&settings(1, 30, 1)), Duration::from_secs(30));
+        assert_eq!(uncle_wait_cap(&settings(2, 5, 2)), Duration::from_secs(5));
+    }
 
     /// A transaction that is nothing but its hash, which is all
     /// [`resolve_references`] looks at.
@@ -1241,8 +1305,16 @@ mod tests {
     where
         Tx: Hashable<Hash = TxHash> + StorageSize,
     {
+        child(HeaderId::from([0; 32]), slot)
+    }
+
+    /// An empty block on `parent` at `slot`.
+    pub fn child<Tx>(parent: HeaderId, slot: u64) -> Block<Tx>
+    where
+        Tx: Hashable<Hash = TxHash> + StorageSize,
+    {
         Block::create(
-            HeaderId::from([0; 32]),
+            parent,
             Slot::new(slot),
             ForkFingerprint::new([0; 2]),
             Uncles::empty(),
@@ -1258,12 +1330,35 @@ mod tests {
     #[derive(Clone)]
     pub struct NoopNetworkAdapter<Block> {
         download: Vec<(HeaderId, Block)>,
+        /// How many responses, first, end after their first block.
+        ended_after_a_block: Arc<AtomicUsize>,
+        /// The known blocks each request names, in order.
+        pub known_blocks: Arc<std::sync::Mutex<Vec<Vec<HeaderId>>>>,
+        /// The target block of each request, in order.
+        pub targets: Arc<std::sync::Mutex<Vec<HeaderId>>>,
     }
 
     impl<Block> NoopNetworkAdapter<Block> {
-        pub const fn new(download: Vec<(HeaderId, Block)>) -> Self {
-            Self { download }
+        pub fn new(download: Vec<(HeaderId, Block)>) -> Self {
+            Self {
+                download,
+                ended_after_a_block: Arc::new(AtomicUsize::new(0)),
+                known_blocks: Arc::default(),
+                targets: Arc::default(),
+            }
         }
+
+        /// Ends the first `responses` responses after their first block.
+        pub fn ending_after_a_block(self, responses: usize) -> Self {
+            self.ended_after_a_block.store(responses, Ordering::SeqCst);
+            self
+        }
+    }
+
+    fn take_one(count: &AtomicUsize) -> bool {
+        count
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
     }
 
     #[async_trait::async_trait]
@@ -1319,11 +1414,21 @@ mod tests {
 
         async fn request_blocks_from_peers(
             &self,
-            _target_block: HeaderId,
+            target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: AdditionalBlocks,
+            additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+            self.targets.lock().unwrap().push(target_block);
+            self.known_blocks
+                .lock()
+                .unwrap()
+                .push(additional_blocks.iter().copied().collect());
+            if take_one(&self.ended_after_a_block) {
+                return Ok(Box::new(stream::iter(
+                    self.download.first().cloned().map(Ok),
+                )));
+            }
             Ok(Box::new(stream::iter(
                 self.download.clone().into_iter().map(Ok),
             )))

@@ -26,6 +26,14 @@ pub struct VerifiedBlockHeader {
 }
 
 impl VerifiedBlockHeader {
+    /// Takes `header` with `uncles` as verified without verifying it, for
+    /// tests that stand in for the chain service.
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub const fn new_unchecked(header: Header, uncles: Uncles) -> Self {
+        Self { header, uncles }
+    }
+
     #[must_use]
     pub const fn header(&self) -> &Header {
         &self.header

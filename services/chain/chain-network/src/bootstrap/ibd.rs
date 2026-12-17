@@ -32,6 +32,7 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::{
     Error as ChainError, IbdConfig, OrphanConfig,
+    ingestion::UncleDownloadStart,
     mempool::adapter::MempoolAdapter,
     network::{NetworkAdapter, ended_with_its_era},
     sync::orphan_handler::OrphanBlocksDownloader,
@@ -43,6 +44,9 @@ pub trait IbdBlockProcessor<B> {
     async fn info(&self) -> Result<CryptarchiaInfo, Error>;
     async fn process_block(&mut self, block: B) -> Result<(), Error>;
     async fn has_processed_block(&self, header: HeaderId) -> Result<bool, Error>;
+    /// Downloads the uncles that the node lacks, as Downloading Uncles
+    /// defines.
+    fn download_missing_uncles(&mut self);
 }
 
 pub struct ChainNetworkIbdBlockProcessor<Cryptarchia, Mempool>
@@ -53,6 +57,7 @@ where
 {
     pub cryptarchia: CryptarchiaServiceApi<Cryptarchia>,
     pub mempool_adapter: MempoolAdapter<Mempool::Item>,
+    pub uncle_downloads: UncleDownloadStart,
 }
 
 impl<Cryptarchia, Mempool> IbdBlockProcessor<Block<Cryptarchia::Tx>>
@@ -75,6 +80,10 @@ where
 
     async fn has_processed_block(&self, block_id: HeaderId) -> Result<bool, Error> {
         Ok(self.cryptarchia.has_block(block_id).await?)
+    }
+
+    fn download_missing_uncles(&mut self) {
+        self.uncle_downloads.start();
     }
 }
 
@@ -146,7 +155,8 @@ where
     /// 1. Fetch tips from configured peers
     /// 2. Enqueue tips into orphan downloader
     /// 3. Drain orphan downloader, downloading/applying blocks.
-    /// 4. Repeat 1~3 until all tips are present in the local tree or given up
+    /// 4. Start the downloads of the missing uncles.
+    /// 5. Repeat 1~4 until all tips are present in the local tree or given up
     ///    on, failing with [`Error::AllTipsAbandoned`] if none is present
     ///
     /// Between each round, sleep for `config.round_delay` to not overload the
@@ -196,6 +206,8 @@ where
             enqueue_tips(&mut downloader, retryable_tips, &info);
 
             self.drain_downloader(&mut downloader).await;
+
+            self.block_processor.download_missing_uncles();
 
             tokio::time::sleep(config.round_delay).await;
         }
@@ -726,6 +738,41 @@ mod tests {
         );
     }
 
+    /// A round downloads the uncles the node lacks after its blocks, so IBD
+    /// ends with the uncles of the chain it downloaded.
+    #[tokio::test]
+    async fn a_round_downloads_the_missing_uncles_of_its_blocks() {
+        // g - b1(2) - b2(3, uncles=[u])
+        //  \- u(1), which no IBD download delivers
+        let uncle = Block::new(9, GENESIS_ID, 1, 1);
+        let b1 = Block::new(1, GENESIS_ID, 2, 1);
+        let b2 = Block::new(2, 1, 3, 2).with_uncle(&uncle);
+        let peer = BlockProvider::new(vec![Block::genesis(), b1, b2.clone()], Ok(b2.clone()));
+        let mut processor = MockBlockProcessor::new();
+        processor.uncle_source = vec![uncle.clone()];
+        let ibd = InitialBlockDownload::new(
+            processor,
+            MockNetworkAdapter::<()>::new(vec![(NodeId(0), peer)]),
+        );
+        let processor = tokio::time::timeout(
+            Duration::from_secs(5),
+            ibd.run(config([NodeId(0)].into()), &orphan_config()),
+        )
+        .await
+        .expect("IBD test timed out")
+        .expect("IBD should complete");
+
+        assert!(
+            processor.cryptarchia.has_block(&uncle.id),
+            "the uncle is downloaded"
+        );
+        assert_eq!(
+            processor.cryptarchia.consensus.tip(),
+            b2.id,
+            "with its uncle, the chain is adopted"
+        );
+    }
+
     /// First round succeeds (peer returns a tip we sync), second round the
     /// peer goes dark. Since the synced tip is already local, the only
     /// remaining peer fails tip fetch -> `AllPeersFailed`.
@@ -758,6 +805,8 @@ mod tests {
     struct MockBlockProcessor {
         cryptarchia: lb_chain_service::Cryptarchia,
         process_block_failures: Arc<AtomicUsize>,
+        /// The blocks a download of a missing uncle finds.
+        uncle_source: Vec<Block>,
     }
 
     impl MockBlockProcessor {
@@ -765,6 +814,7 @@ mod tests {
             Self {
                 cryptarchia: new_cryptarchia(),
                 process_block_failures: Arc::new(AtomicUsize::new(0)),
+                uncle_source: Vec::new(),
             }
         }
     }
@@ -784,7 +834,7 @@ mod tests {
             ready(
                 self.cryptarchia
                     .consensus
-                    .receive_block(block.id, block.parent, block.slot, &[])
+                    .receive_block(block.id, block.parent, block.slot, &block.uncles)
                     .map_err(|e| {
                         self.process_block_failures.fetch_add(1, Ordering::SeqCst);
                         Error::BlockProcessing(ChainError::InvalidBlock(format!(
@@ -800,6 +850,17 @@ mod tests {
             header: HeaderId,
         ) -> impl Future<Output = Result<bool, Error>> {
             ready(Ok(self.cryptarchia.has_block(&header)))
+        }
+
+        fn download_missing_uncles(&mut self) {
+            for (_, entry) in self.cryptarchia.consensus.missing_uncles() {
+                if let Some(uncle) = self.uncle_source.iter().find(|block| block.id == entry.id) {
+                    self.cryptarchia
+                        .consensus
+                        .receive_block(uncle.id, uncle.parent, uncle.slot, &uncle.uncles)
+                        .expect("the uncle applies");
+                }
+            }
         }
     }
 
@@ -832,6 +893,7 @@ mod tests {
         parent: HeaderId,
         slot: Slot,
         height: u64,
+        uncles: Vec<lb_cryptarchia_engine::UncleEntry<HeaderId>>,
     }
 
     impl Block {
@@ -841,7 +903,16 @@ mod tests {
                 parent: [parent; 32].into(),
                 slot: slot.into(),
                 height,
+                uncles: Vec::new(),
             }
+        }
+
+        fn with_uncle(mut self, uncle: &Self) -> Self {
+            self.uncles.push(lb_cryptarchia_engine::UncleEntry {
+                id: uncle.id,
+                slot: uncle.slot,
+            });
+            self
         }
 
         fn genesis() -> Self {
@@ -850,6 +921,7 @@ mod tests {
                 parent: [GENESIS_ID; 32].into(),
                 slot: Slot::genesis(),
                 height: 0,
+                uncles: Vec::new(),
             }
         }
     }

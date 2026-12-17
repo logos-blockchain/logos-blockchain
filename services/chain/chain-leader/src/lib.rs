@@ -612,6 +612,7 @@ where
                         reward,
                         &wallet_api,
                         &chain_network_api,
+                        &cryptarchia_api,
                         &blend_adapter,
                     )
                 },
@@ -1036,11 +1037,16 @@ where
     /// Apply our own proposed block to the chain and publish it to the blend
     /// network, once the wallet keeps its `reward` note: the reward then
     /// can't be lost once the block is out.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "The reward note, the application and the publication each fail on their own"
+    )]
     async fn apply_and_publish_block_proposal(
         block: Block<Mempool::Item>,
         reward: Note,
         wallet_api: &WalletApi<Wallet, RuntimeServiceId>,
         chain_network_api: &ChainNetworkServiceApi<ChainNetwork>,
+        cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
         blend_adapter: &BlendAdapter<BlendService>,
     ) {
         if let Err(e) = wallet_api.track_leader_reward(reward).await {
@@ -1057,7 +1063,14 @@ where
             return;
         }
 
-        blend_adapter.publish_proposal(block.to_proposal()).await;
+        let block_id = block.header().id();
+        // The block is sent on the broadcasting channel once Blend takes
+        // it.
+        if blend_adapter.publish_proposal(block.to_proposal()).await
+            && let Err(e) = cryptarchia_api.mark_broadcast(block_id).await
+        {
+            error!(target: LOG_TARGET, "Failed to record that our own proposed block {block_id:?} was broadcast: {e:?}");
+        }
 
         metrics::consensus_proposals_created_local();
     }
