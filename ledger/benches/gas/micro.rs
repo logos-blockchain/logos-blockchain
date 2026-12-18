@@ -26,6 +26,7 @@ use lb_groth16::{
     test_utils::{three_input_prove, three_input_setup},
 };
 use lb_pol::PolVerifierInput;
+use lb_utils::num::LosslessFrom as _;
 use lb_zktransfer::ZkTransferVerifierInput;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
@@ -70,7 +71,7 @@ fn with_recent_roots(recent_roots: u64) -> (NoteSets, Vec<Fr>) {
         roots.push(ledger.commitment_root());
         let ledger = ledger
             .clone()
-            .execute_adding(&commitments(added as usize, 0x4e00 + block))
+            .execute_adding(&commitments(usize::lossless_from(added), 0x4e00 + block))
             .expect("the commitment MMR has room");
         sets = sets
             .update_ledger(ledger)
@@ -167,7 +168,7 @@ fn hash_cases(rng: &mut StdRng) -> Vec<Case> {
     ];
     for bytes in HASHED_BYTES {
         let message: Vec<u8> = std::iter::repeat_with(|| rng.random())
-            .take(bytes as usize)
+            .take(usize::lossless_from(bytes))
             .collect();
         cases.push(case(
             "micro/blake2b",
@@ -216,7 +217,7 @@ fn tree_cases() -> Vec<Case> {
     for merges in MMR_MERGES {
         let len = set.commitments().len();
         let missing = (0..=2usize << merges)
-            .find(|added| (len + added).trailing_ones() == merges as u32)
+            .find(|added| u64::from((len + added).trailing_ones()) == merges)
             .expect("a length has every count of trailing ones");
         let pushed = set
             .clone()
@@ -234,7 +235,8 @@ fn tree_cases() -> Vec<Case> {
     // The ledger calls the cached variant, here with the cache of a new
     // transaction, which holds nothing.
     let root = set.commitment_root();
-    let buffer = TxBuffer::new().with(&commitments(BUFFERED[BUFFERED.len() - 1] as usize, 0xbf));
+    let most_buffered = usize::lossless_from(BUFFERED[BUFFERED.len() - 1]);
+    let buffer = TxBuffer::new().with(&commitments(most_buffered, 0xbf));
     for buffered in BUFFERED {
         let set = set.clone();
         let buffer = buffer.clone();
@@ -247,7 +249,7 @@ fn tree_cases() -> Vec<Case> {
                     &tx_roots,
                     &buffer,
                     &root,
-                    buffered as usize,
+                    usize::lossless_from(buffered),
                     BLOCK,
                 );
                 (tx_roots, root)
@@ -311,7 +313,7 @@ fn decode_cases() -> Vec<Case> {
             let max_op_data_size =
                 crate::fixture::parameters(&filled_state().config).max_op_data_size;
             let encoded = signed(
-                vec![inscription(bytes as usize)],
+                vec![inscription(usize::lossless_from(bytes))],
                 &filled_state().channel_key,
             )
             .encode_to_vec();
@@ -432,7 +434,7 @@ fn batch_cases(rng: &mut StdRng) -> Vec<Case> {
     let key = three_input_setup(2).0;
     let mut cases = Vec::new();
     for n in BATCH_SIZES {
-        let transfers = zk_transfers(n as usize, rng);
+        let transfers = zk_transfers(usize::lossless_from(n), rng);
         cases.push(case(
             "micro/groth16_batch",
             vec![("N", 27), ("n", n)],
@@ -440,10 +442,14 @@ fn batch_cases(rng: &mut StdRng) -> Vec<Case> {
             move |()| lb_zktransfer::batch_verify(&transfers),
         ));
         let prepared = key.clone().into_prepared();
-        let proofs: Vec<Groth16Proof> = PROOFS.iter().take(n as usize).copied().collect();
+        let proofs: Vec<Groth16Proof> = PROOFS
+            .iter()
+            .take(usize::lossless_from(n))
+            .copied()
+            .collect();
         let inputs: Vec<Vec<Fr>> =
             std::iter::repeat_with(|| std::iter::repeat_with(|| random_fr(rng)).take(3).collect())
-                .take(n as usize)
+                .take(usize::lossless_from(n))
                 .collect();
         cases.push(case(
             "micro/groth16_batch",

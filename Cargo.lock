@@ -4106,7 +4106,6 @@ dependencies = [
  "logos-blockchain-groth16",
  "logos-blockchain-key-management-system-keys",
  "logos-blockchain-log-targets",
- "logos-blockchain-utils",
  "rand 0.10.4",
  "rand_chacha 0.10.0",
  "serde",
@@ -4150,6 +4149,9 @@ name = "logos-blockchain-blend-primitives"
 version = "0.0.0"
 dependencies = [
  "futures",
+ "logos-blockchain-binary-codec",
+ "logos-blockchain-target-guard",
+ "serde",
  "tokio",
 ]
 
@@ -4214,6 +4216,7 @@ dependencies = [
  "logos-blockchain-blend-provers",
  "logos-blockchain-cryptarchia-engine",
  "logos-blockchain-log-targets",
+ "logos-blockchain-utils",
  "rand 0.10.4",
  "rand_chacha 0.10.0",
  "thiserror 2.0.21",
@@ -4329,6 +4332,7 @@ dependencies = [
  "async-trait",
  "futures",
  "logos-blockchain-binary-codec",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-blend-service",
  "logos-blockchain-chain-network-service",
  "logos-blockchain-chain-service",
@@ -4365,6 +4369,7 @@ dependencies = [
  "backon",
  "futures",
  "logos-blockchain-binary-codec",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-chain-service",
  "logos-blockchain-core",
  "logos-blockchain-cryptarchia-engine",
@@ -4384,7 +4389,6 @@ dependencies = [
  "overwatch",
  "rand 0.10.4",
  "serde",
- "serde_with",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -4401,6 +4405,7 @@ dependencies = [
  "educe 0.8.2",
  "futures",
  "logos-blockchain-binary-codec",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-chain-broadcast-service",
  "logos-blockchain-core",
  "logos-blockchain-cryptarchia-engine",
@@ -4475,6 +4480,7 @@ dependencies = [
 name = "logos-blockchain-circuits-prover"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-target-guard",
  "rust-rapidsnark",
 ]
 
@@ -4501,6 +4507,7 @@ dependencies = [
 name = "logos-blockchain-circuits-verifier"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-target-guard",
  "rust-rapidsnark",
 ]
 
@@ -4535,7 +4542,9 @@ version = "0.0.0"
 dependencies = [
  "hex",
  "logos-blockchain-binary-codec",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-core",
+ "logos-blockchain-cryptarchia-engine",
  "logos-blockchain-groth16",
  "logos-blockchain-key-management-system-service",
  "logos-blockchain-ledger",
@@ -4564,6 +4573,7 @@ dependencies = [
  "hasher",
  "hex",
  "logos-blockchain-binary-codec",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-blend-proofs",
  "logos-blockchain-cryptarchia-engine",
  "logos-blockchain-dynamic-merkle",
@@ -4581,6 +4591,7 @@ dependencies = [
  "logos-blockchain-zktransfer",
  "multiaddr",
  "num-bigint",
+ "num-traits",
  "rand 0.10.4",
  "rpds",
  "serde",
@@ -4595,6 +4606,7 @@ dependencies = [
 name = "logos-blockchain-cryptarchia-engine"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-binary-codec",
  "logos-blockchain-log-targets",
  "logos-blockchain-pol",
  "logos-blockchain-time",
@@ -4623,8 +4635,6 @@ dependencies = [
  "logos-blockchain-log-targets",
  "logos-blockchain-utils",
  "rand 0.10.4",
- "serde",
- "serde_with",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4637,6 +4647,7 @@ version = "0.0.0"
 dependencies = [
  "ark-ff",
  "logos-blockchain-poseidon2",
+ "logos-blockchain-target-guard",
  "num-bigint",
  "rand 0.10.4",
  "serde",
@@ -4692,6 +4703,7 @@ dependencies = [
  "logos-blockchain-groth16",
  "logos-blockchain-kv-store",
  "logos-blockchain-poseidon2",
+ "logos-blockchain-utils",
  "logos-blockchain-utxotree",
  "num-bigint",
  "proptest",
@@ -4786,6 +4798,7 @@ name = "logos-blockchain-kv-store"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "logos-blockchain-target-guard",
  "rocksdb",
  "tempfile",
  "thiserror 2.0.21",
@@ -4800,6 +4813,7 @@ dependencies = [
  "logos-blockchain-binary-codec",
  "logos-blockchain-blend-crypto",
  "logos-blockchain-blend-message",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-blend-proofs",
  "logos-blockchain-core",
  "logos-blockchain-cryptarchia-engine",
@@ -4849,8 +4863,6 @@ dependencies = [
  "netdev 0.48.1",
  "rand 0.10.4",
  "serde",
- "serde_json",
- "serde_with",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4863,6 +4875,7 @@ name = "logos-blockchain-log-targets"
 version = "0.0.0"
 dependencies = [
  "logos-blockchain-log-targets-macros",
+ "logos-blockchain-target-guard",
 ]
 
 [[package]]
@@ -5053,6 +5066,7 @@ dependencies = [
  "ark-bn254",
  "ark-ff",
  "jf-poseidon2",
+ "logos-blockchain-target-guard",
  "num-bigint",
 ]
 
@@ -5106,6 +5120,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "futures",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-blend-proofs",
  "logos-blockchain-chain-service",
  "logos-blockchain-core",
@@ -5180,6 +5195,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "logos-blockchain-target-guard"
+version = "0.0.0"
+
+[[package]]
 name = "logos-blockchain-tests"
 version = "0.0.0"
 dependencies = [
@@ -5197,6 +5216,7 @@ dependencies = [
  "libp2p",
  "logos-blockchain-api-common",
  "logos-blockchain-binary-codec",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-chain-service",
  "logos-blockchain-common-http-client",
  "logos-blockchain-config",
@@ -5383,6 +5403,7 @@ dependencies = [
  "indexmap",
  "jiff 1.0.3",
  "logos-blockchain-log-targets",
+ "logos-blockchain-target-guard",
  "multiaddr",
  "overwatch",
  "serde",
@@ -5411,6 +5432,7 @@ dependencies = [
 name = "logos-blockchain-version"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-target-guard",
  "serde",
  "utoipa",
 ]
@@ -5455,6 +5477,7 @@ dependencies = [
  "futures",
  "hex",
  "logos-blockchain-binary-codec",
+ "logos-blockchain-blend-primitives",
  "logos-blockchain-chain-service",
  "logos-blockchain-core",
  "logos-blockchain-cryptarchia-engine",

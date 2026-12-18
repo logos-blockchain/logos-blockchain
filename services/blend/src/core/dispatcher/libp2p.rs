@@ -24,7 +24,6 @@ use lb_tx_service::{
     network::NetworkAdapter as MempoolNetworkAdapter, storage::MempoolStorageAdapter,
 };
 use overwatch::services::{AsServiceId, ServiceData, relay::OutboundRelay};
-use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
 
@@ -70,7 +69,7 @@ pub struct Libp2pPayloadDispatcher<
 
 /// Settings used to broadcast messages to the network service that uses libp2p
 /// backend, in an era.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Libp2pBroadcastSettings {
     pub topic: String,
     /// The size of the largest block proposal of the era: a larger one is not

@@ -409,22 +409,22 @@ pub(super) fn submission_plan(
         return Err(TxWorkloadError::MissingAccountsForScheduling.into());
     }
 
-    let run_secs = ctx.run_duration().as_secs_f64();
-    let target_transaction_count = (run_secs * txs_per_block.get() as f64)
-        .floor()
-        .clamp(0.0, u64::MAX as f64) as u64;
+    let run_duration = ctx.run_duration();
+    // `txs_per_block` transactions for every second of the run.
+    let target_transaction_count = run_duration.as_nanos() * u128::from(txs_per_block.get())
+        / Duration::from_secs(1).as_nanos();
 
-    let actual_transactions_to_submit =
-        target_transaction_count.min(available_accounts as u64) as usize;
+    let actual_transactions_to_submit = usize::try_from(target_transaction_count)
+        .unwrap_or(usize::MAX)
+        .min(available_accounts);
     if actual_transactions_to_submit == 0 {
         return Err(TxWorkloadError::ZeroTransactionsToSubmit.into());
     }
 
-    let mut submission_interval =
-        Duration::from_secs_f64(run_secs / actual_transactions_to_submit as f64);
-    if submission_interval > MAX_SUBMISSION_INTERVAL {
-        submission_interval = MAX_SUBMISSION_INTERVAL;
-    }
+    // More transactions than a `u32` counts leave no time between them.
+    let submission_interval = u32::try_from(actual_transactions_to_submit)
+        .map_or(Duration::ZERO, |count| run_duration / count)
+        .min(MAX_SUBMISSION_INTERVAL);
 
     Ok(SubmissionPlan {
         transaction_count: actual_transactions_to_submit,

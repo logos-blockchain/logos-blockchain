@@ -1,10 +1,8 @@
 use core::num::NonZeroU32;
 
-use serde::{Deserialize, Serialize};
-
 /// Bounds on the connections the swarm holds, so that peers opening
 /// connections cannot exhaust the node's memory.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub struct Settings {
     /// The most incoming connections that may be in their handshake at once.
     pub max_pending_incoming: NonZeroU32,

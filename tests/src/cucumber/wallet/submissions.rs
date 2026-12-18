@@ -2325,7 +2325,11 @@ mod cache_removal_tests {
     #[test]
     fn workload_selection_caps_dust_inputs_at_the_input_limit() {
         let mut utxos = vec![workload_utxo(10_000, 0)];
-        utxos.extend((1..=20).map(|index| workload_utxo(index as u64, index)));
+        utxos.extend(
+            (1..=20)
+                .zip(1..)
+                .map(|(value, output_index)| workload_utxo(value, output_index)),
+        );
         let pool = WorkloadUtxoPool::new(&utxos);
         let candidates = pool.candidates(8_000, 0).expect("primary should exist");
 

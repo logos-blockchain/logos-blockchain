@@ -22,7 +22,7 @@ pub enum DiscoveryCommand {
         reply: oneshot::Sender<HashSet<PeerId>>,
     },
     DumpRoutingTable {
-        reply: oneshot::Sender<HashMap<u32, Vec<PeerId>>>,
+        reply: oneshot::Sender<HashMap<usize, Vec<PeerId>>>,
     },
 }
 

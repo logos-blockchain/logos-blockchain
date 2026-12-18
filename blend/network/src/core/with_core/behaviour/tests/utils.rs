@@ -1,6 +1,6 @@
 use core::{
     iter::repeat_n,
-    num::{NonZeroU64, NonZeroU128, NonZeroUsize},
+    num::{NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 use std::{
@@ -79,14 +79,14 @@ pub struct BehaviourBuilder {
     local_public_key: ed25519::PublicKey,
     membership: Option<Membership<PeerId>>,
     round_duration_in_seconds: Option<NonZeroU64>,
-    liveness_window_in_rounds: Option<NonZeroU128>,
+    liveness_window_in_rounds: Option<RoundCount>,
     handshake_deadline_in_rounds: Option<RoundCount>,
     handshakes_in_progress: Option<usize>,
     peering_degree: Option<NonZeroUsize>,
-    connection_share_per_round: Option<NonZeroU64>,
+    connection_share_per_round: Option<NonZeroUsize>,
     existing_connections: Option<(usize, usize)>,
     minimum_network_size: Option<NonZeroUsize>,
-    num_blend_layers: Option<NonZeroU64>,
+    num_blend_layers: Option<NonZeroUsize>,
     proofs_verifier: TestProofsVerifier,
 }
 
@@ -131,7 +131,7 @@ impl BehaviourBuilder {
     pub fn with_liveness(
         mut self,
         round_duration_in_seconds: NonZeroU64,
-        window_in_rounds: NonZeroU128,
+        window_in_rounds: RoundCount,
     ) -> Self {
         self.round_duration_in_seconds = Some(round_duration_in_seconds);
         self.liveness_window_in_rounds = Some(window_in_rounds);
@@ -150,7 +150,7 @@ impl BehaviourBuilder {
 
     /// Sets `r₁`: the messages a connection may carry in a round, in each
     /// direction.
-    pub fn with_connection_share_per_round(mut self, share: NonZeroU64) -> Self {
+    pub fn with_connection_share_per_round(mut self, share: NonZeroUsize) -> Self {
         self.connection_share_per_round = Some(share);
         self
     }
@@ -165,7 +165,7 @@ impl BehaviourBuilder {
         self
     }
 
-    pub fn with_num_blend_layers(mut self, num_blend_layers: u64) -> Self {
+    pub fn with_num_blend_layers(mut self, num_blend_layers: usize) -> Self {
         self.num_blend_layers = Some(num_blend_layers.try_into().unwrap());
         self
     }
@@ -179,7 +179,7 @@ impl BehaviourBuilder {
         // accident. Tests that exercise liveness set their own.
         let liveness_window = self
             .liveness_window_in_rounds
-            .unwrap_or_else(|| 1_000_000.try_into().unwrap());
+            .unwrap_or_else(|| RoundCount::new(NonZeroU64::new(1_000_000).unwrap()));
         let mut behaviour = Behaviour {
             negotiated_peers: HashMap::new(),
             connections_waiting_upgrade: HashMap::new(),
@@ -205,14 +205,14 @@ impl BehaviourBuilder {
             old_epoch: None,
             connection_share_per_round: self
                 .connection_share_per_round
-                .unwrap_or(NonZeroU64::new(1_000).unwrap()),
-            send_deadline: RoundCount::new(NonZeroU128::new(2).unwrap()),
+                .unwrap_or(NonZeroUsize::new(1_000).unwrap()),
+            send_deadline: RoundCount::new(NonZeroU64::new(2).unwrap()),
             handshake_deadline: self
                 .handshake_deadline_in_rounds
-                .unwrap_or_else(|| RoundCount::new(NonZeroU128::new(2).unwrap())),
+                .unwrap_or_else(|| RoundCount::new(NonZeroU64::new(2).unwrap())),
             handshake_upgrade_timeout: Duration::from_mins(1),
             round_clock: RoundClock::new(round_duration),
-            liveness: PeerLivenessMap::new(RoundCount::new(liveness_window)),
+            liveness: PeerLivenessMap::new(liveness_window),
             current_round: Round::from(0),
             message_cache: MessageCache::new(),
             proofs_verifier: Arc::new(self.proofs_verifier),
@@ -223,9 +223,9 @@ impl BehaviourBuilder {
                     .unwrap_or(PEERING_DEGREE)
                     .checked_mul(NonZeroUsize::new(2).unwrap())
                     .unwrap(),
-                RoundCount::new(liveness_window),
+                liveness_window,
             ),
-            not_live_refusals: NotLiveRefusals::new(RoundCount::new(liveness_window)),
+            not_live_refusals: NotLiveRefusals::new(liveness_window),
         };
 
         for index in 0..self.handshakes_in_progress.unwrap_or(0) {

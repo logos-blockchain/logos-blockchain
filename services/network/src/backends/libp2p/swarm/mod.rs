@@ -124,7 +124,7 @@ fn max_data_size_by_topic_of_eras(era_schedule: &Libp2pEraSchedule) -> HashMap<T
 // TODO: make this configurable
 const BACKOFF: u64 = 5;
 // TODO: make this configurable
-const MAX_RETRY: usize = 3;
+const MAX_RETRY: u32 = 3;
 
 impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
     pub fn new(
@@ -587,8 +587,8 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
     }
 }
 
-const fn exp_backoff(retry: usize) -> Duration {
-    Duration::from_secs(BACKOFF.pow(retry as u32))
+const fn exp_backoff(retry: u32) -> Duration {
+    Duration::from_secs(BACKOFF.pow(retry))
 }
 
 #[cfg(test)]

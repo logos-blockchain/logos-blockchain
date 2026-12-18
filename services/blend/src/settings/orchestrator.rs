@@ -1,4 +1,4 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{num::NonZeroUsize, time::Duration};
 
 use lb_cryptarchia_engine::EraSchedule;
 use lb_key_management_system_service::backend::preload::KeyId;
@@ -15,7 +15,7 @@ pub struct OrchestratorSettings {
 
 #[derive(Clone, Debug)]
 pub struct EraOrchestratorSettings {
-    pub minimum_network_size: NonZeroU64,
+    pub minimum_network_size: NonZeroUsize,
     pub epoch_transition_period: Duration,
     pub payload_body_size: u16,
 }

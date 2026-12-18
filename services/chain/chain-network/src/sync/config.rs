@@ -1,23 +1,16 @@
 use std::num::{NonZeroU64, NonZeroUsize};
 
-use serde::{Deserialize, Serialize};
-
-const MAX_ORPHAN_CACHE_SIZE: NonZeroUsize =
-    NonZeroUsize::new(1000).expect("MAX_ORPHAN_CACHE_SIZE must be non-zero");
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct SyncConfig {
     pub orphan: OrphanConfig,
     /// Proactive tip-polling watchdog that catches a node up when it stops
     /// receiving gossiped blocks (e.g. partial eclipse / network partition).
-    #[serde(default)]
     pub tip_poll: TipPollConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct OrphanConfig {
     /// The maximum number of pending orphans to keep in the cache.
-    #[serde(default = "default_max_orphan_cache_size")]
     pub max_orphan_cache_size: NonZeroUsize,
     /// The maximum number of block IDs to remember in the rejected-blocks
     /// negative cache. The orphan pipeline consults this cache to short-circuit
@@ -35,8 +28,7 @@ pub struct OrphanConfig {
 /// coefficient), it samples up to `max_peers_to_sample` peers with tip requests
 /// and hands the most-advanced reported tip to the orphan downloader to catch
 /// up.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default)]
+#[derive(Debug, Clone)]
 pub struct TipPollConfig {
     /// Whether the proactive tip-polling watchdog is enabled.
     pub enabled: bool,
@@ -55,8 +47,4 @@ impl Default for TipPollConfig {
             max_peers_to_sample: NonZeroUsize::new(5).expect("5 is non-zero"),
         }
     }
-}
-
-const fn default_max_orphan_cache_size() -> NonZeroUsize {
-    MAX_ORPHAN_CACHE_SIZE
 }

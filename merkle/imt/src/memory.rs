@@ -42,9 +42,9 @@ pub struct IndexedMerkleTree<Hash: Digest, const HEIGHT: usize> {
     tree: DynamicMerkleTree<UtxoMerkleHasher<Hash>, HEIGHT>,
     leaves: VectorSync<NullifierLeaf>,
     // nullifier to leaf index, the sentinel under 0
-    sorted: RedBlackTreeMapSync<Fr, u64>,
+    sorted: RedBlackTreeMapSync<Fr, usize>,
     // leaves written since `tree` was hashed, whose hashes it does not hold
-    unhashed: RedBlackTreeSetSync<u64>,
+    unhashed: RedBlackTreeSetSync<usize>,
     // `tree` with the unhashed leaves hashed in, computed at the first read
     hashed: OnceLock<DynamicMerkleTree<UtxoMerkleHasher<Hash>, HEIGHT>>,
 }
@@ -136,11 +136,11 @@ impl<Hash: Digest, const HEIGHT: usize> IndexedMerkleTree<Hash, HEIGHT> {
             tree,
             leaves: self
                 .leaves
-                .set(low_index as usize, low)
+                .set(low_index, low)
                 .expect("low leaf is in the tree")
                 .push_back(new_leaf),
-            sorted: self.sorted.insert(nullifier, n as u64),
-            unhashed: unhashed.insert(low_index).insert(n as u64),
+            sorted: self.sorted.insert(nullifier, n),
+            unhashed: unhashed.insert(low_index).insert(n),
             hashed: OnceLock::new(),
         })
     }
@@ -168,10 +168,7 @@ impl<Hash: Digest, const HEIGHT: usize> IndexedMerkleTree<Hash, HEIGHT> {
             let items: Vec<(usize, Fr)> = self
                 .unhashed
                 .iter()
-                .map(|index| {
-                    let index = *index as usize;
-                    (index, self.leaves[index].hash::<Hash>())
-                })
+                .map(|&index| (index, self.leaves[index].hash::<Hash>()))
                 .collect();
             self.tree.set_batch(&items)
         })
@@ -188,14 +185,14 @@ impl<Hash: Digest, const HEIGHT: usize> IndexedMerkleTree<Hash, HEIGHT> {
     }
 
     #[must_use]
-    pub fn leaf(&self, index: u64) -> Option<&NullifierLeaf> {
-        self.leaves.get(usize::try_from(index).ok()?)
+    pub fn leaf(&self, index: usize) -> Option<&NullifierLeaf> {
+        self.leaves.get(index)
     }
 
     /// Returns the leaf of the greatest nullifier lower than `nullifier`, or
     /// `None` if `nullifier` is in the tree.
     #[must_use]
-    pub fn low_leaf(&self, nullifier: &Fr) -> Option<(u64, &NullifierLeaf)> {
+    pub fn low_leaf(&self, nullifier: &Fr) -> Option<(usize, &NullifierLeaf)> {
         if self.contains(nullifier) {
             return None;
         }
@@ -204,8 +201,8 @@ impl<Hash: Digest, const HEIGHT: usize> IndexedMerkleTree<Hash, HEIGHT> {
     }
 
     #[must_use]
-    pub fn path(&self, index: u64) -> Option<MerklePath<Fr, HEIGHT>> {
-        self.hashed_tree().path(usize::try_from(index).ok()?)
+    pub fn path(&self, index: usize) -> Option<MerklePath<Fr, HEIGHT>> {
+        self.hashed_tree().path(index)
     }
 
     fn from_leaves(leaves: VectorSync<NullifierLeaf>) -> Result<Self, &'static str> {
@@ -220,14 +217,14 @@ impl<Hash: Digest, const HEIGHT: usize> IndexedMerkleTree<Hash, HEIGHT> {
             if sorted.contains_key(&leaf.nullifier) {
                 return Err("duplicate nullifier");
             }
-            sorted.insert_mut(leaf.nullifier, index as u64);
+            sorted.insert_mut(leaf.nullifier, index);
         }
         let mut entries = sorted.iter().peekable();
         while let Some((_, index)) = entries.next() {
             let next_nullifier = entries
                 .peek()
                 .map_or(Fr::ZERO, |(next_nullifier, _)| **next_nullifier);
-            let leaf = &leaves[*index as usize];
+            let leaf = &leaves[*index];
             if leaf.next_nullifier != next_nullifier {
                 return Err("leaves do not form the sorted linked list");
             }
@@ -287,6 +284,7 @@ mod serde {
 mod tests {
     use ark_ff::Field as _;
     use lb_dynamic_merkle::{MerkleHasher as _, MerkleNode};
+    use lb_utils::num::LosslessFrom as _;
     use num_bigint::BigUint;
     use proptest::prelude::ProptestConfig;
     use proptest_macro::property_test;
@@ -326,7 +324,7 @@ mod tests {
     }
 
     fn imt_leaf_hashes(imt: &Imt) -> Vec<Fr> {
-        (0..imt.len() as u64)
+        (0..imt.len())
             .map(|index| imt.leaf(index).unwrap().hash::<ZkHasher>())
             .collect()
     }
@@ -334,7 +332,7 @@ mod tests {
     // Nullifiers in linked list order, starting after the sentinel.
     fn walk_sorted(imt: &Imt) -> Vec<Fr> {
         let mut nullifiers = Vec::new();
-        let leaves: Vec<NullifierLeaf> = (0..imt.len() as u64)
+        let leaves: Vec<NullifierLeaf> = (0..imt.len())
             .map(|index| *imt.leaf(index).unwrap())
             .collect();
         let mut current = leaves[0];
@@ -452,7 +450,7 @@ mod tests {
         assert_eq!(imt.root(), eager.root());
         for index in 0..imt.len() {
             assert_eq!(
-                imt.path(index as u64).as_ref().map(path_nodes),
+                imt.path(index).as_ref().map(path_nodes),
                 eager.path(index).as_ref().map(path_nodes)
             );
         }
@@ -472,7 +470,8 @@ mod tests {
         let mut inserted: Vec<u64> = Vec::new();
         let mut batch: Vec<u64> = Vec::new();
         for (kind, value) in ops {
-            let pick = |nullifiers: &[u64]| nullifiers[value as usize % nullifiers.len()];
+            let pick =
+                |nullifiers: &[u64]| nullifiers[usize::lossless_from(value) % nullifiers.len()];
             let nullifier = match kind % 7 {
                 0 => inserted.iter().min().map_or(value, |min| min / 2),
                 1 => inserted
@@ -508,12 +507,8 @@ mod tests {
                 assert_eq!(imt.leaf(low_index).unwrap().nullifier, fr(nullifier - 1));
             }
             imt = imt.insert(fr(nullifier)).unwrap();
-            eager = eager.update(
-                low_index as usize,
-                imt.leaf(low_index).unwrap().hash::<ZkHasher>(),
-            );
-            let (tree, index) =
-                eager.insert(imt.leaf(imt.len() as u64 - 1).unwrap().hash::<ZkHasher>());
+            eager = eager.update(low_index, imt.leaf(low_index).unwrap().hash::<ZkHasher>());
+            let (tree, index) = eager.insert(imt.leaf(imt.len() - 1).unwrap().hash::<ZkHasher>());
             assert_eq!(index, imt.len() - 1);
             eager = tree;
             inserted.push(nullifier);
@@ -535,7 +530,7 @@ mod tests {
             }
         }
         for (index, hash) in imt_leaf_hashes(&imt).into_iter().enumerate() {
-            let path = imt.path(index as u64).unwrap();
+            let path = imt.path(index).unwrap();
             assert_eq!(path_root(hash, &path), imt.root());
         }
     }

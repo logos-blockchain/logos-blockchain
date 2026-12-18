@@ -26,12 +26,12 @@ const LOG_TARGET: &str = network_service::backends::MOCK;
 
 const BROADCAST_CHANNEL_BUF: usize = 16;
 
-pub type MockMessageVersion = usize;
+pub type MockMessageVersion = u32;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub struct MockContentTopic {
     pub application_name: Cow<'static, str>,
-    pub version: usize,
+    pub version: MockMessageVersion,
     pub content_topic_name: Cow<'static, str>,
 }
 
@@ -39,7 +39,7 @@ impl MockContentTopic {
     #[must_use]
     pub const fn new(
         application_name: &'static str,
-        version: usize,
+        version: MockMessageVersion,
         content_topic_name: &'static str,
     ) -> Self {
         Self {
@@ -74,7 +74,7 @@ pub struct MockMessage {
     #[serde(default)]
     pub version: MockMessageVersion,
     /// Unix timestamp in nanoseconds
-    pub timestamp: usize,
+    pub timestamp: u64,
 }
 
 impl MockMessage {
@@ -83,7 +83,7 @@ impl MockMessage {
         payload: String,
         content_topic: MockContentTopic,
         version: MockMessageVersion,
-        timestamp: usize,
+        timestamp: u64,
     ) -> Self {
         Self {
             payload,
@@ -117,7 +117,7 @@ pub struct MockConfig {
     pub predefined_messages: Vec<MockMessage>,
     pub duration: std::time::Duration,
     pub seed: u64,
-    pub version: usize,
+    pub version: MockMessageVersion,
     pub weights: Option<Vec<usize>>,
 }
 
@@ -389,7 +389,7 @@ mod tests {
                             content_topic_name: "foo content".into(),
                         },
                         version: 1,
-                        timestamp: usize::try_from(jiff::Timestamp::now().as_nanosecond())
+                        timestamp: u64::try_from(jiff::Timestamp::now().as_nanosecond())
                             .expect("timestamp should be in valid range"),
                     },
                 },
@@ -410,7 +410,7 @@ mod tests {
                             content_topic_name: "bar content".into(),
                         },
                         version: 1,
-                        timestamp: usize::try_from(jiff::Timestamp::now().as_nanosecond())
+                        timestamp: u64::try_from(jiff::Timestamp::now().as_nanosecond())
                             .expect("timestamp should be in valid range"),
                     },
                 },

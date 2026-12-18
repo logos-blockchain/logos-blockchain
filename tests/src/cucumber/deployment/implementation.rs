@@ -146,7 +146,7 @@ mod tests {
             _options: NodeLaunchOptions,
         ) -> Result<StartedNodeAccess, DynError> {
             let mut configs = self.configs.lock().unwrap();
-            let index = u64::try_from(configs.len())?;
+            let index = configs.len() as u64;
             configs.insert(
                 name.to_owned(),
                 NodeRuntimeInfo {

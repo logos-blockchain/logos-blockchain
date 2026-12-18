@@ -103,7 +103,7 @@ impl SendQueue {
 
 #[cfg(test)]
 mod tests {
-    use core::num::{NonZeroU64, NonZeroU128};
+    use core::num::{NonZeroU64, NonZeroUsize};
 
     use lb_blend_primitives::time::{Round, RoundCount};
 
@@ -112,8 +112,8 @@ mod tests {
         core::with_core::behaviour::handler::send::{PollOutcome, RoundShare, SendQueue},
     };
 
-    const SHARE: NonZeroU64 = NonZeroU64::new(3).unwrap();
-    const LIFETIME: RoundCount = RoundCount::new(NonZeroU128::new(2).unwrap());
+    const SHARE: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+    const LIFETIME: RoundCount = RoundCount::new(NonZeroU64::new(2).unwrap());
 
     fn payload(byte: u8) -> OutgoingMessage {
         OutgoingMessage::from_bytes([byte])

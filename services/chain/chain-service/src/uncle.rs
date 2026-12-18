@@ -780,7 +780,7 @@ mod tests {
             uncle_headers,
             proof.clone(),
             BlockTransactions::empty(),
-            u32::MAX,
+            usize::MAX,
         )
         .unwrap()
     }

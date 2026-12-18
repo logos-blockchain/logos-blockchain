@@ -1073,7 +1073,7 @@ fn compile_wallet_in_map(
                         })?
                 } else {
                     WalletAccount::deterministic(
-                        wallet.account_index as u64,
+                        wallet.account_index,
                         0,
                         true,
                     )

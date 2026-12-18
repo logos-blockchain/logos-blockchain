@@ -66,7 +66,7 @@ where
                 settings.public_inputs,
                 proof_of_quota_generator,
                 starting_key_index,
-                buffer_size(settings.encapsulation_layers.get() as usize),
+                buffer_size(usize::from(settings.encapsulation_layers)),
             )),
             settings: CoreProofsGeneratorSettings {
                 common: settings,

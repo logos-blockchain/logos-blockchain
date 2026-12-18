@@ -37,7 +37,7 @@ pub const WALLET_SNAPSHOT_EXTENSION_ID: &str = "wallet";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WalletSnapshot {
     wallet_info: WalletInfoMap,
-    wallet_accounts: HashMap<usize, WalletAccount>,
+    wallet_accounts: HashMap<u64, WalletAccount>,
     states_by_node: HashMap<String, WalletNodeSnapshot>,
 }
 

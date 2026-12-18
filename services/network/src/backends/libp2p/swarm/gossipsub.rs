@@ -57,7 +57,7 @@ pub enum PubSubCommand {
     RetryBroadcast {
         topic: Topic,
         message: Box<[u8]>,
-        retry_count: usize,
+        retry_count: u32,
     },
 }
 
@@ -115,7 +115,7 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
         &mut self,
         topic: Topic,
         message: Box<[u8]>,
-        retry_count: usize,
+        retry_count: u32,
     ) {
         tracing::trace!(target: LOG_TARGET, "broadcasting message to topic: {topic}");
 

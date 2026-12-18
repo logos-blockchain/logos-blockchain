@@ -1,5 +1,5 @@
 use core::time::Duration;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, num::NonZeroUsize, sync::Arc};
 
 use lb_blend_proofs::{
     quota::{Quota, inputs::prove::public::PowInputs},
@@ -7,6 +7,7 @@ use lb_blend_proofs::{
 };
 use lb_cryptarchia_engine::Epoch;
 use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
+use lb_utils::num::LosslessFrom as _;
 use rayon::ThreadPoolBuilder;
 use test_log::test;
 use tokio::time::timeout;
@@ -31,12 +32,12 @@ fn settings(pow_overrides: Option<PowInputs>) -> ProofsGeneratorSettings {
 
     ProofsGeneratorSettings {
         local_node_index: None,
-        membership_size: 1,
+        membership_size: 1.try_into().unwrap(),
         public_inputs,
         // Deliberately more encapsulations than one solution's quota covers:
         // a message spanning several solutions is the generator's business,
         // not an error.
-        encapsulation_layers: (POW_QUOTA + 1).try_into().unwrap(),
+        encapsulation_layers: NonZeroUsize::new(usize::lossless_from(POW_QUOTA) + 1).unwrap(),
         epoch: Epoch::new(0),
         pow_mining_pool: Arc::new(ThreadPoolBuilder::new().build().unwrap()),
     }
@@ -69,7 +70,7 @@ async fn proof_generation() {
                 // Membership of 1 -> only a single index can be included
                 expected_node_index: 0,
                 key_nullifier: verified_proof_of_quota.key_nullifier(),
-                total_membership_size: 1,
+                total_membership_size: 1.try_into().unwrap(),
             })
             .unwrap();
 
