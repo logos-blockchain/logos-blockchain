@@ -21,7 +21,7 @@ const STORAGE_HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
     get,
     path = paths::STORAGE_HEALTH,
     responses(
-        (status = 200, description = "Report of currently failing storage writes", body = StorageHealth),
+        (status = 200, description = "Outstanding write failures and available database disk space", body = StorageHealth),
         (status = 503, description = "Storage service did not return a health report", body = ErrorBody),
     )
 )]
@@ -72,7 +72,10 @@ mod tests {
         derive_services,
         overwatch::{OverwatchRunner, Shutdown},
     };
-    use tokio::{runtime::Handle, time::timeout};
+    use tokio::{
+        runtime::Handle,
+        time::{sleep, timeout},
+    };
     use tower::Service as _;
 
     use super::{OverwatchHandle, State, storage_health_response};
@@ -112,6 +115,13 @@ mod tests {
             let storage = StorageApi::<()>::from_overwatch_handle(&handle)
                 .await
                 .unwrap();
+            // The first disk check runs independently of service startup.
+            let sample = loop {
+                if let Some(sample) = storage.health().await.unwrap().disk_space {
+                    break sample;
+                }
+                sleep(Duration::from_millis(10)).await;
+            };
             storage
                 .store("health-test".into(), "value")
                 .await
@@ -134,6 +144,7 @@ mod tests {
                 .await
                 .unwrap();
             let health: StorageHealth = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(health.disk_space, Some(sample));
             let [failure] = health.failing_writes.as_slice() else {
                 panic!("expected one failing write, got {health:?}");
             };

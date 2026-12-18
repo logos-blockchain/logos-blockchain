@@ -133,7 +133,10 @@ where
         );
 
         let turns = Arc::new(RwLock::with_max_readers((), MAX_CONCURRENT_READS));
-        Self::serve(inbound_relay, backend, turns).await;
+        tokio::select! {
+            () = Self::serve(inbound_relay, backend.clone(), turns) => {}
+            () = backend.monitor_disk_space() => {}
+        }
 
         Ok(())
         // TODO: Implement `Drop` to finish pending transactions and close

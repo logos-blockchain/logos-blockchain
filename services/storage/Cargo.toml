@@ -27,6 +27,7 @@ lb-utils              = { features = ["tokio"], workspace = true }
 lb-wallet             = { workspace = true }
 overwatch             = { workspace = true }
 rocksdb               = { features = ["bindgen-runtime"], workspace = true }
+rustix                = { features = ["fs", "std"], workspace = true }
 serde                 = { workspace = true }
 thiserror             = { workspace = true }
 time                  = { features = ["serde-well-known", "std"], workspace = true }

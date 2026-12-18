@@ -207,6 +207,10 @@ impl RocksBackend {
         self.write_batch(kind, batch)
     }
 
+    pub(crate) async fn monitor_disk_space(&self) {
+        self.health.monitor_disk_space(self.rocks.path()).await;
+    }
+
     pub(crate) fn storage_health(&self) -> StorageHealth {
         self.health.snapshot()
     }
