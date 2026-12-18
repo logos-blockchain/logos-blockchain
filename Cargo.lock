@@ -4756,6 +4756,7 @@ dependencies = [
  "logos-blockchain-pol",
  "logos-blockchain-poseidon2",
  "logos-blockchain-utils",
+ "rayon",
  "tokio",
  "tracing",
 ]

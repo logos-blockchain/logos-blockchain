@@ -1,8 +1,11 @@
-use std::fmt::{Debug, Formatter};
+use std::{
+    fmt::{Debug, Formatter},
+    sync::Arc,
+};
 
 use lb_core::{
-    mantle::{Note, Value},
-    proofs::leader_proof::{LeaderPrivate, LeaderPublic, check_winning},
+    mantle::{Note, Value, notes::NoteCommitment},
+    proofs::leader_proof::{LeaderPrivate, LeaderPublic, SlotLottery},
 };
 use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::{
@@ -10,61 +13,72 @@ use lb_key_management_system_keys::keys::{
 };
 use lb_log_targets::kms;
 use lb_pol::PolWalletInputsData;
+use lb_utils::tokio::task::spawn_blocking;
+use rayon::iter::{
+    IndexedParallelIterator as _, IntoParallelRefIterator as _, ParallelIterator as _,
+};
 use tracing::debug;
 
 const LOG_TARGET: &str = kms::operators::ZK_LEADER;
 
-pub struct CheckLotteryWinning {
-    result_channel: tokio::sync::oneshot::Sender<bool>,
-    note: Note,
+/// The notes of the key that win a slot, as the indices of `notes` in
+/// ascending order.
+///
+/// The notes are checked in parallel off the KMS loop, which can serve other
+/// requests meanwhile: a leader can hold many notes, and checks them all for
+/// every slot.
+pub struct FindLotteryWinners {
+    result_channel: tokio::sync::oneshot::Sender<Vec<usize>>,
+    notes: Arc<[(Note, NoteCommitment)]>,
     public_inputs: LeaderPublic,
 }
 
-impl Debug for CheckLotteryWinning {
+impl Debug for FindLotteryWinners {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "CheckConditionWithLeaderKey")
+        write!(f, "FindLotteryWinners")
     }
 }
 
-impl CheckLotteryWinning {
+impl FindLotteryWinners {
     #[must_use]
     pub const fn new(
-        result_channel: tokio::sync::oneshot::Sender<bool>,
-        note: Note,
+        result_channel: tokio::sync::oneshot::Sender<Vec<usize>>,
+        notes: Arc<[(Note, NoteCommitment)]>,
         public_inputs: LeaderPublic,
     ) -> Self {
         Self {
             result_channel,
-            note,
+            notes,
             public_inputs,
         }
     }
 }
 
 #[async_trait::async_trait]
-impl SecureKeyOperator for CheckLotteryWinning {
+impl SecureKeyOperator for FindLotteryWinners {
     type Key = ZkKey;
     type Error = KeyError;
 
     async fn execute(self: Box<Self>, key: &Self::Key) -> Result<(), Self::Error> {
         let Self {
             result_channel,
-            note,
+            notes,
             public_inputs,
         } = *self;
         // The wallet stakes with the nullifier key of its spending secret key.
         let nullifier_key = key.nullifier_key();
-        if result_channel
-            .send(check_winning(
-                &note,
-                public_inputs,
-                nullifier_key,
-                nullifier_key,
-            ))
-            .is_err()
-        {
-            debug!(target: LOG_TARGET, "Failed to send result via channel");
-        }
+        let lottery = SlotLottery::new(public_inputs, nullifier_key, nullifier_key);
+        spawn_blocking("logos/kms/lottery-blocking", move || {
+            let winners = notes
+                .par_iter()
+                .enumerate()
+                .filter(|(_, (note, commitment))| lottery.is_winning(note, commitment))
+                .map(|(index, _)| index)
+                .collect();
+            if result_channel.send(winners).is_err() {
+                debug!(target: LOG_TARGET, "Failed to send result via channel");
+            }
+        });
         Ok(())
     }
 }

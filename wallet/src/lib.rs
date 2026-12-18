@@ -89,6 +89,17 @@ pub struct OwnedNote {
     pub path: MerklePath,
 }
 
+/// An owned note of an aged snapshot, with its path in the snapshot: what the
+/// leader needs to run the lottery and to prove a win.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgedOwnedNote {
+    pub commitment: NoteCommitment,
+    pub note: Note,
+    pub note_set: NoteSetIndex,
+    pub nullifier: NoteNullifier,
+    pub aged_path: MerklePath,
+}
+
 // An opening the wallet adopts once its commitment is appended to its set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownNote {
@@ -308,24 +319,37 @@ impl WalletState {
 
     // The owned notes of every set together with their path in the aged
     // snapshot.
-    pub fn aged_notes(&self) -> Result<Vec<(OwnedNote, MerklePath)>, WalletError> {
+    #[must_use]
+    pub fn aged_notes(&self) -> Vec<AgedOwnedNote> {
         self.owned_notes_with(&self.aged_paths)
     }
 
     // The owned notes with their path in the aged snapshot of `epoch`, which
     // the first block of `epoch` on top of this state is proven against.
-    pub fn aged_notes_at(&self, epoch: Epoch) -> Result<Vec<(OwnedNote, MerklePath)>, WalletError> {
-        self.owned_notes_with(&self.epoch_paths(epoch)?.0)
+    pub fn aged_notes_at(&self, epoch: Epoch) -> Result<Vec<AgedOwnedNote>, WalletError> {
+        Ok(
+            match epoch.into_inner().checked_sub(self.epoch.into_inner()) {
+                None | Some(0) => self.owned_notes_with(&self.aged_paths),
+                Some(1) => self.owned_notes_with(&self.next_aged_paths),
+                Some(_) => self.owned_notes_with(&current_paths(&self.commitments, &self.notes)?),
+            },
+        )
     }
 
-    fn owned_notes_with(
-        &self,
-        paths: &NotePaths,
-    ) -> Result<Vec<(OwnedNote, MerklePath)>, WalletError> {
+    // The leader checks every aged note for every slot, so their paths to the
+    // current roots, which only the spending of a note needs, are left out.
+    fn owned_notes_with(&self, paths: &NotePaths) -> Vec<AgedOwnedNote> {
         self.notes
             .iter()
-            .filter_map(|(commitment, owned)| Some((owned, paths.get(commitment)?)))
-            .map(|(owned, path)| Ok((refreshed(&self.commitments, owned)?, path.clone())))
+            .filter_map(|(commitment, owned)| {
+                Some(AgedOwnedNote {
+                    commitment: *commitment,
+                    note: owned.note,
+                    note_set: owned.note_set,
+                    nullifier: owned.nullifier,
+                    aged_path: paths.get(commitment)?.clone(),
+                })
+            })
             .collect()
     }
 
@@ -1471,7 +1495,7 @@ mod tests {
         assert!(aged_root_is(&state, 1));
         let state = append(&state, 4, 4, 4); // epochs skipped: the sets of the parent
         assert!(aged_root_is(&state, 3));
-        assert_eq!(state.aged_notes().unwrap().len(), 1);
+        assert_eq!(state.aged_notes().len(), 1);
     }
 
     #[test]
@@ -1506,7 +1530,7 @@ mod tests {
                 .apply_block(&known, &block(3, 2, epoch, vec![]))
                 .unwrap();
             assert_eq!(
-                state.aged_notes_at(Epoch::new(epoch)),
+                state.aged_notes_at(Epoch::new(epoch)).unwrap(),
                 first_block.aged_notes(),
                 "epoch {epoch}"
             );

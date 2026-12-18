@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fmt::{Debug, Display},
     sync::Arc,
     time::Instant,
@@ -11,7 +12,7 @@ use lb_chain_service::{
 };
 use lb_core::{
     header::HeaderId,
-    mantle::note_set::NoteSets,
+    mantle::{Note, note_set::NoteSets, notes::NoteCommitment},
     proofs::leader_proof::{LeaderPublic, LeaderWitnessError, pol_wallet_inputs},
     sdp::blend::{PolEpochState, PolEpochStateSource},
 };
@@ -54,12 +55,82 @@ pub struct WinningNote {
     pub wallet_inputs: PolWalletInputsData,
 }
 
+/// The wallet's aged notes grouped by the key they lead with, so that the KMS
+/// runs the lottery of a slot on all the notes of a key at once.
+pub struct LotteryNotes {
+    by_key: Vec<KeyNotes>,
+}
+
+struct KeyNotes {
+    key_id: KeyId,
+    notes: Arc<[(Note, NoteCommitment)]>,
+    /// The index of each of `notes` in the aged notes.
+    indices: Vec<usize>,
+}
+
+impl LotteryNotes {
+    #[must_use]
+    pub fn new(aged: &[AgedNote]) -> Self {
+        let mut groups: HashMap<&KeyId, usize> = HashMap::new();
+        let mut by_key: Vec<(&KeyId, Vec<_>, Vec<_>)> = Vec::new();
+        for (index, aged) in aged.iter().enumerate() {
+            let group = *groups.entry(&aged.key_id).or_insert_with(|| {
+                by_key.push((&aged.key_id, Vec::new(), Vec::new()));
+                by_key.len() - 1
+            });
+            let (_, notes, indices) = &mut by_key[group];
+            notes.push((aged.note.note, aged.note.commitment));
+            indices.push(index);
+        }
+        Self {
+            by_key: by_key
+                .into_iter()
+                .map(|(key_id, notes, indices)| KeyNotes {
+                    key_id: key_id.clone(),
+                    notes: notes.into(),
+                    indices,
+                })
+                .collect(),
+        }
+    }
+
+    /// The indices of the aged notes winning the slot of `public_inputs`, in
+    /// ascending order. The notes of a key the KMS fails to check are left out.
+    pub async fn winners<RuntimeServiceId>(
+        &self,
+        public_inputs: LeaderPublic,
+        kms: &(impl KmsAdapter<RuntimeServiceId, KeyId = KeyId> + Sync),
+    ) -> Vec<usize> {
+        let mut winners = Vec::new();
+        for KeyNotes {
+            key_id,
+            notes,
+            indices,
+        } in &self.by_key
+        {
+            match kms
+                .find_lottery_winners(key_id.clone(), Arc::clone(notes), public_inputs)
+                .await
+            {
+                Ok(won) => winners.extend(won.into_iter().map(|index| indices[index])),
+                Err(e) => {
+                    metrics::consensus_proposals_create_failed("leadership_check");
+                    tracing::error!(
+                        target: LOG_TARGET,
+                        "Failed to check the {} notes of key {key_id} for slot {}: {e:?}",
+                        notes.len(),
+                        public_inputs.slot,
+                    );
+                }
+            }
+        }
+        winners.sort_unstable();
+        winners
+    }
+}
+
 // The first aged note winning `slot` whose witness can be built, checked
 // against C_LEAD and the latest eligible root.
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "The lottery check and the witness of each note, with a log for each outcome"
-)]
 pub async fn find_winning_note<RuntimeServiceId>(
     aged: &[AgedNote],
     epoch_state: &EpochState,
@@ -67,59 +138,39 @@ pub async fn find_winning_note<RuntimeServiceId>(
     slot: Slot,
     kms: &(impl KmsAdapter<RuntimeServiceId, KeyId = KeyId> + Sync),
 ) -> Option<WinningNote> {
-    let (mut non_winning_notes, start) = (0usize, Instant::now());
+    let start = Instant::now();
     let public_inputs = public_inputs_for_slot(epoch_state, slot, latest);
-    for note in aged {
-        match kms
-            .check_winning_with_key(note.key_id.clone(), &note.note.note, &public_inputs)
-            .await
-        {
-            Ok(true) => {
-                tracing::debug!(
-                    target: LOG_TARGET,
-                    "leader for slot {:?}, {:?}/{:?}",
-                    slot,
-                    note.note.note.value,
-                    epoch_state.total_stake()
-                );
-                // A winning note whose witness fails, such as one spent since
-                // the epoch snapshot, leaves the slot to the next winning note.
-                let Some(wallet_inputs) =
-                    leader_wallet_inputs(note, epoch_state, latest, slot).await
-                else {
-                    continue;
-                };
-                return Some(WinningNote {
-                    note: AgedNote {
-                        note: note.note.clone(),
-                        aged_path: note.aged_path.clone(),
-                        key_id: note.key_id.clone(),
-                    },
-                    public_inputs,
-                    wallet_inputs,
-                });
-            }
-            Ok(false) => non_winning_notes += 1,
-            Err(e) => {
-                metrics::consensus_proposals_create_failed("leadership_check");
-                tracing::error!(
-                    target: LOG_TARGET,
-                    "Failed to check winning note {:?} for {slot:?}: {e:?}",
-                    note.note.note.commitment(),
-                );
-            }
-        }
-    }
-
+    let winners = LotteryNotes::new(aged).winners(public_inputs, kms).await;
     tracing::trace!(
         target: LOG_TARGET,
-        "Leadership scan completed in {:.2?} - slot: {}, eligible: {}, winning: 0, \
-        non winning: {non_winning_notes}",
+        "Leadership scan completed in {:.2?} - slot: {}, eligible: {}, winning: {}",
         start.elapsed(),
         slot.into_inner(),
         aged.len(),
+        winners.len(),
     );
 
+    for index in winners {
+        let note = &aged[index];
+        tracing::debug!(
+            target: LOG_TARGET,
+            "leader for slot {:?}, {:?}/{:?}",
+            slot,
+            note.note.note.value,
+            epoch_state.total_stake()
+        );
+        // A winning note whose witness fails, such as one spent since the epoch
+        // snapshot, leaves the slot to the next winning note.
+        let Some(wallet_inputs) = leader_wallet_inputs(note, epoch_state, latest, slot).await
+        else {
+            continue;
+        };
+        return Some(WinningNote {
+            note: note.clone(),
+            public_inputs,
+            wallet_inputs,
+        });
+    }
     None
 }
 
@@ -138,7 +189,7 @@ async fn leader_wallet_inputs(
             tracing::error!(
                 target: LOG_TARGET,
                 "Failed to build the witness of winning note {:?} for {slot:?}: {e}",
-                aged.note.note.commitment(),
+                aged.note.commitment,
             );
         })
         .ok()
@@ -153,14 +204,13 @@ async fn pol_wallet_inputs_off_loop(
     latest: &NoteSets,
 ) -> Result<PolWalletInputsData, DynError> {
     let note = aged.note.clone();
-    let aged_path = aged.aged_path.clone();
     let (aged_sets, latest) = (aged_sets.clone(), latest.clone());
     spawn_blocking("logos/chain/leader-witness-blocking", move || {
         pol_wallet_inputs(
             &note.note,
             note.note_set,
             &note.nullifier,
-            &aged_path,
+            &note.aged_path,
             &aged_sets,
             &latest,
         )
@@ -448,22 +498,14 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
     let scan_starting_slot = u64::from(start_slot).max(epoch_first_slot);
 
     // Share the read-only per-epoch inputs across all per-slot futures.
-    // `AgedNote` is not `Clone`, so collect owned copies of its fields.
     let epoch_state = Arc::new(epoch_state);
-    let eligible_aged: Arc<Vec<AgedNote>> = Arc::new(
-        eligible_aged
-            .iter()
-            .map(|note| AgedNote {
-                note: note.note.clone(),
-                aged_path: note.aged_path.clone(),
-                key_id: note.key_id.clone(),
-            })
-            .collect(),
-    );
+    let lottery_notes = Arc::new(LotteryNotes::new(eligible_aged));
+    let eligible_aged: Arc<[AgedNote]> = eligible_aged.into();
     let kms = Arc::new(kms);
 
     let stream = stream::iter(scan_starting_slot..=epoch_last_slot).map(move |slot| {
         let epoch_state = Arc::clone(&epoch_state);
+        let lottery_notes = Arc::clone(&lottery_notes);
         let eligible_aged = Arc::clone(&eligible_aged);
         let kms = Arc::clone(&kms);
         let is_slot_winning_task: WinningSlotFuture = Box::pin(async move {
@@ -471,25 +513,9 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
             // note sets are the aged ones and the msg is 0.
             let latest = &epoch_state.note_sets;
             let public_inputs = public_inputs_for_slot(&epoch_state, slot.into(), latest);
-            for note in eligible_aged.iter() {
-                let winning = match kms
-                    .check_winning_with_key(note.key_id.clone(), &note.note.note, &public_inputs)
-                    .await
-                {
-                    Ok(winning) => winning,
-                    Err(e) => {
-                        tracing::error!(
-                            target: LOG_TARGET,
-                            "Failed to check winning note {:?} at slot {slot}: {e:?}",
-                            note.note.note.commitment(),
-                        );
-                        continue;
-                    }
-                };
-                if !winning {
-                    continue;
-                }
-                tracing::trace!(target: LOG_TARGET, "Found winning note {:?} for slot {slot}", note.note.note.commitment());
+            for index in lottery_notes.winners(public_inputs, kms.as_ref()).await {
+                let note = &eligible_aged[index];
+                tracing::trace!(target: LOG_TARGET, "Found winning note {:?} for slot {slot}", note.note.commitment);
                 let wallet = match pol_wallet_inputs_off_loop(note, &epoch_state.note_sets, latest)
                     .await
                 {
@@ -498,7 +524,7 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
                         tracing::error!(
                             target: LOG_TARGET,
                             "Failed to build the witness of winning note {:?} at slot {slot}: {e:?}",
-                            note.note.note.commitment(),
+                            note.note.commitment,
                         );
                         continue;
                     }
@@ -511,7 +537,7 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
                     Err(e) => tracing::error!(
                         target: LOG_TARGET,
                         "Failed to build private inputs for winning note {:?} at slot {slot}: {e:?}",
-                        note.note.note.commitment(),
+                        note.note.commitment,
                     ),
                 }
             }
@@ -524,6 +550,9 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
 }
 
 #[cfg(test)]
+mod scaling;
+
+#[cfg(test)]
 mod pol_tests {
     use core::fmt;
     use std::{
@@ -534,7 +563,7 @@ mod pol_tests {
     use lb_core::{
         era::{AcceptedForkDigests, ForkDigest},
         mantle::{
-            GenesisParameters, GenesisTime, Note, Value,
+            GenesisParameters, GenesisTime, Value,
             gas::{Gas, GasProfile},
             note_set::{CommitmentMmr, NoteSetIndex},
             notes::derive_note_nullifier,
@@ -555,7 +584,7 @@ mod pol_tests {
     };
     use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
     use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
-    use lb_wallet::OwnedNote;
+    use lb_wallet::AgedOwnedNote;
 
     use super::*;
 
@@ -574,7 +603,7 @@ mod pol_tests {
     }
 
     /// Build an [`EpochState`] and a winning UTXO for `scan` tests.
-    fn scan_test_fixtures() -> (
+    pub(super) fn scan_test_fixtures() -> (
         lb_ledger::Config,
         DummyKms,
         Vec<AgedNote>,
@@ -610,18 +639,18 @@ mod pol_tests {
             active_declarations: Arc::new(lb_core::sdp::Declarations::default()),
         };
 
-        let owned = OwnedNote {
+        let owned = AgedOwnedNote {
+            commitment: note.commitment(),
             note,
             note_set: NoteSetIndex::Ledger,
             nullifier: derive_note_nullifier(&note.commitment(), &sk.nullifier_key()),
-            path: aged_path.clone(),
+            aged_path,
         };
         (
             config,
             kms,
             vec![AgedNote {
                 note: owned,
-                aged_path,
                 key_id,
             }],
             note_sets,
@@ -690,60 +719,74 @@ mod pol_tests {
     async fn a_winning_note_without_a_witness_leaves_the_slot_to_the_next() {
         let (_, kms, eligible, note_sets, epoch_state) = scan_test_fixtures();
         let good = &eligible[0];
-        let slot = slot_won_by(good, &epoch_state, &note_sets, &kms).await;
-        let aged = [in_unknown_set(good), clone_aged(good)];
+        let slot = slot_won_by(good, &epoch_state, &note_sets);
+        let aged = [in_unknown_set(good), good.clone()];
 
         let winning = find_winning_note(&aged, &epoch_state, &note_sets, slot, &kms)
             .await
             .expect("the second note wins the slot");
-        assert_eq!(winning.note.aged_path, good.aged_path);
+        assert_eq!(winning.note.note, good.note);
     }
 
     /// No winning note leads a slot if none has a witness.
     #[tokio::test]
     async fn no_note_wins_a_slot_without_a_witness() {
         let (_, kms, eligible, note_sets, epoch_state) = scan_test_fixtures();
-        let slot = slot_won_by(&eligible[0], &epoch_state, &note_sets, &kms).await;
+        let slot = slot_won_by(&eligible[0], &epoch_state, &note_sets);
         let aged = [in_unknown_set(&eligible[0])];
 
         let winning = find_winning_note(&aged, &epoch_state, &note_sets, slot, &kms).await;
         assert!(winning.is_none());
     }
 
-    /// The first slot `aged` wins.
-    async fn slot_won_by(
-        aged: &AgedNote,
-        epoch_state: &EpochState,
-        note_sets: &NoteSets,
-        kms: &DummyKms,
-    ) -> Slot {
-        for slot in 0..1000u64 {
-            let public_inputs = public_inputs_for_slot(epoch_state, slot.into(), note_sets);
-            if kms
-                .check_winning_with_key(aged.key_id.clone(), &aged.note.note, &public_inputs)
-                .await
-                .unwrap()
-            {
-                return slot.into();
+    /// The winners of the notes of each key are the notes' indices among all
+    /// the aged notes, in ascending order.
+    #[tokio::test]
+    async fn lottery_winners_are_indexed_in_the_aged_notes() {
+        let (_, kms, eligible, note_sets, epoch_state) = scan_test_fixtures();
+        let winner = &eligible[0];
+        let slot = slot_won_by(winner, &epoch_state, &note_sets);
+        let with_key = |key_id: &str, winning: bool| {
+            let mut aged = winner.clone();
+            aged.key_id = KeyId::from(key_id);
+            if !winning {
+                // Of another key: it never leads.
+                aged.note.note.public_key = ZkKey::new(Fr::from(1u64)).to_public_key();
+                aged.note.commitment = aged.note.note.commitment();
             }
-        }
-        panic!("the note wins no slot of the first 1000");
+            aged
+        };
+        let aged = [
+            with_key("a", false),
+            with_key("b", true),
+            with_key("a", true),
+            with_key("b", false),
+            with_key("a", true),
+        ];
+
+        let public_inputs = public_inputs_for_slot(&epoch_state, slot, &note_sets);
+        let winners = LotteryNotes::new(&aged).winners(public_inputs, &kms).await;
+        assert_eq!(winners, vec![1, 2, 4]);
+    }
+
+    /// The first slot `aged` wins.
+    fn slot_won_by(aged: &AgedNote, epoch_state: &EpochState, note_sets: &NoteSets) -> Slot {
+        let nullifier_key = ZkKey::new(Fr::from(0u64)).nullifier_key();
+        (0..1000u64)
+            .map(Slot::from)
+            .find(|slot| {
+                let public_inputs = public_inputs_for_slot(epoch_state, *slot, note_sets);
+                check_winning(&aged.note.note, public_inputs, nullifier_key, nullifier_key)
+            })
+            .expect("the note wins a slot of the first 1000")
     }
 
     /// `aged` in a channel set the chain doesn't hold: it still wins, but its
     /// witness fails.
     fn in_unknown_set(aged: &AgedNote) -> AgedNote {
-        let mut aged = clone_aged(aged);
+        let mut aged = aged.clone();
         aged.note.note_set = NoteSetIndex::Channel(ChannelId::from([7; 32]));
         aged
-    }
-
-    fn clone_aged(aged: &AgedNote) -> AgedNote {
-        AgedNote {
-            note: aged.note.clone(),
-            aged_path: aged.aged_path.clone(),
-            key_id: aged.key_id.clone(),
-        }
     }
 
     /// A reward config with claiming disabled, standing in for a real
@@ -887,25 +930,27 @@ mod pol_tests {
         }
     }
 
-    struct DummyKms;
+    pub(super) struct DummyKms;
 
     #[async_trait::async_trait]
     impl KmsAdapter<TestRuntimeServiceId> for DummyKms {
         type KeyId = KeyId;
 
-        async fn check_winning_with_key(
+        async fn find_lottery_winners(
             &self,
             _: Self::KeyId,
-            note: &Note,
-            leader_public: &LeaderPublic,
-        ) -> Result<bool, DynError> {
+            notes: Arc<[(Note, NoteCommitment)]>,
+            public_inputs: LeaderPublic,
+        ) -> Result<Vec<usize>, DynError> {
             let nullifier_key = ZkKey::new(Fr::from(0u64)).nullifier_key();
-            Ok(check_winning(
-                note,
-                *leader_public,
-                nullifier_key,
-                nullifier_key,
-            ))
+            Ok(notes
+                .iter()
+                .enumerate()
+                .filter(|(_, (note, _))| {
+                    check_winning(note, public_inputs, nullifier_key, nullifier_key)
+                })
+                .map(|(index, _)| index)
+                .collect())
         }
 
         async fn build_private_inputs(
