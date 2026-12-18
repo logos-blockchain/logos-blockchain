@@ -1666,6 +1666,36 @@ mod tests {
         );
     }
 
+    /// An uncle download whose response ends without the uncle, and not with
+    /// its era, has failed: the uncle is requested again only after the wait
+    /// before a repeated download. The time is paused, so that only that wait
+    /// advances it past `UNCLE_FIRST_WAIT`.
+    #[tokio::test(start_paused = true)]
+    async fn an_uncle_download_that_ends_without_the_uncle_waits_before_the_next_request() {
+        let MissingUncleCase { tree, uncle, entry } = missing_uncle_case();
+        let uncle_id = uncle.header().id();
+        let (chain, ingestion, _tasks) = with_fake_chain_and_uncle_network(
+            &tree,
+            Slot::genesis(),
+            Vec::new(),
+            NoopNetworkAdapter::new(vec![(uncle_id, uncle)]).ending_without_a_block(1),
+        );
+        chain.state().missing.push(entry);
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+        let started = tokio::time::Instant::now();
+
+        senders.download_uncles.try_send(()).unwrap();
+
+        chain.until(|state| state.tree.contains(&uncle_id)).await;
+        assert!(
+            started.elapsed() >= UNCLE_FIRST_WAIT,
+            "the uncle came after {:?}",
+            started.elapsed()
+        );
+    }
+
     /// The chain service admits the slots from 5 on, as it does when the
     /// uncle window of its LIB starts there, and has no block between
     /// genesis and the LIB. A block at slot 6 on genesis, below the LIB, is

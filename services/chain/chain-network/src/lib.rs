@@ -1337,6 +1337,8 @@ mod tests {
         download: Vec<(HeaderId, Block)>,
         /// How many responses, first, end after their first block.
         ended_after_a_block: Arc<AtomicUsize>,
+        /// How many responses, first, end before their first block.
+        ended_without_a_block: Arc<AtomicUsize>,
         /// How many requests, first, end with their era before a response.
         era_ended_requests: Arc<AtomicUsize>,
         /// How many responses, next, end with their era before a block.
@@ -1354,6 +1356,7 @@ mod tests {
             Self {
                 download,
                 ended_after_a_block: Arc::new(AtomicUsize::new(0)),
+                ended_without_a_block: Arc::new(AtomicUsize::new(0)),
                 era_ended_requests: Arc::new(AtomicUsize::new(0)),
                 era_ended_responses: Arc::new(AtomicUsize::new(0)),
                 known_blocks: Arc::default(),
@@ -1365,6 +1368,13 @@ mod tests {
         /// Ends the first `responses` responses after their first block.
         pub fn ending_after_a_block(self, responses: usize) -> Self {
             self.ended_after_a_block.store(responses, Ordering::SeqCst);
+            self
+        }
+
+        /// Ends the first `responses` responses before their first block.
+        pub fn ending_without_a_block(self, responses: usize) -> Self {
+            self.ended_without_a_block
+                .store(responses, Ordering::SeqCst);
             self
         }
 
@@ -1459,6 +1469,9 @@ mod tests {
             }
             if take_one(&self.era_ended_responses) {
                 return Ok(Box::new(stream::iter([Err(era_ended())])));
+            }
+            if take_one(&self.ended_without_a_block) {
+                return Ok(Box::new(stream::empty()));
             }
             if take_one(&self.ended_after_a_block) {
                 return Ok(Box::new(stream::iter(
