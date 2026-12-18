@@ -14,8 +14,8 @@ use crate::{
 
 pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), StorageServiceError> {
     match msg {
-        StorageMsg::GetWriteHealth { reply_channel } => {
-            drop(reply_channel.send(backend.write_health()));
+        StorageMsg::GetStorageHealth { reply_channel } => {
+            drop(reply_channel.send(backend.storage_health()));
             Ok(())
         }
         StorageMsg::Load { key, reply_channel } => handle_load(backend, &key, reply_channel),

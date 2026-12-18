@@ -38,7 +38,7 @@ where
 {
     tokio::time::timeout(STORAGE_HEALTH_TIMEOUT, async {
         let storage = StorageApi::<()>::from_overwatch_handle(handle).await?;
-        storage.write_health().await
+        storage.health().await
     })
     .await
     .map_err(DynError::from)

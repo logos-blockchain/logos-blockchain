@@ -128,8 +128,8 @@ impl<Tx> StorageApi<Tx> {
 
     /// Read outstanding write failures recorded by the storage service.
     /// This query does not access the database.
-    pub async fn write_health(&self) -> Result<StorageHealth, DynError> {
-        self.request(|reply_channel| StorageMsg::GetWriteHealth { reply_channel })
+    pub async fn health(&self) -> Result<StorageHealth, DynError> {
+        self.request(|reply_channel| StorageMsg::GetStorageHealth { reply_channel })
             .await
             .map_err(Into::into)
     }

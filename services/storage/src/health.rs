@@ -47,14 +47,14 @@ pub struct StorageHealth {
 }
 
 #[derive(Default)]
-pub(crate) struct WriteHealth {
+pub(crate) struct HealthTracker {
     failures: Mutex<BTreeMap<WriteKind, WriteFailure>>,
 }
 
-impl WriteHealth {
+impl HealthTracker {
     /// Records failures and clears the entry after a write of the same kind
     /// succeeds. Returns the database result so callers can report errors.
-    pub(crate) fn record(
+    pub(crate) fn record_write(
         &self,
         write: WriteKind,
         result: Result<(), rocksdb::Error>,

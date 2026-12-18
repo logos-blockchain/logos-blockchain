@@ -373,7 +373,7 @@ fn remove_blocks_removes_all_that_is_stored_for_them() {
 }
 
 #[test]
-fn write_health_retains_the_block_error_when_its_reply_is_dropped() {
+fn storage_health_retains_the_block_error_when_its_reply_is_dropped() {
     let directory = TempDir::new().unwrap();
     let settings = RocksBackendSettings {
         db_path: directory.path().into(),
@@ -381,7 +381,7 @@ fn write_health_retains_the_block_error_when_its_reply_is_dropped() {
         column_family: None,
     };
     let writable = RocksBackend::new(settings.clone()).unwrap();
-    let read_only = read_only_with_shared_write_health(&writable, settings);
+    let read_only = read_only_with_shared_storage_health(&writable, settings);
 
     let store_block = |backend, response_tx| {
         handle_request(
@@ -397,7 +397,7 @@ fn write_health_retains_the_block_error_when_its_reply_is_dropped() {
         )
     };
 
-    assert_eq!(writable.write_health(), StorageHealth::default());
+    assert_eq!(writable.storage_health(), StorageHealth::default());
     let before_failure = OffsetDateTime::now_utc();
     let (response_tx, response_rx) = oneshot::channel();
     drop(response_rx);
@@ -407,7 +407,7 @@ fn write_health_retains_the_block_error_when_its_reply_is_dropped() {
     ));
 
     let (reply_channel, mut reply) = oneshot::channel();
-    handle_request(StorageMsg::GetWriteHealth { reply_channel }, &writable).unwrap();
+    handle_request(StorageMsg::GetStorageHealth { reply_channel }, &writable).unwrap();
     let blocked = reply.try_recv().unwrap();
     let [failure] = blocked.failing_writes.as_slice() else {
         panic!("expected one block write failure, got {blocked:?}");
@@ -421,7 +421,7 @@ fn write_health_retains_the_block_error_when_its_reply_is_dropped() {
     assert!(store_block(&read_only, response_tx).is_err());
     let backend_error = response_rx.try_recv().unwrap().unwrap_err();
 
-    let still_blocked = writable.write_health();
+    let still_blocked = writable.storage_health();
     let [latest_failure] = still_blocked.failing_writes.as_slice() else {
         panic!("expected one block write failure, got {still_blocked:?}");
     };
@@ -435,19 +435,19 @@ fn write_health_retains_the_block_error_when_its_reply_is_dropped() {
 
     let (reply_channel, reply) = oneshot::channel();
     drop(reply);
-    handle_request(StorageMsg::GetWriteHealth { reply_channel }, &writable).unwrap();
+    handle_request(StorageMsg::GetStorageHealth { reply_channel }, &writable).unwrap();
 
     writable.store("unrelated".into(), "value".into()).unwrap();
-    assert_eq!(writable.write_health(), still_blocked);
+    assert_eq!(writable.storage_health(), still_blocked);
 
     let (response_tx, mut response_rx) = oneshot::channel();
     store_block(&writable, response_tx).unwrap();
     assert_eq!(response_rx.try_recv(), Ok(Ok(())));
-    assert_eq!(writable.write_health(), StorageHealth::default());
+    assert_eq!(writable.storage_health(), StorageHealth::default());
 }
 
 #[test]
-fn write_health_retains_failures_after_noop_writes() {
+fn storage_health_retains_failures_after_noop_writes() {
     let directory = TempDir::new().unwrap();
     let settings = RocksBackendSettings {
         db_path: directory.path().into(),
@@ -456,7 +456,7 @@ fn write_health_retains_failures_after_noop_writes() {
     };
     let writable = RocksBackend::new(settings.clone()).unwrap();
     writable.store("present".into(), "value".into()).unwrap();
-    let read_only = read_only_with_shared_write_health(&writable, settings);
+    let read_only = read_only_with_shared_storage_health(&writable, settings);
 
     let tx_hash = TxHash::default();
     let block_id = [1; 32].into();
@@ -469,7 +469,7 @@ fn write_health_retains_failures_after_noop_writes() {
     let immutable = || [(Slot::from(1), block_id)].into();
     assert!(read_only.store_immutable_block_ids(immutable()).is_err());
 
-    let blocked = writable.write_health();
+    let blocked = writable.storage_health();
     assert_eq!(blocked.failing_writes.len(), 6);
     for write in [
         WriteKind::BlockRemoval,
@@ -493,7 +493,7 @@ fn write_health_retains_failures_after_noop_writes() {
     writable.store_immutable_block_ids(BTreeMap::new()).unwrap();
     writable.bulk_store(iter::empty()).unwrap();
     assert_eq!(writable.remove(b"missing").unwrap(), None);
-    assert_eq!(writable.write_health(), blocked);
+    assert_eq!(writable.storage_health(), blocked);
 
     writable.store_transactions(transactions()).unwrap();
     writable.remove_transactions(&[tx_hash]).unwrap();
@@ -510,10 +510,10 @@ fn write_health_retains_failures_after_noop_writes() {
     assert!(writable.remove(b"present").unwrap().is_some());
     writable.remove_blocks(&[block_id]).unwrap();
     writable.store_immutable_block_ids(immutable()).unwrap();
-    assert_eq!(writable.write_health(), StorageHealth::default());
+    assert_eq!(writable.storage_health(), StorageHealth::default());
 }
 
-fn read_only_with_shared_write_health(
+fn read_only_with_shared_storage_health(
     writable: &RocksBackend,
     settings: RocksBackendSettings,
 ) -> RocksBackend {
@@ -524,7 +524,7 @@ fn read_only_with_shared_write_health(
     .unwrap();
     // Two real handles exercise failure and recovery while retaining one
     // status.
-    read_only.write_health = Arc::clone(&writable.write_health);
+    read_only.health = Arc::clone(&writable.health);
     read_only
 }
 
@@ -652,7 +652,7 @@ async fn transaction_reads_keep_backend_errors_in_order_and_skip_missing_keys() 
     );
     let backend = RocksBackend {
         rocks: Arc::new(DB::open(&options, directory.path()).unwrap()),
-        write_health: Arc::default(),
+        health: Arc::default(),
     };
 
     let first = TxHash::from([1; 32]);

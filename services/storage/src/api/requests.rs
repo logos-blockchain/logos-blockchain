@@ -15,7 +15,7 @@ use crate::{backend::StorageTransaction, health::StorageHealth, rocksdb::Transac
 
 /// Messages accepted by the storage service.
 pub enum StorageMsg {
-    GetWriteHealth {
+    GetStorageHealth {
         reply_channel: Sender<StorageHealth>,
     },
     Load {
@@ -108,7 +108,7 @@ impl StorageMsg {
     /// Whether the request leaves the database as it found it.
     pub(crate) const fn is_read(&self) -> bool {
         match self {
-            Self::GetWriteHealth { .. }
+            Self::GetStorageHealth { .. }
             | Self::Load { .. }
             | Self::LoadPrefix { .. }
             | Self::GetBlock { .. }
@@ -134,7 +134,7 @@ impl StorageMsg {
 impl Debug for StorageMsg {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::GetWriteHealth { .. } => write!(f, "GetWriteHealth"),
+            Self::GetStorageHealth { .. } => write!(f, "GetStorageHealth"),
             Self::Load { key, .. } => {
                 write!(f, "Load {{ {key:?} }}")
             }

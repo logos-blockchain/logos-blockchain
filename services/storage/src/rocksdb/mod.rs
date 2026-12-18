@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     backend::{StorageBackend, StorageTransaction},
-    health::{StorageHealth, WriteHealth, WriteKind},
+    health::{HealthTracker, StorageHealth, WriteKind},
 };
 
 const IMMUTABLE_BLOCK_PREFIX: &str = "immutable_block/slot/";
@@ -76,7 +76,7 @@ impl StorageTransaction for Transaction {
 #[derive(Clone)]
 pub struct RocksBackend {
     rocks: Arc<DB>,
-    write_health: Arc<WriteHealth>,
+    health: Arc<HealthTracker>,
 }
 
 impl RocksBackend {
@@ -184,7 +184,7 @@ impl RocksBackend {
 
         // An empty batch does not show whether writes can succeed.
         if has_writes {
-            self.write_health.record(kind, result)
+            self.health.record_write(kind, result)
         } else {
             result
         }
@@ -207,8 +207,8 @@ impl RocksBackend {
         self.write_batch(kind, batch)
     }
 
-    pub(crate) fn write_health(&self) -> StorageHealth {
-        self.write_health.snapshot()
+    pub(crate) fn storage_health(&self) -> StorageHealth {
+        self.health.snapshot()
     }
 
     pub fn get_immutable_block_id(&self, slot: Slot) -> Result<Option<HeaderId>, ChainError> {
@@ -373,13 +373,13 @@ impl StorageBackend for RocksBackend {
 
         Ok(Self {
             rocks: Arc::new(db),
-            write_health: Arc::default(),
+            health: Arc::default(),
         })
     }
 
     fn store(&self, key: Bytes, value: Bytes) -> Result<(), <Self as StorageBackend>::Error> {
-        self.write_health
-            .record(WriteKind::KeyValueStore, self.rocks.put(key, value))
+        self.health
+            .record_write(WriteKind::KeyValueStore, self.rocks.put(key, value))
     }
 
     fn bulk_store<I>(&self, items: I) -> Result<(), <Self as StorageBackend>::Error>
@@ -508,8 +508,8 @@ impl StorageBackend for RocksBackend {
     fn remove(&self, key: &[u8]) -> Result<Option<Bytes>, <Self as StorageBackend>::Error> {
         let val = self.load(key)?;
         if val.is_some() {
-            self.write_health
-                .record(WriteKind::KeyRemoval, self.rocks.delete(key))?;
+            self.health
+                .record_write(WriteKind::KeyRemoval, self.rocks.delete(key))?;
         }
 
         Ok(val)
