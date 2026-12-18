@@ -199,8 +199,10 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
                 NonNegativeRatio::new(1, 2.try_into().expect("nonzero"))
                     .try_into()
                     .expect("1/2 is a valid slot activation coefficient");
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
+            // Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block =
+                NonZero::new(9).expect("nonzero");
         })
         .expect("The changed deployment must be valid.");
     config
@@ -540,4 +542,18 @@ fn is_log_file_for_node(path: &Path, log_file_prefix: &str) -> bool {
 fn read_log_file(path: &Path) -> String {
     fs::read_to_string(path)
         .unwrap_or_else(|source| panic!("failed to read log file {}: {source}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use lb_testing_framework::TopologyConfig;
+
+    use super::fast_chain_config;
+    use crate::common::deployment_check::{first_node_run_config, print_uncle_window};
+
+    #[test]
+    fn the_fast_chain_deployment_is_valid() {
+        let config = fast_chain_config(first_node_run_config(TopologyConfig::with_node_numbers(1)));
+        print_uncle_window("manual_cluster", &config);
+    }
 }

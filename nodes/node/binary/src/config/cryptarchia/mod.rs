@@ -83,6 +83,7 @@ impl ServiceConfig {
                 let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                 lb_chain_network_service::ChainNetworkEraSettings {
                     slot_activation_coeff: parameters.cryptarchia.slot_activation_coeff.get(),
+                    slot_duration: parameters.time.slot_duration(),
                     block_limits: parameters.cryptarchia.block_limits(),
                 }
             }),
@@ -141,6 +142,7 @@ impl ServiceConfig {
         };
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
             era_schedule,
+            message_traversal: message_traversal_per_era(eras),
             fork_fingerprints: eras.map(|era| era.parameters.fork_digest.fingerprint()),
             wallet_config: lb_chain_leader_service::LeaderWalletConfig {
                 funding_pk: user.leader.wallet.funding_pk,
@@ -149,6 +151,15 @@ impl ServiceConfig {
         };
         (chain_service_settings, chain_leader_settings)
     }
+}
+
+/// `T_M` of each era of `eras`, in slots, from the era's Blend record. A Blend
+/// round lasts a slot, so `T_M` in rounds is `T_M` in slots.
+pub(crate) fn message_traversal_per_era(eras: &EraSchedule<EraDefinition>) -> EraSchedule<u64> {
+    eras.map(|era| {
+        let EraRuleset::V1(parameters) = &era.parameters.ruleset;
+        parameters.blend.message_traversal_rounds()
+    })
 }
 
 /// The ledger config of an era.

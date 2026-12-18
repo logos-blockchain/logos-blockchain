@@ -400,7 +400,12 @@ where
         }
     }
 
-    /// Builds a list of block IDs using storage scan + engine path when needed
+    /// Builds a list of block IDs using storage scan + engine path when needed.
+    ///
+    /// The storage part follows the immutable blocks up to the latest one
+    /// that is an ancestor of the target: the target's fork point with the
+    /// LIB, if the target is in the engine. The engine part follows the block
+    /// tree from there to the target.
     async fn compute_path_from_storage_and_engine(
         &self,
         cryptarchia: &lb_cryptarchia_engine::Cryptarchia<HeaderId>,
@@ -409,8 +414,17 @@ where
         target_block_slot: Slot,
         limit: NonZeroUsize,
     ) -> Result<Vec<HeaderId>, GetBlocksError> {
+        let branches = cryptarchia.branches();
+        let fork_point = branches
+            .get(&target_block)
+            .and_then(|target| branches.lca(target, cryptarchia.lib_branch()));
+        let (join, join_slot) = fork_point
+            .map_or((target_block, target_block_slot), |fork_point| {
+                (fork_point.id(), fork_point.slot())
+            });
+
         let mut storage_path = self
-            .scan_immutable_block_ids(start_block_slot..=target_block_slot, limit)
+            .scan_immutable_block_ids(start_block_slot..=join_slot, limit)
             .await?;
 
         if let Some(last_id) = storage_path.last()
@@ -424,12 +438,21 @@ where
             return Ok(storage_path);
         };
 
-        let engine_path = Self::compute_path_from_engine(
+        // The join block is not sent twice if the storage part ends with it.
+        let joined = storage_path.last() == Some(&join);
+        let mut engine_path = Self::compute_path_from_engine(
             cryptarchia,
-            cryptarchia.lib(),
+            join,
             target_block,
-            remaining_limit,
+            if joined {
+                remaining_limit.saturating_add(1)
+            } else {
+                remaining_limit
+            },
         )?;
+        if joined {
+            engine_path.pop_front();
+        }
 
         storage_path.extend(engine_path.iter());
 
@@ -549,11 +572,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, num::NonZero};
+    use std::{collections::BTreeMap, num::NonZero, sync::Arc};
 
     use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
     use lb_core::{
-        block::{Block, BlockTransactions, UncleHeaders},
+        block::{Block, BlockTransactions, Uncles},
         era::ForkFingerprint,
         events::Events,
         mantle::{
@@ -562,7 +585,7 @@ mod tests {
         },
         proofs::leader_proof::test_utils::note_set_leader_inputs,
     };
-    use lb_cryptarchia_engine::{Config, UncleSlots};
+    use lb_cryptarchia_engine::Config;
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
@@ -650,6 +673,57 @@ mod tests {
         ];
 
         env.retrieve_and_validate_blocks(target_block, &known_blocks, &expected)
+            .await;
+    }
+
+    /// A fork from an ancestor of the LIB is served from a known block found
+    /// only in storage: through the immutable blocks up to the fork point,
+    /// then through the block tree.
+    ///
+    /// s0 - s1 - s2 - A - B - C(LIB) - D
+    ///                 \
+    ///                  F
+    #[tokio::test]
+    async fn test_storage_to_engine_path_to_a_fork_below_the_lib() {
+        let mut env = TestEnv::new().await;
+
+        let storage_blocks = env.create_storage_only_blocks(3).await;
+        let s2 = storage_blocks[2];
+        env.cryptarchia = lb_cryptarchia_engine::Cryptarchia::from_lib(
+            s2,
+            storage_blocks[1],
+            Arc::new(env.cryptarchia.era_schedule().clone()),
+            lb_cryptarchia_engine::State::Bootstrapping,
+            3.into(),
+            3,
+            &[],
+        );
+        let mut add = async |parent, slot: u64, immutable: bool| {
+            let block = env.build_block_with_parent(parent, slot.into()).unwrap();
+            let id = block.header().id();
+            env.cryptarchia
+                .receive_block(id, parent, slot.into(), &[])
+                .unwrap();
+            if immutable {
+                env.store_block_in_storage(&block, id, slot.into()).await;
+            } else {
+                env.store_block_only(&block, id).await;
+            }
+            id
+        };
+        let a = add(s2, 4, true).await;
+        let b = add(a, 5, true).await;
+        let f = add(a, 6, false).await;
+        let c = add(b, 7, true).await;
+        add(c, 8, false).await;
+        let (cryptarchia, _) = env.cryptarchia.online();
+        env.cryptarchia = cryptarchia;
+        assert_eq!(env.cryptarchia.lib(), c);
+        assert!(env.cryptarchia.branches().get(&f).is_some());
+
+        let known_blocks = HashSet::from([storage_blocks[0]]);
+        let expected = vec![storage_blocks[1], s2, a, f];
+        env.retrieve_and_validate_blocks(f, &known_blocks, &expected)
             .await;
     }
 
@@ -749,6 +823,7 @@ mod tests {
             let (service, storage_relay) = Self::setup_storage().await;
             let cryptarchia = Self::new_cryptarchia(
                 HeaderId::from([0; 32]),
+                Slot::genesis(),
                 ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             );
             let proof = Self::make_test_proof();
@@ -852,6 +927,7 @@ mod tests {
                 if i == 0 {
                     self.cryptarchia = Self::new_cryptarchia(
                         *header_id,
+                        *slot,
                         self.cryptarchia
                             .era_schedule()
                             .genesis()
@@ -862,7 +938,7 @@ mod tests {
 
                 if i > 0 {
                     self.cryptarchia
-                        .receive_block(*header_id, *prev_header, *slot, UncleSlots::default())
+                        .receive_block(*header_id, *prev_header, *slot, &[])
                         .expect("Failed to add block to cryptarchia");
                 }
 
@@ -883,7 +959,7 @@ mod tests {
                 prev_header,
                 slot,
                 ForkFingerprint::new([0; 2]),
-                UncleHeaders::empty(),
+                Uncles::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),
                 u32::MAX,
@@ -899,7 +975,7 @@ mod tests {
             slot: Slot,
         ) {
             self.cryptarchia
-                .receive_block(header_id, prev_header, slot, UncleSlots::default())
+                .receive_block(header_id, prev_header, slot, &[])
                 .expect("Failed to add block to cryptarchia");
 
             self.store_block_in_storage(block, header_id, slot).await;
@@ -1055,6 +1131,7 @@ mod tests {
 
         fn new_cryptarchia(
             lib: HeaderId,
+            lib_slot: Slot,
             slot_activation_coeff: ProperFraction,
         ) -> lb_cryptarchia_engine::Cryptarchia<HeaderId> {
             <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
@@ -1068,9 +1145,9 @@ mod tests {
                     4,
                 )),
                 lb_cryptarchia_engine::State::Bootstrapping,
-                0.into(),
+                lib_slot,
                 0,
-                UncleSlots::default(),
+                &[],
             )
         }
     }

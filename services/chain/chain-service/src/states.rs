@@ -53,22 +53,23 @@ pub fn saved_tip_era(recovery_data: &RecoveryData) -> Result<Option<TipEra>, Dyn
 
 /// The state the chain service saves on a timer, to restart from.
 ///
-/// It does not hold the ledger state of the LIB: that is the
-/// [`lb_ledger::LibState`] saved in the nullifier DB each time the LIB
-/// moves, which a restart starts from. The LIB saved here may be older.
+/// It holds no ledger state: a restart starts from the
+/// [`lb_ledger::LibState`] saved in the nullifier DB each time the LIB moves,
+/// with the state of the base of the DB. The LIB saved here may be older.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CryptarchiaConsensusState {
     pub(crate) tip: HeaderId,
+    /// The tips of the block tree.
+    pub(crate) tips: Vec<HeaderId>,
+    /// The blocks of the tree for which `broadcast` holds.
+    pub(crate) broadcast: Vec<HeaderId>,
     pub(crate) tip_era: TipEra,
     pub(crate) lib: HeaderId,
     pub(crate) lib_block_length: u64,
     pub(crate) lib_block_slot: Slot,
-    /// The uncle slots in the LIB header.
-    /// These are unlikely to be used for future uncle selections,
-    /// given the depth of LIB. But, we save them because any blocks
-    /// in cryptarchia-engine must be restored to the same state as before
-    /// shutdown.
-    pub(crate) lib_block_uncle_slots: lb_cryptarchia_engine::UncleSlots,
+    /// The uncle entries of the LIB, saved so that the engine restores the
+    /// LIB as it held it before shutdown.
+    pub(crate) lib_block_uncles: Vec<lb_cryptarchia_engine::UncleEntry<HeaderId>>,
     pub(crate) genesis_id: HeaderId,
     /// Set of blocks that have been pruned from the engine but have not yet
     /// been deleted from the persistence layer because of some unexpected
@@ -109,17 +110,24 @@ impl CryptarchiaConsensusState {
         }
         let lib_block_length = lib.length();
         let lib_block_slot = lib.slot();
-        let lib_block_uncle_slots = lib.uncle_slots().clone();
+        let lib_block_uncles = lib.uncles().map(|(entry, _)| entry).collect();
 
         let tip = cryptarchia.consensus.tip_branch();
         Ok(Self {
             tip: tip.id(),
+            tips: cryptarchia
+                .consensus
+                .branches()
+                .branches()
+                .map(lb_cryptarchia_engine::Branch::id)
+                .collect(),
+            broadcast: cryptarchia.consensus.broadcast_blocks().copied().collect(),
             tip_era: TipEra::at(tip.slot(), fork_digests),
             lib: lib.id(),
             genesis_id: cryptarchia.genesis_id,
             lib_block_length,
             lib_block_slot,
-            lib_block_uncle_slots,
+            lib_block_uncles,
             storage_blocks_to_remove,
             immutable_blocks_to_index,
             last_engine_state: Some(LastEngineState {
@@ -143,6 +151,8 @@ impl ServiceState for CryptarchiaConsensusState {
 
         Ok(Self {
             tip: genesis_id,
+            tips: vec![genesis_id],
+            broadcast: Vec::new(),
             tip_era: TipEra {
                 slot: Slot::genesis(),
                 fork_digest: *genesis_fork_digest,
@@ -150,7 +160,7 @@ impl ServiceState for CryptarchiaConsensusState {
             lib: genesis_id,
             lib_block_length: 0,
             lib_block_slot: Slot::default(),
-            lib_block_uncle_slots: lb_cryptarchia_engine::UncleSlots::default(),
+            lib_block_uncles: Vec::new(),
             genesis_id,
             storage_blocks_to_remove: HashSet::new(),
             immutable_blocks_to_index: BTreeMap::new(),
@@ -178,7 +188,7 @@ mod tests {
         era::AcceptedForkDigests,
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
-    use lb_cryptarchia_engine::{State::Bootstrapping, UncleSlots};
+    use lb_cryptarchia_engine::{State::Bootstrapping, UncleEntry};
     use lb_ledger::{
         config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
         mantle::sdp::{ServiceRewardsParameters, rewards},
@@ -224,7 +234,7 @@ mod tests {
             security_param,
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().expect("1 > 0"),
-            12,
+            NonZero::new(12).unwrap(),
             4,
         );
         let epoch_config = lb_cryptarchia_engine::EpochConfig {
@@ -327,73 +337,33 @@ mod tests {
             // Add 3 more blocks to canonical chain. `b0`, `b1`, `b2`, and `b3`
             // represent the canonical chain now.
             cryptarchia
-                .receive_block(
-                    [1; 32].into(),
-                    genesis_header_id,
-                    1.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([1; 32].into(), genesis_header_id, 1.into(), &[])
                 .expect("Block 1 to be added successfully on top of block 0.");
             cryptarchia
-                .receive_block(
-                    [2; 32].into(),
-                    [1; 32].into(),
-                    2.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([2; 32].into(), [1; 32].into(), 2.into(), &[])
                 .expect("Block 2 to be added successfully on top of block 1.");
             cryptarchia
-                .receive_block(
-                    [3; 32].into(),
-                    [2; 32].into(),
-                    3.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([3; 32].into(), [2; 32].into(), 3.into(), &[])
                 .expect("Block 3 to be added successfully on top of block 2.");
             // Add a 2-block fork from genesis
             cryptarchia
-                .receive_block(
-                    [4; 32].into(),
-                    genesis_header_id,
-                    1.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([4; 32].into(), genesis_header_id, 1.into(), &[])
                 .expect("Block 4 to be added successfully on top of block 0.");
             cryptarchia
-                .receive_block(
-                    [5; 32].into(),
-                    [4; 32].into(),
-                    2.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([5; 32].into(), [4; 32].into(), 2.into(), &[])
                 .expect("Block 5 to be added successfully on top of block 4.");
             // Add a second single-block fork from genesis
             cryptarchia
-                .receive_block(
-                    [6; 32].into(),
-                    genesis_header_id,
-                    1.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([6; 32].into(), genesis_header_id, 1.into(), &[])
                 .expect("Block 6 to be added successfully on top of block 0.");
             // Add a single-block fork from the block after genesis (block `1`)
             cryptarchia
-                .receive_block(
-                    [7; 32].into(),
-                    [1; 32].into(),
-                    2.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([7; 32].into(), [1; 32].into(), 2.into(), &[])
                 .expect("Block 7 to be added successfully on top of block 1.");
             // Add a single-block fork from the second block after genesis
             // (block `2`)
             cryptarchia
-                .receive_block(
-                    [8; 32].into(),
-                    [2; 32].into(),
-                    3.into(),
-                    UncleSlots::default(),
-                )
+                .receive_block([8; 32].into(), [2; 32].into(), 3.into(), &[])
                 .expect("Block 8 to be added successfully on top of block 2.");
 
             cryptarchia.online()
@@ -454,7 +424,7 @@ mod tests {
             security_param,
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
             1f64.try_into().expect("1 > 0"),
-            12,
+            NonZero::new(12).unwrap(),
             4,
         );
         let epoch_config = lb_cryptarchia_engine::EpochConfig {
@@ -550,9 +520,17 @@ mod tests {
         let mut parent = genesis_header_id;
         for (i, &block_id) in block_ids.iter().enumerate() {
             let slot = (i as u64 + 1).into();
-            let uncle_slots = UncleSlots::try_new(vec![Slot::from(i as u64)], 4).unwrap();
+            // Entries the node cannot settle, on blocks that become immutable.
+            let uncles = if i < 3 {
+                vec![UncleEntry {
+                    id: [0xee; 32].into(),
+                    slot: Slot::from(i as u64),
+                }]
+            } else {
+                Vec::new()
+            };
             engine
-                .receive_block(block_id, parent, slot, uncle_slots)
+                .receive_block(block_id, parent, slot, &uncles)
                 .unwrap_or_else(|_| panic!("Block {block_id} should be added successfully"));
             parent = block_id;
         }
@@ -614,7 +592,10 @@ mod tests {
         assert_eq!(restored_lib.parent(), original_lib.parent());
         assert_eq!(restored_lib.slot(), original_lib.slot());
         assert_eq!(restored_lib.length(), original_lib.length());
-        assert_eq!(restored_lib.uncle_slots(), original_lib.uncle_slots());
+        assert_eq!(
+            restored_lib.uncles().collect::<Vec<_>>(),
+            original_lib.uncles().collect::<Vec<_>>()
+        );
 
         // Replay blocks between LIB and tip (as initialize_cryptarchia does).
         // Walk from tip back to LIB to find the blocks to replay.
@@ -629,10 +610,10 @@ mod tests {
         for (block_id, slot) in blocks_to_replay {
             let branch = engine.branches().get(&block_id).unwrap();
             let parent_id = branch.parent();
-            let uncle_slots = branch.uncle_slots().clone();
+            let uncles = branch.uncles().map(|(entry, _)| entry).collect::<Vec<_>>();
             restored
                 .consensus
-                .receive_block(block_id, parent_id, slot, uncle_slots)
+                .receive_block(block_id, parent_id, slot, &uncles)
                 .unwrap_or_else(|_| panic!("Replay of {block_id} should succeed"));
             assert_eq!(
                 restored.consensus.branches().get(&block_id).unwrap(),

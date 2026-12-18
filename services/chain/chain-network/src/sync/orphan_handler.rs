@@ -15,8 +15,8 @@ use tracing::{debug, error, warn};
 
 use crate::{
     metrics,
-    network::{BoxedStream, NetworkAdapter},
-    sync::{LOG_TARGET, rejected_blocks::RejectedBlocks},
+    network::{BoxedStream, NetworkAdapter, ended_with_its_era},
+    sync::{LOG_TARGET, local_tips::LocalTips, rejected_blocks::RejectedBlocks},
 };
 
 type PendingNetworkRequest<Block> =
@@ -42,12 +42,14 @@ where
     pending_orphans_queue: HashMap<HeaderId, OrphanInfo>,
     /// Network interface
     network_adapter: NetAdapter,
+    /// The known blocks each request sends.
+    local_tips: LocalTips,
     /// Current state of the downloader with associated data
     state: DownloaderState<NetAdapter::Block>,
     /// Maximum number of orphans to queue
     max_pending_orphans: NonZeroUsize,
     /// Negative cache of block IDs the orphan pipeline should skip
-    /// (known-invalid or older-than-LIB).
+    /// (known-invalid or outside the uncle window).
     rejected_blocks: RejectedBlocks,
     /// Waker to notify when new work is available
     waker: Option<Waker>,
@@ -63,24 +65,13 @@ pub struct OrphanInfo {
     /// `None` for orphans enqueued from a peer-polled tip where the parent is
     /// not yet known locally.
     parent_id: Option<HeaderId>,
-    /// Local tip
-    tip: HeaderId,
-    /// The latest immutable block
-    lib: HeaderId,
 }
 
 impl OrphanInfo {
-    const fn new(
-        block_id: HeaderId,
-        parent_id: Option<HeaderId>,
-        local_tip: HeaderId,
-        lib: HeaderId,
-    ) -> Self {
+    const fn new(block_id: HeaderId, parent_id: Option<HeaderId>) -> Self {
         Self {
             orphan_id: block_id,
             parent_id,
-            tip: local_tip,
-            lib,
         }
     }
 }
@@ -124,12 +115,14 @@ where
 {
     pub fn new(
         network_adapter: NetAdapter,
+        local_tips: LocalTips,
         max_pending_orphans: NonZeroUsize,
         max_rejected_cache_size: usize,
     ) -> Self {
         Self {
             pending_orphans_queue: HashMap::new(),
             network_adapter,
+            local_tips,
             state: DownloaderState::Idle,
             max_pending_orphans,
             rejected_blocks: RejectedBlocks::new(max_rejected_cache_size),
@@ -163,8 +156,6 @@ where
         &mut self,
         block_id: HeaderId,
         parent_id: Option<HeaderId>, // `None` if the caller knows only `block_id`
-        current_tip: HeaderId,
-        lib: HeaderId,
     ) -> Result<(), OrphanEnqueueError> {
         if self
             .rejected_blocks
@@ -221,13 +212,11 @@ where
             });
         }
 
-        self.pending_orphans_queue.insert(
-            block_id,
-            OrphanInfo::new(block_id, parent_id, current_tip, lib),
-        );
+        self.pending_orphans_queue
+            .insert(block_id, OrphanInfo::new(block_id, parent_id));
         debug!(
             target: LOG_TARGET,
-            ?block_id, ?current_tip, ?lib, queue_size = self.pending_orphans_queue.len(),
+            ?block_id, queue_size = self.pending_orphans_queue.len(),
             "Orphan block enqueued for sync"
         );
 
@@ -260,32 +249,45 @@ where
         }
     }
 
+    /// Each request sends the known blocks of the local tree read when it is
+    /// built.
     async fn request_blocks_stream(
         network: NetAdapter,
+        local_tips: LocalTips,
         orphan_info: OrphanInfo,
         known_blocks: AdditionalBlocks,
         download_started_at: Instant,
     ) -> Result<ActiveDownload<NetAdapter::Block>, DynError> {
         // `request_blocks_from_peers` fans out to multiple peers in parallel.
         // So, we don't do retry. A single try with multiple peers is enough.
-        // It's better to drain the orphan queue quicker.
-        match network
-            .request_blocks_from_peers(
-                orphan_info.orphan_id,
-                orphan_info.tip,
-                orphan_info.lib,
-                known_blocks,
-            )
-            .await
-        {
-            Ok(stream) => Ok(ActiveDownload::new(
-                orphan_info,
-                stream,
-                download_started_at,
-            )),
-            Err(err) => {
-                metrics::orphan_observe_parent_fetch_err();
-                Err(err)
+        // It's better to drain the orphan queue quicker. A request dropped at
+        // the end of its era has not failed: it is sent again, under the era
+        // in force.
+        loop {
+            let tips = local_tips.read().await?;
+            match network
+                .request_blocks_from_peers(
+                    orphan_info.orphan_id,
+                    tips.best_tip,
+                    tips.lib,
+                    known_blocks.clone(),
+                )
+                .await
+            {
+                Ok(stream) => {
+                    return Ok(ActiveDownload::new(
+                        orphan_info,
+                        stream,
+                        download_started_at,
+                    ));
+                }
+                Err(err) if ended_with_its_era(&err) => {
+                    debug!(target: LOG_TARGET, ?orphan_info, "the orphan request ended with its era; sending it again");
+                }
+                Err(err) => {
+                    metrics::orphan_observe_parent_fetch_err();
+                    return Err(err);
+                }
             }
         }
     }
@@ -365,6 +367,7 @@ where
                 debug!(target: LOG_TARGET, ?orphan_info, ?known_blocks, "Starting new orphan block download");
                 let request_blocks_stream_fut = Self::request_blocks_stream(
                     self.network_adapter.clone(),
+                    self.local_tips.clone(),
                     orphan_info,
                     known_blocks,
                     Instant::now(),
@@ -425,6 +428,29 @@ where
                         cx.waker().wake_by_ref();
                         Poll::Ready(Some(block))
                     }
+                    Poll::Ready(Some(Err(e))) if ended_with_its_era(&e) => {
+                        // Not a failed download: it goes on from the last
+                        // block received, under the era in force.
+                        let orphan_info = download.orphan_info.clone();
+                        let known_blocks = download
+                            .last_block_id
+                            .map_or_else(AdditionalBlocks::empty, AdditionalBlocks::from);
+                        let download_started_at = download.download_started_at;
+                        debug!(target: LOG_TARGET, ?orphan_info, "the orphan download ended with its era; requesting again");
+
+                        let request_blocks_stream_fut = Self::request_blocks_stream(
+                            self.network_adapter.clone(),
+                            self.local_tips.clone(),
+                            orphan_info,
+                            known_blocks,
+                            download_started_at,
+                        );
+                        self.state =
+                            DownloaderState::Requesting(Box::pin(request_blocks_stream_fut));
+
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
                     Poll::Ready(Some(Err(e))) => {
                         error!(target: LOG_TARGET, "Error while fetching blocks: {e}");
 
@@ -449,6 +475,7 @@ where
 
                             let request_blocks_stream_fut = Self::request_blocks_stream(
                                 self.network_adapter.clone(),
+                                self.local_tips.clone(),
                                 orphan_info,
                                 known_blocks,
                                 download_started_at,
@@ -502,27 +529,31 @@ pub enum OrphanEnqueueError {
 mod tests {
     use std::{
         pin,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
 
     use futures::stream;
-    use lb_cryptarchia_sync::TipResponse;
+    use lb_cryptarchia_sync::{ChainSyncError, ChainSyncErrorKind, TipResponse};
     use lb_network_service::{
-        backends::mock::Mock,
+        backends::{libp2p::PeerId, mock::Mock},
         message::{BackendNetworkMsg, ChainSyncEvent},
     };
     use overwatch::services::relay::OutboundRelay;
     use tokio::time::timeout;
 
     use super::*;
+    use crate::sync::local_tips::KnownTips;
 
     type TestBlock = HeaderId;
     type OrphanResults = Vec<Result<TestBlock, String>>;
 
     fn create_downloader() -> OrphanBlocksDownloader<MockNetworkAdapter, usize> {
         let network = MockNetworkAdapter::new();
-        OrphanBlocksDownloader::new(network, ORPHAN_CACHE_SIZE, REJECTED_CACHE_SIZE)
+        OrphanBlocksDownloader::new(network, test_tips(), ORPHAN_CACHE_SIZE, REJECTED_CACHE_SIZE)
     }
 
     fn create_downloader_with_responses<T>(
@@ -552,7 +583,7 @@ mod tests {
             }
         }
 
-        OrphanBlocksDownloader::new(network, ORPHAN_CACHE_SIZE, REJECTED_CACHE_SIZE)
+        OrphanBlocksDownloader::new(network, test_tips(), ORPHAN_CACHE_SIZE, REJECTED_CACHE_SIZE)
     }
 
     trait IntoBlockResult {
@@ -620,10 +651,22 @@ mod tests {
         known_block: Option<HeaderId>,
     }
 
+    /// A response item that ends its response with its era.
+    const ERA_ENDED: &str = "era ended";
+
+    fn era_ended() -> DynError {
+        Box::new(ChainSyncError::new(
+            PeerId::random(),
+            ChainSyncErrorKind::EraEnded,
+        ))
+    }
+
     #[derive(Clone)]
     struct MockNetworkAdapter {
         requests: Arc<Mutex<Vec<Request>>>,
         responses: Arc<Mutex<HashMap<ResponseKey, OrphanResults>>>,
+        /// How many requests, first, end with their era.
+        era_ended_requests: Arc<AtomicUsize>,
     }
 
     impl Unpin for MockNetworkAdapter {}
@@ -633,6 +676,7 @@ mod tests {
             Self {
                 requests: Arc::new(Mutex::new(Vec::new())),
                 responses: Arc::new(Mutex::new(HashMap::new())),
+                era_ended_requests: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -713,6 +757,13 @@ mod tests {
             };
 
             self.requests.lock().unwrap().push(request);
+            if self
+                .era_ended_requests
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(era_ended());
+            }
 
             let key = ResponseKey {
                 orphan_id: target_block,
@@ -723,7 +774,15 @@ mod tests {
                 return Err("No response for this request".into());
             };
             let stream = stream::iter(blocks)
-                .map(|result| result.map(|block| (block, block)).map_err(Into::into))
+                .map(|result| {
+                    result.map(|block| (block, block)).map_err(|error| {
+                        if error == ERA_ENDED {
+                            era_ended()
+                        } else {
+                            error.into()
+                        }
+                    })
+                })
                 .boxed();
             Ok(Box::new(stream))
         }
@@ -737,21 +796,23 @@ mod tests {
     const TEST_TIP: [u8; 32] = [10u8; 32];
     const TEST_LIB: [u8; 32] = [11u8; 32];
 
+    fn test_tips() -> LocalTips {
+        LocalTips::fixed(TEST_TIP.into(), TEST_LIB.into())
+    }
+
     #[tokio::test]
     async fn test_disabled_rejected_cache_is_noop() {
         // capacity = 0 disables the cache: inserts and lookups must be no-ops.
         let network = MockNetworkAdapter::new();
         let mut downloader: OrphanBlocksDownloader<_, usize> =
-            OrphanBlocksDownloader::new(network, ORPHAN_CACHE_SIZE, 0);
+            OrphanBlocksDownloader::new(network, test_tips(), ORPHAN_CACHE_SIZE, 0);
 
         let block: HeaderId = [1u8; 32].into();
         downloader.insert_rejected_block(block);
 
         // Even though we just "inserted", the disabled cache should not block
         // the enqueue.
-        downloader
-            .enqueue_orphan(block, None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(block, None).unwrap();
         assert!(downloader.pending_orphans_queue.contains_key(&block));
     }
 
@@ -763,7 +824,7 @@ mod tests {
         downloader.insert_rejected_block(block);
 
         assert!(matches!(
-            downloader.enqueue_orphan(block, None, TEST_TIP.into(), TEST_LIB.into()),
+            downloader.enqueue_orphan(block, None),
             Err(OrphanEnqueueError::Rejected)
         ));
         assert!(downloader.pending_orphans_queue.is_empty());
@@ -778,7 +839,7 @@ mod tests {
         downloader.insert_rejected_block(parent);
 
         assert!(matches!(
-            downloader.enqueue_orphan(child, Some(parent), TEST_TIP.into(), TEST_LIB.into()),
+            downloader.enqueue_orphan(child, Some(parent)),
             Err(OrphanEnqueueError::Rejected)
         ));
         assert!(downloader.pending_orphans_queue.is_empty());
@@ -792,17 +853,11 @@ mod tests {
         // Those two should be skipped at dequeue time.
         let mut downloader =
             create_downloader_with_responses(&chain, vec![(3, vec![vec![0, 1, 2, 3]])]);
-        downloader
-            .enqueue_orphan(chain[0], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[0], None).unwrap();
         downloader.insert_rejected_block(chain[0]);
-        downloader
-            .enqueue_orphan(chain[1], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[1], None).unwrap();
         downloader.insert_rejected_block(chain[1]);
-        downloader
-            .enqueue_orphan(chain[3], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[3], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
         let received_blocks = collect_next_blocks(&mut downloader, 4).await;
@@ -829,9 +884,7 @@ mod tests {
         let mut added_orphans = Vec::new();
         for i in 0..downloader.max_pending_orphans.get() {
             let orphan = [i as u8; 32].into();
-            downloader
-                .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
-                .unwrap();
+            downloader.enqueue_orphan(orphan, None).unwrap();
             added_orphans.push(orphan);
         }
 
@@ -846,7 +899,7 @@ mod tests {
 
         let extra_orphan = [255u8; 32].into();
         assert!(matches!(
-            downloader.enqueue_orphan(extra_orphan, None, TEST_TIP.into(), TEST_LIB.into()),
+            downloader.enqueue_orphan(extra_orphan, None),
             Err(OrphanEnqueueError::QueueFull { .. })
         ));
 
@@ -870,14 +923,10 @@ mod tests {
         let parent: HeaderId = [1u8; 32].into();
         let child: HeaderId = [2u8; 32].into();
 
-        downloader
-            .enqueue_orphan(parent, None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(parent, None).unwrap();
         assert!(downloader.pending_orphans_queue.contains_key(&parent));
 
-        downloader
-            .enqueue_orphan(child, Some(parent), TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(child, Some(parent)).unwrap();
 
         assert!(!downloader.pending_orphans_queue.contains_key(&parent));
         assert!(downloader.pending_orphans_queue.contains_key(&child));
@@ -891,9 +940,7 @@ mod tests {
         let mut added_orphans = Vec::new();
         for i in 0..downloader.max_pending_orphans.get() {
             let orphan: HeaderId = [i as u8; 32].into();
-            downloader
-                .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
-                .unwrap();
+            downloader.enqueue_orphan(orphan, None).unwrap();
             added_orphans.push(orphan);
         }
 
@@ -901,12 +948,7 @@ mod tests {
         let parent_in_queue = added_orphans[0];
 
         downloader
-            .enqueue_orphan(
-                descendant,
-                Some(parent_in_queue),
-                TEST_TIP.into(),
-                TEST_LIB.into(),
-            )
+            .enqueue_orphan(descendant, Some(parent_in_queue))
             .unwrap();
 
         assert!(
@@ -929,12 +971,10 @@ mod tests {
         let child: HeaderId = [2u8; 32].into();
         let absent_parent: HeaderId = [99u8; 32].into();
 
-        downloader
-            .enqueue_orphan(other, None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(other, None).unwrap();
 
         downloader
-            .enqueue_orphan(child, Some(absent_parent), TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(child, Some(absent_parent))
             .unwrap();
 
         assert!(downloader.pending_orphans_queue.contains_key(&other));
@@ -955,6 +995,7 @@ mod tests {
             MockNetworkAdapter::new().with_stream(parent, None, vec![Ok(ancestor), Ok(parent)]);
         let downloader = OrphanBlocksDownloader::<_, usize>::new(
             network,
+            test_tips(),
             ORPHAN_CACHE_SIZE,
             REJECTED_CACHE_SIZE,
         );
@@ -963,7 +1004,7 @@ mod tests {
         downloader
             .as_mut()
             .get_mut()
-            .enqueue_orphan(parent, None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(parent, None)
             .unwrap();
 
         // Drive one poll: `ancestor` is yielded, `parent`'s download is active.
@@ -978,7 +1019,7 @@ mod tests {
         downloader
             .as_mut()
             .get_mut()
-            .enqueue_orphan(descendant, Some(parent), TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(descendant, Some(parent))
             .unwrap();
 
         let downloader_ref = downloader.as_mut().get_mut();
@@ -1022,12 +1063,8 @@ mod tests {
                 ),
             ],
         );
-        downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
-        downloader
-            .enqueue_orphan(chain[6], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[2], None).unwrap();
+        downloader.enqueue_orphan(chain[6], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
         let received_blocks = collect_next_blocks(&mut downloader, 6).await;
@@ -1043,6 +1080,117 @@ mod tests {
         assert_eq!(&received_blocks, expected);
     }
 
+    /// A request dropped at the end of its era is sent again, for the same
+    /// orphan.
+    #[tokio::test]
+    async fn a_request_that_ends_with_its_era_is_sent_again() {
+        let chain = create_chain(3);
+        let network = MockNetworkAdapter::new().with_stream(
+            chain[2],
+            None,
+            vec![Ok(chain[0]), Ok(chain[1]), Ok(chain[2])],
+        );
+        network.era_ended_requests.store(1, Ordering::SeqCst);
+        let requests = Arc::clone(&network.requests);
+        let mut downloader: OrphanBlocksDownloader<_, usize> = OrphanBlocksDownloader::new(
+            network,
+            test_tips(),
+            ORPHAN_CACHE_SIZE,
+            REJECTED_CACHE_SIZE,
+        );
+        downloader.enqueue_orphan(chain[2], None).unwrap();
+
+        let mut downloader = pin::pin!(downloader);
+        let received_blocks = collect_next_blocks(&mut downloader, 3).await;
+
+        assert_eq!(received_blocks, chain);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    /// A download dropped at the end of its era goes on from the last block it
+    /// received.
+    #[tokio::test]
+    async fn a_download_that_ends_with_its_era_goes_on() {
+        let chain = create_chain(5);
+        let network = MockNetworkAdapter::new()
+            .with_stream(
+                chain[4],
+                None,
+                vec![Ok(chain[0]), Ok(chain[1]), Err(ERA_ENDED.to_owned())],
+            )
+            .with_stream(
+                chain[4],
+                Some(chain[1]),
+                vec![Ok(chain[2]), Ok(chain[3]), Ok(chain[4])],
+            );
+        let mut downloader: OrphanBlocksDownloader<_, usize> = OrphanBlocksDownloader::new(
+            network,
+            test_tips(),
+            ORPHAN_CACHE_SIZE,
+            REJECTED_CACHE_SIZE,
+        );
+        downloader.enqueue_orphan(chain[4], None).unwrap();
+
+        let mut downloader = pin::pin!(downloader);
+        let received_blocks = collect_next_blocks(&mut downloader, 5).await;
+
+        assert_eq!(received_blocks, chain);
+    }
+
+    /// Each request of a download sends the `best_tip()` and the LIB that are
+    /// in force when it is built, the request for the next batch included.
+    #[tokio::test]
+    async fn each_request_sends_the_known_tips_read_when_it_is_built() {
+        let chain = create_chain(5);
+        let network = MockNetworkAdapter::new()
+            .with_stream(
+                chain[4],
+                None,
+                vec![Ok(chain[0]), Ok(chain[1]), Ok(chain[2])],
+            )
+            .with_stream(chain[4], Some(chain[2]), vec![Ok(chain[3]), Ok(chain[4])]);
+        let requests = Arc::clone(&network.requests);
+        let first = KnownTips {
+            best_tip: TEST_TIP.into(),
+            lib: TEST_LIB.into(),
+        };
+        let tips = Arc::new(Mutex::new(first));
+        let read = Arc::clone(&tips);
+        let mut downloader: OrphanBlocksDownloader<_, usize> = OrphanBlocksDownloader::new(
+            network,
+            LocalTips::new(move || core::future::ready(Ok(*read.lock().unwrap()))),
+            ORPHAN_CACHE_SIZE,
+            REJECTED_CACHE_SIZE,
+        );
+        downloader.enqueue_orphan(chain[4], None).unwrap();
+        let mut downloader = pin::pin!(downloader);
+
+        assert_eq!(
+            collect_next_blocks(&mut downloader, 3).await,
+            chain[..3].to_vec()
+        );
+        let second = KnownTips {
+            best_tip: chain[2],
+            lib: chain[1],
+        };
+        *tips.lock().unwrap() = second;
+        assert_eq!(
+            collect_next_blocks(&mut downloader, 2).await,
+            chain[3..].to_vec()
+        );
+
+        let sent: Vec<_> = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| (request.local_tip, request.lib))
+            .collect();
+        assert_eq!(
+            sent,
+            [(first.best_tip, first.lib), (second.best_tip, second.lib)]
+        );
+    }
+
     #[tokio::test]
     async fn test_multiple_orphans() {
         let chain = create_chain(10);
@@ -1052,12 +1200,8 @@ mod tests {
             vec![(2, vec![vec![0, 1, 2]]), (7, vec![vec![5, 6, 7]])],
         );
 
-        downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
-        downloader
-            .enqueue_orphan(chain[7], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[2], None).unwrap();
+        downloader.enqueue_orphan(chain[7], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
         let received_blocks = collect_next_blocks(&mut downloader, 6).await;
@@ -1080,9 +1224,7 @@ mod tests {
         let mut downloader =
             create_downloader_with_responses(&chain, vec![(4, vec![vec![0, 1, 2], vec![3, 4]])]);
 
-        downloader
-            .enqueue_orphan(chain[4], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[4], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
         let received_blocks = collect_next_blocks(&mut downloader, 5).await;
@@ -1099,9 +1241,7 @@ mod tests {
             vec![(9, vec![vec![0, 1, 2], vec![3, 4, 5], Vec::<usize>::new()])],
         );
 
-        downloader
-            .enqueue_orphan(chain[9], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[9], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
 
@@ -1132,12 +1272,8 @@ mod tests {
             vec![(2, vec![vec![0, 1, 2]]), (7, vec![vec![5, 6, 7]])],
         );
 
-        downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
-        downloader
-            .enqueue_orphan(chain[7], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[2], None).unwrap();
+        downloader.enqueue_orphan(chain[7], None).unwrap();
 
         let mut received_blocks = Vec::new();
         let mut downloader = pin::pin!(downloader);
@@ -1176,20 +1312,13 @@ mod tests {
         let mut downloader =
             create_downloader_with_responses(&chain, vec![(4, vec![vec![0, 1, 2, 3, 4]])]);
 
-        downloader
-            .enqueue_orphan(chain[4], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[4], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
 
         if downloader.next().await.is_some() {
             assert!(matches!(
-                downloader.as_mut().get_mut().enqueue_orphan(
-                    chain[4],
-                    None,
-                    [20u8; 32].into(),
-                    [21u8; 32].into()
-                ),
+                downloader.as_mut().get_mut().enqueue_orphan(chain[4], None),
                 Err(OrphanEnqueueError::AlreadyDownloading)
             ));
 
@@ -1220,12 +1349,8 @@ mod tests {
             vec![(3, vec![vec![0, 1, 2, 3]]), (7, vec![vec![4, 5, 6, 7]])],
         );
 
-        downloader
-            .enqueue_orphan(chain[3], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
-        downloader
-            .enqueue_orphan(chain[7], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[3], None).unwrap();
+        downloader.enqueue_orphan(chain[7], None).unwrap();
 
         let mut received_blocks = Vec::new();
         let mut downloader = pin::pin!(downloader);
@@ -1259,9 +1384,7 @@ mod tests {
             vec![(2, vec![vec![0, 1, 2]]), (5, vec![vec![3, 4, 5]])],
         );
 
-        downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[2], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
 
@@ -1272,7 +1395,7 @@ mod tests {
         downloader
             .as_mut()
             .get_mut()
-            .enqueue_orphan(chain[5], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(chain[5], None)
             .unwrap();
 
         let second_batch = collect_next_blocks(&mut downloader, 3).await;
@@ -1289,9 +1412,7 @@ mod tests {
         let mut downloader =
             create_downloader_with_responses(&chain, vec![(2, vec![vec![0, 1, 2, 3, 4]])]);
 
-        downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
-            .unwrap();
+        downloader.enqueue_orphan(chain[2], None).unwrap();
 
         let mut downloader = pin::pin!(downloader);
         let received_blocks = collect_next_blocks(&mut downloader, 3).await;

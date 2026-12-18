@@ -1,15 +1,21 @@
-use futures::stream;
+use core::pin::pin;
+
+use futures::{
+    future::{Either, select},
+    stream,
+};
 use lb_log_targets::cryptarchia;
 use lb_utils::tokio::stream::ReadAhead;
-use libp2p::{PeerId, StreamProtocol};
+use libp2p::{PeerId, Stream, StreamProtocol};
 use libp2p_stream::Control;
-use tokio::{sync::oneshot, time, time::Duration};
+use tokio::{time, time::Duration};
 use tracing::{debug, warn};
 
 use crate::{
     BlocksRequest, TipResponse,
     libp2p::{
         behaviour::{BlocksResponseReader, BoxedStream, TipResponseReader},
+        era_end::Reply,
         errors::{ChainSyncError, ChainSyncErrorKind},
         messages::{BlocksResponse, RequestMessage},
         packing::unpack_from_reader,
@@ -38,20 +44,15 @@ impl Downloader {
         peer_id: PeerId,
         control: &mut Control,
         protocol_name: StreamProtocol,
-        reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
+        reply_sender: Reply<Result<TipResponse, ChainSyncError>>,
     ) -> Result<TipResponseReader, ChainSyncError> {
-        let mut stream = open_stream(peer_id, control, protocol_name).await?;
-
-        let tip_request = RequestMessage::Tip;
-        send_message(
-            peer_id,
-            &mut stream,
-            &tip_request,
-            RequestMessage::MAX_ENCODED_SIZE,
-        )
-        .await?;
-
-        Ok(TipResponseReader::new(peer_id, stream, reply_sender))
+        match send_request(peer_id, control, protocol_name, &RequestMessage::Tip).await {
+            Ok(stream) => Ok(TipResponseReader::new(peer_id, stream, reply_sender)),
+            Err(error) => {
+                reply_sender.fail(&error);
+                Err(error)
+            }
+        }
     }
 
     pub async fn send_blocks_request(
@@ -59,21 +60,16 @@ impl Downloader {
         mut control: Control,
         request: BlocksRequest,
         protocol_name: StreamProtocol,
-        reply_sender: oneshot::Sender<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
+        reply_sender: Reply<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
     ) -> Result<BlocksResponseReader, ChainSyncError> {
-        let mut stream = open_stream(peer_id, &mut control, protocol_name).await?;
-
         let blocks_request = RequestMessage::Blocks(request);
-
-        send_message(
-            peer_id,
-            &mut stream,
-            &blocks_request,
-            RequestMessage::MAX_ENCODED_SIZE,
-        )
-        .await?;
-
-        Ok(BlocksResponseReader::new(peer_id, stream, reply_sender))
+        match send_request(peer_id, &mut control, protocol_name, &blocks_request).await {
+            Ok(stream) => Ok(BlocksResponseReader::new(peer_id, stream, reply_sender)),
+            Err(error) => {
+                reply_sender.fail(&error);
+                Err(error)
+            }
+        }
     }
 
     pub async fn receive_tip_response(
@@ -85,6 +81,7 @@ impl Downloader {
             peer_id,
             reply_channel,
         } = tip_response_reader;
+        let era_end = reply_channel.era_end();
 
         let response = time::timeout(
             timeout,
@@ -94,15 +91,16 @@ impl Downloader {
         .map_err(|e| {
             warn!(target: LOG_TARGET, "Timeout while receiving tip from peer {}", peer_id);
             ChainSyncError::from((peer_id, e))
-        })?
-        .map_err(|e| ChainSyncError::from((peer_id, e)))
+        })
+        .and_then(|read| read.map_err(|e| ChainSyncError::from((peer_id, e))))
         .and_then(|response| match response {
             tip @ TipResponse::Tip { .. } => Ok(tip),
             TipResponse::Failure(reason) => Err(ChainSyncError {
                 peer: peer_id,
                 kind: ChainSyncErrorKind::RequestTipError(reason),
             }),
-        });
+        })
+        .map_err(|error| era_end.settle(error));
 
         if let Err(e) = reply_channel.send(response) {
             debug!(
@@ -126,39 +124,57 @@ impl Downloader {
         let libp2p_stream = blocks_response_reader.stream;
         let peer_id = blocks_response_reader.peer_id;
         let reply_channel = blocks_response_reader.reply_channel;
+        let era_end = reply_channel.era_end();
 
         #[expect(
             closure_returning_async_block,
             reason = "Signature expected by `try_unfold`"
         )]
-        let stream = stream::try_unfold(libp2p_stream, move |mut stream| async move {
-            let response =
-                time::timeout(timeout, unpack_from_reader(&mut stream, max_response_size)).await;
+        let stream = stream::try_unfold(
+            (libp2p_stream, era_end),
+            move |(mut stream, mut era_end)| async move {
+                // A response still being read at the end of the transition
+                // period of the era it was requested in ends there.
+                let response = {
+                    let ended = pin!(era_end.wait());
+                    let read = pin!(time::timeout(
+                        timeout,
+                        unpack_from_reader(&mut stream, max_response_size)
+                    ));
+                    match select(ended, read).await {
+                        Either::Left(((), _)) => None,
+                        Either::Right((response, _)) => Some(response),
+                    }
+                };
+                let Some(response) = response else {
+                    return Err(ChainSyncError::new(peer_id, ChainSyncErrorKind::EraEnded));
+                };
 
-            match response {
-                Ok(Ok(BlocksResponse::Block(block))) => Ok(Some((block, stream))),
-                Ok(Ok(BlocksResponse::NoMoreBlocks)) => {
-                    utils::close_stream(peer_id, stream).await?;
-                    Ok(None)
-                }
-                Ok(Ok(BlocksResponse::Failure(reason))) => {
-                    utils::close_stream(peer_id, stream).await?;
+                match response {
+                    Ok(Ok(BlocksResponse::Block(block))) => Ok(Some((block, (stream, era_end)))),
+                    Ok(Ok(BlocksResponse::NoMoreBlocks)) => {
+                        utils::close_stream(peer_id, stream).await?;
+                        Ok(None)
+                    }
+                    Ok(Ok(BlocksResponse::Failure(reason))) => {
+                        utils::close_stream(peer_id, stream).await?;
 
-                    Err(ChainSyncError {
-                        peer: peer_id,
-                        kind: ChainSyncErrorKind::BlockProviderUnavailable(reason),
-                    })
+                        Err(ChainSyncError {
+                            peer: peer_id,
+                            kind: ChainSyncErrorKind::BlockProviderUnavailable(reason),
+                        })
+                    }
+                    Ok(Err(e)) => {
+                        drop(utils::close_stream(peer_id, stream).await);
+                        Err(era_end.settle(ChainSyncError::from((peer_id, e))))
+                    }
+                    Err(e) => {
+                        drop(utils::close_stream(peer_id, stream).await);
+                        Err(era_end.settle(ChainSyncError::from((peer_id, e))))
+                    }
                 }
-                Ok(Err(e)) => {
-                    drop(utils::close_stream(peer_id, stream).await);
-                    Err(ChainSyncError::from((peer_id, e)))
-                }
-                Err(e) => {
-                    drop(utils::close_stream(peer_id, stream).await);
-                    Err(ChainSyncError::from((peer_id, e)))
-                }
-            }
-        });
+            },
+        );
 
         let boxed_stream: BoxedStream<_> =
             Box::new(
@@ -173,4 +189,22 @@ impl Downloader {
                 ),
             })
     }
+}
+
+/// Opens a stream to `peer_id` over `protocol_name` and sends `request` on it.
+async fn send_request(
+    peer_id: PeerId,
+    control: &mut Control,
+    protocol_name: StreamProtocol,
+    request: &RequestMessage,
+) -> Result<Stream, ChainSyncError> {
+    let mut stream = open_stream(peer_id, control, protocol_name).await?;
+    send_message(
+        peer_id,
+        &mut stream,
+        request,
+        RequestMessage::MAX_ENCODED_SIZE,
+    )
+    .await?;
+    Ok(stream)
 }

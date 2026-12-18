@@ -11,8 +11,9 @@ pub mod v1;
 /// The rules an era runs under, named by their version, with the values of
 /// their parameters in the layout that version defines.
 ///
-/// An era that only changes values keeps its ruleset. A change of behaviour,
-/// parameters or encoding needs a new one.
+/// An era that only changes values keeps its ruleset. Before genesis, a change
+/// of behaviour, parameters or encoding changes its ruleset in place, and test
+/// networks restart from a new genesis.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum EraRuleset {
     V1(v1::Parameters),

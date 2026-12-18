@@ -35,6 +35,12 @@ pub enum ChainSyncErrorKind {
 
     #[error("Timeout waiting response from peer: {0}")]
     Timeout(#[from] Elapsed),
+
+    /// The request was dropped at the end of the transition period of the era
+    /// it was sent in, or ended unanswered during that period. It is not a
+    /// failed request.
+    #[error("Dropped at the end of the era's transition period")]
+    EraEnded,
 }
 #[derive(Debug, Error, Clone)]
 #[error("Peer {peer}: {kind}")]
@@ -48,6 +54,13 @@ impl ChainSyncError {
     #[must_use]
     pub const fn new(peer: PeerId, kind: ChainSyncErrorKind) -> Self {
         Self { peer, kind }
+    }
+
+    /// Whether the request was dropped at the end of the transition period of
+    /// the era it was sent in.
+    #[must_use]
+    pub const fn is_era_ended(&self) -> bool {
+        matches!(self.kind, ChainSyncErrorKind::EraEnded)
     }
 }
 
@@ -119,6 +132,7 @@ impl Clone for ChainSyncErrorKind {
                 Self::BlockProviderUnavailable(reason.clone())
             }
             Self::Timeout(_e) => Self::RequestBlocksDownloadError("timeout".to_owned()),
+            Self::EraEnded => Self::EraEnded,
         }
     }
 }

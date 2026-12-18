@@ -168,8 +168,9 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
                 NonNegativeRatio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 2;
+            // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
+            // Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 5.try_into().unwrap();
 
             // Set a small inactivity period so the inactivity window is short
             // enough for the test to observe `active` being refreshed quickly.
@@ -237,4 +238,15 @@ async fn wait_for_declarations(
     })
     .await
     .expect("SDP declarations should become available")
+}
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = test_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+        &AtomicU64::new(0),
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window("sdp_activity", &config);
 }
