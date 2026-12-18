@@ -49,11 +49,14 @@ const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
     size as u16
 };
 
-/// The layout of the fixture messages: one blending header, and bodies of
+/// The layout of the fixture messages: three blending headers, and bodies of
 /// [`FIXTURE_PAYLOAD_BODY_SIZE`].
+///
+/// One blending header fixes only the key streams of indices `0` and `1`.
+/// Three fix every index a blending header takes.
 #[cfg(test)]
 const FIXTURE_LAYOUT: crate::encap::MessageLayout = crate::encap::MessageLayout {
-    num_blend_layers: core::num::NonZeroU64::new(1).unwrap(),
+    num_blend_layers: core::num::NonZeroU64::new(3).unwrap(),
     payload_body_size: FIXTURE_PAYLOAD_BODY_SIZE,
 };
 
@@ -175,17 +178,27 @@ codec_fixtures!(
 
 // -- Encapsulated message --------------------------------------------------
 //
-// All three message types encode to the same bytes: a genuine, deterministi
-// single-layer encapsulation built by [`wire_fixture_message`].
+// All three message types encode to the same bytes: a genuine, deterministic
+// three-layer encapsulation built by [`wire_fixture_message`].
+//
+// The `.hex` files were built from the key stream rule of the Message
+// Encapsulation specification by an implementation independent of this crate,
+// taking the reconstructable blending headers as this crate builds them
+// (`BlendingHeader::pseudo_random`). If they fail after a key stream change,
+// fix the code: do not regenerate them from this crate's output, which accepts
+// whatever the key stream code does.
 
+/// Layer `i` (from `0`) has the recipient key `[1 + 3i; 32]` and the ephemeral
+/// key `[2 + 3i; 32]`, and the outer sender has the key `[3; 32]`.
 fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
-    let recipient_signing_key = UnsecuredEd25519Key::from_bytes(&[1u8; 32]);
-    let inputs = [EncapsulationInput::new(
-        UnsecuredEd25519Key::from_bytes(&[2u8; 32]),
-        &recipient_signing_key.public_key(),
-        VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
-        VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
-    )];
+    let inputs = [0u8, 1, 2].map(|i| {
+        EncapsulationInput::new(
+            UnsecuredEd25519Key::from_bytes(&[2 + 3 * i; 32]),
+            &UnsecuredEd25519Key::from_bytes(&[1 + 3 * i; 32]).public_key(),
+            VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
+            VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
+        )
+    });
 
     let payload_body = full_length_body(b"well-known blend message payload");
 
