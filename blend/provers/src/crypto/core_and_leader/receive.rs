@@ -5,7 +5,6 @@ use lb_blend_message::{
     encap::{
         ProofsVerifier as ProofsVerifierTrait,
         decapsulated::{DecapsulatedMessage, DecapsulationOutput},
-        encapsulated::EncapsulatedMessage,
         validated::RequiredProofOfSelectionVerificationInputs,
     },
     reward::BlendingToken,
@@ -92,14 +91,6 @@ where
         )
     }
 
-    /// Validate the public header of an [`EncapsulatedMessage`].
-    pub fn validate_message_header(
-        &self,
-        message: EncapsulatedMessage,
-    ) -> Result<EncapsulatedMessageWithVerifiedPublicHeader, Error> {
-        message.verify_public_header(&self.proofs_verifier)
-    }
-
     /// Semantically similar to [`Self::decapsulate_message`], but it does not
     /// stop after decapsulating the outermost layer. It stops only when a layer
     /// cannot be decapsulated or when the decapsulation is completed.
@@ -141,24 +132,11 @@ where
                     blending_token,
                 } => {
                     collected_blending_tokens.push(blending_token.clone());
-                    // If we find a message with an invalid public header after
-                    // a successful decapsulation, we still
-                    // bubble it up for the scheduler to
-                    // schedule it. At the time of release, the message will be
-                    // ignored since its public header cannot be verified. This
-                    // is not the most efficient way, but
-                    // it's the less invasive way since by decapsulation we
-                    // currently mean decrypting an encrypted Blend header. No
-                    // additional checks are performed on
-                    // the nested public header. The spec simply ignores the
-                    // message, and so we do.
-                    let Ok(message_with_validated_public_header) =
-                        self.validate_message_header((**remaining_encapsulated_message).clone())
-                    else {
-                        break;
-                    };
+                    // Decapsulation verified the public header of the remaining
+                    // message, so it is decapsulated again as it is. If that
+                    // fails, the remaining message is the one released.
                     let Ok(nested_layer_decapsulation_output) =
-                        self.decapsulate_message(message_with_validated_public_header)
+                        self.decapsulate_message((**remaining_encapsulated_message).clone())
                     else {
                         break;
                     };
@@ -194,8 +172,8 @@ impl MultiLayerDecapsulationOutput {
 #[derive(Debug)]
 pub enum DecapsulatedMessageType {
     /// The remainder of the message still needs to be decapsulated by some
-    /// other node.
-    Incompleted(Box<EncapsulatedMessage>),
+    /// other node. Decapsulation verified its public header.
+    Incompleted(Box<EncapsulatedMessageWithVerifiedPublicHeader>),
     /// The message was fully decapsulated, as all the remaining encapsulations
     /// were addressed to this node.
     Completed(DecapsulatedMessage),

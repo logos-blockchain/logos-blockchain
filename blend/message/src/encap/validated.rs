@@ -265,7 +265,7 @@ impl EncapsulatedMessageWithVerifiedPublicHeader {
                     verified_proof_of_selection,
                 );
                 Ok(DecapsulationOutput::Incompleted {
-                    remaining_encapsulated_message: Box::new(EncapsulatedMessage::from_components(
+                    remaining_encapsulated_message: Box::new(Self::from_components(
                         *public_header,
                         encapsulated_part,
                     )),
