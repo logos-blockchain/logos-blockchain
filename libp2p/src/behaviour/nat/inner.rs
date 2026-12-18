@@ -691,7 +691,10 @@ mod tests {
         let settings = traversal_settings();
         time::advance(settings.gateway_monitor.check_interval).await;
         let mut events = poll_mapper_events(behaviour);
-        time::advance(settings.mapping.lease_duration).await;
+        time::advance(Duration::from_secs(u64::from(
+            settings.mapping.lease_duration_seconds,
+        )))
+        .await;
         events.extend(poll_mapper_events(behaviour));
         events
     }
