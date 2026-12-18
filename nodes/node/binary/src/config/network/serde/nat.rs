@@ -215,10 +215,11 @@ impl Default for MappingConfig {
     }
 }
 
-/// The lease a NAT mapping is requested for, configured as a duration such as
-/// `2h`: NAT-PMP, PCP and `UPnP` request a lease in whole seconds, from 1, as
-/// NAT-PMP and PCP read a lease of 0 as deleting the mapping, to `u32::MAX`.
-/// Reading the config refuses any other duration.
+/// The lease a NAT mapping is requested for.
+///
+/// It is configured as a duration such as `2h`: NAT-PMP, PCP and `UPnP` request
+/// a lease in whole seconds, from 1, as NAT-PMP and PCP read a lease of 0 as
+/// deleting the mapping, to `u32::MAX`.
 #[derive(Debug, Clone, Copy)]
 pub struct LeaseDuration(NonZeroU32);
 
