@@ -554,6 +554,7 @@ pub mod test_utils {
         let eligible = sets.eligible_root();
         let (lottery_0, lottery_1) =
             LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
+                .unwrap()
                 .compute_lottery_values(value);
         let public = (0..10_000u64)
             .map(|epoch_nonce| {
@@ -711,7 +712,7 @@ mod tests {
     #[test]
     fn test_check_winning() {
         let slot_activation_coeff = ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap();
-        let constants = LotteryConstants::new(slot_activation_coeff);
+        let constants = LotteryConstants::new(slot_activation_coeff).unwrap();
 
         // winning rate of all the stake should be ~ active slot coeff
         check_prob(slot_activation_coeff.as_f64(), || {

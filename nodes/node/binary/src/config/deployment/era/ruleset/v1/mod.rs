@@ -194,10 +194,9 @@ mod tests {
             parameters.cryptarchia.uncle_reference_window_in_block = 18;
         })
         .unwrap();
-        for coefficient in [coeff(1, 1000), coeff(999, 1000)] {
-            validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coefficient)
-                .unwrap();
-        }
+        // The largest `f` of a denominator of 1000 below `1 - 1/e`.
+        validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coeff(632, 1000))
+            .unwrap();
         validate(|parameters| {
             parameters.cryptarchia.learning_rate = ratio(2, 1).try_into().unwrap();
         })
@@ -261,6 +260,18 @@ mod tests {
         });
         assert!(
             reason.contains("value 1053000 does not fit in 20 bits"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_slot_activation_coeff_of_1_minus_1_over_e_or_more_is_refused() {
+        // `1 - 1/e` is about 0.63212.
+        let reason = rejection(|parameters| {
+            parameters.cryptarchia.slot_activation_coeff = coeff(633, 1000);
+        });
+        assert!(
+            reason.contains("at f = 633/1000: f must be below 1 - 1/e"),
             "{reason}"
         );
     }

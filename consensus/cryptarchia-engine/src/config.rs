@@ -102,6 +102,18 @@ pub enum InvalidConsensusConfig {
         security_param: NonZeroU32,
         slot_activation_coeff: SlotActivationCoeff,
     },
+    /// `f` is `1 - 1/e`, about 0.632, or more: at an inferred total stake of
+    /// 1, the leadership lottery's `t₀ = ⌊-p·ln(1 - f)⌋` is then no element of
+    /// the scalar field.
+    #[error(
+        "The leadership lottery's `t₀ = ⌊-p·ln(1 - f)⌋` at an inferred total stake of 1 does not \
+         fit the scalar field at f = {}/{}: f must be below 1 - 1/e, about 0.632.",
+        slot_activation_coeff.ratio().numerator,
+        slot_activation_coeff.ratio().denominator
+    )]
+    LotteryOutOfField {
+        slot_activation_coeff: SlotActivationCoeff,
+    },
 }
 
 /// The base periods of the finalization window, `s = 3⌊k/f⌋`.
@@ -161,7 +173,10 @@ impl<'de> serde::Deserialize<'de> for Config {
 }
 
 impl Config {
-    #[must_use]
+    /// The consensus config of `k`, `f`, the learning rate, `W` and the most
+    /// uncles a block may reference, unless its Genesis density window holds no
+    /// slot, its finalization window does not fit a `u64`, or its lottery
+    /// values do not fit the scalar field.
     pub fn new(
         security_param: NonZeroU32,
         slot_activation_coeff: SlotActivationCoeff,
@@ -183,6 +198,11 @@ impl Config {
             security_param,
             slot_activation_coeff,
         })?;
+        let lottery_constants = LotteryConstants::new(slot_activation_coeff.get()).ok_or(
+            InvalidConsensusConfig::LotteryOutOfField {
+                slot_activation_coeff,
+            },
+        )?;
         Ok(Self {
             security_param,
             slot_activation_coeff,
@@ -191,7 +211,7 @@ impl Config {
             max_uncles,
             slot_security_param,
             s_gen,
-            lottery_constants: LotteryConstants::new(slot_activation_coeff),
+            lottery_constants,
         })
     }
 
