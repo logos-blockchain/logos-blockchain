@@ -235,8 +235,10 @@ mod tests {
             epoch_period_nonce_buffer: 1.try_into().unwrap(),
             epoch_period_nonce_stabilization: 1.try_into().unwrap(),
         };
-        let epoch_length =
-            epoch_config.epoch_length(cryptarchia_engine_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            cryptarchia_engine_config.security_param(),
+            cryptarchia_engine_config.slot_activation_coeff(),
+        );
 
         let ledger_config = lb_ledger::Config {
             epoch_config,
@@ -470,8 +472,10 @@ mod tests {
             epoch_period_nonce_buffer: 1.try_into().unwrap(),
             epoch_period_nonce_stabilization: 1.try_into().unwrap(),
         };
-        let epoch_length =
-            epoch_config.epoch_length(cryptarchia_engine_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            cryptarchia_engine_config.security_param(),
+            cryptarchia_engine_config.slot_activation_coeff(),
+        );
 
         let ledger_config = lb_ledger::Config {
             epoch_config,

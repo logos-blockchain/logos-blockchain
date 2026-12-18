@@ -62,10 +62,9 @@ impl EraRuleset {
 
     /// The number of slots in each epoch of the era.
     #[must_use]
-    pub const fn epoch_length(&self) -> NonZero<u64> {
+    pub fn epoch_length(&self) -> NonZero<u64> {
         match self {
-            Self::V1(parameters) => NonZero::new(parameters.cryptarchia.slots_per_epoch())
-                .expect("an epoch has at least one slot: its phases and base period are not zero"),
+            Self::V1(parameters) => parameters.cryptarchia.slots_per_epoch(),
         }
     }
 
@@ -73,7 +72,7 @@ impl EraRuleset {
     /// once the next era starts: Blend's epoch transition period, which the
     /// era's messages still in flight need to arrive.
     #[must_use]
-    pub const fn era_transition_slots(&self) -> u64 {
+    pub fn era_transition_slots(&self) -> u64 {
         match self {
             Self::V1(parameters) => parameters
                 .blend

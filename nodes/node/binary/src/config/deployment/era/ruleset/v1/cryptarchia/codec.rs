@@ -12,9 +12,9 @@ use lb_groth16::ModulusShift;
 use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
 use super::{
-    BlendPoWConfig, BlockRewardsParameters, EpochConfig, ExecutionMarketConfig, MaxGasPerBlock,
-    PoWConfig, RewardPoWConfig, SdpConfig, ServiceParameters, Settings, SlotActivationCoeff,
-    StorageMarketConfig,
+    BlendPoWConfig, BlockRewardsParameters, EmaSmoothing, EpochConfig, ExecutionMarketConfig,
+    LearningRate, MaxGasPerBlock, PoWConfig, PowFeeShare, RewardPoWConfig, SdpConfig,
+    ServiceParameters, Settings, StorageMarketConfig,
 };
 
 pub fn fixture_settings() -> Settings {
@@ -22,7 +22,7 @@ pub fn fixture_settings() -> Settings {
         epoch_config: fixture_epoch_config(),
         security_param: NonZeroU32::new(15).unwrap(),
         slot_activation_coeff: SlotActivationCoeff::new(16, NonZeroU32::new(17).unwrap()).unwrap(),
-        learning_rate: NonNegativeF64::try_from(18.0).unwrap(),
+        learning_rate: fixture_learning_rate(),
         uncle_reference_window_in_block: 19,
         max_uncles: 24,
         max_transactions: NonZero::new(52).unwrap(),
@@ -73,10 +73,8 @@ pub fn fixture_settings() -> Settings {
     }
 }
 
-fn fixture_slot_activation_coeff() -> SlotActivationCoeff {
-    NonNegativeRatio::new(16, NonZeroU32::new(17).unwrap())
-        .try_into()
-        .unwrap()
+const fn fixture_learning_rate() -> LearningRate {
+    LearningRate::new(18, NonZeroU32::new(72).unwrap()).unwrap()
 }
 
 const fn fixture_epoch_config() -> EpochConfig {
@@ -127,7 +125,7 @@ const fn fixture_blend_pow_config() -> BlendPoWConfig {
 }
 
 pub const SETTINGS_HEX: &str = "
-    0c 0d 0e 0f000000 10000000 11000000 0000000000003240 13000000 18 3400 47000000
+    0c 0d 0e 0f000000 10000000 11000000 12000000 48000000 13000000 18 3400 47000000
     5200000000000000 5300000000000000 14000000
     1600000000000000 19000000 1a00000000000000
     1b00000000000000 1c000000 1d000000 20000000
@@ -151,7 +149,7 @@ const BLEND_POW_CONFIG_HEX: &str = "
 ";
 
 codec_fixtures!(Settings, encode_only, fixture_settings() => SETTINGS_HEX);
-codec_fixtures!(SlotActivationCoeff, encode_only, fixture_slot_activation_coeff() => "1000000011000000");
+codec_fixtures!(LearningRate, encode_only, fixture_learning_rate() => "1200000048000000");
 codec_fixtures!(EpochConfig, encode_only, fixture_epoch_config() => "0c0d0e");
 codec_fixtures!(SdpConfig, encode_only, fixture_sdp_config() => SDP_CONFIG_HEX);
 codec_fixtures!(ServiceParameters, encode_only, fixture_service_parameters() => "14000000");
