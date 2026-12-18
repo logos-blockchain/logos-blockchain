@@ -345,7 +345,7 @@ mod tests {
     use futures::{FutureExt as _, stream};
     use lb_core::block::Proposal;
     use lb_cryptarchia_engine::Era;
-    use lb_cryptarchia_sync::{ChainSyncError, ChainSyncErrorKind};
+    use lb_cryptarchia_sync::{ChainSyncError, ChainSyncErrorKind, TipResponseFailureReason};
     use lb_network_service::{
         backends::libp2p::PeerId,
         message::{BackendNetworkMsg, ChainSyncEvent},
@@ -377,6 +377,8 @@ mod tests {
         stops: bool,
         /// How many tip requests, first, end with their era.
         era_ended_tips: usize,
+        /// How many tip requests, after those, fail.
+        failed_tips: usize,
         /// How many requests for blocks, first, end with their era before a
         /// response.
         era_ended_requests: usize,
@@ -389,6 +391,8 @@ mod tests {
         peers: HashMap<u8, MockPeer>,
         connected: Vec<u8>,
         tip_requests: HashSet<u8>,
+        /// When each tip request came, in order.
+        tip_request_times: Vec<Instant>,
         /// The additional blocks each request names, in order.
         requests: Vec<BTreeSet<HeaderId>>,
         /// The best tip and the LIB each request sends, in order.
@@ -462,9 +466,12 @@ mod tests {
         async fn request_tip(&self, peer: Self::PeerId) -> Result<TipResponse, DynError> {
             let mut state = self.state();
             state.tip_requests.insert(peer);
+            state.tip_request_times.push(Instant::now());
             let peer = state.peers.get_mut(&peer).ok_or("unknown peer")?;
             let reply = if take_one(&mut peer.era_ended_tips) {
                 Err(era_ended())
+            } else if take_one(&mut peer.failed_tips) {
+                return Ok(TipResponse::Failure(TipResponseFailureReason::Unknown));
             } else {
                 next(&mut peer.tips).ok_or_else(|| DynError::from("no tip"))
             };
@@ -731,6 +738,57 @@ mod tests {
             times[1] - times[0],
             Duration::from_secs(3) + ROUND_DELAY,
             "the peer is asked again after T_round, not as soon as its response stops"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_tip_request_is_sent_again_after_t_round() {
+        let network = MockNetwork::default().with_peer(
+            1,
+            MockPeer {
+                failed_tips: 2,
+                ..delivering(id(1), vec![id(1)], Duration::ZERO)
+            },
+        );
+        let chain = MockChain::holding([id(0)]);
+        let took = run_round(&network, &chain, &[1], id(0)).await;
+        assert_eq!(
+            chain.applied(),
+            vec![id(1)],
+            "the failures do not end the handling"
+        );
+        let times = network.state().tip_request_times.clone();
+        assert_eq!(
+            times.len(),
+            4,
+            "two failures, the tip, and the tip once caught up"
+        );
+        assert!(
+            times
+                .windows(2)
+                .take(2)
+                .all(|pair| pair[1] - pair[0] >= ROUND_DELAY),
+            "each failed request waits T_round: {times:?}"
+        );
+        assert!(took < OFFLINE_LIMIT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_failing_every_tip_request_is_handled_until_t_offline() {
+        let network = MockNetwork::default().with_peer(
+            1,
+            MockPeer {
+                failed_tips: usize::MAX,
+                ..delivering(id(1), vec![id(1)], Duration::ZERO)
+            },
+        );
+        let chain = MockChain::holding([id(0)]);
+        let took = run_round(&network, &chain, &[1], id(0)).await;
+        assert_eq!(took, OFFLINE_LIMIT);
+        assert_eq!(chain.applied(), Vec::<HeaderId>::new());
+        assert!(
+            network.state().tip_request_times.len() > 2,
+            "the tip is requested again after each failure"
         );
     }
 
