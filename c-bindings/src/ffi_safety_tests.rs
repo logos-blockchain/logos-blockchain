@@ -76,8 +76,9 @@ use crate::{
         },
         wallet::{
             ChannelDepositArguments, TransferFundsArguments, ZkChannelDepositArguments,
-            channel_deposit, free_known_addresses, free_leader_aged_notes, free_wallet_notes,
-            get_balance, get_known_addresses, get_leader_aged_notes, get_wallet_notes,
+            channel_deposit, free_known_addresses, free_known_addresses_labeled,
+            free_leader_aged_notes, free_wallet_notes, get_balance, get_known_addresses,
+            get_known_addresses_labeled, get_leader_aged_notes, get_wallet_notes,
             submit_signed_transaction, transfer_funds, wallet_fund_tx, zk_channel_deposit,
         },
     },
@@ -233,6 +234,7 @@ mod no_node {
             assert_eq!(code(subscribe_to_processed_blocks(node, None)), np);
             assert_eq!(code(subscribe_to_lib_blocks(node, None)), np);
             assert_eq!(code(get_known_addresses(node)), np);
+            assert_eq!(code(get_known_addresses_labeled(node)), np);
             assert_eq!(code(get_balance(node, id.as_ptr(), ptr::null())), np);
             assert_eq!(code(get_wallet_notes(node, id.as_ptr(), ptr::null())), np);
             assert_eq!(code(get_leader_aged_notes(node, ptr::null())), np);
@@ -857,6 +859,20 @@ mod with_node {
                 freed(free_wallet_notes(notes));
             }
             assert!(free_known_addresses(addresses).is_ok());
+
+            let FfiResult {
+                value: labeled,
+                error,
+            } = get_known_addresses_labeled(node);
+            assert_eq!(
+                log("get_known_addresses_labeled", error),
+                OperationStatusCode::Ok
+            );
+            for index in 0..labeled.len {
+                let address = *labeled.addresses.add(index);
+                eprintln!("AUDIT   labeled[{index}] kind = {:?}", address.kind);
+            }
+            freed(free_known_addresses_labeled(labeled));
 
             assert_ne!(
                 log(
