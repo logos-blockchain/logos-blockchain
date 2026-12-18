@@ -115,7 +115,7 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     CurrentEpoch<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId>,
-    NodeId: Clone + Send + Eq + Hash + 'static,
+    NodeId: Clone,
     ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// A new epoch, which by definition has no handler yet: one needs secret
@@ -253,8 +253,8 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     Blending<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId> + Sync,
-    NodeId: Clone + core::fmt::Debug + Eq + Hash + Send + Sync + 'static,
-    ProofsGenerator: LeaderAndPowProofsGenerator + Send,
+    NodeId: Clone + Eq + Hash,
+    ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// Encapsulates one locally-originated message, once proofs back it.
     ///
@@ -307,8 +307,8 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     CurrentEpoch<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId> + Sync,
-    NodeId: Clone + core::fmt::Debug + Eq + Hash + Send + Sync + 'static,
-    ProofsGenerator: LeaderAndPowProofsGenerator + Send,
+    NodeId: Clone + Eq + Hash,
+    ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// Encapsulates one locally-originated message, if this epoch can mint at
     /// all yet.

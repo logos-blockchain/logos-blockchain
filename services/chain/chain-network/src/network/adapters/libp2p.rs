@@ -43,10 +43,7 @@ type BlockDownloadStream<Tx> = BoxedStream<BlockStreamItem<Tx>>;
 const LOG_TARGET: &str = chain::network::LIBP2P;
 
 #[derive(Clone)]
-pub struct LibP2pAdapter<Tx, RuntimeServiceId>
-where
-    Tx: Clone + Eq,
-{
+pub struct LibP2pAdapter<Tx, RuntimeServiceId> {
     network_relay: OutboundRelay<BackendNetworkMsg<Libp2p, RuntimeServiceId>>,
     settings: LibP2pAdapterSettings,
     /// The era the adapter is in.
@@ -121,10 +118,7 @@ where
     )
 }
 
-impl<Tx, RuntimeServiceId> LibP2pAdapter<Tx, RuntimeServiceId>
-where
-    Tx: Clone + Eq + Serialize,
-{
+impl<Tx, RuntimeServiceId> LibP2pAdapter<Tx, RuntimeServiceId> {
     // Requests a blocks stream from a single peer and validates the first item
     // before this peer is considered a successful candidate by `select_ok`.
     //

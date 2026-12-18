@@ -119,7 +119,6 @@ impl TtlSettings {
 impl<Tx, BlockId> EvictionPolicy<Tx, BlockId> for TtlPolicy
 where
     Tx: Hashable,
-    Tx::Hash: Hash + Eq + Clone,
 {
     // Admission times are the pool's state, so there is nothing to track.
     fn on_add(

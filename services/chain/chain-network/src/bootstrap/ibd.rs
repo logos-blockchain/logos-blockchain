@@ -40,7 +40,6 @@ pub trait IbdBlockProcessor<B> {
 pub struct ChainNetworkIbdBlockProcessor<Cryptarchia, Mempool>
 where
     Cryptarchia: CryptarchiaServiceData,
-    Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
     Mempool:
         RecoverableMempool<BlockId = HeaderId, Key = TxHash, Item = Cryptarchia::Tx> + Send + Sync,
 {
@@ -81,12 +80,7 @@ where
 /// The orphan downloader fans out across connected and discovered peers,
 /// so block downloads themselves are not restricted to the configured IBD
 /// peer set.
-pub struct InitialBlockDownload<NetAdapter, BlockProcessor, RuntimeServiceId>
-where
-    NetAdapter: NetworkAdapter<RuntimeServiceId>,
-    NetAdapter::PeerId: Clone + Eq + Hash,
-    BlockProcessor: IbdBlockProcessor<NetAdapter::Block>,
-{
+pub struct InitialBlockDownload<NetAdapter, BlockProcessor, RuntimeServiceId> {
     block_processor: BlockProcessor,
     network: NetAdapter,
     _phantom: PhantomData<RuntimeServiceId>,
@@ -94,10 +88,6 @@ where
 
 impl<NetAdapter, BlockProcessor, RuntimeServiceId>
     InitialBlockDownload<NetAdapter, BlockProcessor, RuntimeServiceId>
-where
-    NetAdapter: NetworkAdapter<RuntimeServiceId>,
-    NetAdapter::PeerId: Clone + Eq + Hash,
-    BlockProcessor: IbdBlockProcessor<NetAdapter::Block>,
 {
     pub const fn new(block_processor: BlockProcessor, network: NetAdapter) -> Self {
         Self {
@@ -320,8 +310,7 @@ fn enqueue_tips<NetAdapter, RuntimeServiceId>(
     info: &CryptarchiaInfo,
 ) where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Clone + Send + Sync + 'static,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync + 'static,
+    RuntimeServiceId: Send + Sync,
 {
     for tip in tips {
         if let Err(e) = downloader.enqueue_orphan(tip, None, info.tip, info.lib) {
@@ -915,7 +904,7 @@ mod tests {
     #[async_trait::async_trait]
     impl<RuntimeServiceId> NetworkBackend<RuntimeServiceId> for MockNetworkBackend<RuntimeServiceId>
     where
-        RuntimeServiceId: Send + Sync + 'static,
+        RuntimeServiceId: Send + Sync,
     {
         type Settings = ();
         type Message = ();

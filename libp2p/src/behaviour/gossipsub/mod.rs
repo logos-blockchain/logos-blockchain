@@ -1,4 +1,4 @@
-use std::{collections::HashMap, error::Error, hash::BuildHasher};
+use std::{collections::HashMap, error::Error};
 
 use blake2::{Blake2b, Digest as _, digest::consts::U32};
 use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
@@ -59,10 +59,7 @@ pub fn configure_topic_size_limits<S>(
     config: gossipsub::Config,
     author: PeerId,
     max_data_size_by_topic: HashMap<gossipsub::TopicHash, usize, S>,
-) -> Result<gossipsub::Config, gossipsub::ConfigBuilderError>
-where
-    S: BuildHasher,
-{
+) -> Result<gossipsub::Config, gossipsub::ConfigBuilderError> {
     let mut builder = gossipsub::ConfigBuilder::from(config);
     for (topic, max_data_size) in max_data_size_by_topic {
         let transmit_size = gossipsub_message_size(&topic, &author, max_data_size);

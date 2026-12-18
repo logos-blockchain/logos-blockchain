@@ -1,10 +1,7 @@
 use std::pin::Pin;
 
 use futures::Stream;
-use lb_core::{
-    header::HeaderId,
-    mantle::{traits::Hashable, transactions::hash::TxHash},
-};
+use lb_core::{header::HeaderId, mantle::transactions::hash::TxHash};
 use lb_cryptarchia_engine::Era;
 use lb_tx_service::MempoolMsg;
 use overwatch::services::relay::OutboundRelay;
@@ -27,7 +24,7 @@ impl<Tx> MempoolAdapter<Tx> {
 #[async_trait::async_trait]
 impl<Tx> MempoolAdapterTrait<Tx> for MempoolAdapter<Tx>
 where
-    Tx: Hashable<Hash = TxHash> + Send + 'static,
+    Tx: Send,
 {
     async fn rotate_era(&mut self, _: Era) {}
 

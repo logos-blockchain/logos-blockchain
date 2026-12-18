@@ -1,4 +1,4 @@
-use core::{hash::Hash, num::NonZeroU64};
+use core::num::NonZeroU64;
 
 use lb_blend::scheduling::membership::Membership;
 use lb_core::crypto::ZkHash;
@@ -49,10 +49,7 @@ impl<NodeId> ModeMembership<NodeId> {
     pub fn resolve(
         MembershipInfo { membership, zk }: MembershipInfo<NodeId>,
         minimum_network_size: NonZeroU64,
-    ) -> Self
-    where
-        NodeId: Eq + Hash,
-    {
+    ) -> Self {
         let local_is_member = membership.contains_local();
         let membership_count = membership.size();
 

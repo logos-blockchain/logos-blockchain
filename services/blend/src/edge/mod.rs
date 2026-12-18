@@ -154,7 +154,6 @@ where
         + Clone
         + Send
         + Sync
-        + Unpin
         + 'static,
 {
     fn init(

@@ -41,7 +41,6 @@ pub trait LeafExtractor<Key, Item> {
 /// on deserialization.
 pub struct MerkleTree<Key, Item, Leaf>
 where
-    Key: Clone + std::hash::Hash + Eq,
     Leaf: LeafExtractor<Key, Item>,
 {
     merkle: DynamicMerkleTree<Leaf::Hasher>,
@@ -52,7 +51,7 @@ where
 
 impl<Key, Item, Leaf> Clone for MerkleTree<Key, Item, Leaf>
 where
-    Key: Clone + std::hash::Hash + Eq,
+    Key: std::hash::Hash + Eq,
     Leaf: LeafExtractor<Key, Item>,
 {
     fn clone(&self) -> Self {
@@ -238,7 +237,7 @@ where
 
 impl<Key, Item, Leaf> PartialEq for MerkleTree<Key, Item, Leaf>
 where
-    Key: Clone + std::hash::Hash + Eq,
+    Key: std::hash::Hash + Eq,
     Item: PartialEq,
     Leaf: LeafExtractor<Key, Item>,
 {
@@ -249,7 +248,7 @@ where
 
 impl<Key, Item, Leaf> Eq for MerkleTree<Key, Item, Leaf>
 where
-    Key: Clone + std::hash::Hash + Eq,
+    Key: std::hash::Hash + Eq,
     Item: Eq,
     Leaf: LeafExtractor<Key, Item>,
 {

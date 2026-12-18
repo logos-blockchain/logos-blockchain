@@ -10,7 +10,7 @@ use crate::{
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
-            verification_mode::{StandardMode, VerificationMode},
+            verification_mode::StandardMode,
         },
         ops::{
             OpId, SignedOperation,
@@ -163,9 +163,7 @@ impl VerifiableOperation<StandardMode>
     }
 }
 
-impl<Mode: VerificationMode> ExecutableOperation
-    for SignedOperation<ZkChannelInscribeOp, Verified, Mode>
-{
+impl<Mode> ExecutableOperation for SignedOperation<ZkChannelInscribeOp, Verified, Mode> {
     type Context<'a> = ZkChannelInscribeExecutionContext;
     type Error = Error;
 

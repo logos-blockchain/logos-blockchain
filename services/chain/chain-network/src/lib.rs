@@ -132,7 +132,7 @@ pub enum Message<Tx> {
 #[derive(Debug, Clone)]
 pub struct ChainNetworkSettings<NodeId, NetworkAdapterSettings>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     pub network: NetworkAdapterSettings,
     pub bootstrap: BootstrapConfig<NodeId>,
@@ -882,7 +882,7 @@ async fn reconcile_mempool<Tx>(
     block_slot: Slot,
     mempool: &MempoolAdapter<Tx>,
 ) where
-    Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send + 'static,
+    Tx: Send,
 {
     debug!(
         target: LOG_TARGET, ?block_id, ?tip,

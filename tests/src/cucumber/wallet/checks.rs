@@ -1,4 +1,4 @@
-use std::{collections::HashSet, fmt::Display, hash::BuildHasher, time::Duration};
+use std::{collections::HashSet, fmt::Display, time::Duration};
 
 use lb_core::mantle::transactions::hash::TxHash;
 use lb_key_management_system_service::keys::UnsecuredZkKey;
@@ -200,7 +200,7 @@ pub async fn assert_tracked_wallet_fees_equal_sponsored_fee_account_spend(
 ///
 /// This checks inclusion through TF's observed-chain feed, not just successful
 /// transaction submission to a node.
-pub async fn wait_for_observed_transaction_hashes<S: BuildHasher + Sync>(
+pub async fn wait_for_observed_transaction_hashes<S: Sync>(
     world: &mut CucumberWorld,
     step: &str,
     expected_hashes: &HashSet<TxHash, S>,
@@ -211,7 +211,7 @@ pub async fn wait_for_observed_transaction_hashes<S: BuildHasher + Sync>(
 
 /// Wait for transaction inclusion while also stopping when the owning
 /// background task is cancelled.
-pub async fn wait_for_observed_transaction_hashes_cancellable<S: BuildHasher + Sync>(
+pub async fn wait_for_observed_transaction_hashes_cancellable<S: Sync>(
     world: &mut CucumberWorld,
     step: &str,
     expected_hashes: &HashSet<TxHash, S>,
@@ -228,7 +228,7 @@ pub async fn wait_for_observed_transaction_hashes_cancellable<S: BuildHasher + S
     .await
 }
 
-async fn wait_for_observed_transaction_hashes_inner<S: BuildHasher + Sync>(
+async fn wait_for_observed_transaction_hashes_inner<S: Sync>(
     world: &CucumberWorld,
     step: &str,
     expected_hashes: &HashSet<TxHash, S>,

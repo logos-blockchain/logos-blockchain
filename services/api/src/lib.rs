@@ -51,7 +51,7 @@ impl<B: Backend<RuntimeServiceId>, RuntimeServiceId> ServiceData
 impl<B, RuntimeServiceId> ServiceCore<RuntimeServiceId> for ApiService<B, RuntimeServiceId>
 where
     B: Backend<RuntimeServiceId> + Send + Sync + 'static,
-    RuntimeServiceId: AsServiceId<Self> + Display + Send + Clone,
+    RuntimeServiceId: AsServiceId<Self> + Display + Send,
 {
     /// Initialize the service with the given state
     fn init(

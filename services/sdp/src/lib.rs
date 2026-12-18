@@ -290,7 +290,6 @@ impl Participation {
 pub struct SdpService<MempoolAdapter, WalletAdapter, ChainService, StateStorage, RuntimeServiceId>
 where
     ChainService: CryptarchiaServiceData,
-    StateStorage: SdpStateStorage<RuntimeServiceId>,
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     provider_identity: ProviderIdentity,
@@ -314,7 +313,6 @@ impl<MempoolAdapter, WalletAdapter, ChainService, StateStorage, RuntimeServiceId
     for SdpService<MempoolAdapter, WalletAdapter, ChainService, StateStorage, RuntimeServiceId>
 where
     ChainService: CryptarchiaServiceData,
-    StateStorage: SdpStateStorage<RuntimeServiceId>,
 {
     type Settings = SdpSettings;
     type State = SdpState;

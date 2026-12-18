@@ -234,12 +234,7 @@ impl<ProofsVerifier> Rewards<ProofsVerifier> {
             current_epoch_tracker,
         }
     }
-}
 
-impl<ProofsVerifier> Rewards<ProofsVerifier>
-where
-    ProofsVerifier: ProofsVerifierTrait + Clone + Debug + PartialEq + Send + Sync,
-{
     fn from_current_epoch_tracker_output(
         current_epoch_output: CurrentEpochTrackerOutput<ProofsVerifier>,
         target_epoch_tracker: TargetEpochTracker,
