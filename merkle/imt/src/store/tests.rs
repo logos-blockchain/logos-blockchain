@@ -584,21 +584,53 @@ fn test_a_chunk_holds_whole_blocks_within_its_budget() {
     let floor = sim.retention_floor();
 
     // A budget of one write still takes one whole block, and its `gc/` key.
-    let Garbage { writes, complete } = Tree::collect_garbage(&sim.store, floor, 1).unwrap();
-    assert!(!complete);
+    let Garbage { writes, next } =
+        Tree::collect_garbage(&sim.store, floor, &GcCursor::default(), 1).unwrap();
+    assert!(next.is_some());
     assert!(writes.len() > 1);
-    let gc_deletes = writes
-        .ops()
-        .iter()
-        .filter(|op| matches!(op, WriteOp::Delete { key } if key.starts_with(&GcKey::prefix())))
-        .count();
-    assert_eq!(gc_deletes, 1);
+    assert_eq!(gc_deletes(&writes).len(), 1);
 
     // A larger budget stops at the first block that reaches it: past the
     // budget by less than one block's writes, a few dozen here.
-    let Garbage { writes, complete } = Tree::collect_garbage(&sim.store, floor, 200).unwrap();
-    assert!(!complete);
+    let Garbage { writes, next } =
+        Tree::collect_garbage(&sim.store, floor, &GcCursor::default(), 200).unwrap();
+    assert!(next.is_some());
     assert!((200..300).contains(&writes.len()));
+}
+
+#[test]
+fn test_the_next_chunk_starts_past_the_collected_blocks() {
+    // Each chunk is read without writing the previous one, so the `gc/` keys
+    // the previous one deletes are still stored, as tombstones are still
+    // stepped over on RocksDB. The cursor alone skips them.
+    for max_ops in [50, usize::MAX] {
+        let mut sim = Sim::new();
+        sim.collects = false;
+        let tip = long_chain(&mut sim);
+        sim.advance_lib(tip);
+        let floor = sim.retention_floor();
+
+        let mut cursor = GcCursor::default();
+        let mut collected = Vec::new();
+        loop {
+            let Garbage { writes, next } =
+                Tree::collect_garbage(&sim.store, floor, &cursor, max_ops).unwrap();
+            collected.extend(gc_deletes(&writes));
+            let Some(next) = next else {
+                break;
+            };
+            cursor = next;
+        }
+        let stored: Vec<Bytes> = sim
+            .store
+            .scan_prefix(&GcKey::prefix())
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.key)
+            .collect();
+        assert!(stored.len() > GC_KEYS_PER_SCAN);
+        assert_eq!(collected, stored, "every block once, in order");
+    }
 }
 
 #[test]
@@ -611,17 +643,31 @@ fn test_an_interrupted_collection_resumes() {
     let probes = frs(&[1, 3, 4, 2_000, 10_000]);
 
     // The node stops after writing a few chunks.
+    let mut cursor = GcCursor::default();
     for _ in 0..3 {
-        let Garbage { writes, complete } = Tree::collect_garbage(&sim.store, floor, 50).unwrap();
-        assert!(!complete);
+        let Garbage { writes, next } =
+            Tree::collect_garbage(&sim.store, floor, &cursor, 50).unwrap();
         sim.store.write_batch(writes).unwrap();
+        cursor = next.expect("blocks are left");
     }
     sim.check(&probes);
 
-    // The next run collects the rest.
+    // The next run starts from the first `gc/` key, and collects the rest.
     sim.collect_garbage();
     sim.check(&probes);
     sim.assert_no_garbage();
+}
+
+// The `gc/` keys `writes` deletes, in order.
+fn gc_deletes(writes: &WriteBatch) -> Vec<Bytes> {
+    writes
+        .ops()
+        .iter()
+        .filter_map(|op| match op {
+            WriteOp::Delete { key } if key.starts_with(&GcKey::prefix()) => Some(key.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -1115,7 +1161,12 @@ fn test_storage_errors_propagate() {
     assert!(matches!(imt.insert(fr(1)), Err(ImtError::Storage(_))));
     assert!(matches!(imt.contains(&fr(1)), Err(ImtError::Storage(_))));
     assert!(matches!(
-        Imt::<_, ZkHasher, 40>::collect_garbage(&store, 1, DEFAULT_GC_OPS_PER_WRITE),
+        Imt::<_, ZkHasher, 40>::collect_garbage(
+            &store,
+            1,
+            &GcCursor::default(),
+            DEFAULT_GC_OPS_PER_WRITE
+        ),
         Err(ImtError::Storage(_))
     ));
 }

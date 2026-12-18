@@ -11,7 +11,7 @@ pub fn run<S: KvStore>(make: impl Fn() -> S) {
     get_prev_stays_within_prefix(&make());
     get_prev_handles_bounds(&make());
     scan_prefix_is_ordered_and_bounded(&make());
-    scan_prefix_limited_keeps_the_first_entries(&make());
+    scan_prefix_from_keeps_the_first_entries_from_a_key(&make());
     delete_prefix_removes_only_the_range(&make());
     delete_prefix_handles_max_bytes(&make());
 }
@@ -196,7 +196,7 @@ fn scan_prefix_is_ordered_and_bounded<S: KvStore>(store: &S) {
     );
 }
 
-fn scan_prefix_limited_keeps_the_first_entries<S: KvStore>(store: &S) {
+fn scan_prefix_from_keeps_the_first_entries_from_a_key<S: KvStore>(store: &S) {
     put_all(
         store,
         &[
@@ -207,12 +207,24 @@ fn scan_prefix_limited_keeps_the_first_entries<S: KvStore>(store: &S) {
         ],
     );
     assert_eq!(
-        store.scan_prefix_limited(b"s/", 2).unwrap(),
+        store.scan_prefix_from(b"s/", b"s/", 2).unwrap(),
         vec![entry(b"s/1", b"a"), entry(b"s/2", b"b")]
     );
-    assert_eq!(store.scan_prefix_limited(b"s/", 10).unwrap().len(), 3);
-    assert_eq!(store.scan_prefix_limited(b"s/", 0).unwrap(), vec![]);
-    assert_eq!(store.scan_prefix_limited(b"u/", 5).unwrap(), vec![]);
+    assert_eq!(store.scan_prefix_from(b"s/", b"s/", 10).unwrap().len(), 3);
+    assert_eq!(store.scan_prefix_from(b"s/", b"s/", 0).unwrap(), vec![]);
+    assert_eq!(store.scan_prefix_from(b"u/", b"u/", 5).unwrap(), vec![]);
+    // `from` is inclusive, and need not be a stored key
+    assert_eq!(
+        store.scan_prefix_from(b"s/", b"s/2", 10).unwrap(),
+        vec![entry(b"s/2", b"b"), entry(b"s/3", b"c")]
+    );
+    assert_eq!(
+        store.scan_prefix_from(b"s/", b"s/2\0", 10).unwrap(),
+        vec![entry(b"s/3", b"c")]
+    );
+    // a `from` before the prefix starts at the prefix, one past it finds none
+    assert_eq!(store.scan_prefix_from(b"s/", b"a", 10).unwrap().len(), 3);
+    assert_eq!(store.scan_prefix_from(b"s/", b"t/", 10).unwrap(), vec![]);
 }
 
 fn delete_prefix_removes_only_the_range<S: KvStore>(store: &S) {

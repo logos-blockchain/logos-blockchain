@@ -11,7 +11,7 @@ use std::{
 use lb_dynamic_merkle::{DynamicMerkleTree, MerklePath};
 use lb_groth16::{Fr, fr_from_bytes, fr_to_bytes, serde::serde_fr};
 use lb_imt::store::{
-    BlockId, Child, Committed, Finalized, Garbage, Imt, ImtError, Snapshot, Version,
+    BlockId, Child, Committed, Finalized, Garbage, GcCursor, Imt, ImtError, Snapshot, Version,
 };
 use lb_kv_store::{Bytes, DetachedKv, DynKvStore, ErasedKv, MemKv, Prefixed, WriteBatch};
 use lb_mmr::MerkleMountainRange;
@@ -1346,20 +1346,22 @@ impl NoteSets {
 
     /// The next chunk of the writes deleting the nodes of the set `index` of
     /// `store` that no state at least `floor_len` long reads, of about
-    /// `max_ops` writes (see [`Imt::collect_garbage`]). Apply each chunk
-    /// before asking for the next, until one is complete.
+    /// `max_ops` writes, starting at `cursor` (see [`Imt::collect_garbage`]).
+    /// Apply each chunk before asking for the next, from its
+    /// [`Garbage::next`], until it is `None`.
     pub fn collect_garbage(
         store: &DynKvStore,
         index: NoteSetIndex,
         floor_len: u64,
+        cursor: &GcCursor,
         max_ops: usize,
     ) -> Result<Garbage, NoteSetError> {
         let set_store = set_store(store, index);
-        let Garbage { writes, complete } =
-            NullifierImt::collect_garbage(&set_store, floor_len, max_ops)?;
+        let Garbage { writes, next } =
+            NullifierImt::collect_garbage(&set_store, floor_len, cursor, max_ops)?;
         Ok(Garbage {
             writes: set_store.namespace_batch(writes),
-            complete,
+            next,
         })
     }
 }

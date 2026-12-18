@@ -129,21 +129,29 @@ impl KvStore for RocksKv {
     }
 
     fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<KvEntry>, Self::Error> {
-        self.scan_prefix_limited(prefix, usize::MAX)
+        self.scan_prefix_from(prefix, prefix, usize::MAX)
     }
 
-    fn scan_prefix_limited(
+    fn scan_prefix_from(
         &self,
         prefix: &[u8],
+        from: &[u8],
         limit: usize,
     ) -> Result<Vec<KvEntry>, Self::Error> {
+        // Seeking to `from` skips the keys and tombstones before it, unlike a
+        // scan of the whole prefix.
+        let start = from.max(prefix);
+        let end = prefix_end(prefix);
+        if end.as_deref().is_some_and(|end| start >= end) {
+            return Ok(Vec::new());
+        }
         let mut read = ReadOptions::default();
-        read.set_iterate_lower_bound(prefix);
-        if let Some(end) = prefix_end(prefix) {
+        read.set_iterate_lower_bound(start);
+        if let Some(end) = end {
             read.set_iterate_upper_bound(end);
         }
         self.db
-            .iterator_opt(IteratorMode::From(prefix, Direction::Forward), read)
+            .iterator_opt(IteratorMode::From(start, Direction::Forward), read)
             .take(limit)
             .map(|item| item.map(|(key, value)| Self::entry(&key, &value)))
             .collect()
