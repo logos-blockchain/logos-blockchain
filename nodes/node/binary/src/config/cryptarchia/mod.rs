@@ -169,15 +169,7 @@ pub(crate) fn ledger_config_for_era(
         max_op_data_size: deployment.max_op_data_size(),
         root_window: deployment.root_window,
         channel_withdraw_delay: deployment.channel_withdraw_delay.get().into(),
-        epoch_config: EpochConfig {
-            epoch_period_nonce_buffer: deployment.epoch_config.epoch_period_nonce_buffer,
-            epoch_period_nonce_stabilization: deployment
-                .epoch_config
-                .epoch_period_nonce_stabilization,
-            epoch_stake_distribution_stabilization: deployment
-                .epoch_config
-                .epoch_stake_distribution_stabilization,
-        },
+        epoch_config: EpochConfig::from(deployment.epoch_config),
         sdp_config: lb_ledger::mantle::sdp::Config {
             min_stake: deployment.sdp_config.min_stake,
             service_params: Arc::new(

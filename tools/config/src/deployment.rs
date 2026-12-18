@@ -72,7 +72,7 @@ const EPOCH_PERIOD_NONCE_STABILIZATION: u8 = 4;
 
 const SDP_INACTIVITY_PERIOD: NumberOfEpochs = NumberOfEpochs::new(2);
 const MIN_STAKE_THRESHOLD: u64 = 1;
-const LEARNING_RATE: f64 = 0.1;
+const LEARNING_RATE: LearningRate = LearningRate::new(1, NonZeroU32::new(10).unwrap()).unwrap();
 const BLEND_POW_BASE_DIFFICULTY_EXPONENT: u32 = 19;
 const BLEND_POW_TARGET_TXS_PER_BLOCK: u64 = 512;
 const BLEND_POW_MAX_STEP: u64 = 2;
@@ -215,7 +215,7 @@ pub fn e2e_deployment_settings_with_genesis_block(
                         threshold: MIN_STAKE_THRESHOLD,
                     },
                 },
-                learning_rate: LEARNING_RATE.try_into().expect("1 > 0"),
+                learning_rate: LEARNING_RATE,
                 pow_config: v1::cryptarchia::PoWConfig {
                     blend: v1::cryptarchia::BlendPoWConfig {
                         base_difficulty: ModulusShift::new::<BLEND_POW_BASE_DIFFICULTY_EXPONENT>(),

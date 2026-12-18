@@ -45,8 +45,11 @@ impl BlockDensity {
     fn compute_period_range(first_slot: Slot, config: &Config) -> RangeInclusive<Slot> {
         let snapshot_slot_for_next_epoch = config.next_epoch_snapshot(first_slot);
         let start = snapshot_slot_for_next_epoch
-            .saturating_sub(config.total_stake_inference_period().into());
-        let end = snapshot_slot_for_next_epoch.saturating_sub(1.into());
+            .checked_sub(config.total_stake_inference_period().get().into())
+            .expect("The inference period lies within the epoch.");
+        let end = snapshot_slot_for_next_epoch
+            .checked_sub(1.into())
+            .expect("The snapshot is past the first slot of the epoch.");
         start..=end
     }
 

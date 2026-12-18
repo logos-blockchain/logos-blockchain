@@ -90,7 +90,22 @@ pub enum InvalidConsensusConfig {
         security_param: NonZeroU32,
         slot_activation_coeff: SlotActivationCoeff,
     },
+    /// The finalization window, `s = 3⌊k/f⌋`, spans `2^64` slots or more, which
+    /// no era allows: its epochs, of at least three base periods, span fewer.
+    #[error(
+        "The finalization window `s = 3⌊k/f⌋` spans 2^64 slots or more at k = {security_param} \
+         and f = {}/{}.",
+        slot_activation_coeff.ratio().numerator,
+        slot_activation_coeff.ratio().denominator
+    )]
+    FinalizationWindowOverflow {
+        security_param: NonZeroU32,
+        slot_activation_coeff: SlotActivationCoeff,
+    },
 }
+
+/// The base periods of the finalization window, `s = 3⌊k/f⌋`.
+const FINALIZATION_WINDOW_BASE_PERIODS: NonZeroU64 = NonZeroU64::new(3).unwrap();
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Config {
@@ -108,6 +123,9 @@ pub struct Config {
     uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.
     max_uncles: u8,
+    /// `s = 3⌊k/f⌋`, which [`Config::new`] refuses to pass `u64::MAX`.
+    #[serde(skip)]
+    slot_security_param: NonZeroU64,
     /// `s_gen = ⌊k/4f⌋`, which [`Config::new`] refuses to be zero.
     #[serde(skip)]
     s_gen: NonZeroU64,
@@ -151,6 +169,12 @@ impl Config {
         uncle_reference_window_in_block: u32,
         max_uncles: u8,
     ) -> Result<Self, InvalidConsensusConfig> {
+        let slot_security_param = base_period_length(security_param, slot_activation_coeff)
+            .checked_mul(FINALIZATION_WINDOW_BASE_PERIODS)
+            .ok_or(InvalidConsensusConfig::FinalizationWindowOverflow {
+                security_param,
+                slot_activation_coeff,
+            })?;
         let s_gen = NonZero::new(genesis_density_window(
             security_param,
             slot_activation_coeff,
@@ -165,6 +189,7 @@ impl Config {
             stake_inference_learning_rate,
             uncle_reference_window_in_block,
             max_uncles,
+            slot_security_param,
             s_gen,
             lottery_constants: LotteryConstants::new(slot_activation_coeff),
         })
@@ -182,10 +207,10 @@ impl Config {
     /// Zero when `W` is zero, which disables uncle references.
     #[must_use]
     pub const fn uncle_reference_window_in_slot(&self) -> u64 {
-        match NonZero::new(self.uncle_reference_window_in_block) {
-            Some(window) => average_slots_for_blocks(window, self.slot_activation_coeff).get(),
-            None => 0,
-        }
+        slots_for_blocks(
+            self.uncle_reference_window_in_block,
+            self.slot_activation_coeff,
+        )
     }
 
     #[must_use]
@@ -204,16 +229,15 @@ impl Config {
     }
 
     #[must_use]
-    pub const fn base_period_length(&self) -> NonZero<u64> {
+    pub fn base_period_length(&self) -> NonZeroU64 {
         base_period_length(self.security_param, self.slot_activation_coeff)
     }
 
     /// `s = 3⌊k/f⌋`: sufficient slots such that `k` blocks have been produced
     /// with high probability.
     #[must_use]
-    pub const fn slot_security_param(&self) -> NonZero<u64> {
-        self.base_period_length()
-            .saturating_mul(NonZero::new(3).expect("3 is non-zero"))
+    pub const fn slot_security_param(&self) -> NonZeroU64 {
+        self.slot_security_param
     }
 
     #[must_use]
@@ -227,17 +251,6 @@ impl Config {
     pub const fn s_gen(&self) -> NonZeroU64 {
         self.s_gen
     }
-}
-
-/// `⌊0.6k⌋`, the upper bound on uncle reference window (`W` blocks).
-///
-/// Keeping the uncle reference window within the finalization window ensures
-/// the parent of any uncle a block may reference is still above LIB.
-#[must_use]
-pub fn max_allowed_uncle_reference_window_in_block(security_param: NonZero<u32>) -> u32 {
-    // Widen `k` to `u64` first, because `6k` can overflow `u32`.
-    let k = NonZeroU64::from(security_param);
-    u32::try_from(k.get() * 6 / 10).expect("floor(0.6k) <= k, so it fits in u32")
 }
 
 /// `⌊k/4f⌋`: the slots [`Config::s_gen`] measures block density over, which
@@ -261,7 +274,7 @@ const fn genesis_density_window(
 /// `⌊k/f⌋`, the slots of a base period: the slots in which `k` blocks are
 /// expected.
 #[must_use]
-pub const fn base_period_length(
+pub fn base_period_length(
     security_param: NonZeroU32,
     slot_activation_coeff: SlotActivationCoeff,
 ) -> NonZeroU64 {
@@ -270,11 +283,10 @@ pub const fn base_period_length(
 
 /// `⌊n/f⌋`: the slots in which `n` blocks are expected.
 ///
-/// Computed in integers, as `⌊n · f_den / f_num⌋`: a double can fall just
-/// short of the whole number the quotient equals, and its floor then loses a
-/// slot.
+/// At least `n`, as `f` is below 1, and at most `n · f_den`, as `f` is at least
+/// `1/f_den`: a product of two `u32`s, which a `u64` fits.
 #[must_use]
-pub const fn average_slots_for_blocks(
+pub fn average_slots_for_blocks(
     num_blocks: NonZeroU32,
     slot_activation_coeff: SlotActivationCoeff,
 ) -> NonZeroU64 {
@@ -282,41 +294,21 @@ pub const fn average_slots_for_blocks(
         numerator,
         denominator,
     } = slot_activation_coeff.ratio();
-    // Below 1, `f` spreads each block over at least one slot.
-    NonZero::new((num_blocks.get() as u64 * denominator.get() as u64) / numerator as u64)
-        .expect("a block takes at least one slot when `f` is below 1")
+    let beyond_num_blocks = u64::from(num_blocks.get()) * u64::from(denominator.get() - numerator)
+        / u64::from(numerator);
+    NonZeroU64::from(num_blocks)
+        .checked_add(beyond_num_blocks)
+        .expect("`n/f` slots, at most `n * f_den`, a product of two `u32`s, fit a `u64`.")
 }
 
-/// `N_b`: the number of blocks an epoch of `epoch_length` slots is expected to
-/// produce, `epoch_length * f`.
-///
-/// For the standard 3/3/4 phase split this works out to `10k`: the epoch spans
-/// ten base periods and a base period is `k / f` slots. It is therefore never a
-/// free parameter — anything that needs a per-epoch block count derives it from
-/// the schedule rather than carrying its own copy.
-///
-/// # Panics
-///
-/// If an epoch is too short to expect a block, since such a chain produces no
-/// blocks at all.
-#[must_use]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "Below 1, `f` keeps the quotient below `epoch_length`, a `u64`."
-)]
-pub const fn expected_blocks_per_epoch(
-    epoch_length: u64,
-    slot_activation_coeff: ProperFraction,
-) -> NonZero<u64> {
-    let NonNegativeRatio {
+/// `⌊n/f⌋`, in integers: `n · f_den / f_num`, a product of two `u32`s, which
+/// fits a `u64`.
+const fn slots_for_blocks(num_blocks: u32, slot_activation_coeff: SlotActivationCoeff) -> u64 {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
-    } = slot_activation_coeff.get();
-    // Widened so the multiplication cannot wrap: `epoch_length` spans the whole
-    // of `u64` and the numerator the whole of `u32`.
-    let blocks = (epoch_length as u128 * numerator as u128) / denominator.get() as u128;
-    NonZero::new(blocks as u64)
-        .expect("expected_blocks_per_epoch with proper configuration should never be zero")
+    } = slot_activation_coeff.ratio();
+    num_blocks as u64 * denominator.get() as u64 / numerator as u64
 }
 
 #[cfg(test)]
@@ -384,6 +376,30 @@ mod tests {
         );
     }
 
+    /// `3⌊k/f⌋` at its largest, `2^64 − 1`, with `k = 3,570,783,445` and
+    /// `f = 1/1,722,007,169`, is accepted. At the widest `k` and the lowest `f`
+    /// it is three times `(2^32 − 1)^2`, which passes `u64::MAX`.
+    #[test]
+    fn a_finalization_window_beyond_a_u64_is_refused() {
+        let config = Config::new(
+            NonZero::new(3_570_783_445).unwrap(),
+            coeff(1, 1_722_007_169),
+            LEARNING_RATE,
+            0,
+            4,
+        )
+        .unwrap();
+        assert_eq!(config.slot_security_param().get(), u64::MAX);
+
+        assert_eq!(
+            Config::new(NonZeroU32::MAX, coeff(1, u32::MAX), LEARNING_RATE, 0, 4),
+            Err(InvalidConsensusConfig::FinalizationWindowOverflow {
+                security_param: NonZeroU32::MAX,
+                slot_activation_coeff: coeff(1, u32::MAX),
+            })
+        );
+    }
+
     /// The bounds of `f`: above 0 and below 1.
     #[test]
     fn the_slot_activation_coeff_is_bounded() {
@@ -407,25 +423,14 @@ mod tests {
         }
     }
 
+    /// The widest `k` and the lowest `f`: `⌊k/f⌋` takes its largest value,
+    /// `(2^32 − 1)^2`, exactly.
     #[test]
-    fn test_max_allowed_uncle_reference_window_in_block() {
-        for (k, expected) in [
-            (1, 0),
-            (2, 1),
-            (3, 1),
-            (4, 2),
-            (5, 3),
-            (10, 6),
-            (30, 18),
-            (120, 72),
-            (u32::MAX, 2_576_980_377),
-        ] {
-            assert_eq!(
-                max_allowed_uncle_reference_window_in_block(NonZero::new(k).unwrap()),
-                expected,
-                "k={k}"
-            );
-        }
+    fn the_largest_base_period_is_exact() {
+        assert_eq!(
+            base_period_length(NonZeroU32::MAX, coeff(1, u32::MAX)).get(),
+            u64::from(u32::MAX) * u64::from(u32::MAX)
+        );
     }
 
     #[test]
@@ -433,18 +438,5 @@ mod tests {
         let config =
             Config::new(NonZero::new(10).unwrap(), coeff(1, 5), LEARNING_RATE, 0, 4).unwrap();
         assert_eq!(config.uncle_reference_window_in_slot(), 0);
-    }
-
-    #[test]
-    fn test_expected_blocks_per_epoch_is_ten_k() {
-        // k = 10, f = 1/5: a base period is 50 slots and the standard 3/3/4
-        // split makes the epoch ten of them.
-        let slot_activation_coeff = ProperFraction::new(1, 5.try_into().unwrap()).unwrap();
-        let epoch_length =
-            10 * base_period_length(NonZero::new(10).unwrap(), slot_activation_coeff).get();
-        assert_eq!(
-            expected_blocks_per_epoch(epoch_length, slot_activation_coeff),
-            NonZero::new(100).unwrap(),
-        );
     }
 }

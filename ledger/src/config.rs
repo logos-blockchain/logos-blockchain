@@ -59,24 +59,20 @@ impl Config {
     }
 
     #[must_use]
-    pub const fn base_period_length(&self) -> NonZero<u64> {
+    pub fn base_period_length(&self) -> NonZeroU64 {
         self.consensus_config.base_period_length()
     }
 
     #[must_use]
-    pub const fn epoch_length(&self) -> u64 {
-        self.epoch_config
-            .epoch_length(self.consensus_config.base_period_length())
+    pub fn epoch_length(&self) -> u64 {
+        EpochLength::epoch_length(self).get()
     }
 
     /// The slots of the genesis epoch, when this is the config of the genesis
     /// era.
     #[must_use]
     pub fn genesis_epoch_slots(&self) -> RangeInclusive<Slot> {
-        Slot::genesis()
-            ..=self
-                .epoch_config
-                .last_slot(Epoch::genesis(), self.base_period_length())
+        Slot::genesis()..=Slot::new(self.epoch_length() - 1)
     }
 
     /// `N_b`: the number of blocks a full epoch is expected to produce.
@@ -86,9 +82,9 @@ impl Config {
     /// for the standard 3/3/4 phase split — so a hand-set value that disagreed
     /// with them would silently mis-scale the per-claim `PoW` reward.
     #[must_use]
-    pub const fn expected_blocks_per_epoch(&self) -> NonZeroU64 {
-        lb_cryptarchia_engine::expected_blocks_per_epoch(
-            self.epoch_length(),
+    pub fn expected_blocks_per_epoch(&self) -> NonZeroU64 {
+        self.epoch_config.expected_blocks_per_epoch(
+            self.consensus_config.security_param(),
             self.consensus_config.slot_activation_coeff(),
         )
     }
@@ -109,20 +105,16 @@ impl Config {
 
     /// The number of slots in Stake Distribution Snapshot + Buffer phases
     #[must_use]
-    pub fn nonce_contribution_period(&self) -> u64 {
-        self.base_period_length().get().strict_mul(
-            u64::from(NonZeroU64::from(
-                self.epoch_config.epoch_period_nonce_buffer,
-            ))
-            .strict_add(u64::from(NonZeroU64::from(
-                self.epoch_config.epoch_stake_distribution_stabilization,
-            ))),
-        )
+    pub fn nonce_contribution_period(&self) -> NonZeroU64 {
+        self.epoch_config
+            .base_periods_before_snapshot()
+            .checked_mul(self.base_period_length())
+            .expect("Shorter than the epoch, which spans fewer than `2^64` slots in any era.")
     }
 
     /// The number of slots in Stake Distribution Snapshot + Buffer phases
     #[must_use]
-    pub fn total_stake_inference_period(&self) -> u64 {
+    pub fn total_stake_inference_period(&self) -> NonZeroU64 {
         self.nonce_contribution_period()
     }
 
@@ -137,15 +129,20 @@ impl Config {
         Slot::new(
             first_slot
                 .into_inner()
-                .strict_add(self.nonce_contribution_period()),
+                .checked_add(self.nonce_contribution_period().get())
+                .expect(
+                    "The snapshot slot of an epoch fits a `u64`: no epoch runs ahead of the clock.",
+                ),
         )
     }
 }
 
 impl EpochLength for Config {
     fn epoch_length(&self) -> NonZero<u64> {
-        NonZero::new(self.epoch_config.epoch_length(self.base_period_length()))
-            .expect("an epoch holds at least one slot")
+        self.epoch_config.epoch_length(
+            self.consensus_config.security_param(),
+            self.consensus_config.slot_activation_coeff(),
+        )
     }
 }
 
@@ -1355,6 +1352,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The test spells out a whole ledger config"
+    )]
     fn epoch_snapshots() {
         let epoch_config = EpochConfig {
             epoch_stake_distribution_stabilization: NonZero::new(3u8).unwrap(),
@@ -1369,7 +1370,10 @@ mod tests {
             4,
         )
         .unwrap();
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
+        );
 
         let config = super::Config {
             epoch_config,
@@ -1475,7 +1479,10 @@ mod tests {
             4,
         )
         .unwrap();
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
+        );
         super::Config {
             epoch_config,
             consensus_config,
@@ -1599,7 +1606,10 @@ mod tests {
             4,
         )
         .unwrap();
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
+        );
 
         let config = super::Config {
             epoch_config,

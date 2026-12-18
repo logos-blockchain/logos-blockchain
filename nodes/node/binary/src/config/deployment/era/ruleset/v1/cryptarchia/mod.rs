@@ -31,7 +31,7 @@ pub struct Settings {
     pub epoch_config: EpochConfig,
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
-    pub learning_rate: NonNegativeF64,
+    pub learning_rate: LearningRate,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.
@@ -62,6 +62,8 @@ impl Settings {
     /// found invalid, and gives the size of the body of the era's Blend
     /// payloads: its largest proposal, which the checks fit in one.
     pub(super) fn validate(&self, previous: Option<&Self>) -> Result<u16, InvalidDeployment> {
+        // Before anything reads the epoch length, which it expects to fit.
+        self.validate_epoch_length()?;
         // Refuses a Genesis density window without slots now rather than at
         // the first fork choice, which measures block density over it.
         let consensus_config = self.consensus_config()?;
@@ -152,6 +154,31 @@ impl Settings {
         Ok(blend_payload_body_size)
     }
 
+    /// Checks that an epoch of the era spans fewer than `2^64` slots: its
+    /// length, the slots before its snapshot, and the finalization window then
+    /// all fit a `u64`.
+    fn validate_epoch_length(&self) -> Result<(), InvalidDeployment> {
+        let epoch_config = lb_cryptarchia_engine::EpochConfig::from(self.epoch_config);
+        if epoch_config
+            .try_epoch_length(self.security_param, self.slot_activation_coeff)
+            .is_some()
+        {
+            return Ok(());
+        }
+        let base_periods = epoch_config.base_periods();
+        let base_period = base_period_length(self.security_param, self.slot_activation_coeff);
+        let NonNegativeU32Ratio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.ratio();
+        Err(InvalidDeployment::new(format!(
+            "The epoch length of {} slots must be below 2^64. It is {base_periods}·⌊k/f⌋ at k = \
+             {} and f = {numerator}/{denominator}.",
+            u128::from(base_periods.get()) * u128::from(base_period.get()),
+            self.security_param
+        )))
+    }
+
     /// Checks that a transaction of the next block can still reference the root
     /// a wallet spends against, `SPEND_ROOT_DEPTH` blocks below its tip.
     fn validate_root_window(&self) -> Result<(), InvalidDeployment> {
@@ -208,37 +235,28 @@ impl Settings {
 
     /// `⌊0.6k⌋`: the widest uncle reference window `W` the era allows, in
     /// blocks, whose `W·f⁻¹` slots then span about a fifth of the slots a block
-    /// takes to become immutable.
+    /// takes to become immutable, so the parent of any uncle a block references
+    /// stays above the latest immutable block.
     #[must_use]
-    pub fn widest_uncle_reference_window(&self) -> u32 {
-        max_allowed_uncle_reference_window_in_block(self.security_param)
+    pub const fn widest_uncle_reference_window(&self) -> u32 {
+        // `⌊3k/5⌋`, as `3⌊k/5⌋ + ⌊3(k mod 5)/5⌋`, which `3k` overflowing cannot
+        // break.
+        let k = self.security_param.get();
+        k / 5 * 3 + k % 5 * 3 / 5
     }
 
+    /// `L`, the slots of each epoch of the era: its base periods times
+    /// `⌊k/f⌋`.
     #[must_use]
-    pub const fn slots_per_epoch(&self) -> u64 {
-        epoch_length(
-            self.epoch_config.epoch_stake_distribution_stabilization,
-            self.epoch_config.epoch_period_nonce_buffer,
-            self.epoch_config.epoch_period_nonce_stabilization,
-            base_period_length(self.security_param, self.slot_activation_coeff.get()),
-        )
+    pub fn slots_per_epoch(&self) -> NonZeroU64 {
+        lb_cryptarchia_engine::EpochConfig::from(self.epoch_config)
+            .epoch_length(self.security_param, self.slot_activation_coeff)
     }
 
+    /// `⌊1/f⌋`, the slots in which a block is expected.
     #[must_use]
-    pub const fn average_slots_per_block(&self) -> u64 {
-        average_slots_for_blocks(
-            NonZero::<u32>::new(1).expect("must be non-zero"),
-            self.slot_activation_coeff.get(),
-        )
-        .get()
-    }
-
-    /// `N_b`: the number of blocks an epoch is expected to produce, derived
-    /// from the schedule rather than configured. The `PoW` payout rate is
-    /// denominated in it — see `lb_ledger::config::Config`.
-    #[must_use]
-    pub const fn expected_blocks_per_epoch(&self) -> NonZeroU64 {
-        expected_blocks_per_epoch(self.slots_per_epoch(), self.slot_activation_coeff.get())
+    pub fn average_slots_per_block(&self) -> u64 {
+        average_slots_for_blocks(NonZeroU32::MIN, self.slot_activation_coeff).get()
     }
 
     /// The most uncles, transactions and transaction bytes a block of the era
@@ -282,11 +300,61 @@ impl Settings {
         ConsensusConfig::new(
             self.security_param,
             self.slot_activation_coeff,
-            self.learning_rate,
+            self.learning_rate.get(),
             self.uncle_reference_window_in_block,
             self.max_uncles,
         )
         .map_err(|error| InvalidDeployment::new(error.to_string()))
+    }
+}
+
+/// `β`, the learning rate of the total stake inference: the share of each
+/// correction to the estimate that it applies.
+///
+/// Above 0, so that the inference can change the estimate, and at most 2, the
+/// largest learning rate the stability condition of its analysis holds for at
+/// every `f`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BinaryEncode)]
+#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
+pub struct LearningRate(PositiveU32Ratio);
+
+impl LearningRate {
+    /// `numerator / denominator`, if it lies above 0 and at most 2.
+    #[must_use]
+    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
+        // In a `u64`: twice a denominator near `u32::MAX` does not fit a `u32`.
+        if numerator as u64 > 2 * denominator.get() as u64 {
+            return None;
+        }
+        match PositiveU32Ratio::new(numerator, denominator) {
+            Some(rate) => Some(Self(rate)),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> PositiveU32Ratio {
+        self.0
+    }
+}
+
+impl TryFrom<NonNegativeU32Ratio> for LearningRate {
+    type Error = String;
+
+    fn try_from(rate: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU32Ratio {
+            numerator,
+            denominator,
+        } = rate;
+        Self::new(numerator, denominator).ok_or_else(|| {
+            format!("The learning rate {numerator}/{denominator} must be above 0 and at most 2.")
+        })
+    }
+}
+
+impl From<LearningRate> for NonNegativeU32Ratio {
+    fn from(rate: LearningRate) -> Self {
+        rate.0.get()
     }
 }
 
@@ -302,6 +370,22 @@ pub struct EpochConfig {
     // This parameter controls how many slots we wait for the nonce snapshot to be considered
     // stabilized
     pub epoch_period_nonce_stabilization: NonZero<u8>,
+}
+
+impl From<EpochConfig> for lb_cryptarchia_engine::EpochConfig {
+    fn from(
+        EpochConfig {
+            epoch_stake_distribution_stabilization,
+            epoch_period_nonce_buffer,
+            epoch_period_nonce_stabilization,
+        }: EpochConfig,
+    ) -> Self {
+        Self {
+            epoch_stake_distribution_stabilization,
+            epoch_period_nonce_buffer,
+            epoch_period_nonce_stabilization,
+        }
+    }
 }
 
 // The same as `lb_ledger::mantle::sdp::Config`, minus the
