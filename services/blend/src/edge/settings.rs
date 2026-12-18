@@ -1,9 +1,9 @@
 use core::{num::NonZeroUsize, time::Duration};
 
 use lb_blend::{message::encap::MessageLayout, primitives::time::RoundCount};
+use lb_core::blend::DataMessageQuotas;
 use lb_cryptarchia_engine::EraSchedule;
 use lb_key_management_system_service::backend::preload::KeyId;
-use lb_poq::Quota;
 
 use crate::{
     core::settings::EraCoverTrafficSettings,
@@ -33,8 +33,7 @@ pub struct EdgeServiceEraSettings<BackendEraSettings> {
     pub payload_body_size: u16,
     pub minimum_network_size: NonZeroUsize,
     pub cover: EraCoverTrafficSettings,
-    /// `R_c`: replication factor for data messages.
-    pub data_replication_factor: u64,
+    pub data_message_quotas: DataMessageQuotas,
     pub max_blend_delay_in_rounds: RoundCount,
     pub backend: BackendEraSettings,
 }
@@ -46,29 +45,6 @@ impl<BackendEraSettings> EdgeServiceEraSettings<BackendEraSettings> {
         MessageLayout {
             num_blend_layers: self.num_blend_layers,
             payload_body_size: self.payload_body_size,
-        }
-    }
-
-    pub fn epoch_pow_quota(&self) -> Quota {
-        self.num_blend_layers
-            .get()
-            .try_into()
-            .expect("PoW Quota must fit within the width the `PoQ` circuit allows.")
-    }
-
-    pub const fn epoch_leadership_quota(&self) -> Quota {
-        let num_blend_layers = self.num_blend_layers.get();
-        let additional_encapsulations = num_blend_layers
-            .checked_mul(self.data_replication_factor)
-            .expect("Overflow when computing total replication factor.");
-        let quota = num_blend_layers
-            .checked_add(additional_encapsulations)
-            .expect("Overflow when computing leadership quota.");
-        match Quota::try_new(quota) {
-            Ok(quota) => quota,
-            Err(_) => {
-                panic!("Leadership Quota must fit within the width the `PoQ` circuit allows.")
-            }
         }
     }
 

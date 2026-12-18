@@ -17,7 +17,7 @@ use lb_blend_crypto::merkle::MerkleTree;
 use lb_blend_message::reward::{BlendingToken, BlendingTokenEvaluation};
 use lb_blend_proofs::{
     quota::{
-        Quota, VerifiedProofOfQuota,
+        VerifiedProofOfQuota,
         inputs::prove::{
             PrivateInputs, PublicInputs,
             private::ProofOfCoreQuotaInputs,
@@ -913,9 +913,7 @@ fn activity_proof(
         NonZero::<usize>::MIN,
     )
     .expect("the fixture quota fits the circuit");
-    let layers = blend.num_blend_layers.get();
-    let message_quota = Quota::try_new(layers + layers * blend.data_replication_factor)
-        .expect("the leader quota fits the circuit");
+    let message_quota = blend.data_message_quotas.leadership();
     let public_inputs = PublicInputs {
         signing_key: ephemeral_key().public_key().into_inner(),
         core: CoreInputs {
@@ -933,7 +931,7 @@ fn activity_proof(
         },
         pow: PowInputs {
             pow_blend_difficulty: target.blend_pow_difficulty,
-            pow_quota: message_quota,
+            pow_quota: blend.data_message_quotas.pow(),
         },
     };
     let evaluation = BlendingTokenEvaluation::new(

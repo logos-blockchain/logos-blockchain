@@ -59,8 +59,9 @@ pub struct Settings {
 impl Settings {
     /// Checks the cryptarchia settings of an era, alone and against those of
     /// the era before it, `previous`, if there is one, refusing the first value
-    /// found invalid.
-    pub(super) fn validate(&self, previous: Option<&Self>) -> Result<(), InvalidDeployment> {
+    /// found invalid, and gives the size of the body of the era's Blend
+    /// payloads: its largest proposal, which the checks fit in one.
+    pub(super) fn validate(&self, previous: Option<&Self>) -> Result<u16, InvalidDeployment> {
         // Refuses a Genesis density window without slots now rather than at
         // the first fork choice, which measures block density over it.
         let consensus_config = self.consensus_config()?;
@@ -83,7 +84,7 @@ impl Settings {
             );
         }
 
-        self.validate_sizes()?;
+        let blend_payload_body_size = self.validate_sizes()?;
         self.validate_root_window()?;
 
         // A cost above what a block may consume could never be paid, by the
@@ -148,6 +149,7 @@ impl Settings {
             "The denominator of the Blend PoW damping exponent, {damping_num} + \
              {damping_den_offset}, must fit in a u32."
         );
+        Ok(blend_payload_body_size)
     }
 
     /// Checks that a transaction of the next block can still reference the root
@@ -164,8 +166,8 @@ impl Settings {
 
     /// Checks that the era's largest proposal fits a Blend payload and its
     /// largest block a chain sync message, and that a `PoW` reward claim fits
-    /// both a payload and a block.
-    fn validate_sizes(&self) -> Result<(), InvalidDeployment> {
+    /// both a payload and a block, and gives the size of that payload's body.
+    fn validate_sizes(&self) -> Result<u16, InvalidDeployment> {
         // Blend pads every message of the era to its largest proposal, in a
         // payload whose size is a `u16`, and publishes reward claims in it.
         let max_proposal_size = self.max_proposal_size();
@@ -201,7 +203,7 @@ impl Settings {
             self.max_uncles,
             self.max_transactions_size
         );
-        Ok(())
+        Ok(payload_body_size)
     }
 
     /// `⌊0.6k⌋`: the widest uncle reference window `W` the era allows, in

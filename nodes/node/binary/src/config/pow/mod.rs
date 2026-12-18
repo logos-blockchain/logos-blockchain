@@ -32,7 +32,7 @@ impl ServiceConfig {
                     slot_window: reward.slot_window(),
                     rewards_enabled: reward.rate_num() > 0,
                     max_claim_tx_size: usize::from(
-                        era.parameters.ruleset.blend_payload_body_size(),
+                        era.parameters.derived.blend_payload_body_size(),
                     )
                     .min(parameters.cryptarchia.max_transactions_size as usize),
                     fork_digest: era.parameters.fork_digest,

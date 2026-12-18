@@ -22,6 +22,7 @@ use lb_blend::{
         stream::UninitializedFirstReadyStream,
     },
 };
+use lb_core::blend::DataMessageQuotas;
 use lb_key_management_system_service::keys::UnsecuredEd25519Key;
 use overwatch::overwatch::{OverwatchHandle, commands::OverwatchCommand};
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
@@ -217,7 +218,7 @@ pub fn settings(
             max_blend_delay_in_rounds: TEST_MAX_BLEND_DELAY,
             minimum_network_size: NonZeroUsize::new(minimum_network_size).unwrap(),
             cover: EraCoverTrafficSettings::default(),
-            data_replication_factor: 0,
+            data_message_quotas: DataMessageQuotas::new(TEST_BLEND_LAYERS, 0).unwrap(),
             backend: (),
         },
         RuntimeComponents {

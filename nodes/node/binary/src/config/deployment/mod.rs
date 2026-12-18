@@ -98,7 +98,7 @@ impl DeploymentSettings {
         genesis_block: GenesisBlock,
     ) -> Result<Self, InvalidDeployment> {
         // Before resolving the eras, which reads their epoch lengths.
-        eras.validate()?;
+        let (genesis_derived, after_genesis_derived) = eras.validate()?;
         let genesis_parameters = genesis_block.genesis_tx().genesis_parameters();
         let (genesis_id, genesis_time, max_supply) = (
             genesis_block.header().id(),
@@ -112,7 +112,7 @@ impl DeploymentSettings {
         // Called in activation order: the fork digest of an era is over the
         // digests of the eras up to it, and an era accepts the fork digests
         // of the eras before it until one refuses the transactions of those.
-        let mut definition = |era: usize, first_epoch: Epoch, ruleset: &EraRuleset| {
+        let mut definition = |era: usize, first_epoch: Epoch, ruleset: &EraRuleset, derived| {
             // The block rewards of every era follow the supply cap the genesis
             // inscribes and the time the era's blocks take.
             let EraRuleset::V1(parameters) = ruleset;
@@ -147,14 +147,16 @@ impl DeploymentSettings {
                 fork_digest,
                 accepted_fork_digests: AcceptedForkDigests::new(accepted_fork_digests.clone()),
                 block_rewards,
+                derived,
             })
         };
-        let genesis = definition(0, GENESIS_EPOCH, eras.genesis_era())?;
+        let genesis = definition(0, GENESIS_EPOCH, eras.genesis_era(), genesis_derived)?;
         let after_genesis = eras_after_genesis
             .iter()
+            .zip(after_genesis_derived)
             .enumerate()
-            .map(|(index, (&first_epoch, ruleset))| {
-                definition(index + 1, Epoch::new(first_epoch.get()), ruleset)
+            .map(|(index, ((&first_epoch, ruleset), derived))| {
+                definition(index + 1, Epoch::new(first_epoch.get()), ruleset, derived)
                     .map(|definition| (first_epoch, definition))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -349,6 +351,8 @@ pub struct EraDefinition {
     pub accepted_fork_digests: AcceptedForkDigests,
     /// The block rewards of the era, on the supply cap of the genesis.
     pub block_rewards: BlockRewardsConfig,
+    /// The values derived from its ruleset when the deployment loaded.
+    pub derived: v1::DerivedParameters,
 }
 
 impl SlotDuration for EraDefinition {

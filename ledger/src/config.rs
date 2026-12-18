@@ -1388,7 +1388,11 @@ mod tests {
                         cover_replication_factor: 0,
                         num_blend_layers: NonZeroUsize::new(3).unwrap(),
                         minimum_network_size: NonZeroUsize::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
@@ -1489,7 +1493,11 @@ mod tests {
                         cover_replication_factor: 0,
                         num_blend_layers: NonZeroUsize::new(3).unwrap(),
                         minimum_network_size: NonZeroUsize::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
@@ -1610,7 +1618,11 @@ mod tests {
                         cover_replication_factor: 0,
                         num_blend_layers: NonZeroUsize::new(3).unwrap(),
                         minimum_network_size: NonZeroUsize::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },

@@ -186,7 +186,7 @@ impl BlendRequirements {
         let declaration_activation_delay_epochs = SNAPSHOT_FINALIZATION_DELAY.into();
         let withdrawal_unlock_delay_epochs = WITHDRAWAL_UNLOCK_DELAY.into();
         let inactivity_timeout_epochs = inactivity_period.into_inner().into();
-        let minimum_network_size_for_rewards = era.blend_reward_params().minimum_network_size.get();
+        let minimum_network_size_for_rewards = era.blend_minimum_network_size().inner().get();
 
         Ok(Self {
             minimum_stake,
