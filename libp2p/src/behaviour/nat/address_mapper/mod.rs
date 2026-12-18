@@ -4,6 +4,7 @@ pub mod protocols;
 use std::{
     convert::Infallible,
     net::IpAddr,
+    num::NonZeroU32,
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -282,11 +283,11 @@ impl State {
 
     fn active(
         local_address: Multiaddr,
-        lease_duration_seconds: u32,
+        lease_duration_seconds: NonZeroU32,
         renewal_delay_fraction: PositiveF64,
     ) -> Self {
         let renewal_delay = Duration::from_secs_f64(
-            f64::from(lease_duration_seconds) * renewal_delay_fraction.get(),
+            f64::from(lease_duration_seconds.get()) * renewal_delay_fraction.get(),
         );
 
         Self::Active(ActiveState {
@@ -584,7 +585,7 @@ mod tests {
         MockMapper::reset_mapping_attempts_count();
 
         let settings = NatMappingSettings {
-            lease_duration_seconds: 2,
+            lease_duration_seconds: NonZeroU32::new(2).unwrap(),
             ..Default::default()
         };
 

@@ -1,4 +1,4 @@
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, num::NonZeroU32};
 
 use multiaddr::{Multiaddr, Protocol as MaProto};
 use natpmp::{NatpmpAsync, Protocol, Response, new_tokio_natpmp};
@@ -18,10 +18,10 @@ impl NatPmp {
         nat_pmp: &NatpmpAsync<UdpSocket>,
         protocol: Protocol,
         port: PortNumber,
-        lease_duration: u32,
+        lease_duration: NonZeroU32,
     ) -> Result<(), AddressMapperError> {
         nat_pmp
-            .send_port_mapping_request(protocol, port, port, lease_duration)
+            .send_port_mapping_request(protocol, port, port, lease_duration.get())
             .await
             .map_err(|e| AddressMapperError::PortMappingFailed(e.to_string()))
     }

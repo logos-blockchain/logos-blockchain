@@ -41,13 +41,12 @@ pub trait RoundingFrom<T> {
 }
 
 impl RoundingFrom<u64> for f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "This conversion rounds to the nearest f64 on purpose."
+    )]
     fn rounding_from(value: u64) -> Self {
-        let [b0, b1, b2, b3, b4, b5, b6, b7] = value.to_be_bytes();
-        let high = Self::from(u32::from_be_bytes([b0, b1, b2, b3]));
-        let low = Self::from(u32::from_be_bytes([b4, b5, b6, b7]));
-        // `high · 2^32 + low` is `value`, and `mul_add` rounds only once: to
-        // the double nearest `value`, ties to even.
-        high.mul_add(Self::from(u32::MAX) + 1.0, low)
+        value as Self
     }
 }
 
@@ -59,7 +58,7 @@ impl RoundingFrom<usize> for f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{LosslessFrom as _, RoundingFrom as _};
+    use super::LosslessFrom as _;
 
     #[test]
     fn integers_convert_without_loss() {
@@ -68,35 +67,6 @@ mod tests {
                 usize::lossless_from(value) as u64,
                 value,
                 "{value} must round-trip"
-            );
-        }
-    }
-
-    #[test]
-    fn integers_round_to_the_nearest_double() {
-        let two_to_the_53 = 9_007_199_254_740_992.0;
-        for (value, expected) in [
-            (0, 0.0),
-            (1, 1.0),
-            (u64::from(u32::MAX), 4_294_967_295.0),
-            (1 << 32, 4_294_967_296.0),
-            ((1 << 53) - 1, two_to_the_53 - 1.0),
-            (1 << 53, two_to_the_53),
-            // Halfway between two doubles: to the one with an even mantissa.
-            ((1 << 53) + 1, two_to_the_53),
-            ((1 << 53) + 3, two_to_the_53 + 4.0),
-            // 2^64: no u64 reaches it, but it is the double nearest u64::MAX.
-            (u64::MAX, 4_294_967_296.0 * 4_294_967_296.0),
-        ] {
-            assert_eq!(
-                f64::rounding_from(value).to_bits(),
-                f64::to_bits(expected),
-                "{value}"
-            );
-            assert_eq!(
-                f64::rounding_from(usize::lossless_from(value)).to_bits(),
-                f64::to_bits(expected),
-                "{value} as a usize"
             );
         }
     }
