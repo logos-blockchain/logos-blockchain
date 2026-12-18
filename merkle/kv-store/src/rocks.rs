@@ -129,6 +129,14 @@ impl KvStore for RocksKv {
     }
 
     fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<KvEntry>, Self::Error> {
+        self.scan_prefix_limited(prefix, usize::MAX)
+    }
+
+    fn scan_prefix_limited(
+        &self,
+        prefix: &[u8],
+        limit: usize,
+    ) -> Result<Vec<KvEntry>, Self::Error> {
         let mut read = ReadOptions::default();
         read.set_iterate_lower_bound(prefix);
         if let Some(end) = prefix_end(prefix) {
@@ -136,6 +144,7 @@ impl KvStore for RocksKv {
         }
         self.db
             .iterator_opt(IteratorMode::From(prefix, Direction::Forward), read)
+            .take(limit)
             .map(|item| item.map(|(key, value)| Self::entry(&key, &value)))
             .collect()
     }

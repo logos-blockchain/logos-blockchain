@@ -23,7 +23,7 @@ use lb_kv_store::{DynKvStore, ErasedKv, KvStore as _, RocksKv};
 use lb_poseidon2::{Digest as _, Fr, Poseidon2Bn254Hasher};
 use logos_blockchain_imt::{
     LeafIndex, NullifierLeaf,
-    store::{BlockId, Committed, Finalized, Imt, VersionRegistry},
+    store::{BlockId, Committed, DEFAULT_GC_OPS_PER_WRITE, Finalized, Imt, VersionRegistry},
 };
 use tempfile::TempDir;
 
@@ -218,11 +218,8 @@ fn block<const LOG_N: u32>(bencher: Bencher<'_, '_>, block_size: usize) {
             let mut batch = writes;
             batch.append(VersionRegistry::<DynKvStore>::release_writes(id));
             fixture.store.write_batch(batch).expect("the batch writes");
-            let garbage = Tree::collect_garbage(&fixture.store, imt.len()).expect("collects");
-            fixture
-                .store
-                .write_batch(garbage)
-                .expect("the batch writes");
+            Tree::collect_all_garbage(&fixture.store, imt.len(), DEFAULT_GC_OPS_PER_WRITE)
+                .expect("collects");
             *base = imt;
         });
 }

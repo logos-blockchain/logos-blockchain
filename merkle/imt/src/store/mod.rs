@@ -139,6 +139,25 @@ pub struct Finalized<I> {
     pub writes: WriteBatch,
 }
 
+/// One chunk of a garbage collection (see [`Imt::collect_garbage`]).
+#[derive(Debug)]
+pub struct Garbage {
+    /// The deletions of the chunk. Each block whose nodes it deletes is
+    /// collected whole, with its `gc/` key, so the chunk can be written on its
+    /// own: a block left out is collected by a later chunk.
+    pub writes: WriteBatch,
+    /// Whether no block below the floor is left once `writes` is applied.
+    pub complete: bool,
+}
+
+/// A chunk size for the garbage collection, in writes. A delete takes about a
+/// hundred bytes of memory until the store applies it, so a chunk takes a few
+/// MB.
+pub const DEFAULT_GC_OPS_PER_WRITE: usize = 50_000;
+
+/// How many `gc/` keys [`Imt::collect_garbage`] reads at once.
+const GC_KEYS_PER_SCAN: usize = 256;
+
 /// A block of the state above the finalized base.
 #[derive(Clone, Debug)]
 struct BlockRecord {
@@ -415,8 +434,7 @@ where
         let Finalized { imt, writes } = imt.finalize(block_id)?;
         batch.append(writes);
         imt.store.write_batch(batch).map_err(ImtError::storage)?;
-        let garbage = Self::collect_garbage(&imt.store, imt.len)?;
-        imt.store.write_batch(garbage).map_err(ImtError::storage)?;
+        Self::collect_all_garbage(&imt.store, imt.len, DEFAULT_GC_OPS_PER_WRITE)?;
         Ok(imt)
     }
 
@@ -1070,17 +1088,35 @@ where
     /// every retained state has reached: those after which the tree had at
     /// most `floor_len` leaves, `floor_len` being the length of the oldest
     /// canonical state still read (the finalized base, or an older snapshot).
-    pub fn collect_garbage(store: &S, floor_len: u64) -> Result<WriteBatch, ImtError> {
+    ///
+    /// The collection is split in chunks of about `max_ops` writes, so its
+    /// memory does not grow with the number of blocks waiting: an epoch of them
+    /// in steady state, or a whole sync once a node leaves bootstrapping. A
+    /// chunk holds whole blocks only, so it is at least one block, and may go
+    /// past `max_ops` by up to one block's writes. Apply each chunk before
+    /// asking for the next, until one is [`Garbage::complete`].
+    pub fn collect_garbage(store: &S, floor_len: u64, max_ops: usize) -> Result<Garbage, ImtError> {
         let mut writes = WriteBatch::new();
-        for entry in store
-            .scan_prefix(&GcKey::prefix())
-            .map_err(ImtError::storage)?
-        {
+        let gc_keys = store
+            .scan_prefix_limited(&GcKey::prefix(), GC_KEYS_PER_SCAN)
+            .map_err(ImtError::storage)?;
+        let scanned_all = gc_keys.len() < GC_KEYS_PER_SCAN;
+        for entry in gc_keys {
+            // At least one block per chunk, so the collection always advances.
+            if !writes.is_empty() && writes.len() >= max_ops {
+                return Ok(Garbage {
+                    writes,
+                    complete: false,
+                });
+            }
             let gc =
                 GcKey::decode(&entry.key).map_err(|error| ImtError::corrupted("gc key", &error))?;
             // the keys are ordered by `end_len`
             if gc.end_len > floor_len {
-                break;
+                return Ok(Garbage {
+                    writes,
+                    complete: true,
+                });
             }
             let prefix = StaleKey::version_prefix(gc.version);
             for stale in store.scan_prefix(&prefix).map_err(ImtError::storage)? {
@@ -1090,7 +1126,24 @@ where
             }
             writes.delete_prefix(prefix).delete(entry.key);
         }
-        Ok(writes)
+        Ok(Garbage {
+            writes,
+            complete: scanned_all,
+        })
+    }
+
+    /// Runs a whole collection on `store`, writing it in chunks of about
+    /// `max_ops` writes (see [`Self::collect_garbage`]).
+    pub fn collect_all_garbage(store: &S, floor_len: u64, max_ops: usize) -> Result<(), ImtError> {
+        loop {
+            let Garbage { writes, complete } = Self::collect_garbage(store, floor_len, max_ops)?;
+            if !writes.is_empty() {
+                store.write_batch(writes).map_err(ImtError::storage)?;
+            }
+            if complete {
+                return Ok(());
+            }
+        }
     }
 
     /// The state as its length and root, enough to read it again with

@@ -32,7 +32,9 @@ use std::{collections::HashMap, sync::Arc};
 
 use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 use lb_core::mantle::note_set::{CommittedSets, NoteSetError, NoteSetIndex, NoteSets};
-use lb_imt::store::{BlockId, ImtError, Version, VersionRegistry};
+use lb_imt::store::{
+    BlockId, DEFAULT_GC_OPS_PER_WRITE, Garbage, ImtError, Version, VersionRegistry,
+};
 use lb_kv_store::{Bytes, DynKvStore, KvStore as _, Prefixed, WriteBatch};
 
 use crate::cryptarchia::LedgerState as CryptarchiaLedger;
@@ -50,6 +52,8 @@ fn written_key(version: Version) -> Vec<u8> {
     version.0.to_be_bytes().to_vec()
 }
 
+const LOG_TARGET: &str = lb_log_targets::ledger::ROOT;
+
 /// The key of the saved [`crate::LibState`]. It differs from the first byte of
 /// every other key.
 pub const LIB_STATE_KEY: &[u8] = b"A";
@@ -62,6 +66,8 @@ pub struct NullifierStorage {
     versions: VersionRegistry<Prefixed<DynKvStore>>,
     versions_store: Prefixed<DynKvStore>,
     written_store: Prefixed<DynKvStore>,
+    /// The writes of a chunk of the garbage collection.
+    gc_ops_per_write: usize,
 }
 
 /// The blocks [`NullifierStorage::prune`] removes from the store.
@@ -84,6 +90,7 @@ impl NullifierStorage {
             versions: VersionRegistry::new(versions_store.clone()),
             versions_store,
             written_store,
+            gc_ops_per_write: DEFAULT_GC_OPS_PER_WRITE,
         }
     }
 
@@ -273,21 +280,49 @@ impl NullifierStorage {
     /// Deletes the nodes the finalized blocks of `lib` replaced that no state
     /// of `kept` reads anymore, `kept` holding `lib` and every state the ledger
     /// keeps.
+    ///
+    /// The deletions are written in chunks of about
+    /// [`DEFAULT_GC_OPS_PER_WRITE`] writes, so the memory the collection takes
+    /// does not grow with the blocks waiting for it. Each chunk deletes whole
+    /// blocks with their `gc/` key: if the node stops in between, the blocks
+    /// left are collected on the next run.
     pub fn collect_garbage<'a>(
         &self,
         lib: &CryptarchiaLedger,
         kept: impl IntoIterator<Item = &'a CryptarchiaLedger>,
     ) -> Result<(), NoteSetError> {
+        let max_ops = self.gc_ops_per_write;
         let floors = retention_floors(kept);
-        let mut batch = WriteBatch::new();
+        let mut chunks = 0usize;
+        let mut ops = 0usize;
         // Only the sets of the LIB have a finalized base, and so replaced nodes
         // waiting for the collection.
         for (index, _) in lib.note_sets.nullifier_lens() {
-            if let Some(floor) = floors.get(&index) {
-                batch.append(NoteSets::collect_garbage(&self.store, index, *floor)?);
+            let Some(floor) = floors.get(&index) else {
+                continue;
+            };
+            loop {
+                let Garbage { writes, complete } =
+                    NoteSets::collect_garbage(&self.store, index, *floor, max_ops)?;
+                if !writes.is_empty() {
+                    chunks = chunks.saturating_add(1);
+                    ops = ops.saturating_add(writes.len());
+                    self.write(writes)?;
+                }
+                if complete {
+                    break;
+                }
             }
         }
-        self.write(batch)
+        if chunks > 0 {
+            tracing::debug!(
+                target: LOG_TARGET,
+                chunks,
+                ops,
+                "Collected the replaced nodes of the nullifier trees"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -1008,6 +1043,42 @@ mod tests {
             expected_root,
             "released outputs are applied to the ledger in posting order"
         );
+    }
+
+    // Every entry of the store of `chain`.
+    fn stored(chain: &Chain) -> Vec<KvEntry> {
+        chain.store.scan_prefix(b"").unwrap()
+    }
+
+    // Extends `tip` of `chain` by a block spending `nullifiers`, taking the
+    // epoch snapshots of the parent's sets when `snapshot`, as at the stake
+    // freeze: the retention floor only moves with the snapshots.
+    fn extend_epoch(chain: &mut Chain, tip: Id, nullifiers: &[u64], snapshot: bool) -> Id {
+        let current = chain.state(&tip).note_sets.clone();
+        chain.extend_with(tip, &[(LEDGER_SET, nullifiers)], |mut state| {
+            if snapshot {
+                state.cryptarchia_ledger.epoch_state.note_sets = current.clone();
+                state.cryptarchia_ledger.next_epoch_state.note_sets = current;
+            }
+            state
+        })
+    }
+
+    #[test]
+    fn test_collecting_one_block_at_a_time_stores_the_same() {
+        let mut whole = Chain::new();
+        let mut chunked = Chain::new();
+        chunked.ledger.storage.gc_ops_per_write = 1;
+        let (mut whole_tip, mut chunked_tip) = (GENESIS, GENESIS);
+        for block in 0..16u64 {
+            let nullifiers: Vec<u64> = (0..3).map(|i| (block * 31 + i * 7) % 90 + 1).collect();
+            let snapshot = block % 4 == 3;
+            whole_tip = extend_epoch(&mut whole, whole_tip, &nullifiers, snapshot);
+            chunked_tip = extend_epoch(&mut chunked, chunked_tip, &nullifiers, snapshot);
+            chunked.check(&PROBES);
+        }
+        assert_ne!(chunked.engine.lib(), GENESIS, "the LIB advanced");
+        assert_eq!(stored(&chunked), stored(&whole));
     }
 
     #[test]
