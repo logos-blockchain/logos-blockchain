@@ -230,7 +230,7 @@ impl Error {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ServiceState<R: Rewards> {
+struct ServiceState<R> {
     service_type: ServiceType,
     /// Declarations accumulated until the current block.
     declarations: Declarations,
@@ -451,7 +451,7 @@ impl SdpLedger {
     }
 
     #[must_use]
-    fn new_service_state<R: Rewards>(service_type: ServiceType, rewards: R) -> ServiceState<R> {
+    fn new_service_state<R>(service_type: ServiceType, rewards: R) -> ServiceState<R> {
         ServiceState {
             service_type,
             declarations: rpds::RedBlackTreeMapSync::new_sync(),
@@ -471,9 +471,12 @@ impl SdpLedger {
         let mut all_reward_notes = Vec::new();
         let mut all_events = Vec::new();
 
-        let services = self
-            .services
-            .iter()
+        // Reward notes are appended in ascending ServiceType order.
+        let mut services_in_order: Vec<_> = self.services.iter().collect();
+        services_in_order.sort_by_key(|(service, _)| **service);
+
+        let services = services_in_order
+            .into_iter()
             .map(|(service, service_state)| {
                 let service_params = config
                     .service_params

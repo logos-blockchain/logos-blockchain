@@ -27,9 +27,6 @@ type MempoolRelay<Item, Key> = OutboundRelay<MempoolMsg<HeaderId, Item, Item, Ke
 pub struct SdpMempoolAdapter<MempoolNetAdapter, Mempool, RuntimeServiceId>
 where
     Mempool: MemPool<BlockId = HeaderId, Key = TxHash>,
-    MempoolNetAdapter: MempoolNetworkAdapter<RuntimeServiceId, Key = Mempool::Key>,
-    Mempool::Item: Clone + Eq + Debug + 'static,
-    Mempool::Key: Debug + 'static,
 {
     pub mempool_relay: MempoolRelay<Mempool::Item, Mempool::Key>,
     _phantom: PhantomData<(MempoolNetAdapter, RuntimeServiceId)>,

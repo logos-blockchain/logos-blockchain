@@ -647,7 +647,11 @@ impl NoteSet {
 // A recent root is stored with the snapshot whose frontier root it is, so an
 // extension by no buffered commitment is the referenced root itself.
 fn unextended_root(commitment_merkle_root: &Fr, snapshot: &CommitmentMmr) -> Fr {
-    debug_assert_eq!(snapshot.frontier_root(), *commitment_merkle_root);
+    debug_assert_eq!(
+        snapshot.frontier_root(),
+        *commitment_merkle_root,
+        "a recent root is the frontier root of its snapshot"
+    );
     *commitment_merkle_root
 }
 
@@ -894,7 +898,11 @@ impl NoteSets {
         let sdp = NoteSet::empty_in(set_store(&store, NoteSetIndex::Sdp));
         let (eligible, ledger_leaf) = EligibleTree::new().insert(ledger.eligible_leaf());
         let (eligible, sdp_leaf) = eligible.insert(sdp.eligible_leaf());
-        debug_assert_eq!((ledger_leaf, sdp_leaf), (LEDGER_LEAF, SDP_LEAF));
+        debug_assert_eq!(
+            (ledger_leaf, sdp_leaf),
+            (LEDGER_LEAF, SDP_LEAF),
+            "the ledger and SDP sets take their fixed leaves of the eligible tree"
+        );
         Self {
             store,
             ledger: TypedNoteSet {

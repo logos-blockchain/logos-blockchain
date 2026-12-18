@@ -138,8 +138,8 @@ mod tests {
     #[async_trait::async_trait]
     impl<Key, Error> SecureKeyOperator for NoKeyOperator<Key, Error>
     where
-        Key: Send + Sync + 'static,
-        Error: Send + Sync + 'static,
+        Key: Send,
+        Error: Send,
     {
         type Key = Key;
         type Error = Error;

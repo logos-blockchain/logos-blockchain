@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BootstrapConfig<NodeId>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     pub ibd: IbdConfig<NodeId>,
 }
@@ -15,7 +15,7 @@ where
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct IbdConfig<NodeId>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     /// Peers to query for the chain tip during IBD.
     pub peers: HashSet<NodeId>,
@@ -27,4 +27,6 @@ where
     pub tips_fetch_max_delay: Duration,
     /// Delay between IBD rounds.
     pub round_delay: Duration,
+    /// Number of rounds a tip may stay unsynced before IBD gives up on it.
+    pub tip_download_max_attempts: usize,
 }

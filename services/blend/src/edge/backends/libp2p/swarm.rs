@@ -81,10 +81,7 @@ enum SendOutcome {
     },
 }
 
-pub(super) struct BlendSwarm<Rng>
-where
-    Rng: rand::Rng + 'static,
-{
+pub(super) struct BlendSwarm<Rng> {
     swarm: Swarm<libp2p_stream::Behaviour>,
     stream_control: libp2p_stream::Control,
     command_receiver: mpsc::Receiver<Command>,
@@ -111,7 +108,7 @@ pub enum Command {
 
 impl<Rng> BlendSwarm<Rng>
 where
-    Rng: rand::Rng + 'static,
+    Rng: rand::Rng,
 {
     pub(super) fn new(
         max_dial_attempts_per_connection: NonZeroU64,
@@ -517,7 +514,7 @@ where
         self.poll_next_internal().await;
     }
 
-    pub(super) async fn run(mut self) {
+    pub(super) async fn run(mut self) -> ! {
         loop {
             self.poll_next_internal().await;
         }

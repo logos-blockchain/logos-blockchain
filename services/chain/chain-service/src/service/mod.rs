@@ -300,11 +300,7 @@ impl EpochStateQuerySourceTracker {
 }
 
 /// The chain service in the phase `P`.
-pub struct Service<Phase, Tx>
-where
-    Phase: phases::Phase,
-    Tx: PreverifiedMantleTransaction + Clone + Eq + Debug,
-{
+pub struct Service<Phase, Tx> {
     phase: Phase,
     cryptarchia: Cryptarchia,
     inbound_relay: InboundRelay<ConsensusMsg<Tx>>,
@@ -354,7 +350,7 @@ where
         + 'static,
 {
     /// Move to the `NextPhase`, carrying all the shared ingredients over.
-    fn with_phase<NextPhase: phases::Phase>(self, phase: NextPhase) -> Service<NextPhase, Tx> {
+    fn with_phase<NextPhase>(self, phase: NextPhase) -> Service<NextPhase, Tx> {
         Service {
             phase,
             cryptarchia: self.cryptarchia,
@@ -1584,11 +1580,7 @@ fn restore_ledger_states_for_header<Tx>(
     runtime: &Handle,
 ) -> Result<(), Error>
 where
-    Tx: PreverifiedMantleTransaction
-        + StorageSize
-        + Clone
-        + BinaryDecode<Context = u32>
-        + Hashable<Hash = TxHash>,
+    Tx: PreverifiedMantleTransaction + StorageSize + Clone + BinaryDecode<Context = u32>,
 {
     for block in header.required_ledger_states() {
         restore_ledger_state(cryptarchia, block, storage, runtime)?;
@@ -1609,11 +1601,7 @@ pub fn restore_ledger_state<Tx>(
     runtime: &Handle,
 ) -> Result<(), Error>
 where
-    Tx: PreverifiedMantleTransaction
-        + StorageSize
-        + Clone
-        + BinaryDecode<Context = u32>
-        + Hashable<Hash = TxHash>,
+    Tx: PreverifiedMantleTransaction + StorageSize + Clone + BinaryDecode<Context = u32>,
 {
     if cryptarchia.ledger.state(&block).is_some() {
         return Ok(());
@@ -1665,17 +1653,7 @@ async fn load_blocks<'a, Tx>(
     storage: &StorageApi<Tx>,
 ) -> impl Iterator<Item = Block<Tx>>
 where
-    Tx: Hashable<Hash = TxHash>
-        + StorageSize
-        + Serialize
-        + DeserializeOwned
-        + BinaryEncode
-        + BinaryDecode<Context = u32>
-        + Clone
-        + Eq
-        + Send
-        + Sync
-        + 'static,
+    Tx: Hashable<Hash = TxHash> + StorageSize + BinaryDecode<Context = u32> + Send + 'static,
 {
     let stored: Vec<(HeaderId, Bytes)> = join_all(block_ids.map(async move |block_id| {
         let bytes = storage.get_block_bytes(block_id).await.ok().flatten();
@@ -1722,17 +1700,7 @@ async fn newly_canonical_blocks_by_id<Tx>(
     storage: &StorageApi<Tx>,
 ) -> HashMap<HeaderId, Block<Tx>>
 where
-    Tx: Hashable<Hash = TxHash>
-        + StorageSize
-        + Serialize
-        + DeserializeOwned
-        + BinaryEncode
-        + BinaryDecode<Context = u32>
-        + Clone
-        + Eq
-        + Send
-        + Sync
-        + 'static,
+    Tx: Hashable<Hash = TxHash> + StorageSize + BinaryDecode<Context = u32> + Send + 'static,
 {
     let applied_block_id = applied_block.header().id();
     let mut blocks = load_blocks(
@@ -1842,20 +1810,7 @@ pub fn get_block_ids<Tx>(
     storage: StorageApi<Tx>,
 ) -> Pin<Box<dyn Stream<Item = Result<HeaderId, Error>> + Send>>
 where
-    Tx: PreverifiedMantleTransaction
-        + SignedMantleTx<Preverified, StandardMode>
-        + StorageSize
-        + Debug
-        + Clone
-        + Eq
-        + Serialize
-        + DeserializeOwned
-        + BinaryEncode
-        + BinaryDecode<Context = u32>
-        + Send
-        + Sync
-        + Unpin
-        + 'static,
+    Tx: 'static,
 {
     let branches = cryptarchia.consensus.branches();
 
@@ -1896,23 +1851,7 @@ pub fn load_block_ids_from_storage<Tx>(
     from_descendant: HeaderId,
     to_ancestor: HeaderId,
     storage: StorageApi<Tx>,
-) -> impl Stream<Item = Result<HeaderId, Error>>
-where
-    Tx: PreverifiedMantleTransaction
-        + SignedMantleTx<Preverified, StandardMode>
-        + StorageSize
-        + Debug
-        + Clone
-        + Eq
-        + Serialize
-        + DeserializeOwned
-        + BinaryEncode
-        + BinaryDecode<Context = u32>
-        + Send
-        + Sync
-        + Unpin
-        + 'static,
-{
+) -> impl Stream<Item = Result<HeaderId, Error>> {
     // Yield `from_descendant` first since we already know it,
     // and yield subsequent parents by loading them from storage lazily.
     stream::once(async move { Ok(from_descendant) }).chain(stream::try_unfold(
@@ -2074,7 +2013,7 @@ async fn broadcast_finalized_block(
     broadcast_relay
         .send(BlockBroadcastMsg::BroadcastFinalizedBlock(block_info))
         .await
-        .map_err(|error| Box::new(error) as DynError)
+        .map_err(DynError::from)
 }
 
 /// Update and persist `CryptarchiaConsensusState`.
@@ -2274,10 +2213,7 @@ mod tests {
         cryptarchia: Cryptarchia,
         current_slot: Slot,
         prolonged_bootstrap_period: Duration,
-    ) -> (Service<Phase, TestTx>, ServiceHandle)
-    where
-        Phase: phases::Phase,
-    {
+    ) -> (Service<Phase, TestTx>, ServiceHandle) {
         let (storage_tx, storage_rx) = mpsc::channel(16);
         let (service, handle) = service_on_storage(
             storage_tx,
@@ -2300,10 +2236,7 @@ mod tests {
         cryptarchia: Cryptarchia,
         current_slot: Slot,
         prolonged_bootstrap_period: Duration,
-    ) -> (Service<Phase, TestTx>, ServiceHandle)
-    where
-        Phase: phases::Phase,
-    {
+    ) -> (Service<Phase, TestTx>, ServiceHandle) {
         let Relay {
             inbound_relay,
             outbound_relay,

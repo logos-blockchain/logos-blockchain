@@ -36,8 +36,7 @@ where
 
 impl<S, R> SdpWalletAdapter<S, R>
 where
-    S: WalletServiceData + Send + Sync,
-    S::Message: Send,
+    S: WalletServiceData,
     R: AsServiceId<S> + std::fmt::Debug + std::fmt::Display + Sync,
 {
     // Rejects a funded transaction whose fee exceeds the configured maximum,
@@ -68,7 +67,6 @@ where
 impl<S, R> SdpWalletAdapterTrait for SdpWalletAdapter<S, R>
 where
     S: WalletServiceData + Send + Sync,
-    S::Message: Send,
     R: AsServiceId<S> + std::fmt::Debug + std::fmt::Display + Sync,
 {
     type WalletService = S;
@@ -236,7 +234,7 @@ where
         mut tx_builder: MantleTxBuilder,
         active: ActiveMessage,
         config: &SdpWalletConfig,
-    ) -> Result<(ValidatedTx, GasCost), SdpWalletError> {
+    ) -> Result<(ValidatedTx, GasCost, Vec<NoteNullifier>), SdpWalletError> {
         tx_builder = tx_builder.push_op(Op::SDPActive(active))?;
 
         let TipResponse {
@@ -256,16 +254,23 @@ where
             .map_err(into_sdp_wallet_error)?;
 
         let reserved = added_nullifiers(&tx_builder, &funded);
-        let tx_fee = self.check_tx_fee(&funded, config, reserved).await?;
+        let tx_fee = self.check_tx_fee(&funded, config, reserved.clone()).await?;
 
-        let signed_tx = self
-            .api
-            .sign_tx(Some(tip), funded)
-            .await
-            .map_err(|e| SdpWalletError::WalletApi(e.into()))?
-            .response;
+        let signed_tx = match self.api.sign_tx(Some(tip), funded).await {
+            Ok(signed) => signed.response,
+            Err(error) => {
+                self.api.release_pending_notes(reserved).await;
+                return Err(SdpWalletError::WalletApi(error.into()));
+            }
+        };
 
-        Ok((signed_tx, tx_fee))
+        Ok((signed_tx, tx_fee, reserved))
+    }
+
+    async fn release_notes(&self, notes: Vec<NoteNullifier>) {
+        if !notes.is_empty() {
+            self.api.release_pending_notes(notes).await;
+        }
     }
 }
 

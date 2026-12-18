@@ -404,7 +404,7 @@ fn assert_each_sdp_declare_case_holds_its_declarations(shapes: &[ops::OpShape]) 
         .iter()
         .filter(|shape| shape.name == "op/sdp_declare")
         .collect();
-    assert_eq!(shapes.len(), 4);
+    assert_eq!(shapes.len(), 4, "there are four `op/sdp_declare` cases");
     for shape in shapes {
         let held = shape
             .state

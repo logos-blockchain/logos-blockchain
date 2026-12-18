@@ -152,7 +152,7 @@ pub struct Block<Tx> {
 
 impl<'de, Tx> Deserialize<'de> for Block<Tx>
 where
-    Tx: Clone + Eq + Deserialize<'de> + Hashable<Hash = TxHash> + StorageSize,
+    Tx: Deserialize<'de>,
 {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -825,7 +825,7 @@ mod tests {
         assert_eq!(proposal.encoded_length(), max_size);
         assert_eq!(proposal.encode().len(), max_size);
         // Under 4 uncles, the size Blend pads every payload to.
-        assert_eq!(max_size, 17_762);
+        assert_eq!(max_size, 17_757);
     }
 
     #[test]
@@ -839,14 +839,14 @@ mod tests {
             UncleHeaders::max_encoded_size(TEST_MAX_UNCLES),
             1 + usize::from(TEST_MAX_UNCLES) * Header::CANONICAL_ENCODED_SIZE
         );
-        // 275 byte header, 4 uncle headers, 1024 references.
+        // 274 byte header, 4 uncle headers, 1024 references.
         assert_eq!(
             Proposal::max_encoded_size(limits),
-            275 + 1 + 4 * 275 + 16_386
+            274 + 1 + 4 * 274 + 16_386
         );
         assert_eq!(Groth16LeaderProof::CANONICAL_ENCODED_SIZE, 200);
-        assert_eq!(Header::CANONICAL_ENCODED_SIZE, 275);
-        assert_eq!(Proposal::max_encoded_size(limits), 17_762);
+        assert_eq!(Header::CANONICAL_ENCODED_SIZE, 274);
+        assert_eq!(Proposal::max_encoded_size(limits), 17_757);
     }
 
     /// The Block ID covers the schedule fingerprint, and the proof of

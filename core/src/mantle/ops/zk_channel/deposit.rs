@@ -11,8 +11,7 @@ use crate::{
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, Value,
-            VerifiableOperation,
-            verification_mode::{StandardMode, VerificationMode},
+            VerifiableOperation, verification_mode::StandardMode,
         },
         note_set::{NoteSetIndex, NoteSets, TxNoteState},
         notes::InputNullifiers,
@@ -188,9 +187,7 @@ impl VerifiableOperation<StandardMode>
     }
 }
 
-impl<Mode: VerificationMode> ExecutableOperation
-    for SignedOperation<ZkChannelDepositOp, Verified, Mode>
-{
+impl<Mode> ExecutableOperation for SignedOperation<ZkChannelDepositOp, Verified, Mode> {
     type Context<'a> = ZkChannelDepositExecutionContext<'a>;
     type Error = Error;
 

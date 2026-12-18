@@ -20,8 +20,7 @@ pub async fn zk_id<RuntimeServiceId>(
     key_id: KeyId,
 ) -> ZkPublicKey
 where
-    RuntimeServiceId:
-        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync + 'static,
+    RuntimeServiceId: AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Sync,
 {
     let (sender, receiver) = oneshot::channel();
     Box::pin(kms_api.execute(

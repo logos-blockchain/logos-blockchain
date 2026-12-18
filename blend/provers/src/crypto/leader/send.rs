@@ -106,7 +106,7 @@ where
 
 impl<NodeId, ProofsGenerator> EpochCryptographicProcessor<NodeId, ProofsGenerator>
 where
-    NodeId: Eq + Hash + 'static,
+    NodeId: Eq + Hash,
     ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     pub async fn encapsulate_block_proposal_payload(

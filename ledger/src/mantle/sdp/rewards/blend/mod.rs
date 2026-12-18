@@ -234,12 +234,7 @@ impl<ProofsVerifier> Rewards<ProofsVerifier> {
             current_epoch_tracker,
         }
     }
-}
 
-impl<ProofsVerifier> Rewards<ProofsVerifier>
-where
-    ProofsVerifier: ProofsVerifierTrait + Clone + Debug + PartialEq + Send + Sync,
-{
     fn from_current_epoch_tracker_output(
         current_epoch_output: CurrentEpochTrackerOutput<ProofsVerifier>,
         target_epoch_tracker: TargetEpochTracker,
@@ -583,7 +578,7 @@ mod tests {
         // provider2 submits an activity proof, which has the minimum
         // Hamming distance among all proofs.
         let rewards_tracker = rewards_tracker
-            .update_active(provider2, &new_activity_proof(0, 4))
+            .update_active(provider2, &new_activity_proof(0, 5))
             .unwrap();
 
         // provider3 submits an activity proof, the same one as provider1's.
