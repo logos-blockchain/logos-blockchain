@@ -1,3 +1,4 @@
+use futures::{Stream, StreamExt as _, future::ready};
 use lb_api_common::bodies::wallet::{
     aged_notes::{LeaderAgedNoteResponseBody, LeaderAgedNotesResponseBody},
     balance::WalletBalanceResponseBody,
@@ -13,10 +14,13 @@ use lb_core::{
     },
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_log_targets::api;
 use lb_wallet_service::{
-    TipResponse,
+    LeaderReward, TipResponse,
     api::{WalletApi, WalletApiError, added_nullifiers},
 };
+use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
+use tracing::warn;
 
 use super::{Error, Handle};
 use crate::{RuntimeServiceId, ValidatedTx, WalletService};
@@ -68,6 +72,27 @@ pub(super) async fn check_funded_tx_fee(
 
 pub async fn known_addresses(handle: &Handle) -> Result<Vec<ZkPublicKey>, Error> {
     Ok(wallet_api(handle).await?.get_known_addresses().await?)
+}
+
+/// The leader rewards this node's wallet gets from now on.
+/// A reward in a block that is later orphaned is still sent.
+pub async fn leader_rewards_stream(
+    handle: &Handle,
+) -> Result<impl Stream<Item = LeaderReward> + Send + use<>, Error> {
+    let rewards = wallet_api(handle).await?.subscribe_leader_rewards().await?;
+    Ok(BroadcastStream::new(rewards).filter_map(|reward| ready(received_reward(&reward))))
+}
+
+fn received_reward(
+    reward: &Result<LeaderReward, BroadcastStreamRecvError>,
+) -> Option<LeaderReward> {
+    match reward {
+        Ok(reward) => Some(*reward),
+        Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+            warn!(target: api::http::MANTLE, skipped, "Leader rewards stream fell behind");
+            None
+        }
+    }
 }
 
 pub async fn balance(
@@ -198,7 +223,38 @@ pub async fn import_note(handle: &Handle, note: Note, note_set: NoteSetIndex) ->
 
 #[cfg(test)]
 mod tests {
+    use lb_core::mantle::notes::NoteCommitment;
+    use lb_groth16::Fr;
+
     use super::*;
+
+    #[test]
+    fn received_reward_passes_a_reward() {
+        let reward = LeaderReward {
+            block_id: HeaderId::from([1; 32]),
+            slot: 2u64.into(),
+            value: 3,
+            commitment: NoteCommitment(Fr::from(4u64)),
+        };
+
+        assert_eq!(
+            received_reward(&Ok(reward)),
+            Some(LeaderReward {
+                block_id: HeaderId::from([1; 32]),
+                slot: 2u64.into(),
+                value: 3,
+                commitment: NoteCommitment(Fr::from(4u64)),
+            })
+        );
+    }
+
+    #[test]
+    fn received_reward_drops_a_lag() {
+        assert_eq!(
+            received_reward(&Err(BroadcastStreamRecvError::Lagged(5))),
+            None
+        );
+    }
 
     #[test]
     fn max_tx_fee_rejects_only_a_mandatory_fee_above_it() {

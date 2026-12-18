@@ -3,7 +3,6 @@ use std::ffi::{CString, c_char};
 use futures::StreamExt as _;
 use lb_c_macros::panic_to_error;
 use lb_node::api::serializers::blocks::ApiProcessedBlockEventOwned;
-use serde::Serialize;
 
 use crate::{
     LogosBlockchainNode, OperationStatus,
@@ -14,7 +13,9 @@ use crate::{
             hash::{HeaderId, TxHash, into_tx_hash},
         },
     },
-    callbacks::{BoxedCallback, EventCallback, into_boxed_callback},
+    callbacks::{
+        BoxedCallback, EventCallback, emit_json, emit_stream_as_json, into_boxed_callback,
+    },
     errors::OperationStatusCode,
     logging,
     result::{FfiStatusResult, StatusResult},
@@ -105,21 +106,10 @@ pub unsafe extern "C" fn subscribe_to_new_blocks(
     subscribe_to_new_blocks_sync(node, callback_per_block)
 }
 
-/// Serializes `value` as JSON and invokes `on_event` with a pointer to the
-/// NUL-terminated string. The pointer is only valid for the duration of the
-/// callback invocation.
-fn emit_json<T: Serialize>(value: &T, on_event: &mut BoxedCallback<*const c_char>) {
-    let json = CString::new(
-        serde_json::to_string(value).expect("Serialization of an event should always succeed"),
-    )
-    .expect("Event JSON should not contain NUL bytes");
-    on_event(json.as_ptr());
-}
-
 #[must_use]
 pub fn subscribe_to_processed_blocks_sync(
     node: &LogosBlockchainNode,
-    mut on_event: BoxedCallback<*const c_char>,
+    on_event: BoxedCallback<*const c_char>,
 ) -> OperationStatus {
     let runtime_handler = unwrap_or_return_error!(node.get_runtime_handle());
     let overwatch = node.get_overwatch_handle();
@@ -133,13 +123,10 @@ pub fn subscribe_to_processed_blocks_sync(
                 );
             }
         };
-        runtime_handler.spawn(async move {
-            let mut stream = Box::pin(stream);
-            while let Some(event) = stream.next().await {
-                emit_json(&ApiProcessedBlockEventOwned::from(event), &mut on_event);
-            }
-            on_event(std::ptr::null());
-        });
+        runtime_handler.spawn(emit_stream_as_json(
+            stream.map(ApiProcessedBlockEventOwned::from),
+            on_event,
+        ));
         OperationStatus::OK
     })
 }
@@ -192,6 +179,66 @@ pub unsafe extern "C" fn subscribe_to_processed_blocks(
     };
     let node = unsafe { &*node };
     subscribe_to_processed_blocks_sync(node, unsafe { into_boxed_callback(callback_per_event) })
+}
+
+#[must_use]
+pub fn subscribe_to_leader_rewards_sync(
+    node: &LogosBlockchainNode,
+    on_event: BoxedCallback<*const c_char>,
+) -> OperationStatus {
+    let stream = unwrap_or_return_error!(node.call(
+        "Failed to subscribe to leader rewards",
+        lb_node::api::calls::wallet::leader_rewards_stream(node.get_overwatch_handle()),
+    ));
+    let runtime_handler = unwrap_or_return_error!(node.get_runtime_handle());
+    runtime_handler.spawn(emit_stream_as_json(stream, on_event));
+    OperationStatus::OK
+}
+
+/// Subscribes to the leader rewards this node's wallet gets, and calls
+/// `callback_per_event` once per reward.
+///
+/// Each event is a JSON object with `block_id`, `slot`, `value` and
+/// `commitment`. A reward in a block that is later orphaned is still sent.
+///
+/// Live only: there is no call that lists past rewards, so a caller that
+/// restarts can't get the rewards it missed.
+///
+/// # Arguments
+///
+/// - `node`: A non-null pointer to a running [`LogosBlockchainNode`] instance.
+/// - `callback_per_event`: Called with a pointer to a NUL-terminated JSON event
+///   per reward. The pointer is only valid for the duration of the call. When
+///   the stream ends the callback is called exactly once with NULL;
+///   re-subscribe to keep receiving events. Must be thread-safe.
+///
+/// # Returns
+///
+/// An [`OperationStatus`] indicating whether the subscription was established.
+/// On error, the callback is never called.
+///
+/// A null callback is accepted: the call then subscribes to nothing and
+/// returns success.
+///
+/// The callback runs on one of the node's own threads. It must not call back
+/// into the node: every function taking a [`LogosBlockchainNode`] fails with
+/// [`OperationStatusCode::RuntimeError`] when called from inside a callback.
+///
+/// # Safety
+///
+/// This function is unsafe because it dereferences raw pointers.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn subscribe_to_leader_rewards(
+    node: *const LogosBlockchainNode,
+    callback_per_event: EventCallback,
+) -> OperationStatus {
+    return_error_if_null_pointer!(node);
+    let Some(callback_per_event) = callback_per_event else {
+        return OperationStatus::OK;
+    };
+    let node = unsafe { &*node };
+    subscribe_to_leader_rewards_sync(node, unsafe { into_boxed_callback(callback_per_event) })
 }
 
 #[must_use]

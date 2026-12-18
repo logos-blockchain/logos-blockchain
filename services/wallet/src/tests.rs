@@ -1025,6 +1025,95 @@ async fn a_signing_in_flight_leaves_the_wallet_free() {
     assert!(known_addresses.await.unwrap().is_ok());
 }
 
+#[test]
+fn is_known_note_is_true_only_for_a_known_note() {
+    let key = ZkKey::new(Fr::from(7u64));
+    let note = known_note(&key, 10, 1);
+    let updater = updater();
+    let state = wallet_state(&wallet_settings(key.to_public_key()), &[note], &updater);
+
+    assert!(state.is_known_note(&note.note.commitment()));
+    assert!(!state.is_known_note(&NoteCommitment(Fr::from(99u64))));
+}
+
+fn reward_of(commitment: NoteCommitment) -> LeaderReward {
+    LeaderReward {
+        block_id: HeaderId::from([1; 32]),
+        slot: 2u64.into(),
+        value: 10,
+        commitment,
+    }
+}
+
+#[test]
+fn publish_leader_reward_if_owned_publishes_an_owned_reward() {
+    let key = ZkKey::new(Fr::from(7u64));
+    let note = known_note(&key, 10, 1);
+    let updater = updater();
+    let state = wallet_state(&wallet_settings(key.to_public_key()), &[note], &updater);
+    let mut rewards = state.subscribe_to_leader_rewards();
+
+    state.publish_leader_reward_if_owned(reward_of(note.note.commitment()));
+
+    assert_eq!(
+        rewards.try_recv().unwrap(),
+        LeaderReward {
+            block_id: HeaderId::from([1; 32]),
+            slot: 2u64.into(),
+            value: 10,
+            commitment: note.note.commitment(),
+        }
+    );
+}
+
+#[test]
+fn publish_leader_reward_if_owned_skips_a_reward_not_owned() {
+    let key = ZkKey::new(Fr::from(7u64));
+    let updater = updater();
+    let state = wallet_state(&wallet_settings(key.to_public_key()), &[], &updater);
+    let mut rewards = state.subscribe_to_leader_rewards();
+
+    state.publish_leader_reward_if_owned(reward_of(NoteCommitment(Fr::from(99u64))));
+
+    assert!(matches!(
+        rewards.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn subscribe_leader_rewards_message_answers_a_receiver_of_the_rewards() {
+    let key = ZkKey::new(Fr::from(7u64));
+    let note = known_note(&key, 10, 1);
+    let updater = updater();
+    let mut state = wallet_state(&wallet_settings(key.to_public_key()), &[note], &updater);
+    let chain = chain();
+    let (signer, _unserved_kms) = signer();
+    let signings = FuturesUnordered::new();
+
+    let (resp_tx, receiver) = oneshot::channel();
+    handle(
+        WalletMsg::SubscribeLeaderRewards { resp_tx },
+        &mut state,
+        &chain,
+        &signer,
+        &signings,
+    )
+    .await;
+    let mut rewards = receiver.await.unwrap();
+    state.publish_leader_reward_if_owned(reward_of(note.note.commitment()));
+
+    assert_eq!(
+        rewards.try_recv().unwrap(),
+        LeaderReward {
+            block_id: HeaderId::from([1; 32]),
+            slot: 2u64.into(),
+            value: 10,
+            commitment: note.note.commitment(),
+        }
+    );
+}
+
 #[tokio::test]
 async fn signings_past_the_limit_wait_for_a_permit() {
     let updater = updater();
