@@ -14,7 +14,7 @@ use libp2p::gossipsub::{IdentTopic, TopicHash};
 
 use crate::config::{
     deployment::{EraDefinition, era::ruleset::EraRuleset},
-    network::serde::Config,
+    network::serde::{Config, nat::InvalidLeaseDuration},
 };
 
 pub mod serde;
@@ -29,15 +29,19 @@ impl ServiceConfig {
     /// The settings of the network service on the chain that starts from the
     /// genesis block `genesis_id`: the user's, and in each era of `eras` the
     /// era's fork digest, chain sync protocol, largest block and topics.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// If the user's NAT mapping lease is not one the network service can
+    /// request.
     pub fn into_network_service_settings(
         self,
         genesis_id: HeaderId,
         eras: &EraSchedule<EraDefinition>,
-    ) -> NetworkConfig<Libp2pConfig> {
+    ) -> Result<NetworkConfig<Libp2pConfig>, InvalidLeaseDuration> {
         let chain = ProtocolScope::Chain(genesis_id);
         let user = self.user;
-        NetworkConfig {
+        Ok(NetworkConfig {
             backend: Libp2pConfig {
                 initial_peers: user.backend.initial_peers,
                 inner: SwarmConfig {
@@ -94,7 +98,7 @@ impl ServiceConfig {
                             .chain_sync
                             .inbound_download_stream_timeout,
                     },
-                    nat_config: user.backend.swarm.nat.into(),
+                    nat_config: user.backend.swarm.nat.try_into()?,
                     connection_limits_config: user.backend.swarm.connection_limits.into(),
                 },
                 era_schedule: eras.map(|era| {
@@ -113,7 +117,7 @@ impl ServiceConfig {
                     }
                 }),
             },
-        }
+        })
     }
 }
 
