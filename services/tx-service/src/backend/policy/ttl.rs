@@ -231,6 +231,7 @@ mod tests {
             now_millis,
             era,
             slot: None,
+            slot_in_progress: None,
         }
     }
 }
