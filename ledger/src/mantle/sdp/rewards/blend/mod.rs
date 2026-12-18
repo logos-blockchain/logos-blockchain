@@ -93,14 +93,14 @@ where
 
                 let ActivityMetadata::Blend(proof) = metadata;
 
-                let (zk_id, hamming_distance) =
+                let (zk_id, true_proof_distance) =
                     target_epoch_state.verify_proof(&provider_id, proof, current_epoch_state)?;
 
                 let target_epoch_tracker = target_epoch_tracker.insert(
                     provider_id,
                     target_epoch_state.epoch(),
                     zk_id,
-                    hamming_distance,
+                    true_proof_distance,
                 )?;
 
                 Ok(Self::WithTargetEpoch {
@@ -340,7 +340,10 @@ impl RewardsParameters {
 mod tests {
     use std::{collections::HashMap, convert::Infallible, num::NonZeroU32};
 
-    use lb_blend_message::crypto::proofs::PoQVerificationInputsMinusSigningKey;
+    use lb_blend_message::{
+        crypto::proofs::PoQVerificationInputsMinusSigningKey,
+        reward::{BlendingToken, HammingDistance},
+    };
     use lb_blend_proofs::{
         quota::{ProofOfQuota, VerifiedProofOfQuota},
         selection::{ProofOfSelection, VerifiedProofOfSelection, inputs::VerifyInputs},
@@ -1284,13 +1287,14 @@ mod tests {
         assert_eq!(rewards_tracker.pending_income(), 0);
     }
 
-    /// Any activity message with a Hamming distance larger than the activity
-    /// threshold must be rejected.
+    /// An activity message with a Hamming distance larger than the activity
+    /// threshold is accepted, but earns no reward and is not counted.
     #[test]
     fn test_blend_proof_distance_larger_than_activity_threshold() {
         let provider1 = create_provider_id(1);
 
-        // Create a reward tracker, and update epoch from 0 to 1.
+        // Create a reward tracker, accumulate epoch income during epoch 0,
+        // and update epoch from 0 to 1.
         let config = create_service_parameters();
         let params = create_blend_rewards_params(10, 1);
         let epoch0 = create_epoch_state(
@@ -1305,6 +1309,7 @@ mod tests {
             &epoch0,
             &epoch_slots(epoch0.epoch()),
         )
+        .add_income(1000)
         .update_epoch(
             &epoch0,
             &epoch1,
@@ -1314,20 +1319,33 @@ mod tests {
             &params,
         );
 
-        // provider1 submits an activity proof that is larger than activity
-        // threshold.
+        // provider1 submits an activity proof whose distance is larger than
+        // the activity threshold.
+        let (distance, threshold) = token_distance_and_threshold(&params, 1, 6, &epoch1);
+        assert!(distance > threshold);
+        let rewards_tracker = rewards_tracker
+            .update_active(provider1, &new_activity_proof(0, 6))
+            .expect("a proof beyond the activity threshold is accepted");
+
+        let estimate = rewards_tracker
+            .estimate(&provider1)
+            .expect("an epoch is being paid out");
+        assert!(estimate.did_submit_proof);
+        assert!(!estimate.is_premium);
+        assert_eq!(estimate.estimated_reward, 0);
+        assert_eq!(estimate.network.proofs, 0);
+
+        // A second message from provider1 is still a duplicate.
         let err = rewards_tracker
-            .update_active(
-                provider1,
-                &ActivityMetadata::Blend(Box::new(blend::ActivityProof {
-                    epoch: 0.into(),
-                    proof_of_quota: new_proof_of_quota_unchecked(6),
-                    signing_key: new_signing_key(6),
-                    proof_of_selection: new_proof_of_selection_unchecked(6),
-                })),
-            )
+            .update_active(provider1, &new_activity_proof(0, 6))
             .unwrap_err();
-        assert_eq!(err, Error::HammingDistanceTooLarge);
+        assert_eq!(
+            err,
+            Error::DuplicateActiveMessage {
+                epoch: 0.into(),
+                provider_id: Box::new(provider1)
+            }
+        );
 
         // No reward should be calculated after epoch 1.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
@@ -1340,6 +1358,166 @@ mod tests {
             &params,
         );
         assert_eq!(rewards.len(), 0);
+    }
+
+    /// A proof beyond the activity threshold, beside a true one, is counted
+    /// neither in the base reward nor in the premium set.
+    #[test]
+    fn false_proof_beside_a_true_one_is_not_counted() {
+        let provider1 = create_provider_id(1);
+        let provider2 = create_provider_id(2);
+        let (true_byte, false_byte) = (TRUE_PROOF_BYTE, FALSE_PROOF_BYTE);
+
+        let config = create_service_parameters();
+        let params = create_blend_rewards_params(10, 1);
+        let epoch0 = create_epoch_state(
+            &[provider1, provider2],
+            ServiceType::BlendNetwork,
+            0.into(),
+            Fr::ZERO,
+        );
+        let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .add_income(1000)
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
+
+        let (true_distance, threshold) =
+            token_distance_and_threshold(&params, 2, true_byte, &epoch1);
+        let (false_distance, _) = token_distance_and_threshold(&params, 2, false_byte, &epoch1);
+        assert!(true_distance <= threshold);
+        assert!(false_distance > threshold);
+
+        // provider2 submits the false proof first, then provider1 the true one.
+        let rewards_tracker = rewards_tracker
+            .update_active(provider2, &new_activity_proof(0, false_byte))
+            .unwrap()
+            .update_active(provider1, &new_activity_proof(0, true_byte))
+            .unwrap();
+
+        let estimate1 = rewards_tracker.estimate(&provider1).unwrap();
+        let estimate2 = rewards_tracker.estimate(&provider2).unwrap();
+        // B = 1, P = 1: R = 1000 / 2.
+        assert_eq!(estimate1.network.proofs, 1);
+        assert!(estimate1.is_premium);
+        assert_eq!(estimate1.estimated_reward, 1000);
+        assert!(estimate2.did_submit_proof);
+        assert!(!estimate2.is_premium);
+        assert_eq!(estimate2.estimated_reward, 0);
+
+        let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
+        let (_, reward_notes) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
+        let Rewards::WithTargetEpoch {
+            target_epoch_state, ..
+        } = rewards_tracker
+        else {
+            panic!("an epoch is being paid out");
+        };
+        let zk_id1 = target_epoch_state
+            .providers()
+            .find_map(|(provider_id, (zk_id, _))| (*provider_id == provider1).then_some(*zk_id))
+            .unwrap();
+        assert_eq!(reward_notes.len(), 1);
+        assert_eq!(reward_notes[0].public_key, zk_id1);
+        assert_eq!(reward_notes[0].value, 1000);
+    }
+
+    /// The reward of an epoch is calculated under the parameters of the era
+    /// of that epoch, not those of the era of the block that carries the
+    /// active message or distributes the reward.
+    #[test]
+    fn reward_is_calculated_under_the_era_of_its_epoch() {
+        let provider1 = create_provider_id(1);
+        let config = create_service_parameters();
+        // Under `epoch0_era` the proof is true; under `later_era` it is not.
+        let epoch0_era = create_blend_rewards_params(86_400, 1);
+        let later_era = create_blend_rewards_params(10, 1);
+
+        let epoch0 =
+            create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
+        let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
+        let (distance, epoch0_threshold) = token_distance_and_threshold(&epoch0_era, 1, 6, &epoch1);
+        let (_, later_threshold) = token_distance_and_threshold(&later_era, 1, 6, &epoch1);
+        assert!(distance <= epoch0_threshold);
+        assert!(distance > later_threshold);
+
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &epoch0_era,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .add_income(1000)
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &epoch0_era,
+            &later_era,
+        );
+        let rewards_tracker = rewards_tracker
+            .update_active(provider1, &new_activity_proof(0, 6))
+            .unwrap();
+
+        let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
+        let (_, reward_notes) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &later_era,
+            &later_era,
+        );
+        // B = 1, P = 1: the only provider is paid the whole income.
+        assert_eq!(reward_notes.len(), 1);
+        assert_eq!(reward_notes[0].value, 1000);
+    }
+
+    /// Bytes of a test activity proof (see [`new_activity_proof`]) that is
+    /// true, and one that is not, for `create_blend_rewards_params(10, _)` with
+    /// two providers and epoch randomness 1. The tests that use them assert
+    /// it.
+    const TRUE_PROOF_BYTE: u8 = 3;
+    const FALSE_PROOF_BYTE: u8 = 6;
+
+    /// The Hamming distance of the token of `new_activity_proof(_, byte)` to
+    /// the randomness of `next_epoch`, and the activity threshold, under
+    /// `params` with `num_providers`.
+    fn token_distance_and_threshold(
+        params: &RewardsParameters,
+        num_providers: u64,
+        byte: u8,
+        next_epoch: &EpochState,
+    ) -> (HammingDistance, HammingDistance) {
+        let (_, evaluation) = params
+            .core_quota_and_token_evaluation(num_providers)
+            .unwrap();
+        let token = BlendingToken::new(
+            new_signing_key(byte),
+            VerifiedProofOfQuota::from_bytes_unchecked([byte; _]),
+            VerifiedProofOfSelection::from_bytes_unchecked([byte; _]),
+        );
+        (
+            evaluation.distance(&token, (*next_epoch.nonce()).into()),
+            evaluation.activity_threshold(),
+        )
     }
 
     /// Any activity message with invalid PoQ/PoSel must be rejected.

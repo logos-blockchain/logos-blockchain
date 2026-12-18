@@ -84,12 +84,17 @@ impl<ProofsVerifier> TargetEpochState<ProofsVerifier>
 where
     ProofsVerifier: ProofsVerifierTrait,
 {
+    /// Verifies the `PoQ` and `PoSel` of an activity proof, whatever its
+    /// Hamming distance.
+    ///
+    /// It returns the provider's `zk_id` and, for a true activity proof (one
+    /// within the activity threshold), its Hamming distance.
     pub fn verify_proof(
         &self,
         provider_id: &ProviderId,
         proof: &lb_core::sdp::blend::ActivityProof,
         current_epoch_state: &CurrentEpochState,
-    ) -> Result<(ZkPublicKey, HammingDistance), Error> {
+    ) -> Result<(ZkPublicKey, Option<HammingDistance>), Error> {
         if proof.epoch != self.epoch {
             return Err(Error::InvalidEpoch {
                 expected: self.epoch,
@@ -121,14 +126,12 @@ where
             verified_proof.token().signing_key(),
             current_epoch_state.epoch_randomness()
         );
-        let Some(hamming_distance) = self.token_evaluation.evaluate(
+        let true_proof_distance = self.token_evaluation.evaluate(
             verified_proof.token(),
             current_epoch_state.epoch_randomness(),
-        ) else {
-            return Err(Error::HammingDistanceTooLarge);
-        };
+        );
 
-        Ok((zk_id, hamming_distance))
+        Ok((zk_id, true_proof_distance))
     }
 }
 
@@ -136,9 +139,13 @@ where
 /// being calculated. The target epoch is `E-1` if `E` is the current epoch.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TargetEpochTracker {
-    /// Collecting proofs submitted by providers in the target epoch.
-    submitted_proofs: HashTrieMapSync<ProviderId, (ZkPublicKey, HammingDistance)>,
-    /// Tracking the minimum Hamming distance among submitted proofs.
+    /// Collecting proofs submitted by providers in the target epoch, with the
+    /// Hamming distance of each true proof. A proof beyond the activity
+    /// threshold is held, with `None`, only to reject a duplicate.
+    submitted_proofs: HashTrieMapSync<ProviderId, (ZkPublicKey, Option<HammingDistance>)>,
+    /// The number of true proofs.
+    true_proofs: u64,
+    /// Tracking the minimum Hamming distance among true proofs.
     min_hamming_distance: MinHammingDistance,
 }
 
@@ -152,6 +159,7 @@ impl TargetEpochTracker {
     pub fn new() -> Self {
         Self {
             submitted_proofs: HashTrieMapSync::new_sync(),
+            true_proofs: 0,
             min_hamming_distance: MinHammingDistance::new(),
         }
     }
@@ -161,7 +169,7 @@ impl TargetEpochTracker {
         provider_id: ProviderId,
         epoch: Epoch,
         zk_id: ZkPublicKey,
-        hamming_distance: HammingDistance,
+        true_proof_distance: Option<HammingDistance>,
     ) -> Result<Self, Error> {
         if self.submitted_proofs.contains_key(&provider_id) {
             return Err(Error::DuplicateActiveMessage {
@@ -175,14 +183,22 @@ impl TargetEpochTracker {
             target_epoch = %epoch,
             ?provider_id,
             ?zk_id,
-            ?hamming_distance,
+            ?true_proof_distance,
             "activity proof inserted into target epoch tracker"
         );
 
+        let submitted_proofs = self
+            .submitted_proofs
+            .insert(provider_id, (zk_id, true_proof_distance));
+        let Some(hamming_distance) = true_proof_distance else {
+            return Ok(Self {
+                submitted_proofs,
+                ..self.clone()
+            });
+        };
         Ok(Self {
-            submitted_proofs: self
-                .submitted_proofs
-                .insert(provider_id, (zk_id, hamming_distance)),
+            submitted_proofs,
+            true_proofs: self.true_proofs + 1,
             min_hamming_distance: self
                 .min_hamming_distance
                 .with_update(hamming_distance, provider_id),
@@ -194,7 +210,7 @@ impl TargetEpochTracker {
         epoch_income: Value,
         premium_providers: &HashTrieSetSync<ProviderId>,
     ) -> Option<Value> {
-        let shares = self.submitted_proofs.size() as u64 + premium_providers.size() as u64;
+        let shares = self.true_proofs + premium_providers.size() as u64;
         epoch_income.checked_div(shares)
     }
 
@@ -207,13 +223,15 @@ impl TargetEpochTracker {
         provider_id: &ProviderId,
     ) -> RewardEstimate {
         let in_activity_epoch = target_epoch_state.providers.contains_key(provider_id);
-        let did_submit_proof = self.submitted_proofs.contains_key(provider_id);
+        let submitted_proof = self.submitted_proofs.get(provider_id);
+        let did_submit_proof = submitted_proof.is_some();
+        let is_true_proof = submitted_proof.is_some_and(|(_, distance)| distance.is_some());
         let premium_providers = &self.min_hamming_distance.providers;
         let is_premium = premium_providers.contains(provider_id);
         let base_reward = self
             .base_reward(target_epoch_state.epoch_income(), premium_providers)
             .unwrap_or(0);
-        let estimated_reward = match (did_submit_proof, is_premium) {
+        let estimated_reward = match (is_true_proof, is_premium) {
             (false, _) => 0,
             (true, false) => base_reward,
             (true, true) => base_reward * 2,
@@ -221,7 +239,7 @@ impl TargetEpochTracker {
 
         let network = Network {
             size: target_epoch_state.num_providers(),
-            proofs: self.submitted_proofs.size() as u64,
+            proofs: self.true_proofs,
         };
 
         RewardEstimate {
@@ -249,14 +267,18 @@ impl TargetEpochTracker {
                 target: LOG_TARGET,
                 target_epoch = %target_epoch_state.epoch(),
                 epoch_income = target_epoch_state.epoch_income(),
-                "target epoch tracker finalized with no activity proofs. no rewards to distribute",
+                "target epoch tracker finalized with no true activity proofs. no rewards to distribute",
             );
             return (Self::new(), vec![]);
         };
 
         // Calculate reward for each provider
         let mut rewards = HashMap::new();
-        for (provider_id, (zk_id, _)) in self.submitted_proofs.iter() {
+        for (provider_id, (zk_id, _)) in self
+            .submitted_proofs
+            .iter()
+            .filter(|(_, (_, true_proof_distance))| true_proof_distance.is_some())
+        {
             let reward = if premium_providers.contains(provider_id) {
                 base_reward * 2
             } else {
@@ -273,6 +295,7 @@ impl TargetEpochTracker {
             target: LOG_TARGET,
             target_epoch = %target_epoch_state.epoch(),
             submitted_proofs = self.submitted_proofs.size(),
+            true_proofs = self.true_proofs,
             premium_providers = premium_providers.size(),
             epoch_income = target_epoch_state.epoch_income(),
             base_reward,
@@ -295,7 +318,8 @@ impl TargetEpochTracker {
 pub struct Network {
     /// Number of core nodes in the activity epoch
     pub size: u64,
-    /// Number of activity proofs submitted
+    /// Number of true activity proofs submitted: those within the activity
+    /// threshold, which share the reward
     pub proofs: u64,
 }
 
@@ -311,7 +335,8 @@ pub struct RewardEstimate {
     pub pool: Value,
     /// Whether the provider was in the activity epoch, and so can earn from it
     pub in_activity_epoch: bool,
-    /// Whether the provider submitted its activity proof
+    /// Whether the ledger holds the provider's activity proof, true or not.
+    /// Only a true one earns a reward
     pub did_submit_proof: bool,
     /// Whether the provider earns the double reward
     pub is_premium: bool,

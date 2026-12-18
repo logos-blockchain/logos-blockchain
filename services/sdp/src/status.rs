@@ -87,7 +87,8 @@ pub enum ProofFailureReason {
 pub enum ProofState {
     /// Submitted, but not in the ledger yet.
     Pending,
-    /// In the ledger.
+    /// In the ledger. A proof beyond the activity threshold is accepted too,
+    /// but earns no reward.
     Accepted,
     /// Not in the ledger, and not pending.
     Failed(ProofFailureReason),
@@ -151,7 +152,7 @@ struct LedgerProofStatus {
     activity_epoch: Epoch,
     /// Whether the node was a provider in `activity_epoch`.
     in_activity_epoch: bool,
-    /// Whether the ledger holds the node's proof.
+    /// Whether the ledger holds the node's proof, true or not.
     did_submit_proof: bool,
 }
 
