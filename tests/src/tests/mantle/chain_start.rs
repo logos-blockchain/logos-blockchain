@@ -118,3 +118,13 @@ fn test_config(mut config: RunConfig) -> RunConfig {
 
     config
 }
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = test_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window("chain_start", &config);
+}

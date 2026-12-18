@@ -239,3 +239,14 @@ async fn wait_for_declarations(
     .await
     .expect("SDP declarations should become available")
 }
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = test_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+        &AtomicU64::new(0),
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window("sdp_activity", &config);
+}

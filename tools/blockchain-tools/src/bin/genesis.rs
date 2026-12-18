@@ -594,4 +594,26 @@ mod tests {
             assert_eq!(declarations.len(), providers.len(), "{env}");
         }
     }
+
+    // The eras of each deployment's genesis template, with the default
+    // deployment's genesis block in place of the one the ceremony builds.
+    #[test]
+    fn the_genesis_template_of_every_deployment_is_valid() {
+        let default = struct_to_yaml_value(&DeploymentSettings::default()).unwrap();
+        for env in ["devnet", "testnet", "standalone"] {
+            let template = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../deployment/ceremony/genesis")
+                .join(env)
+                .join("deployment-template.yaml");
+            let mut config = load_genesis_template(Some(&template)).unwrap();
+            set_at_path(
+                &mut config,
+                GENESIS_BLOCK_PATH,
+                default[GENESIS_BLOCK_PATH].clone(),
+            )
+            .unwrap();
+            ensure_valid_deployment_settings(&config)
+                .unwrap_or_else(|error| panic!("the template of {env} is invalid: {error:?}"));
+        }
+    }
 }

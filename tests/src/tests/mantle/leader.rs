@@ -201,3 +201,14 @@ fn leader_funding_wallet_config() -> (WalletConfig, ZkPublicKey, ZkPublicKey) {
 
     (WalletConfig::new(accounts), funding_pk, payer_pk)
 }
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = test_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+        leader_funding_wallet_config().1,
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window("leader", &config);
+}

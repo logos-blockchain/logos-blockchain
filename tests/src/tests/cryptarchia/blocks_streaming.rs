@@ -893,3 +893,16 @@ async fn current_tip_lib_slot(node: &NodeHttpClient) -> (u64, u64) {
         u64::from(cryptarchia_info.lib_slot),
     )
 }
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = blocks_streaming_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window(
+        "blocks_streaming",
+        &config,
+    );
+}

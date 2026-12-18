@@ -1,6 +1,8 @@
 pub(crate) mod background_tasks;
 pub mod defaults;
 pub mod deployment;
+#[cfg(test)]
+mod deployment_check;
 pub mod error;
 pub mod fee_reserve;
 pub mod k8s;

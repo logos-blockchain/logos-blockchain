@@ -226,3 +226,16 @@ async fn assert_no_blend_core_node(nodes: &[StartedNode<LbcEnv>]) {
         );
     }
 }
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window(
+        "tip_poll_self_heal",
+        &config,
+    );
+}
