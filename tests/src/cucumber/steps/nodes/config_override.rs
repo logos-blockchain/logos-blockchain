@@ -61,7 +61,7 @@
 */
 ///
 use jiff::fmt::friendly::{SpanParser, SpanPrinter};
-use lb_node::config::RunConfig;
+use lb_node::config::{RunConfig, deployment::era::ruleset::EraRuleset};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_yaml::{Mapping, Value as YamlValue};
 use time::{Duration as TimeDuration, OffsetDateTime};
@@ -114,7 +114,58 @@ pub fn apply_deployment_config_overrides(
     config: &mut RunConfig,
     overrides: &[ConfigOverride],
 ) -> Result<(), StepError> {
-    apply_overrides(&mut config.deployment, overrides, "deployment")
+    if overrides.is_empty() {
+        return Ok(());
+    }
+
+    let mut yaml = to_yaml(&config.deployment, "deployment")?;
+    for ov in overrides {
+        apply_override(&mut yaml, ov)?;
+    }
+    fit_overridden_finality_windows(&mut yaml, overrides)?;
+    from_yaml(yaml, "deployment", &mut config.deployment)
+}
+
+/// Fits `K` and `φ` of every era whose cryptarchia or Blend settings an
+/// override changes: the shipped `K` is longer than the phases of a test era,
+/// and `φ` follows from `K`, `f` and `T_M`. An override of `K` keeps `K`, and
+/// an override of `φ` keeps both.
+fn fit_overridden_finality_windows(
+    yaml: &mut YamlValue,
+    overrides: &[ConfigOverride],
+) -> Result<(), StepError> {
+    let overrides_path = |suffix: &str| overrides.iter().any(|ov| ov.path.ends_with(suffix));
+    if overrides_path(".finality_floor_in_slots") {
+        return Ok(());
+    }
+    let keeps_finality_window = overrides_path(".finality_window_in_slots");
+    let mut eras = overrides
+        .iter()
+        .filter_map(|ov| match split_path(&ov.path).as_slice() {
+            ["eras", era, "cryptarchia" | "blend", ..] => era.parse::<usize>().ok(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    eras.sort_unstable();
+    eras.dedup();
+    for era in eras {
+        let Some(ruleset) = yaml.get_mut("eras").and_then(|eras| eras.get_mut(era)) else {
+            continue;
+        };
+        let EraRuleset::V1(mut parameters) =
+            serde_yaml::from_value(ruleset.clone()).map_err(|source| {
+                StepError::InvalidArgument {
+                    message: format!("invalid parameters of era {era}: {source}"),
+                }
+            })?;
+        if keeps_finality_window {
+            parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
+        } else {
+            lb_testing_framework::fit_finality_window(&mut parameters);
+        }
+        *ruleset = to_yaml(&EraRuleset::V1(parameters), "era")?;
+    }
+    Ok(())
 }
 
 // ============================================================
@@ -761,6 +812,72 @@ mod tests {
                 .get(),
             security_param + 1
         );
+    }
+
+    #[test]
+    fn deployment_overrides_of_an_era_fit_its_finality_window() {
+        let override_of = |path: &str, value: u64| ConfigOverride {
+            path: path.to_owned(),
+            value: serde_yaml::to_value(value).expect("yaml value"),
+        };
+        let finality = |config: &RunConfig| {
+            let cryptarchia = &config.deployment.genesis_era_parameters().cryptarchia;
+            (
+                cryptarchia.finality_window_in_slots.get(),
+                cryptarchia.finality_floor_in_slots,
+            )
+        };
+        // k = 3, f = 1/10 and phases 8, 1 and 8: both waiting phases last
+        // 240 slots, so `K = 239`. With `T_M = 17` slots, Finality Floor
+        // derives `φ = 1`.
+        let era_overrides = vec![
+            override_of("eras.0.cryptarchia.security_param", 3),
+            override_of("eras.0.cryptarchia.slot_activation_coeff.denominator", 10),
+            override_of(
+                "eras.0.cryptarchia.epoch_config.epoch_stake_distribution_stabilization",
+                8,
+            ),
+            override_of(
+                "eras.0.cryptarchia.epoch_config.epoch_period_nonce_buffer",
+                1,
+            ),
+            override_of(
+                "eras.0.cryptarchia.epoch_config.epoch_period_nonce_stabilization",
+                8,
+            ),
+            override_of("eras.0.cryptarchia.uncle_reference_window_in_block", 3),
+        ];
+
+        let mut config = test_run_config("test_fit_overridden_finality_window");
+        apply_deployment_config_overrides(&mut config, &era_overrides).unwrap();
+        assert_eq!(finality(&config), (239, 1));
+
+        // An override of `K` is kept as it is, and `φ` follows from it. `K =
+        // 20` leaves 3 slots after one delay of `T_M = 17` slots, so `φ
+        // = 0`.
+        let mut with_finality_window = era_overrides;
+        with_finality_window.push(override_of(
+            "eras.0.cryptarchia.finality_window_in_slots",
+            20,
+        ));
+        let mut config = test_run_config("test_keep_overridden_finality_window");
+        apply_deployment_config_overrides(&mut config, &with_finality_window).unwrap();
+        assert_eq!(finality(&config), (20, 0));
+
+        // A Blend override changes `T_M` from 3 · (3 + 2) + 2 = 17 slots to
+        // 1 · (1 + 2) + 2 = 5, and Finality Floor derives `φ = 16` in place of
+        // 10 at k = 20, f = 1/10 and `K = 599`.
+        let blend_overrides = [
+            override_of("eras.0.blend.common.num_blend_layers", 1),
+            override_of(
+                "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds",
+                1,
+            ),
+        ];
+        let mut config = test_run_config("test_fit_finality_floor_to_blend");
+        assert_eq!(finality(&config), (599, 10));
+        apply_deployment_config_overrides(&mut config, &blend_overrides).unwrap();
+        assert_eq!(finality(&config), (599, 16));
     }
 
     #[tokio::test]

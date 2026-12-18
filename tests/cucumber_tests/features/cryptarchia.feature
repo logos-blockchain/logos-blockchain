@@ -65,9 +65,14 @@ Feature: Cryptarchia
     Given I have a cluster with capacity of 2 nodes
     And the cluster uses cryptarchia security parameter 5
     And the cluster uses prolonged bootstrap period of 0 seconds
+    # K = 5·⌊k/f⌋ − 1 = 249 slots at k 5, f 1/10 and 1-second slots, so that
+    # 2·T_M + n = 2·17 + 197 = 231 slots fit below it: block 5 comes about 50
+    # seconds after genesis and becomes the LIB 249 seconds later.
+    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_stake_distribution_stabilization" as "5"
+    And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_period_nonce_stabilization" as "5"
     And I start node "NODE_1"
     And I start peer node "NODE_2" connected to node "NODE_1"
-    Then all nodes share the same LIB at or above height 5 in 300 seconds
+    Then all nodes share the same LIB at or above height 5 in 420 seconds
     Then I stop all nodes
 
   @cryptarchia_ci @cryptarchia_recovery
@@ -78,11 +83,17 @@ Feature: Cryptarchia
       | 2             | 0           | 0            |
     And I have a cluster with capacity of 2 nodes
     And no nodes are declared as blend providers
+    # Each note holds α_i = 1/(20·2) of the stake, and must keep c·α_i ≤ 0.25
+    # with c = −ln(1 − f). At f = 3/5 that holds while D ≥ (c/10)·D_true =
+    # 0.092·D_true. With one node offline D settles near D_true/2.
+    And the stake of each node's leader is split across 20 notes
     And the cluster uses cryptarchia security parameter 20
     And the cluster uses prolonged bootstrap period of 0 seconds
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "1"
-    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "9"
-    And I have user config override "cryptarchia.service.bootstrap.offline_grace_period.grace_period" as "seconds(0)"
+    # f = 6/10 stays below 1 − 1/e, which the lottery needs. K = 3·⌊k/f⌋ − 1 =
+    # 98 slots hold 2·T_M + n = 2·5 + 23 = 33.
+    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "6"
+    And I have user config override "cryptarchia.service.bootstrap.force_bootstrap" as "true"
     And I have deployment config override "eras.0.blend.common.num_blend_layers" as "1"
     And I have deployment config override "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds" as "1"
     And I start nodes with wallet resources:
@@ -96,6 +107,10 @@ Feature: Cryptarchia
     And node "NODE_B" is at height 2 in 120 seconds
     And I connect node "NODE_B" to node "NODE_A" at runtime
     Then transaction "TRANSFER" is included on node "NODE_B" in 120 seconds
+    # From height 5 or more, with NODE_A producing alone at rate 0.37, the
+    # last of 3 more blocks comes within 34 slots, K = 98 slots pass, and a
+    # tip block follows within 22: 154 slots, each part failing at most
+    # 5·10⁻⁵.
     And all nodes share the same LIB at or above height 8 in 180 seconds
     When I record node "NODE_B" height as "BEFORE_RESTART"
     And I stop node "NODE_A"

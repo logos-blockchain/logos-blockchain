@@ -106,9 +106,14 @@ const MAX_QUEUED_SLOTS: usize = 16;
 /// would only come in behind the chain. A block of the same slot doesn't stop
 /// it: fork choice settles between the two. Publishing isn't given up on, as a
 /// block should not be left applied but unpublished.
+///
+/// Only slots that come while `online` is `true`, the chain being under the
+/// Online rule, are proposed, and a switch to the Bootstrap rule gives up on
+/// the build underway.
 async fn propose_in_turn<Block, Build, Built, Publish, Published>(
     mut slots: mpsc::Receiver<(Slot, ForkFingerprint)>,
     mut tip_slot: watch::Receiver<Slot>,
+    mut online: watch::Receiver<bool>,
     mut build: Build,
     mut publish: Publish,
 ) where
@@ -118,6 +123,9 @@ async fn propose_in_turn<Block, Build, Built, Publish, Published>(
     Published: Future<Output = ()>,
 {
     while let Some((slot, schedule_fingerprint)) = slots.recv().await {
+        if !*online.borrow() {
+            continue;
+        }
         tokio::select! {
             built = build(slot, schedule_fingerprint) => {
                 if let Some(block) = built {
@@ -128,6 +136,10 @@ async fn propose_in_turn<Block, Build, Built, Publish, Published>(
             true = async { tip_slot.wait_for(|tip| *tip > slot).await.is_ok() } => {
                 metrics::consensus_proposals_create_failed("tip_passed");
                 error!(target: LOG_TARGET, "Giving up on the proposal for {slot:?}: the tip has moved past it");
+            }
+            // False, and so never taken, if the rule stops being followed first.
+            true = async { online.wait_for(|online| !*online).await.is_ok() } => {
+                info!(target: LOG_TARGET, "Giving up on the proposal for {slot:?}: the chain switched to bootstrapping");
             }
         }
     }
@@ -489,10 +501,14 @@ where
 
         // Wait until the chain becomes Online mode.
         // We should not propose blocks while the chain is in Bootstrapping
-        // mode.
+        // mode, which it can switch back to later.
         info!(target: LOG_TARGET, "Waiting for chain to become online");
-        cryptarchia_api
-            .wait_until_chain_becomes_online()
+        let mut chain_online = cryptarchia_api
+            .subscribe_chain_online()
+            .await
+            .expect("Subscribing to the chain's rule should succeed");
+        chain_online
+            .wait_for(|online| *online)
             .await
             .expect("Waiting for chain to be online should succeed");
         info!(target: LOG_TARGET, "Chain is online. Starting block proposals.");
@@ -597,6 +613,7 @@ where
             propose_in_turn(
                 slots_rx,
                 tip_slot_rx,
+                chain_online,
                 |slot, schedule_fingerprint| {
                     Self::build_block_for(
                         slot,
@@ -1193,6 +1210,100 @@ mod tests {
         receiver
     }
 
+    /// A chain under the Online rule for good.
+    fn always_online() -> watch::Receiver<bool> {
+        watch::channel(true).1
+    }
+
+    #[tokio::test]
+    async fn slots_are_proposed_only_under_the_online_rule() {
+        let built = &Mutex::new(Vec::new());
+        let published = &Mutex::new(Vec::new());
+        let (_tip, tip_slot) = watch::channel(Slot::genesis());
+        let (rule, online) = watch::channel(false);
+        let (sender, receiver) = mpsc::channel(MAX_QUEUED_SLOTS);
+        let switches = async move {
+            sender
+                .send((Slot::new(1), ForkFingerprint::GENESIS))
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(10)).await;
+            rule.send_replace(true);
+            sender
+                .send((Slot::new(2), ForkFingerprint::GENESIS))
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(10)).await;
+            rule.send_replace(false);
+            sender
+                .send((Slot::new(3), ForkFingerprint::GENESIS))
+                .await
+                .unwrap();
+        };
+
+        tokio::join!(
+            propose_in_turn(
+                receiver,
+                tip_slot,
+                online,
+                // The build is asked for as its proposal starts.
+                move |slot, _| {
+                    built.lock().unwrap().push(slot);
+                    async move { Some(slot) }
+                },
+                async move |slot| published.lock().unwrap().push(slot),
+            ),
+            switches
+        );
+
+        assert_eq!(*built.lock().unwrap(), [Slot::new(2)]);
+        assert_eq!(*published.lock().unwrap(), [Slot::new(2)]);
+    }
+
+    #[tokio::test]
+    async fn a_switch_to_bootstrap_gives_up_on_the_build_underway() {
+        let published = &Mutex::new(Vec::new());
+        let (_tip, tip_slot) = watch::channel(Slot::genesis());
+        let (rule, online) = watch::channel(true);
+        let (sender, receiver) = mpsc::channel(MAX_QUEUED_SLOTS);
+        let switches = async move {
+            sender
+                .send((Slot::new(1), ForkFingerprint::GENESIS))
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(10)).await;
+            rule.send_replace(false);
+            sleep(Duration::from_millis(10)).await;
+            rule.send_replace(true);
+            sender
+                .send((Slot::new(2), ForkFingerprint::GENESIS))
+                .await
+                .unwrap();
+        };
+
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                propose_in_turn(
+                    receiver,
+                    tip_slot,
+                    online,
+                    async |slot, _| {
+                        if slot == Slot::new(1) {
+                            pending::<()>().await;
+                        }
+                        Some(slot)
+                    },
+                    async move |slot| published.lock().unwrap().push(slot),
+                ),
+                switches
+            )
+        })
+        .await
+        .expect("the build of slot 1 is given up on");
+
+        assert_eq!(*published.lock().unwrap(), [Slot::new(2)]);
+    }
+
     /// The state the leader keeps round-trips through the encoding of the
     /// storage that keeps it across restarts.
     #[test]
@@ -1232,6 +1343,7 @@ mod tests {
         propose_in_turn(
             receiver,
             tip_slot,
+            always_online(),
             async move |slot, schedule_fingerprint| {
                 built.lock().unwrap().push((slot, schedule_fingerprint));
                 None::<()>
@@ -1255,6 +1367,7 @@ mod tests {
         propose_in_turn(
             slots([1, 2, 3]),
             tip_slot,
+            always_online(),
             async move |slot, _| {
                 assert_eq!(building.fetch_add(1, Ordering::SeqCst), 0);
                 sleep(Duration::from_millis(1)).await;
@@ -1280,6 +1393,7 @@ mod tests {
         let proposing = propose_in_turn(
             slots([1, 3]),
             tip_slot,
+            always_online(),
             move |slot, _| {
                 let build_is_stuck = slot == stuck;
                 async move {
@@ -1313,6 +1427,7 @@ mod tests {
         propose_in_turn(
             slots([1]),
             tip_slot,
+            always_online(),
             async move |slot, _| {
                 tip.send_replace(slot);
                 sleep(Duration::from_millis(10)).await;
@@ -1334,6 +1449,7 @@ mod tests {
         propose_in_turn(
             slots([1]),
             tip_slot,
+            always_online(),
             async |slot, _| Some(slot),
             async move |slot| {
                 tip.send_replace(Slot::new(2));

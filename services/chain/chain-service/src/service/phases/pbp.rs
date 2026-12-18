@@ -1,19 +1,28 @@
-use core::fmt::{self, Debug};
+use core::{
+    fmt::{self, Debug},
+    time::Duration,
+};
 
 use futures::{StreamExt as _, future::OptionFuture};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
-use lb_core::mantle::{
-    ledger::verification_mode::StandardMode,
-    traits::{PreverifiedMantleTransaction, SignedMantleTx, StorageSize},
-    transactions::states::Preverified,
+use lb_core::{
+    header::HeaderId,
+    mantle::{
+        ledger::verification_mode::StandardMode,
+        traits::{PreverifiedMantleTransaction, SignedMantleTx, StorageSize},
+        transactions::states::Preverified,
+    },
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::{debug, info};
 
 use super::{Following, Phase, PhaseTag};
 use crate::{
-    ConsensusMsg, LOG_TARGET,
-    service::{Service, delete_stale_blocks_from_storage, go_online, reject_chain_sync_event},
+    ConsensusMsg, LOG_TARGET, LastRound,
+    service::{
+        Service, delete_stale_blocks_from_storage, go_online, ignore_last_round_done,
+        reject_chain_sync_event,
+    },
 };
 
 /// `ProlongedBootstrapPeriod` phase: Apply blocks until PBP is over.
@@ -58,23 +67,53 @@ where
             return self.with_phase(Following);
         }
 
-        self.run_event_loop().await;
+        // The block that the last round before the switch names to its peers.
+        let recorded = self
+            .cryptarchia
+            .consensus
+            .block_k_behind_tip()
+            .unwrap_or_else(|| self.cryptarchia.consensus.lib());
+        let period = self.period();
+        self.run_event_loop(period, recorded).await;
 
-        info!(target: LOG_TARGET, "Prolonged Bootstrap Period completed: switching chain to online");
+        info!(target: LOG_TARGET, "Last round ended: switching chain to online");
+        self.last_round.send_replace(None);
         self = self.switch_to_online().await;
         self.record_recovery_state();
 
         self.with_phase(Following)
     }
 
-    async fn run_event_loop(&mut self) {
-        let mut pbp_timer = Box::pin(tokio::time::sleep(self.prolonged_bootstrap_period));
+    /// The length of the period: none if the node skips it.
+    fn period(&self) -> Duration {
+        if self
+            .bootstrap_entry
+            .skips_prolonged_bootstrap_period(self.cryptarchia.consensus.era_schedule(), |config| {
+                config
+            })
+        {
+            info!(target: LOG_TARGET, entry = ?self.bootstrap_entry, "skipping the Prolonged Bootstrap Period");
+            return Duration::ZERO;
+        }
+        self.prolonged_bootstrap_period
+    }
+
+    /// Runs until `period` has passed, the last round it then requests with
+    /// `recorded` has ended, and no job is underway.
+    async fn run_event_loop(&mut self, period: Duration, recorded: HeaderId) {
+        let mut pbp_timer = Box::pin(tokio::time::sleep(period));
+        let mut round_requested = false;
+        let mut round_ended = false;
         loop {
+            // Going online changes the chain, which a job underway would
+            // undo when it ends.
+            if round_ended && self.job_underway.is_none() {
+                return;
+            }
             tokio::select! {
-                // Going online changes the chain, which a block underway
-                // would undo on commit.
-                () = pbp_timer.as_mut(), if self.job_underway.is_none() => {
-                    return;
+                () = pbp_timer.as_mut(), if !round_requested => {
+                    self.request_last_round(recorded);
+                    round_requested = true;
                 },
                 Some(msg) = self.inbound_relay.next(), if self.takes_messages() => match msg {
                     ConsensusMsg::Query(query) => {
@@ -91,15 +130,26 @@ where
                     ConsensusMsg::IbdCompleted => {
                         debug!(target: LOG_TARGET, "ignoring IbdCompleted: already in {:?} phase", self.phase);
                     }
+                    ConsensusMsg::LastRoundDone if round_requested => round_ended = true,
+                    ConsensusMsg::LastRoundDone => ignore_last_round_done(),
                 },
-                Some(preparation) = OptionFuture::from(self.job_underway.as_mut()) => {
-                    self.finish_job(preparation).await;
+                Some(outcome) = OptionFuture::from(self.job_underway.as_mut()) => {
+                    self.finish_job(outcome).await;
                 }
                 Some(()) = self.pending_queries.next() => {}
-                Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
-                _ = self.state_recording_timer.tick() => self.record_recovery_state(),
+                Some(tick) = self.slot_timer.next() => self.follow_clock(&tick),
             }
         }
+    }
+
+    /// Requests the last round before the switch to the Online rule, which
+    /// names `recorded` to the peers.
+    fn request_last_round(&self, recorded: HeaderId) {
+        info!(target: LOG_TARGET, ?recorded, "Prolonged Bootstrap Period completed: running the last round");
+        self.last_round.send_replace(Some(LastRound {
+            recorded,
+            offline_limit: self.offline_limit,
+        }));
     }
 
     /// Switch `Cryptarchia` to online, notify subscribers,
@@ -107,6 +157,7 @@ where
     async fn switch_to_online(mut self) -> Self {
         let (cryptarchia, pruned_blocks, immutable_blocks_to_index) = go_online(
             self.cryptarchia,
+            self.current_slot,
             &self.immutable_blocks_to_index,
             self.relays.storage(),
         )
@@ -115,7 +166,7 @@ where
         self.immutable_blocks_to_index = immutable_blocks_to_index;
         info!(target: LOG_TARGET, "chain switched to online");
 
-        self.chain_online_notifier.notify();
+        self.chain_online_notifier.notify(true);
 
         self.storage_blocks_to_remove = delete_stale_blocks_from_storage(
             pruned_blocks.stale_blocks().copied(),

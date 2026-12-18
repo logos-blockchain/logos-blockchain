@@ -43,6 +43,39 @@ pub struct TimeServiceInfo {
     pub current_slot: Slot,
     pub current_epoch: Epoch,
     pub era_schedules: EraTimingSchedule,
+    pub clock: Clock,
+}
+
+/// The node's clock: the system time, corrected by the offset that the time
+/// backend applies to it.
+#[derive(Clone, Debug)]
+pub struct Clock {
+    offset: watch::Receiver<time::Duration>,
+}
+
+impl Clock {
+    /// The system time corrected by the latest value of `offset`.
+    #[must_use]
+    pub const fn new(offset: watch::Receiver<time::Duration>) -> Self {
+        Self { offset }
+    }
+
+    /// The system time, with no correction.
+    #[must_use]
+    pub fn system() -> Self {
+        Self::new(watch::channel(time::Duration::ZERO).1)
+    }
+
+    /// The current time.
+    #[must_use]
+    pub fn now(&self) -> OffsetDateTime {
+        corrected(OffsetDateTime::now_utc(), *self.offset.borrow())
+    }
+}
+
+/// `system_time` corrected by `offset`.
+fn corrected(system_time: OffsetDateTime, offset: time::Duration) -> OffsetDateTime {
+    system_time.checked_add(offset).unwrap_or(system_time)
 }
 
 impl TimeServiceInfo {
@@ -215,7 +248,7 @@ where
             era_schedule,
         } = self;
         let mut inbound_relay = service_resources_handle.inbound_relay;
-        let (mut current_slot_tick, mut tick_stream) = backend.tick_stream();
+        let (mut current_slot_tick, mut tick_stream, clock) = backend.tick_stream();
 
         let (watch_sender, watch_receiver) = watch::channel(current_slot_tick);
 
@@ -240,6 +273,7 @@ where
                         &era_transitions_tracker,
                         &current_slot_tick,
                         &era_schedule,
+                        &clock,
                     );
                 }
                 Some(slot_tick) = tick_stream.next() => {
@@ -268,6 +302,7 @@ fn handle_service_message(
     era_transitions_tracker: &EraTransitionsTracker<'_>,
     current_slot_tick: &SlotTick,
     era_schedule: &EraSchedule<TimeServiceEraSettings>,
+    clock: &Clock,
 ) {
     match message {
         TimeServiceMessage::Info { sender } => {
@@ -275,6 +310,7 @@ fn handle_service_message(
                 current_slot: current_slot_tick.slot,
                 current_epoch: current_slot_tick.epoch,
                 era_schedules: era_schedule.map(|era| era.parameters.timing),
+                clock: clock.clone(),
             }));
         }
         TimeServiceMessage::SubscribeToEpochSlots { sender } => {

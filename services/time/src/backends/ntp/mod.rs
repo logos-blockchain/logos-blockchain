@@ -12,16 +12,20 @@ use lb_log_targets::time as log_targets_time;
 use lb_time::{Slot, era::EraTimingSchedule};
 use lb_utils::bounded_duration::{MinimalBoundedDuration, NANO};
 use time::OffsetDateTime;
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::{
+    sync::watch,
+    time::{MissedTickBehavior, interval},
+};
 use tokio_stream::wrappers::IntervalStream;
 
 use crate::{
-    EpochSlotTickStream, SlotTick,
+    Clock, EpochSlotTickStream, SlotTick,
     backends::{
         TimeBackend,
         common::slot_timer,
         ntp::async_client::{AsyncNTPClient, NTPClientSettings},
     },
+    corrected,
 };
 
 const LOG_TARGET: &str = log_targets_time::ntp::ROOT;
@@ -62,7 +66,7 @@ impl TimeBackend for NtpTimeBackend {
         }
     }
 
-    fn tick_stream(self) -> (SlotTick, EpochSlotTickStream) {
+    fn tick_stream(self) -> (SlotTick, EpochSlotTickStream, Clock) {
         let Self {
             settings,
             era_schedule,
@@ -76,6 +80,7 @@ impl TimeBackend for NtpTimeBackend {
             .unwrap_or(Slot::genesis());
         let (current_slot_tick, slot_timer) =
             slot_timer(Arc::clone(&era_schedules), current_time, current_slot);
+        let (offset, clock_offset) = watch::channel(time::Duration::ZERO);
         (
             current_slot_tick,
             Pin::new(Box::new(NtpStream {
@@ -84,7 +89,9 @@ impl TimeBackend for NtpTimeBackend {
                 slot_timer,
                 last_emitted_slot: current_slot_tick.slot,
                 max_offset: settings.max_offset,
+                offset,
             })),
+            Clock::new(clock_offset),
         )
     }
 }
@@ -150,6 +157,9 @@ pub struct NtpStream {
     /// The furthest a reading may be from the system clock to be followed,
     /// rather than the system clock.
     max_offset: Duration,
+    /// The offset from the system clock that the timer follows, for the
+    /// node's [`Clock`].
+    offset: watch::Sender<time::Duration>,
 }
 impl Stream for NtpStream {
     type Item = SlotTick;
@@ -206,7 +216,8 @@ impl NtpStream {
             // The round that failed was reported where it ran.
             None => time::Duration::ZERO,
         };
-        let date = system_time.checked_add(offset).unwrap_or(system_time);
+        this.offset.send_replace(offset);
+        let date = corrected(system_time, offset);
 
         let current_slot = this.era_schedules.slot_at(date).unwrap_or(Slot::genesis());
         let (current_slot_tick, new_slot_timer) =
@@ -368,6 +379,7 @@ mod tests {
             slot_timer: Box::pin(slot_timer),
             last_emitted_slot: Slot::new(initial_slot),
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
         let mut cx = Context::from_waker(futures::task::noop_waker_ref());
         let mut last_slot = initial_slot;
@@ -434,6 +446,7 @@ mod tests {
             }),
             last_emitted_slot: Slot::new(10),
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
 
         // Step 1: consume a backward NTP correction to slot 7.
@@ -481,6 +494,7 @@ mod tests {
             }),
             last_emitted_slot: Slot::new(10),
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
 
         let tick = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
@@ -501,6 +515,7 @@ mod tests {
             }),
             last_emitted_slot: Slot::new(10),
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
 
         // Step 1: consume a forward NTP correction to slot 20.
@@ -546,6 +561,7 @@ mod tests {
             }),
             last_emitted_slot: Slot::new(10),
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
 
         // Step 1: consume the reading 50 years ahead.
@@ -569,6 +585,45 @@ mod tests {
             futures::poll!(stream.next()),
             Poll::Ready(Some(SlotTick { slot, .. })) if slot == Slot::new(31)
         ));
+    }
+
+    /// The node's clock is corrected by the offset the timer is rebased on:
+    /// the servers' within `max_offset`, and none beyond it or after a failed
+    /// round.
+    #[tokio::test(start_paused = true)]
+    async fn the_clock_follows_the_offset_the_timer_applies() {
+        let reading = |seconds, offset| NtpReading {
+            system_time: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds),
+            offset,
+        };
+        let (offset, clock_offset) = watch::channel(time::Duration::ZERO);
+        let mut stream = NtpStream {
+            readings: Box::pin(futures::stream::iter([
+                reading(20, Some(time::Duration::milliseconds(200))),
+                reading(30, Some(time::Duration::days(50 * 365))),
+                reading(40, Some(time::Duration::milliseconds(-300))),
+                reading(50, None),
+            ])),
+            era_schedules: Arc::new(test_eras()),
+            slot_timer: Box::pin(MockSlotTimerSequence {
+                slots: Vec::new(),
+                idx: 0,
+            }),
+            last_emitted_slot: Slot::new(10),
+            max_offset: MAX_OFFSET,
+            offset,
+        };
+        let clock = Clock::new(clock_offset);
+        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+
+        for applied in [200, 0, -300, 0].map(time::Duration::milliseconds) {
+            Pin::new(&mut stream).handle_ntp_update(&mut cx);
+            let ahead = clock.now() - OffsetDateTime::now_utc();
+            assert!(
+                (ahead - applied).abs() < time::Duration::milliseconds(50),
+                "the clock is {ahead} ahead of the system time, not {applied}"
+            );
+        }
     }
 
     /// A forward correction into a new era publishes the corrected slot at
@@ -596,6 +651,7 @@ mod tests {
             }),
             last_emitted_slot: Slot::new(99),
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
 
         assert!(matches!(
@@ -651,6 +707,7 @@ mod tests {
             slot_timer,
             last_emitted_slot: first_tick.slot,
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
         let mut eras = EraTransitionsTracker::new(first_tick, &schedule);
         let mut ticks = Vec::new();
@@ -781,6 +838,7 @@ mod tests {
             }),
             last_emitted_slot: Slot::new(10),
             max_offset: MAX_OFFSET,
+            offset: watch::channel(time::Duration::ZERO).0,
         };
 
         // Step 1: consume an on-time NTP update for slot 10.
@@ -883,7 +941,7 @@ mod tests {
 
     async fn poll_ntp_backend_stream(backend_settings: NtpTimeBackendSettings, poll_count: u8) {
         let backend = NtpTimeBackend::init(backend_settings, test_eras());
-        let (_initial_tick, mut stream) = backend.tick_stream();
+        let (_initial_tick, mut stream, _) = backend.tick_stream();
         let mut previous_tick: Option<SlotTick> = None;
         for _ in 0..poll_count {
             let tick = stream.next().await;

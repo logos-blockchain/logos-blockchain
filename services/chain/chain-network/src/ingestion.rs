@@ -869,6 +869,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        bootstrap::last_round::{ChainNetworkRoundChain, RoundChain as _, RoundChainState},
         sync::{local_tips::LocalTips, orphan_handler::OrphanEnqueueError},
         tests::{NoopNetworkAdapter, block, child},
     };
@@ -1509,6 +1510,25 @@ mod tests {
         assert!(chain.state().tree.contains(&holder_id));
     }
 
+    /// A report of blocks added outside ingestion downloads their missing
+    /// uncles.
+    #[tokio::test]
+    async fn a_report_of_blocks_added_elsewhere_downloads_their_missing_uncles() {
+        let MissingUncleCase { tree, uncle, entry } = missing_uncle_case();
+        let uncle_id = uncle.header().id();
+        let (chain, ingestion, _tasks) =
+            with_fake_chain(&tree, Slot::genesis(), Vec::new(), vec![(uncle_id, uncle)]);
+        let (senders, inputs) = channels();
+        let _task: CancellableHandle<Infallible> =
+            spawn("test/ingestion", ingestion.run(inputs)).into();
+        senders.download_uncles.try_send(()).unwrap();
+        chain.until(|state| state.missing_uncles_queries > 0).await;
+
+        chain.state().missing.push(entry);
+        senders.download_uncles.try_send(()).unwrap();
+        chain.until(|state| state.tree.contains(&uncle_id)).await;
+    }
+
     /// An uncle fetched but never received as a proposal is not marked.
     #[tokio::test]
     async fn an_uncle_never_received_as_a_proposal_is_not_marked() {
@@ -1743,5 +1763,59 @@ mod tests {
         ));
         assert_eq!(chain.state().verified, Vec::<HeaderId>::new());
         assert!(!chain.state().tree.contains(&old_id));
+    }
+
+    /// The last round reads the best tip and the LIB of chain-service, and
+    /// whether it lacks an uncle.
+    #[tokio::test]
+    async fn the_last_round_reads_the_best_tip_the_lib_and_the_missing_uncles() {
+        let Relay {
+            inbound_relay: mut chain_inbound,
+            outbound_relay: chain_relay,
+            ..
+        } = Relay::new(16);
+        let Relay {
+            outbound_relay: mempool_relay,
+            ..
+        } = Relay::new(16);
+        let best_tip = HeaderId::from([7; 32]);
+        let chain = FakeChain(Arc::new(Mutex::new(FakeChainState {
+            tree: HashSet::from([genesis(), best_tip]),
+            best_tip: Some(best_tip),
+            missing: vec![MissingUncle {
+                block: best_tip,
+                block_parent: genesis(),
+                lottery_win: LotteryWin {
+                    slot: Slot::new(2),
+                    entropy: Fr::default(),
+                },
+                uncle: UncleEntry {
+                    id: HeaderId::from([8; 32]),
+                    slot: Slot::new(1),
+                },
+            }],
+            ..FakeChainState::default()
+        })));
+        let serving = chain.clone();
+        let _chain_task: CancellableHandle<()> = spawn("test/chain", async move {
+            while let Some(request) = chain_inbound.recv().await {
+                answer(&mut serving.state(), request, Slot::genesis());
+            }
+        })
+        .into();
+        let round_chain = ChainNetworkRoundChain::<Chain> {
+            cryptarchia: CryptarchiaServiceApi::new(chain_relay),
+            mempool_adapter: MempoolAdapter::new(mempool_relay),
+            uncle_downloads: UncleDownloadStart(mpsc::channel(1).0),
+        };
+
+        assert_eq!(
+            round_chain.state().await.unwrap(),
+            RoundChainState {
+                best_tip,
+                lib: genesis(),
+                lacks_uncles: true,
+            }
+        );
     }
 }

@@ -608,6 +608,7 @@ mod pol_tests {
             lottery_0,
             lottery_1,
             active_declarations: Arc::new(lb_core::sdp::Declarations::default()),
+            sdp_registry: lb_ledger::mantle::sdp::SdpRegistry::default(),
         };
 
         let owned = OwnedNote {
@@ -829,6 +830,8 @@ mod pol_tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(5).unwrap(),
                 ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+                NonZero::new(150).unwrap(),
+                5,
                 1f64.try_into().expect("1 > 0"),
                 NonZero::new(12).unwrap(),
                 4,

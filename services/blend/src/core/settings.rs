@@ -9,7 +9,7 @@ use lb_poq::Quota;
 use lb_services_utils::overwatch::{RecoveryData, StorageRecoverySettings};
 use lb_utils::math::PositiveRatio;
 
-use crate::settings::{EraTimingSettings, max_data_message_delay_in_rounds};
+use crate::settings::{EraTimingSettings, delivery_deadline_in_rounds};
 
 #[derive(Clone, Debug)]
 pub struct CoreServiceSettings<BackendSettings, DispatcherSettings> {
@@ -91,20 +91,20 @@ impl CoreServiceEraSettings {
     }
 
     #[must_use]
-    pub const fn max_data_message_delay_in_rounds(&self) -> NonZeroU64 {
-        max_data_message_delay_in_rounds(
+    pub const fn delivery_deadline_in_rounds(&self) -> NonZeroU64 {
+        delivery_deadline_in_rounds(
             self.num_blend_layers,
             self.scheduler.delayer.maximum_release_delay_in_rounds,
             self.time.network_absorption_in_rounds,
         )
     }
 
-    /// `T_M` as a duration: how long the network has to deliver a data
-    /// message released under these settings.
+    /// `T_M − η` as a duration: how long a sender waits for the payload of a
+    /// data message released under these settings before treating it as lost.
     #[must_use]
-    pub const fn max_data_message_delay(&self) -> Duration {
+    pub const fn delivery_deadline(&self) -> Duration {
         self.time
-            .duration_of(self.max_data_message_delay_in_rounds().get())
+            .duration_of(self.delivery_deadline_in_rounds().get())
     }
 }
 

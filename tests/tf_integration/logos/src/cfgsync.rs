@@ -9,7 +9,9 @@ use testing_framework_core::{
 };
 use thiserror::Error;
 
-use crate::{DeploymentPlan, LbcEnv, LbcNodeConfig, local::build_node_run_config};
+use crate::{
+    DeploymentPlan, LbcEnv, LbcNodeConfig, fit_offline_grace_period, local::build_node_run_config,
+};
 
 #[derive(Debug, Error)]
 #[error("{source}")]
@@ -53,8 +55,13 @@ impl StaticNodeConfigProvider for LbcEnv {
         Ok(())
     }
 
+    /// Every remote config is served through here, after every patch and
+    /// override, so this is the one place a remote node's offline grace
+    /// period is fitted to its final eras.
     fn serialize_node_config(config: &LbcNodeConfig) -> Result<String, Self::Error> {
-        serde_yaml::to_string(&config.run_config).map_err(|source| NodeCfgsyncError {
+        let mut run_config = config.run_config.clone();
+        fit_offline_grace_period(&mut run_config);
+        serde_yaml::to_string(&run_config).map_err(|source| NodeCfgsyncError {
             source: source.into(),
         })
     }
@@ -272,4 +279,73 @@ fn multiaddr_port(addr: &Multiaddr) -> Option<u16> {
         Protocol::Udp(port) | Protocol::Tcp(port) => Some(port),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+
+    use super::*;
+    use crate::{DeploymentBuilder, TopologyConfig, fit_finality_window};
+
+    // The default deployment has k = 20 and f = 1/10, so ⌊k/f⌋ = 200 slots,
+    // and 1-second slots. Its grace period lies within [231, K − 1] slots.
+    // Every remote path (static artifacts, per-node overrides, the k8s and
+    // compose static configs) serves its config through
+    // `serialize_node_config`, so a patch that makes `K = 399` after the build
+    // must be served with a grace period of at most 398 seconds.
+    #[test]
+    fn a_remote_node_is_served_the_grace_period_of_its_final_eras() {
+        let plan = DeploymentBuilder::new(TopologyConfig::with_node_numbers(1))
+            .build()
+            .unwrap();
+        let mut config = LbcEnv::build_node_config(&plan, 0).unwrap();
+        config
+            .run_config
+            .deployment
+            .update_genesis_era_parameters(|parameters| {
+                parameters
+                    .cryptarchia
+                    .epoch_config
+                    .epoch_stake_distribution_stabilization = 2.try_into().unwrap();
+                parameters
+                    .cryptarchia
+                    .epoch_config
+                    .epoch_period_nonce_stabilization = 2.try_into().unwrap();
+                fit_finality_window(parameters);
+            })
+            .unwrap();
+        config
+            .run_config
+            .user
+            .cryptarchia
+            .service
+            .bootstrap
+            .offline_grace_period
+            .grace_period = Duration::from_mins(20);
+
+        assert_eq!(
+            config
+                .run_config
+                .deployment
+                .genesis_era_parameters()
+                .cryptarchia
+                .finality_window_in_slots
+                .get(),
+            399
+        );
+        let mut expected = config.run_config.clone();
+        expected
+            .user
+            .cryptarchia
+            .service
+            .bootstrap
+            .offline_grace_period
+            .grace_period = Duration::from_secs(398);
+
+        assert_eq!(
+            LbcEnv::serialize_node_config(&config).unwrap(),
+            serde_yaml::to_string(&expected).unwrap()
+        );
+    }
 }

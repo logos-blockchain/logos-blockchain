@@ -13,10 +13,14 @@ use lb_network_service::message::ChainSyncEvent;
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::{debug, error, info, trace};
 
-use super::{Phase, PhaseTag};
-use crate::{ConsensusMsg, LOG_TARGET, service::Service};
+use super::{InitialBlockDownload, Phase, PhaseTag};
+use crate::{
+    ConsensusMsg, LOG_TARGET,
+    service::{Service, ignore_last_round_done},
+};
 
-/// `Following` phase: Follow the chain in real time. This phase never ends.
+/// `Following` phase: Follow the chain in real time, until the node has been
+/// offline for longer than `T_offline`.
 pub struct Following;
 
 impl Phase for Following {
@@ -46,10 +50,17 @@ where
         + Unpin
         + 'static,
 {
-    /// Runs the phase forever.
-    pub async fn process_following(mut self) {
+    /// Runs the phase until the node has been offline for longer than
+    /// `T_offline` at a slot tick, and then switches the chain to the
+    /// Bootstrap rule and goes back to IBD.
+    pub async fn process_following(mut self) -> Service<InitialBlockDownload, Tx> {
         info!(target: LOG_TARGET, "entering {:?} phase", self.phase);
 
+        // A tick that came while a block was underway, whose check waits for
+        // that block's commit: switching changes the chain, which the block
+        // would undo on commit, as it replaces the chain with the copy it was
+        // prepared on.
+        let mut check_after_commit = false;
         loop {
             tokio::select! {
                 Some(msg) = self.inbound_relay.next(), if self.takes_messages() => match msg {
@@ -69,15 +80,35 @@ where
                     ConsensusMsg::IbdCompleted => {
                         debug!(target: LOG_TARGET, "ignoring IbdCompleted: already in {:?} phase", self.phase);
                     }
+                    ConsensusMsg::LastRoundDone => ignore_last_round_done(),
                 },
-                Some(preparation) = OptionFuture::from(self.job_underway.as_mut()) => {
-                    self.finish_job(preparation).await;
+                Some(outcome) = OptionFuture::from(self.job_underway.as_mut()) => {
+                    self.commit_finished_job(outcome).await;
+                    // Checked before the next queued job starts.
+                    if core::mem::take(&mut check_after_commit) && self.offline_too_long() {
+                        return self.switch_to_bootstrap();
+                    }
+                    self.prepare_next_job();
                 }
                 Some(()) = self.pending_queries.next() => {}
-                Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
-                _ = self.state_recording_timer.tick() => self.record_recovery_state(),
+                Some(tick) = self.slot_timer.next() => {
+                    self.follow_clock(&tick);
+                    if self.job_underway.is_some() {
+                        check_after_commit = true;
+                    } else if self.offline_too_long() {
+                        return self.switch_to_bootstrap();
+                    }
+                }
             }
         }
+    }
+
+    /// Takes the Bootstrap rule and goes back to IBD.
+    fn switch_to_bootstrap(self) -> Service<InitialBlockDownload, Tx> {
+        let mut service = self.take_bootstrap_rule();
+        // The queued jobs go on, under the Bootstrap rule.
+        service.prepare_next_job();
+        service.with_phase(InitialBlockDownload::new(false))
     }
 
     /// Serve a chainsync request from a peer.

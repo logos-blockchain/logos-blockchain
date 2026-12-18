@@ -9,7 +9,9 @@ Feature: Blend
     And I start peer node "NODE_3" connected to node "NODE_1"
     And I start peer node "NODE_4" connected to node "NODE_1"
     Then all nodes have at least 10 blocks and converged to within 1 blocks in 360 seconds
-    And all nodes agree on LIB in 300 seconds
+    # K = 3·⌊k/f⌋ − 1 = 599 slots at k 20, f 1/10 and 1-second slots: the LIB
+    # leaves genesis about 10 + 599 seconds after genesis.
+    And all nodes share the same LIB at or above height 1 in 720 seconds
     Then I stop all nodes
 
   @blend_ci
@@ -21,7 +23,9 @@ Feature: Blend
     And I start peer node "NODE_3" connected to node "NODE_1"
     And I start peer node "NODE_4" connected to node "NODE_1"
     Then all nodes have at least 10 blocks and converged to within 1 blocks in 360 seconds
-    And all nodes agree on LIB in 300 seconds
+    # K = 3·⌊k/f⌋ − 1 = 599 slots at k 20, f 1/10 and 1-second slots: the LIB
+    # leaves genesis about 10 + 599 seconds after genesis.
+    And all nodes share the same LIB at or above height 1 in 720 seconds
     Then I stop all nodes
 
   @blend_ci
@@ -33,7 +37,9 @@ Feature: Blend
     And I start peer node "NODE_3" connected to node "NODE_1"
     And I start peer node "NODE_4" connected to node "NODE_1"
     Then all nodes have at least 10 blocks and converged to within 1 blocks in 360 seconds
-    And all nodes agree on LIB in 300 seconds
+    # K = 3·⌊k/f⌋ − 1 = 599 slots at k 20, f 1/10 and 1-second slots: the LIB
+    # leaves genesis about 10 + 599 seconds after genesis.
+    And all nodes share the same LIB at or above height 1 in 720 seconds
     Then I stop all nodes
 
   @blend_ci

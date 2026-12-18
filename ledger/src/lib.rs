@@ -67,7 +67,11 @@ pub use update::{PreparedUpdate, VerifiedUpdate};
 use crate::{
     block_rewards::BlockRewardsError,
     config::{EraScheduledConfig, ExecutionMarketConfig, config_for_slot},
-    mantle::{helpers::MantleOperationVerificationHelper, pow::PowState, sdp::SdpLedger},
+    mantle::{
+        helpers::MantleOperationVerificationHelper,
+        pow::PowState,
+        sdp::{SdpLedger, SdpRegistry},
+    },
 };
 
 const LOG_TARGET: &str = ledger::ROOT;
@@ -1407,6 +1411,19 @@ impl LedgerState {
             &self.mantle_ledger.pow,
             eras,
         )
+    }
+
+    /// The SDP registry snapshot for the epoch `n` of `slot`: the registry at
+    /// the last block of epoch `n − 2`.
+    ///
+    /// Returns [`LedgerError::InvalidSlot`] if the slot is in the past before
+    /// the current ledger state.
+    pub fn sdp_snapshot_for_slot<Id>(
+        &self,
+        slot: Slot,
+        eras: &EraScheduledConfig,
+    ) -> Result<SdpRegistry, LedgerError<Id>> {
+        Ok(self.epoch_state_for_slot(slot, eras)?.sdp_registry)
     }
 
     #[must_use]

@@ -83,8 +83,8 @@ Feature: Blend diagnostics
 
     Examples:
       | k  | uncle_window | p1 | p2 | p3 | f_denominator | transitions |
-      | 3  | 1            | 1  | 1  | 1  | 10            | 10          |
-      | 5  | 3            | 3  | 3  | 4  | 10            | 10          |
+      | 3  | 1            | 7  | 1  | 7  | 10            | 10          |
+      | 5  | 3            | 5  | 3  | 5  | 10            | 10          |
       | 10 | 6            | 3  | 3  | 4  | 30            | 10          |
       | 15 | 9            | 3  | 3  | 4  | 30            | 10          |
       | 20 | 12           | 3  | 3  | 4  | 30            | 10          |

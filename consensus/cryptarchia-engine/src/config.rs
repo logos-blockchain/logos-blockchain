@@ -14,6 +14,12 @@ pub struct Config {
     security_param: NonZero<u32>,
     /// `f`, the rate of occupied slots
     slot_activation_coeff: ProperFraction,
+    /// `K`, the slots a block must lie behind the tip of the local chain
+    /// before Commit can make it immutable.
+    finality_window: NonZero<u64>,
+    /// `φ`, the occupied slots that must follow a block before Commit can make
+    /// it immutable.
+    finality_floor: u64,
     stake_inference_learning_rate: NonNegativeF64,
     /// `W`, the width of the uncle reference window in expected
     /// block-intervals. At least 1, so that `w(B) ≥ 1`: with `w(B) = 0`, rule
@@ -36,6 +42,8 @@ impl<'de> serde::Deserialize<'de> for Config {
         struct RawConfig {
             security_param: NonZero<u32>,
             slot_activation_coeff: ProperFraction,
+            finality_window: NonZero<u64>,
+            finality_floor: u64,
             stake_inference_learning_rate: NonNegativeF64,
             uncle_reference_window_in_block: NonZero<u32>,
             max_uncles: u8,
@@ -46,6 +54,8 @@ impl<'de> serde::Deserialize<'de> for Config {
         Ok(Self {
             security_param: raw.security_param,
             slot_activation_coeff: raw.slot_activation_coeff,
+            finality_window: raw.finality_window,
+            finality_floor: raw.finality_floor,
             stake_inference_learning_rate: raw.stake_inference_learning_rate,
             uncle_reference_window_in_block: raw.uncle_reference_window_in_block,
             max_uncles: raw.max_uncles,
@@ -59,6 +69,8 @@ impl Config {
     pub fn new(
         security_param: NonZero<u32>,
         slot_activation_coeff: ProperFraction,
+        finality_window: NonZero<u64>,
+        finality_floor: u64,
         stake_inference_learning_rate: NonNegativeF64,
         uncle_reference_window_in_block: NonZero<u32>,
         max_uncles: u8,
@@ -66,6 +78,8 @@ impl Config {
         Self {
             security_param,
             slot_activation_coeff,
+            finality_window,
+            finality_floor,
             stake_inference_learning_rate,
             uncle_reference_window_in_block,
             max_uncles,
@@ -111,6 +125,28 @@ impl Config {
     #[must_use]
     pub const fn slot_activation_coeff(&self) -> ProperFraction {
         self.slot_activation_coeff
+    }
+
+    /// `K`, the finality window, in slots.
+    #[must_use]
+    pub const fn finality_window(&self) -> NonZero<u64> {
+        self.finality_window
+    }
+
+    /// `φ`, the finality floor, in occupied slots.
+    #[must_use]
+    pub const fn finality_floor(&self) -> u64 {
+        self.finality_floor
+    }
+
+    /// `K`, `φ` and `s_gen` of this era.
+    #[must_use]
+    pub const fn finality_parameters(&self) -> FinalityParameters {
+        FinalityParameters {
+            finality_window: self.finality_window,
+            finality_floor: self.finality_floor,
+            s_gen: self.s_gen(),
+        }
     }
 
     #[must_use]
@@ -225,6 +261,29 @@ pub const fn expected_blocks_per_epoch(
         .expect("expected_blocks_per_epoch with proper configuration should never be zero")
 }
 
+/// `K`, `φ` and `s_gen` of one era.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FinalityParameters {
+    /// `K`, in slots.
+    pub finality_window: NonZero<u64>,
+    /// `φ`, in occupied slots.
+    pub finality_floor: u64,
+    /// `s_gen = ⌊k/4f⌋`, in slots.
+    pub s_gen: NonZero<u64>,
+}
+
+/// `K`, `φ` and `s_gen` of the era of `slot` in `era_schedule`. A rule that
+/// measures `K` or `s_gen` slots between two slots passes the earlier of them.
+/// `config` reads the consensus config of an era.
+#[must_use]
+pub fn finality_parameters_at<Parameters>(
+    era_schedule: &EraSchedule<Parameters>,
+    slot: Slot,
+    config: impl Fn(&Parameters) -> &Config,
+) -> FinalityParameters {
+    config(era_schedule.at_slot(slot).parameters).finality_parameters()
+}
+
 /// `w(B)` of a block `B` of `slot`: the largest uncle reference window, in
 /// slots, over the era of `slot` and every later era of `era_schedule`.
 /// `config` reads the consensus config of an era.
@@ -254,6 +313,8 @@ mod tests {
         let config = Config::new(
             NonZero::new(10).unwrap(),
             ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
+            NonZero::new(150).unwrap(),
+            10,
             0.1.try_into().unwrap(),
             NonZero::new(12).unwrap(),
             4,
@@ -277,6 +338,8 @@ mod tests {
         let config = Config::new(
             NonZero::new(12).unwrap(),
             ProperFraction::new(1, 75.try_into().unwrap()).unwrap(),
+            NonZero::new(2_700).unwrap(),
+            12,
             0.1.try_into().unwrap(),
             NonZero::new(12).unwrap(),
             4,

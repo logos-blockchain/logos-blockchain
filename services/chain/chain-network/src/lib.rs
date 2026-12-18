@@ -7,11 +7,17 @@ pub mod network;
 mod relays;
 mod sync;
 
-use core::{fmt::Debug, num::NonZeroUsize, pin::pin, time::Duration};
-use std::{collections::HashMap, fmt::Display, hash::Hash};
+use core::{
+    convert::Infallible,
+    fmt::Debug,
+    num::NonZeroUsize,
+    pin::{Pin, pin},
+    time::Duration,
+};
+use std::{collections::HashMap, fmt::Display, future::pending, hash::Hash};
 
 use bootstrap::ibd::ChainNetworkIbdBlockProcessor;
-use futures::{FutureExt as _, StreamExt as _};
+use futures::{FutureExt as _, StreamExt as _, future::OptionFuture};
 use lb_chain_service::{
     AppliedBlock, BlockWithVerifiedHeader, VerifiedBlockHeader,
     api::{ApiError, CryptarchiaServiceApi, CryptarchiaServiceData},
@@ -28,14 +34,16 @@ use lb_core::{
         },
     },
 };
-use lb_cryptarchia_engine::EraSchedule;
 pub use lb_cryptarchia_engine::{Epoch, Slot};
+use lb_cryptarchia_engine::{Era, EraSchedule};
 pub use lb_ledger::EpochState;
 use lb_log_targets::chain;
 use lb_network_service::{NetworkService, message::ChainSyncEvent};
 use lb_services_utils::wait_until_services_are_ready;
 use lb_storage_service::StorageService;
-use lb_time_service::{TimeService, api::TimeServiceApi};
+use lb_time_service::{
+    EpochSlotTickStream, EraTransitionEndStream, TimeService, api::TimeServiceApi,
+};
 use lb_tx_service::{
     TxMempoolService, backend::RecoverableMempool,
     network::NetworkAdapter as MempoolNetworkAdapter, storage::MempoolStorageAdapter,
@@ -56,7 +64,7 @@ use overwatch::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::{
-    sync::{broadcast, oneshot},
+    sync::{broadcast, oneshot, watch},
     task::JoinHandle,
 };
 use tracing::{Instrument as _, Level, debug, error, info, instrument, span, trace};
@@ -66,7 +74,7 @@ pub use crate::{
     sync::config::{OrphanConfig, SyncConfig, TipPollConfig},
 };
 use crate::{
-    bootstrap::ibd::InitialBlockDownload,
+    bootstrap::{ibd::InitialBlockDownload, last_round::ChainNetworkRoundChain},
     ingestion::{BlockIngestion, IngestionHandle, UncleSettings},
     mempool::{MempoolAdapter as MempoolAdapterTrait, adapter::MempoolAdapter},
     relays::ChainNetworkRelays,
@@ -78,6 +86,36 @@ use crate::{
 };
 
 const SERVICE_ID: &str = "ChainNetwork";
+
+/// Waits for the next switch of the chain to the Bootstrap rule that `online`
+/// has not been seen at. Never ends once chain-service is gone. Cancel safe.
+async fn switch_to_bootstrap(online: &mut watch::Receiver<bool>) {
+    loop {
+        if online.changed().await.is_err() {
+            return pending().await;
+        }
+        if !*online.borrow_and_update() {
+            return;
+        }
+    }
+}
+
+/// Waits for chain-service to request the last round before the switch to the
+/// Online rule, which `requests` has not been seen at. Never ends once
+/// chain-service is gone. Cancel safe.
+async fn last_round_requested(
+    requests: &mut watch::Receiver<Option<lb_chain_service::LastRound>>,
+) -> lb_chain_service::LastRound {
+    loop {
+        if requests.changed().await.is_err() {
+            return pending().await;
+        }
+        let request = *requests.borrow_and_update();
+        if let Some(round) = request {
+            return round;
+        }
+    }
+}
 
 pub(crate) const LOG_TARGET: &str = chain::network::ROOT;
 
@@ -382,70 +420,25 @@ where
         .start();
         let mut ingestion_run = pin!(ingestion_run);
 
-        let initial_block_download = InitialBlockDownload::new(
-            ChainNetworkIbdBlockProcessor::<_, Mempool> {
-                cryptarchia: relays.cryptarchia().clone(),
-                mempool_adapter: relays.mempool_adapter().clone(),
-                uncle_downloads: ingestion.uncle_download_start(),
-            },
-            network_adapter.clone(),
-        );
-
-        // The adapters keep following the clock while the initial block
-        // download runs, so they never fall behind its eras. The download
-        // works on its own copies of them, through chain sync only.
-        let mut initial_block_download_task =
-            pin!(initial_block_download.run(bootstrap_config.ibd, &sync_config.orphan));
-        let initial_block_download_result = loop {
-            tokio::select! {
-                result = &mut initial_block_download_task => break result,
-                Some(tick) = slot_ticks.next() => {
-                    if tick.era > current_era {
-                        current_era = tick.era;
-                        network_adapter.rotate_era(current_era).await;
-                        ingestion.rotate_era(current_era);
-                    }
-                }
-                Some(transition_end) = era_transition_ends.next() => {
-                    network_adapter.complete_era_transition(transition_end.era()).await;
-                    ingestion.complete_era_transition(transition_end.era());
-                }
-                Some(msg) = self.service_resources_handle.inbound_relay.next() => {
-                    Self::refuse_message(msg);
-                }
-                never = &mut ingestion_run => match never {},
-            }
-        };
-
-        match initial_block_download_result {
-            Ok(_) => {
-                info!(target: LOG_TARGET, "Initial Block Download completed successfully");
-                // Notify chain-service that IBD is complete so it can start the
-                // prolonged bootstrap timer
-                if let Err(e) = relays.cryptarchia().notify_ibd_completed().await {
-                    error!(target: LOG_TARGET, "Failed to notify chain-service of IBD completion: {e:?}");
-                }
-                ingestion.ibd_completed();
-            }
-            Err(e) => {
-                error!(
-                    target: LOG_TARGET,
-                    "Initial Block Download failed: {e:?}. Initiating graceful shutdown. Retry with different bootstrap peers"
-                );
-                if let Err(shutdown_err) = self
-                    .service_resources_handle
-                    .overwatch_handle
-                    .shutdown()
-                    .await
-                {
-                    error!(target: LOG_TARGET, "Failed to shutdown overwatch: {shutdown_err:?}");
-                }
-
-                return Err(DynError::from(format!(
-                    "Initial Block Download failed: {e:?}"
-                )));
-            }
-        }
+        // Whether the chain is under the Online rule: a switch to the
+        // Bootstrap rule runs the initial block download again.
+        let mut online = relays.cryptarchia().subscribe_chain_online().await?;
+        online.borrow_and_update();
+        // The last round before the switch to the Online rule, which runs
+        // along with the other inputs while chain-service waits for it.
+        let mut last_round_requests = relays.cryptarchia().subscribe_last_round().await?;
+        last_round_requests.borrow_and_update();
+        let mut last_round: Option<Pin<Box<dyn Future<Output = ()> + Send>>> = None;
+        self.download_initial_blocks(
+            &relays,
+            bootstrap_config.ibd.clone(),
+            &sync_config.orphan,
+            &mut network_adapter,
+            &ingestion,
+            (&mut current_era, &mut slot_ticks, &mut era_transition_ends),
+            ingestion_run.as_mut(),
+        )
+        .await?;
 
         let mut incoming_proposals = network_adapter.proposals_stream().await?;
         let mut chainsync_forwarding = pin!(
@@ -541,6 +534,47 @@ where
 
                     () = &mut chainsync_forwarding => {}
 
+                    round = last_round_requested(&mut last_round_requests), if last_round.is_none() => {
+                        let network = network_adapter.clone();
+                        let chain = ChainNetworkRoundChain {
+                            cryptarchia: relays.cryptarchia().clone(),
+                            mempool_adapter: relays.mempool_adapter().clone(),
+                            uncle_downloads: ingestion.uncle_download_start(),
+                        };
+                        let ibd_peers = bootstrap_config.ibd.peers.clone();
+                        let round_delay = bootstrap_config.ibd.round_delay;
+                        last_round = Some(Box::pin(async move {
+                            bootstrap::last_round::run::<_, _, RuntimeServiceId>(
+                                &network, &chain, &ibd_peers, round, round_delay,
+                            )
+                            .await;
+                        }));
+                    }
+
+                    Some(()) = OptionFuture::from(last_round.as_mut()) => {
+                        last_round = None;
+                        if let Err(error) = relays.cryptarchia().notify_last_round_done().await {
+                            error!(target: LOG_TARGET, %error, "Failed to tell chain-service that the last round ended");
+                        }
+                    }
+
+                    () = switch_to_bootstrap(&mut online) => {
+                        info!(target: LOG_TARGET, "The chain switched to bootstrapping: running the Initial Block Download again");
+                        if let Err(error) = self.download_initial_blocks(
+                            &relays,
+                            bootstrap_config.ibd.clone(),
+                            &sync_config.orphan,
+                            &mut network_adapter,
+                            &ingestion,
+                            (&mut current_era, &mut slot_ticks, &mut era_transition_ends),
+                            ingestion_run.as_mut(),
+                        )
+                        .await
+                        {
+                            break error;
+                        }
+                    }
+
                     never = &mut ingestion_run => match never {},
                 }
             }
@@ -553,11 +587,9 @@ where
         // Hypothesis:
         // 1. Probably related to too many generics.
         // 2. It seems `span` requires a `const` string literal.
-        async_loop
+        Err(async_loop
             .instrument(span!(target: LOG_TARGET, Level::TRACE, SERVICE_ID))
-            .await;
-
-        Ok(())
+            .await)
     }
 }
 
@@ -571,7 +603,7 @@ where
         + Sync
         + 'static,
     NetAdapter::Settings: Send + Sync + 'static,
-    NetAdapter::PeerId: Clone + Eq + Hash + Copy + Debug + Send + Sync,
+    NetAdapter::PeerId: Clone + Eq + Hash + Copy + Debug + Send + Sync + Unpin + 'static,
     Mempool: RecoverableMempool<BlockId = HeaderId, Key = TxHash> + Send + Sync + 'static,
     Mempool::RecoveryState: Serialize + for<'de> Deserialize<'de>,
     Mempool::Settings: Clone + Send + Sync + 'static,
@@ -586,6 +618,7 @@ where
         + DeserializeOwned
         + Send
         + Sync
+        + Unpin
         + 'static,
     MempoolNetAdapter: MempoolNetworkAdapter<RuntimeServiceId, Payload = Mempool::Item, Key = Mempool::Key>
         + Send
@@ -594,7 +627,7 @@ where
     MempoolNetAdapter::Settings: Send + Sync,
     TimeBackend: lb_time_service::backends::TimeBackend,
     TimeBackend::Settings: Clone + Send + Sync,
-    RuntimeServiceId: Display + AsServiceId<Self> + Sync,
+    RuntimeServiceId: Debug + Display + AsServiceId<Self> + Send + Sync + 'static,
 {
     fn notify_service_ready(&self) {
         self.service_resources_handle.status_updater.notify_ready();
@@ -611,8 +644,127 @@ where
         }
     }
 
-    /// Refuses `msg`, which came before the initial block download was done,
-    /// and so before this service was ready.
+    /// Runs the initial block download against the peers of `ibd_config`,
+    /// while the adapters follow the eras of the clock and messages are
+    /// refused. Then tells chain-service and ingestion that it completed.
+    /// If no IBD peer returns its tip, shuts the node down and returns the
+    /// error.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the download, and the inputs it keeps following meanwhile"
+    )]
+    async fn download_initial_blocks<IngestionRun>(
+        &mut self,
+        relays: &ChainNetworkRelays<
+            Cryptarchia,
+            Mempool,
+            MempoolNetAdapter,
+            NetAdapter,
+            RuntimeServiceId,
+        >,
+        ibd_config: IbdConfig<NetAdapter::PeerId>,
+        orphan_config: &OrphanConfig,
+        network_adapter: &mut NetAdapter,
+        ingestion: &IngestionHandle<Mempool::Item>,
+        (current_era, slot_ticks, era_transition_ends): (
+            &mut Era,
+            &mut EpochSlotTickStream,
+            &mut EraTransitionEndStream,
+        ),
+        mut ingestion_run: Pin<&mut IngestionRun>,
+    ) -> Result<(), DynError>
+    where
+        IngestionRun: Future<Output = Infallible>,
+    {
+        let initial_block_download = InitialBlockDownload::new(
+            ChainNetworkIbdBlockProcessor::<_, Mempool> {
+                cryptarchia: relays.cryptarchia().clone(),
+                mempool_adapter: relays.mempool_adapter().clone(),
+                uncle_downloads: ingestion.uncle_download_start(),
+            },
+            network_adapter.clone(),
+        );
+        // The adapters keep following the clock while the initial block
+        // download runs, so they never fall behind its eras. The download
+        // works on its own copies of them, through chain sync only.
+        let mut initial_block_download_task =
+            pin!(initial_block_download.run(ibd_config, orphan_config));
+        let initial_block_download_result = loop {
+            tokio::select! {
+                result = &mut initial_block_download_task => break result,
+                Some(tick) = slot_ticks.next() => {
+                    if tick.era > *current_era {
+                        *current_era = tick.era;
+                        network_adapter.rotate_era(*current_era).await;
+                        ingestion.rotate_era(*current_era);
+                    }
+                }
+                Some(transition_end) = era_transition_ends.next() => {
+                    network_adapter.complete_era_transition(transition_end.era()).await;
+                    ingestion.complete_era_transition(transition_end.era());
+                }
+                Some(msg) = self.service_resources_handle.inbound_relay.next() => {
+                    Self::refuse_message(msg);
+                }
+                never = ingestion_run.as_mut() => match never {},
+            }
+        };
+
+        self.conclude_initial_block_download(relays, ingestion, initial_block_download_result)
+            .await
+    }
+
+    /// Tells chain-service and ingestion that the initial block download
+    /// completed, or shuts the node down if it failed.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "the expansion of the tracing macros"
+    )]
+    async fn conclude_initial_block_download<Processor>(
+        &self,
+        relays: &ChainNetworkRelays<
+            Cryptarchia,
+            Mempool,
+            MempoolNetAdapter,
+            NetAdapter,
+            RuntimeServiceId,
+        >,
+        ingestion: &IngestionHandle<Mempool::Item>,
+        initial_block_download_result: Result<Processor, bootstrap::ibd::Error>,
+    ) -> Result<(), DynError> {
+        match initial_block_download_result {
+            Ok(_) => {
+                info!(target: LOG_TARGET, "Initial Block Download completed successfully");
+                // Notify chain-service that IBD is complete so it can start the
+                // prolonged bootstrap timer
+                if let Err(e) = relays.cryptarchia().notify_ibd_completed().await {
+                    error!(target: LOG_TARGET, "Failed to notify chain-service of IBD completion: {e:?}");
+                }
+                ingestion.ibd_completed();
+                Ok(())
+            }
+            Err(e) => {
+                error!(
+                    target: LOG_TARGET,
+                    "Initial Block Download failed: {e:?}. Initiating graceful shutdown. Retry with different bootstrap peers"
+                );
+                if let Err(shutdown_err) = self
+                    .service_resources_handle
+                    .overwatch_handle
+                    .shutdown()
+                    .await
+                {
+                    error!(target: LOG_TARGET, "Failed to shutdown overwatch: {shutdown_err:?}");
+                }
+
+                Err(DynError::from(format!(
+                    "Initial Block Download failed: {e:?}"
+                )))
+            }
+        }
+    }
+
+    /// Refuses `msg`, which came while the initial block download ran.
     fn refuse_message(msg: Message<Mempool::Item>) {
         match msg {
             Message::SubscribeToProposals { result_sender } => {
@@ -1063,7 +1215,6 @@ mod tests {
         mantle::{traits::Hasher, transactions::hash::REFERENCE_PREFIX_BYTES},
         proofs::leader_proof::Groth16LeaderProof,
     };
-    use lb_cryptarchia_engine::Era;
     use lb_cryptarchia_sync::{AdditionalBlocks, ChainSyncError, ChainSyncErrorKind, TipResponse};
     use lb_network_service::{
         backends::{libp2p::PeerId, mock::Mock},
@@ -1166,6 +1317,33 @@ mod tests {
 
     fn prefix_of(byte: u8) -> TxHashPrefix {
         TxHash([byte; 32]).prefix()
+    }
+
+    /// Whether `switch_to_bootstrap` ends at once.
+    async fn switches(online: &mut watch::Receiver<bool>) -> bool {
+        tokio::time::timeout(Duration::from_millis(10), switch_to_bootstrap(online))
+            .await
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn only_a_switch_to_the_bootstrap_rule_runs_ibd_again() {
+        let (rule, mut online) = watch::channel(false);
+        online.borrow_and_update();
+        assert!(!switches(&mut online).await, "the rule at start is seen");
+
+        rule.send_replace(true);
+        assert!(!switches(&mut online).await, "a switch to the Online rule");
+
+        rule.send_replace(false);
+        assert!(
+            switches(&mut online).await,
+            "a switch to the Bootstrap rule"
+        );
+        assert!(!switches(&mut online).await, "the switch is seen");
+
+        drop(rule);
+        assert!(!switches(&mut online).await, "chain-service is gone");
     }
 
     /// An empty block has no reason to wait on a busy mempool.
@@ -1434,6 +1612,10 @@ mod tests {
 
         async fn request_tip(&self, _peer: Self::PeerId) -> Result<TipResponse, DynError> {
             unimplemented!()
+        }
+
+        async fn connected_peers(&self) -> Vec<Self::PeerId> {
+            Vec::new()
         }
 
         async fn sample_tips(&self, _max_peers: usize) -> BoxedStream<TipResponse> {

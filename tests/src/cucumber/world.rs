@@ -164,6 +164,7 @@ impl ManualNodeConfigOverrides {
                             core::num::NonZeroU32::new(cryptarchia.widest_uncle_reference_window())
                                 .unwrap_or(core::num::NonZeroU32::MIN),
                         );
+                    lb_testing_framework::fit_finality_window(parameters);
                 })
                 .expect("The changed deployment must be valid.");
         }

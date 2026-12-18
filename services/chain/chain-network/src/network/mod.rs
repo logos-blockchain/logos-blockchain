@@ -53,6 +53,9 @@ pub trait NetworkAdapter<RuntimeServiceId> {
     /// Used by the proactive tip-polling lag watchdog.
     async fn sample_tips(&self, max_peers: usize) -> BoxedStream<TipResponse>;
 
+    /// The connected peers that serve chain sync: none if they cannot be read.
+    async fn connected_peers(&self) -> Vec<Self::PeerId>;
+
     async fn request_blocks_from_peer(
         &self,
         peer: Self::PeerId,

@@ -51,7 +51,7 @@ use crate::{
     },
     mantle::{
         pow::{PowState, blend_difficulty::compute_epoch_blend_difficulty},
-        sdp::SdpLedger,
+        sdp::{SdpLedger, SdpRegistry},
     },
 };
 
@@ -100,6 +100,10 @@ pub struct EpochState {
     /// `mantle_ledger` in the outer `LedgerState`, where the freeze can read
     /// both sub-ledgers directly and these `&SdpLedger` parameters disappear.
     pub active_declarations: Arc<Declarations>,
+    /// The SDP registry, frozen at the same slot as
+    /// [`Self::active_declarations`]: the registry at the last block before
+    /// `stake_distribution_snapshot(self.epoch)`.
+    pub sdp_registry: SdpRegistry,
 }
 
 impl EpochState {
@@ -142,15 +146,16 @@ impl EpochState {
         // stake distribution, so the two halves of the epoch's public info
         // stay consistent.
         let stake_snapshot_slot = stake_distribution_snapshot(eras, non_genesis_epoch);
-        let (note_sets, active_declarations) = if ledger.slot < stake_snapshot_slot {
+        let (note_sets, active_declarations, sdp_registry) = if ledger.slot < stake_snapshot_slot {
             (
                 ledger.note_sets.clone(),
                 // Filter declarations active at the `self.epoch` from `SdpLedger`
                 // regardless of when it was built.
                 Arc::new(sdp.active_declarations(self.epoch, &config.sdp_config.service_params)),
+                sdp.registry(),
             )
         } else {
-            (self.note_sets, self.active_declarations)
+            (self.note_sets, self.active_declarations, self.sdp_registry)
         };
         Self {
             epoch: self.epoch,
@@ -161,6 +166,7 @@ impl EpochState {
             lottery_0: self.lottery_0,
             lottery_1: self.lottery_1,
             active_declarations,
+            sdp_registry,
         }
     }
 
@@ -336,6 +342,7 @@ impl LedgerState {
                             .service_params,
                     ),
                 ),
+                sdp_registry: sdp.registry(),
             };
             let (new_price, new_ema) = update_storage_market(
                 self.storage_gas_price,
@@ -418,6 +425,7 @@ impl LedgerState {
                 active_declarations: Arc::new(
                     sdp.active_declarations(new_epoch, &new_config.sdp_config.service_params),
                 ),
+                sdp_registry: sdp.registry(),
             };
             let next_epoch_state_epoch = new_epoch.strict_add(1.into());
             let next_epoch_state = EpochState {
@@ -438,6 +446,7 @@ impl LedgerState {
                             .service_params,
                     ),
                 ),
+                sdp_registry: sdp.registry(),
             };
             Ok(Self {
                 slot,
@@ -636,6 +645,8 @@ impl LedgerState {
             Arc::new(sdp.active_declarations(self.epoch_state.epoch, service_params));
         self.next_epoch_state.active_declarations =
             Arc::new(sdp.active_declarations(self.next_epoch_state.epoch, service_params));
+        self.epoch_state.sdp_registry = sdp.registry();
+        self.next_epoch_state.sdp_registry = sdp.registry();
         self
     }
 
@@ -917,6 +928,7 @@ impl LedgerState {
                 lottery_0,
                 lottery_1,
                 active_declarations: Arc::new(Declarations::default()),
+                sdp_registry: SdpRegistry::default(),
             },
             epoch_state: EpochState {
                 epoch: 0.into(),
@@ -927,6 +939,7 @@ impl LedgerState {
                 lottery_0,
                 lottery_1,
                 active_declarations: Arc::new(Declarations::default()),
+                sdp_registry: SdpRegistry::default(),
             },
             block_density,
             // The genesis values of Block Rewards.
@@ -1292,6 +1305,10 @@ pub mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            // `K = k` slots and `φ = k`: with a block in every slot, the LIB
+            // lies `k` blocks below the tip.
+            NonZero::new(1).unwrap(),
+            1,
             1f64.try_into().expect("1 > 0"),
             window,
             4,
@@ -1610,6 +1627,20 @@ pub mod tests {
             .active_declarations
             .for_service(&ServiceType::BlendNetwork)
             .and_then(|m| m.get(declaration_id))
+    }
+
+    /// The declaration in the SDP registry snapshot of the epoch state of
+    /// `header_id`.
+    pub fn declaration_in_registry_snapshot<'l>(
+        ledger: &'l Ledger<HeaderId>,
+        header_id: &HeaderId,
+        declaration_id: &DeclarationId,
+    ) -> Option<&'l Declaration> {
+        ledger.states[header_id]
+            .cryptarchia_ledger
+            .epoch_state
+            .sdp_registry
+            .get_declaration(declaration_id)
     }
 
     #[test]
@@ -1992,6 +2023,10 @@ pub mod tests {
             declaration_in_snapshot(&ledger, &head, &declare.id()).is_none(),
             "inactive declaration must be filtered out of the EpochState snapshot"
         );
+        assert!(
+            declaration_in_registry_snapshot(&ledger, &head, &declare.id()).is_some(),
+            "a registered but inactive declaration stays in the registry snapshot"
+        );
 
         // Jump from epoch 0 to 5, and check the same conditions
         let mut ledger = ledger0;
@@ -2011,6 +2046,147 @@ pub mod tests {
         assert!(
             declaration_in_snapshot(&ledger, &head, &declare.id()).is_none(),
             "inactive declaration must be filtered out of the EpochState snapshot"
+        );
+        assert!(
+            declaration_in_registry_snapshot(&ledger, &head, &declare.id()).is_some(),
+            "a registered but inactive declaration stays in the registry snapshot"
+        );
+    }
+
+    /// The registry snapshot of epoch 3 is the registry at the last block of
+    /// epoch 1, slots 100 to 199: it holds a declaration of slot 199, not one
+    /// of slot 200, the first of epoch 2, which epoch 4's snapshot holds.
+    #[test]
+    fn the_registry_snapshot_is_taken_at_the_last_block_of_epoch_n_minus_2() {
+        let leader_utxo = note();
+        let (sdp_utxo_key, sdp_utxo) = note_with_sk();
+        let new_utxo = note();
+        let config = config();
+        assert_eq!(config.epoch_length(), 100);
+        let (ledger0, genesis) = ledger(&[leader_utxo, sdp_utxo], config);
+        let epoch_of = |ledger: &Ledger<HeaderId>, head: &HeaderId| {
+            ledger.states[head].cryptarchia_ledger.epoch_state.epoch
+        };
+
+        // In the last block of epoch 1.
+        let mut ledger = ledger0.clone();
+        let (declared, declare, _) = apply_and_add_utxo_and_declaration(
+            &mut ledger,
+            genesis,
+            199,
+            leader_utxo,
+            new_utxo,
+            (sdp_utxo_key, sdp_utxo),
+        );
+        let head = update_ledger(&mut ledger, declared, 300, leader_utxo).unwrap();
+        assert_eq!(epoch_of(&ledger, &head), Epoch::new(3));
+        assert!(declaration_in_registry_snapshot(&ledger, &head, &declare.id()).is_some());
+
+        // In the first block of epoch 2.
+        let mut ledger = ledger0;
+        let (declared, declare, _) = apply_and_add_utxo_and_declaration(
+            &mut ledger,
+            genesis,
+            200,
+            leader_utxo,
+            new_utxo,
+            (sdp_utxo_key, sdp_utxo),
+        );
+        let in_epoch_3 = update_ledger(&mut ledger, declared, 300, leader_utxo).unwrap();
+        assert_eq!(epoch_of(&ledger, &in_epoch_3), Epoch::new(3));
+        assert!(
+            declaration_in_registry_snapshot(&ledger, &in_epoch_3, &declare.id()).is_none(),
+            "a declaration after the snapshot slot is not in the snapshot"
+        );
+        let in_epoch_4 = update_ledger(&mut ledger, in_epoch_3, 400, leader_utxo).unwrap();
+        assert_eq!(epoch_of(&ledger, &in_epoch_4), Epoch::new(4));
+        assert!(declaration_in_registry_snapshot(&ledger, &in_epoch_4, &declare.id()).is_some());
+    }
+
+    /// A declaration after the snapshot slot is in the live registry but not
+    /// in the snapshot a state answers for the clock's slot.
+    #[test]
+    fn the_sdp_snapshot_for_a_slot_lacks_a_declaration_after_the_snapshot_slot() {
+        let leader_utxo = note();
+        let (sdp_utxo_key, sdp_utxo) = note_with_sk();
+        let new_utxo = note();
+        let config = config();
+        assert_eq!(config.epoch_length(), 100);
+        let (mut ledger, genesis) = ledger(&[leader_utxo, sdp_utxo], config);
+
+        // Declared at slot 200, after epoch 3's snapshot slot.
+        let (declared, declare, _) = apply_and_add_utxo_and_declaration(
+            &mut ledger,
+            genesis,
+            200,
+            leader_utxo,
+            new_utxo,
+            (sdp_utxo_key, sdp_utxo),
+        );
+        let head = update_ledger(&mut ledger, declared, 300, leader_utxo).unwrap();
+        let state = &ledger.states[&head];
+        assert!(
+            state
+                .mantle_ledger
+                .sdp
+                .get_declaration(&declare.id())
+                .is_some()
+        );
+        assert!(
+            state
+                .sdp_snapshot_for_slot::<HeaderId>(350.into(), ledger.era_schedule())
+                .unwrap()
+                .get_declaration(&declare.id())
+                .is_none(),
+            "a declaration after the snapshot slot is not in the snapshot for the clock's slot"
+        );
+    }
+
+    /// A declaration in the snapshot is answered for the clock's slot when the
+    /// live registry no longer holds it.
+    #[test]
+    fn the_sdp_snapshot_for_a_slot_keeps_a_declaration_the_live_registry_lacks() {
+        let leader_utxo = note();
+        let (sdp_utxo_key, sdp_utxo) = note_with_sk();
+        let new_utxo = note();
+        let config = config();
+        assert_eq!(config.epoch_length(), 100);
+        let (mut ledger, genesis) = ledger(&[leader_utxo, sdp_utxo], config);
+
+        // Declared at slot 150, in epoch 3's snapshot, then gone from the live
+        // registry of the block at slot 300. A withdrawal would need a proof,
+        // so the block's live registry is amended to that of genesis, which
+        // lacks the declaration. The epoch state is computed before the
+        // amendment, so it keeps the snapshot.
+        let (declared, declare, _) = apply_and_add_utxo_and_declaration(
+            &mut ledger,
+            genesis,
+            150,
+            leader_utxo,
+            new_utxo,
+            (sdp_utxo_key, sdp_utxo),
+        );
+        let live_without = ledger.states[&genesis].mantle_ledger.sdp.clone();
+        let head = update_ledger_amended(&mut ledger, declared, 300, leader_utxo, |mut state| {
+            state.mantle_ledger.sdp = live_without;
+            state
+        })
+        .unwrap();
+        let state = &ledger.states[&head];
+        assert!(
+            state
+                .mantle_ledger
+                .sdp
+                .get_declaration(&declare.id())
+                .is_none()
+        );
+        assert!(
+            state
+                .sdp_snapshot_for_slot::<HeaderId>(350.into(), ledger.era_schedule())
+                .unwrap()
+                .get_declaration(&declare.id())
+                .is_some(),
+            "a declaration in the snapshot is answered when the live registry lacks it"
         );
     }
 
@@ -2423,6 +2599,8 @@ pub mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(4).unwrap(),
                 ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
+                NonZero::new(4).unwrap(),
+                4,
                 0.5f64.try_into().expect("1/2 > 0"),
                 NonZero::new(12).unwrap(),
                 4,

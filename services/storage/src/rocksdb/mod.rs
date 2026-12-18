@@ -171,6 +171,28 @@ impl RocksBackend {
         self.rocks.write(batch).map_err(Into::into)
     }
 
+    /// Removes the immutable block ids at the slots after `slot`.
+    pub fn remove_immutable_block_ids_after(&self, slot: Slot) -> Result<(), ChainError> {
+        let Some(first) = slot.into_inner().checked_add(1) else {
+            return Ok(());
+        };
+        let db_transaction = self.txn(move |db| {
+            let mut batch = WriteBatch::default();
+            // The prefix with its last byte increased: past every slot key.
+            let mut end = IMMUTABLE_BLOCK_PREFIX.as_bytes().to_vec();
+            *end.last_mut().expect("the prefix is not empty") += 1;
+            batch.delete_range(
+                key_bytes(IMMUTABLE_BLOCK_PREFIX, Slot::new(first).to_be_bytes()),
+                Bytes::from(end),
+            );
+            db.write(batch)?;
+            Ok(None)
+        });
+        drop(self.execute(db_transaction)?);
+
+        Ok(())
+    }
+
     pub fn get_immutable_block_id(&self, slot: Slot) -> Result<Option<HeaderId>, ChainError> {
         // use be_bytes to keep prefix ordering
         let key = key_bytes(IMMUTABLE_BLOCK_PREFIX, slot.to_be_bytes());

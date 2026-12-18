@@ -13,6 +13,10 @@ pub struct RecoveryData(Arc<Mutex<HashMap<Vec<u8>, Bytes>>>);
 
 pub trait StorageRecoverySettings {
     const RECOVERY_KEY_SUFFIX: &'static [u8];
+    /// Whether a saved state that cannot be decoded is read as no saved state,
+    /// so that the service starts from its settings. Otherwise the service
+    /// does not start.
+    const UNDECODABLE_STATE_IS_ABSENT: bool = false;
 
     fn recovery_data(&self) -> &RecoveryData;
 }

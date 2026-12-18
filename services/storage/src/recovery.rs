@@ -15,9 +15,10 @@ use overwatch::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::OnceCell;
+use tracing::warn;
 
 use crate::{
-    StorageService,
+    LOG_TARGET, StorageService,
     api::StorageApi,
     backend::StorageBackend as _,
     rocksdb::{RocksBackend, RocksBackendSettings},
@@ -98,11 +99,16 @@ where
             return Ok(None);
         };
 
-        State::from_bytes(&bytes).map(Some).map_err(|error| {
-            RecoveryError::Backend(format!(
+        match State::from_bytes(&bytes) {
+            Ok(state) => Ok(Some(state)),
+            Err(error) if Settings::UNDECODABLE_STATE_IS_ABSENT => {
+                warn!(target: LOG_TARGET, "the saved state could not be decoded ({error}); starting without it");
+                Ok(None)
+            }
+            Err(error) => Err(RecoveryError::Backend(format!(
                 "the saved state could not be decoded ({error}); if the node was upgraded from a version saving it in another format, remove the chain data and sync from genesis"
-            ))
-        })
+            ))),
+        }
     }
 
     async fn save_state(&mut self, state: Self::State) -> RecoveryResult<()> {
@@ -172,6 +178,68 @@ mod tests {
         fn recovery_data(&self) -> &RecoveryData {
             &self.recovery_data
         }
+    }
+
+    #[derive(Clone, Debug)]
+    struct LenientSettings {
+        recovery_data: RecoveryData,
+    }
+
+    impl StorageRecoverySettings for LenientSettings {
+        const RECOVERY_KEY_SUFFIX: &'static [u8] = b"test";
+        const UNDECODABLE_STATE_IS_ABSENT: bool = true;
+
+        fn recovery_data(&self) -> &RecoveryData {
+            &self.recovery_data
+        }
+    }
+
+    impl ServiceState for LenientState {
+        type Settings = LenientSettings;
+        type Error = DynError;
+
+        fn from_settings(_settings: &Self::Settings) -> Result<Self, Self::Error> {
+            Ok(Self(TestState {
+                value: String::new(),
+            }))
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct LenientState(TestState);
+
+    fn recovery_data_with(bytes: &'static [u8]) -> (tempfile::TempDir, RecoveryData) {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = RocksBackend::new(RocksBackendSettings {
+            db_path: directory.path().into(),
+            read_only: false,
+            column_family: None,
+        })
+        .unwrap();
+        backend
+            .txn(move |database| {
+                database.put(recovery_key(TestSettings::RECOVERY_KEY_SUFFIX), bytes)?;
+                Ok(None)
+            })
+            .execute()
+            .unwrap();
+        let recovery_data = recovery_data_from_backend(&backend).unwrap();
+        (directory, recovery_data)
+    }
+
+    #[test]
+    fn an_undecodable_state_is_absent_where_the_settings_say_so() {
+        type LenientBackend =
+            StorageRecoveryBackend<LenientState, LenientSettings, TestRuntimeServiceId>;
+        let (_directory, recovery_data) = recovery_data_with(b"invalid recovery state");
+
+        assert!(
+            <LenientBackend as RecoveryBackend<TestRuntimeServiceId>>::load_state(
+                &LenientSettings { recovery_data }
+            )
+            .expect("an undecodable state is read as no state")
+            .is_none()
+        );
     }
 
     #[test]

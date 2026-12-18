@@ -17,6 +17,7 @@ use crate::{
     backend::{StorageBackend, StorageTransaction},
 };
 
+#[expect(clippy::too_many_lines, reason = "one arm per storage request")]
 pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), StorageServiceError> {
     match msg {
         StorageMsg::Load { key, reply_channel } => {
@@ -99,6 +100,10 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             ids: block_ids,
             response_tx,
         } => handle_store_immutable_block_ids(backend, block_ids, response_tx),
+
+        StorageMsg::RemoveImmutableBlockIdsAfter { slot, response_tx } => {
+            handle_remove_immutable_block_ids_after(backend, slot, response_tx)
+        }
 
         StorageMsg::GetImmutableBlockId { slot, response_tx } => {
             handle_get_immutable_block_id(backend, slot, response_tx)
@@ -365,6 +370,26 @@ fn handle_store_immutable_block_ids(
         })?;
 
     result.map_err(|e| StorageServiceError::BackendError(e.into()))
+}
+
+fn handle_remove_immutable_block_ids_after(
+    backend: &RocksBackend,
+    slot: Slot,
+    response_tx: Sender<Result<(), String>>,
+) -> Result<(), StorageServiceError> {
+    let result = backend
+        .remove_immutable_block_ids_after(slot)
+        .map_err(|e| StorageServiceError::BackendError(e.into()));
+
+    let response = result.as_ref().map_err(ToString::to_string).copied();
+
+    response_tx
+        .send(response)
+        .map_err(|_| StorageServiceError::ReplyError {
+            message: "Failed to send reply for remove immutable block ids request".to_owned(),
+        })?;
+
+    result
 }
 
 fn handle_get_immutable_block_id(

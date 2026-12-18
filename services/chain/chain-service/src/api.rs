@@ -19,12 +19,12 @@ use overwatch::{
     services::{AsServiceId, ServiceData, relay::OutboundRelay},
 };
 use thiserror::Error;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::{
     AppliedBlock, BlendRewards, BlendStatus, BlockWithVerifiedHeader, ChainServiceInfo,
-    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LibUpdate, MissingUncle, MissingUncles,
-    ProcessedBlockEvent, Query, VerifiedBlockHeader,
+    ConsensusMsg, CryptarchiaInfo, EpochStateQueryResult, LastRound, LibUpdate, MissingUncle,
+    MissingUncles, ProcessedBlockEvent, Query, VerifiedBlockHeader,
 };
 
 pub trait CryptarchiaServiceData:
@@ -363,7 +363,7 @@ where
         })
     }
 
-    /// One declaration from the last irreversible block's SDP registry.
+    /// One declaration from the current SDP snapshot (epoch − 2).
     pub async fn get_finalized_sdp_declaration(
         &self,
         declaration_id: DeclarationId,
@@ -390,8 +390,8 @@ where
         })
     }
 
-    /// All declarations for a service from the last irreversible block's SDP
-    /// registry.
+    /// All declarations for a service from the current SDP snapshot (epoch −
+    /// 2).
     pub async fn get_finalized_sdp_declarations(
         &self,
         service_type: lb_core::sdp::ServiceType,
@@ -671,6 +671,48 @@ where
         Ok(())
     }
 
+    /// Notify chain-service that the last round before the switch to the
+    /// Online rule has ended.
+    pub async fn notify_last_round_done(&self) -> Result<(), ApiError> {
+        self.relay
+            .send(ConsensusMsg::LastRoundDone)
+            .await
+            .map_err(|error| ApiError::CommsFailure(format!("{error} while sending LastRoundDone")))
+    }
+
+    /// Subscribes to the last round before the switch to the Online rule.
+    /// For details, see [`Query::SubscribeLastRound`].
+    pub async fn subscribe_last_round(
+        &self,
+    ) -> Result<watch::Receiver<Option<LastRound>>, ApiError> {
+        let (sender, receiver) = oneshot::channel();
+        self.relay
+            .send(Query::SubscribeLastRound { sender }.into())
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending SubscribeLastRound"))
+            })?;
+        receiver.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!("{relay_error} while receiving SubscribeLastRound"))
+        })
+    }
+
+    /// For details, see [`Query::LastRoundKnownBlocks`].
+    pub async fn last_round_known_blocks(&self) -> Result<Vec<HeaderId>, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+        self.relay
+            .send(Query::LastRoundKnownBlocks { reply_channel }.into())
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending LastRoundKnownBlocks"))
+            })?;
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!(
+                "{relay_error} while receiving LastRoundKnownBlocks"
+            ))
+        })
+    }
+
     /// Whether a block at `slot` can pass rule 7 of Block Header Validation.
     pub async fn admits_block_at(&self, slot: Slot) -> Result<bool, ApiError> {
         let (reply_channel, rx) = oneshot::channel();
@@ -770,9 +812,9 @@ where
         })
     }
 
-    /// Wait until the chain becomes the Online mode.
+    /// Subscribes to whether the chain is under the Online rule.
     /// For details, see [`Query::SubscribeChainOnline`].
-    pub async fn wait_until_chain_becomes_online(&self) -> Result<(), ApiError> {
+    pub async fn subscribe_chain_online(&self) -> Result<watch::Receiver<bool>, ApiError> {
         let (sender, receiver) = oneshot::channel();
 
         self.relay
@@ -782,11 +824,17 @@ where
                 ApiError::CommsFailure(format!("{error} while sending SubscribeChainOnline"))
             })?;
 
-        let mut subscriber = receiver.await.map_err(|relay_error| {
+        receiver.await.map_err(|relay_error| {
             ApiError::CommsFailure(format!(
                 "{relay_error} while receiving SubscribeChainOnline"
             ))
-        })?;
+        })
+    }
+
+    /// Wait until the chain becomes the Online mode.
+    /// For details, see [`Query::SubscribeChainOnline`].
+    pub async fn wait_until_chain_becomes_online(&self) -> Result<(), ApiError> {
+        let mut subscriber = self.subscribe_chain_online().await?;
 
         // Wait until the channel returns `true`.
         subscriber

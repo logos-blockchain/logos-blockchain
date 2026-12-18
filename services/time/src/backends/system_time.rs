@@ -4,7 +4,7 @@ use lb_time::{Slot, era::EraTimingSchedule};
 use time::OffsetDateTime;
 
 use crate::{
-    EpochSlotTickStream, SlotTick,
+    Clock, EpochSlotTickStream, SlotTick,
     backends::{TimeBackend, common::slot_timer},
 };
 
@@ -19,11 +19,12 @@ impl TimeBackend for SystemTimeBackend {
         Self { eras: era_schedule }
     }
 
-    fn tick_stream(self) -> (SlotTick, EpochSlotTickStream) {
+    fn tick_stream(self) -> (SlotTick, EpochSlotTickStream, Clock) {
         let Self { eras } = self;
         let local_date = OffsetDateTime::now_utc();
         let current_slot = eras.slot_at(local_date).unwrap_or(Slot::genesis());
-        slot_timer(Arc::new(eras), local_date, current_slot)
+        let (current_slot_tick, stream) = slot_timer(Arc::new(eras), local_date, current_slot);
+        (current_slot_tick, stream, Clock::system())
     }
 }
 
@@ -56,7 +57,7 @@ mod test {
         )
         .unwrap();
         let backend = SystemTimeBackend::init((), era_schedule);
-        let (current_slot_tick, stream) = backend.tick_stream();
+        let (current_slot_tick, stream, _) = backend.tick_stream();
         assert_eq!(current_slot_tick.slot, 0.into());
         let result: Vec<_> = stream
             .take(SAMPLE_SIZE as usize)

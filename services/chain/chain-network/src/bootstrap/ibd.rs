@@ -400,7 +400,7 @@ pub enum Error {
 pub struct AllPeersFailed;
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use core::future::ready;
     use std::{
         iter::empty,
@@ -1126,6 +1126,10 @@ mod tests {
             }
         }
 
+        async fn connected_peers(&self) -> Vec<Self::PeerId> {
+            Vec::new()
+        }
+
         async fn sample_tips(&self, _max_peers: usize) -> BoxedStream<TipResponse> {
             Box::new(stream::empty())
         }
@@ -1169,7 +1173,7 @@ mod tests {
     }
 
     /// A mock network backend that does nothing.
-    struct MockNetworkBackend<RuntimeServiceId> {
+    pub struct MockNetworkBackend<RuntimeServiceId> {
         _phantom: PhantomData<RuntimeServiceId>,
     }
 
@@ -1325,6 +1329,8 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            NonZero::new(30).unwrap(),
+            1,
             1f64.try_into().expect("1 > 0"),
             NonZero::new(12).unwrap(),
             4,

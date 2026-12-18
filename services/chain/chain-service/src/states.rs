@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    time::SystemTime,
-};
+use std::collections::{BTreeMap, HashSet};
 
 use lb_binary_codec::bincode::DeserializeOp as _;
 use lb_core::{era::ForkDigest, header::HeaderId};
@@ -51,7 +48,9 @@ pub fn saved_tip_era(recovery_data: &RecoveryData) -> Result<Option<TipEra>, Dyn
     Ok(Some(state.tip_era))
 }
 
-/// The state the chain service saves on a timer, to restart from.
+/// The record the chain service saves to restart from: after it sets the fork
+/// choice rule at a start, after each block, and after it switches to the
+/// Online rule.
 ///
 /// It holds no ledger state: a restart starts from the
 /// [`lb_ledger::LibState`] saved in the nullifier DB each time the LIB moves,
@@ -80,7 +79,9 @@ pub struct CryptarchiaConsensusState {
     /// restart, which replays the chain above the anchor, doesn't index them
     /// again: they are retried instead.
     pub(crate) immutable_blocks_to_index: BTreeMap<Slot, HeaderId>,
-    /// Last engine state and timestamp for offline grace period tracking
+    /// The fork choice rule, and the slot at which the node last switched to
+    /// the Online rule. `None` only in the state built from the settings: a
+    /// start without a stored record.
     pub(crate) last_engine_state: Option<LastEngineState>,
 }
 
@@ -131,8 +132,8 @@ impl CryptarchiaConsensusState {
             storage_blocks_to_remove,
             immutable_blocks_to_index,
             last_engine_state: Some(LastEngineState {
-                timestamp: SystemTime::now(),
                 state: *cryptarchia.consensus.state(),
+                switched_to_online_at: cryptarchia.switched_to_online_at,
             }),
         })
     }
@@ -169,10 +170,11 @@ impl ServiceState for CryptarchiaConsensusState {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastEngineState {
-    pub timestamp: SystemTime,
     pub state: lb_cryptarchia_engine::State,
+    /// The slot at which the node last switched to the Online rule.
+    pub switched_to_online_at: Option<Slot>,
 }
 
 #[cfg(test)]
@@ -233,6 +235,8 @@ mod tests {
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            NonZero::<u64>::from(security_param),
+            security_param.get().into(),
             1f64.try_into().expect("1 > 0"),
             NonZero::new(12).unwrap(),
             4,
@@ -392,6 +396,7 @@ mod tests {
                 ledger: ledger_state,
                 consensus: cryptarchia_engine.clone(),
                 genesis_id: genesis_header_id,
+                switched_to_online_at: None,
             },
             pruned_stale_blocks.clone(),
             BTreeMap::new(),
@@ -423,6 +428,8 @@ mod tests {
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
             ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            NonZero::<u64>::from(security_param),
+            security_param.get().into(),
             1f64.try_into().expect("1 > 0"),
             NonZero::new(12).unwrap(),
             4,
@@ -559,6 +566,7 @@ mod tests {
             )
             .unwrap(),
             genesis_id: genesis_header_id,
+            switched_to_online_at: Some(Slot::new(7)),
         };
         let info_before = original.info();
 
@@ -572,6 +580,14 @@ mod tests {
         .unwrap();
         let encoded_state = saved_state.to_bytes().unwrap();
         let saved_state = CryptarchiaConsensusState::from_bytes(&encoded_state).unwrap();
+        assert_eq!(
+            saved_state.last_engine_state,
+            Some(LastEngineState {
+                state: *engine.state(),
+                switched_to_online_at: Some(Slot::new(7)),
+            }),
+            "the record keeps the rule and the slot of the switch to the Online rule"
+        );
 
         // Restore (simulates initialize_cryptarchia on restart): a new
         // Cryptarchia from the LIB recorded in the LIB state of the DB.

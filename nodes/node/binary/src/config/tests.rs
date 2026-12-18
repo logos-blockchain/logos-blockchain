@@ -17,12 +17,12 @@ use crate::{
     UserConfig,
     cli::{CliArgs, InitArgs, build_run_config, build_run_config_from_env},
     config::{
-        DeploymentSettings, RequiredValues as ConfigRequiredValues,
+        DeploymentSettings, RequiredValues as ConfigRequiredValues, RunConfig,
         blend::{
             ServiceConfig as BlendServiceConfig,
             serde::{Config as BlendConfig, RequiredValues as BlendRequiredValues},
         },
-        check_leader_funding_key, check_pow_claim_targets,
+        check_leader_funding_key, check_offline_grace_period, check_pow_claim_targets,
         cryptarchia::serde::{
             Config as CryptarchiaConfig, RequiredValues as CryptarchiaRequiredValues,
         },
@@ -189,6 +189,83 @@ fn blend_provider_identity_uses_the_quota_public_key() {
         .insert("secret_key_kms_id".into(), Key::Zk(quota_key));
 
     assert_eq!(config.blend_provider_identity().unwrap().zk_id, quota_id);
+}
+
+#[test]
+fn an_offline_grace_period_as_long_as_the_finality_window_is_refused() {
+    let mut run_config = RunConfig {
+        user: minimal_user_config(),
+        deployment: DeploymentSettings::default(),
+    };
+    check_offline_grace_period(&run_config).unwrap();
+
+    let genesis_era = run_config.deployment.genesis_era_parameters();
+    let slot_duration = genesis_era.time.slot_duration();
+    let finality_window =
+        u32::try_from(genesis_era.cryptarchia.finality_window_in_slots.get()).unwrap();
+    let grace_period = &mut run_config
+        .user
+        .cryptarchia
+        .service
+        .bootstrap
+        .offline_grace_period
+        .grace_period;
+    *grace_period = slot_duration * finality_window;
+    let error = check_offline_grace_period(&run_config)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("is not shorter than the finality window of era 0"),
+        "{error}"
+    );
+
+    run_config
+        .user
+        .cryptarchia
+        .service
+        .bootstrap
+        .offline_grace_period
+        .grace_period = slot_duration * (finality_window - 1);
+    check_offline_grace_period(&run_config).unwrap();
+}
+
+#[test]
+fn an_offline_grace_period_shorter_than_two_message_traversals_and_n_is_refused() {
+    let mut run_config = RunConfig {
+        user: minimal_user_config(),
+        deployment: DeploymentSettings::default(),
+    };
+    let genesis_era = run_config.deployment.genesis_era_parameters();
+    let slot_duration = genesis_era.time.slot_duration();
+    let message_traversal = genesis_era.blend.message_traversal_rounds();
+    let n = genesis_era.slots_until_a_win().unwrap();
+    let f = genesis_era.cryptarchia.slot_activation_coeff.get().get();
+    let shortest = u32::try_from(2 * message_traversal + n).unwrap();
+    let grace_period = |run_config: &mut RunConfig, slots: u32| {
+        run_config
+            .user
+            .cryptarchia
+            .service
+            .bootstrap
+            .offline_grace_period
+            .grace_period = slot_duration * slots;
+    };
+
+    grace_period(&mut run_config, shortest - 1);
+    let error = check_offline_grace_period(&run_config)
+        .unwrap_err()
+        .to_string();
+    for part in [
+        format!("shorter than 2·T_M + n = {shortest} slots of {slot_duration:?} in era 0"),
+        format!("T_M {message_traversal} slots"),
+        format!("n = {n} at f {}/{}", f.numerator, f.denominator),
+        format!("{:?}", slot_duration * (shortest - 1)),
+    ] {
+        assert!(error.contains(&part), "{part:?} in {error}");
+    }
+
+    grace_period(&mut run_config, shortest);
+    check_offline_grace_period(&run_config).unwrap();
 }
 
 #[test]
