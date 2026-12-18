@@ -512,6 +512,51 @@ mod tests {
         let _recovered: DeploymentSettings = serde_yaml::from_str(&as_str).unwrap();
     }
 
+    /// Why the default deployment fails to load once the field at `path` of
+    /// its genesis era holds `value`.
+    fn refusal_with_genesis_field(path: &[&str], value: impl Into<Value>) -> String {
+        let mut deployment = serde_yaml::to_value(DeploymentSettings::default()).unwrap();
+        let field = path
+            .iter()
+            .copied()
+            .fold(&mut deployment["eras"][0], |field, key| {
+                field.get_mut(key).unwrap()
+            });
+        *field = value.into();
+        serde_yaml::from_value::<DeploymentSettings>(deployment)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_deployment_with_a_blend_base_difficulty_below_2_to_the_16_fails_to_load() {
+        let reason = refusal_with_genesis_field(
+            &["cryptarchia", "pow_config", "blend", "base_difficulty"],
+            238u32,
+        );
+        assert!(
+            reason
+                .contains("Era 0: The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, p/2^238"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_later_era_with_a_blend_damping_denominator_above_4_is_refused() {
+        let later = ruleset(|parameters| {
+            let blend = &mut parameters.cryptarchia.pow_config.blend;
+            blend.damping_num = NonZero::new(1).unwrap();
+            blend.damping_den_offset = 4;
+        });
+        let reason = deployment([(0, ruleset(|_| ())), (10, later)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("Era 1: The Blend PoW damping denominator `BLEND_DAMPING_DEN`, 1 + 4"),
+            "{reason}"
+        );
+    }
+
     #[test]
     fn every_era_survives_a_round_trip_through_yaml() {
         // Not pinned to values: the default deployment changes at every
