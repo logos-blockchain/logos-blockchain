@@ -464,7 +464,7 @@ impl LedgerState {
         let avg_numerator = (q_denominator.get() - q_numerator)
             * u128::from(block_execution_gas_consumed.into_inner())
             + q_numerator * u128::from(self.average_execution_gas.into_inner());
-        let new_average_execution_gas: Gas = ((avg_numerator / q_denominator) as Value).into();
+        let new_average_execution_gas: Gas = average_value(avg_numerator / q_denominator).into();
 
         // Then update the `execution_base_fee` using the new average:
         // `b[s + 1] = b[s]·(1 + φ·(G_avg[s] - G_target) / G_target)`.
@@ -473,7 +473,8 @@ impl LedgerState {
         let fee_numerator = u128::from(self.execution_base_fee.into_inner())
             * ((phi_denominator.get() - phi_numerator) * target
                 + phi_numerator * u128::from(new_average_execution_gas.into_inner()));
-        let new_base_fee = (fee_numerator.div_ceil(phi_denominator.get() * target) as Value).into();
+        let new_base_fee =
+            saturating_value(fee_numerator.div_ceil(phi_denominator.get() * target)).into();
 
         Self {
             average_execution_gas: new_average_execution_gas,
@@ -959,10 +960,12 @@ fn update_storage_market(
 
     // `T(s) = β·C(s) + (1 - β)·T(s - 1)`.
     let (beta_numerator, beta_denominator) = ratio_parts(market.ema_smoothing_factor);
-    let new_ema: Gas = (((beta_numerator * total_storage_gas
-        + (beta_denominator.get() - beta_numerator) * previous_ema)
-        / beta_denominator) as Value)
-        .into();
+    let new_ema: Gas = average_value(
+        (beta_numerator * total_storage_gas
+            + (beta_denominator.get() - beta_numerator) * previous_ema)
+            / beta_denominator,
+    )
+    .into();
     let new_ema_unsigned = u128::from(new_ema.into_inner());
     // Hold the price while the effective target is zero (genesis / sustained
     // zero usage). Without this guard `comparator <= 7*ema` is `0 <= 0` (true),
@@ -979,14 +982,26 @@ fn update_storage_market(
     );
     let comparator = alpha_denominator.get() * total_storage_gas;
     let new_price = if comparator <= clamp_down * new_ema_unsigned {
-        ((previous_price * clamp_down).div_ceil(alpha_denominator.get()) as Value).into()
+        saturating_value((previous_price * clamp_down).div_ceil(alpha_denominator.get())).into()
     } else if comparator >= clamp_up * new_ema_unsigned {
-        ((previous_price * clamp_up).div_ceil(alpha_denominator.get()) as Value).into()
+        saturating_value((previous_price * clamp_up).div_ceil(alpha_denominator.get())).into()
     } else {
-        ((previous_price * total_storage_gas).div_ceil(new_ema_unsigned) as Value).into()
+        saturating_value((previous_price * total_storage_gas).div_ceil(new_ema_unsigned)).into()
     };
 
     (new_price, new_ema)
+}
+
+/// Converts a market average to a [`Value`]: it lies between two [`Value`]s,
+/// so it always fits.
+fn average_value(value: u128) -> Value {
+    Value::try_from(value).expect("A weighted average of two Values fits a Value.")
+}
+
+/// Converts a market price to a [`Value`], capping it at [`Value::MAX`] instead
+/// of wrapping around.
+fn saturating_value(value: u128) -> Value {
+    Value::try_from(value).unwrap_or(Value::MAX)
 }
 
 /// The numerator and the denominator of `fraction`, as the integers the

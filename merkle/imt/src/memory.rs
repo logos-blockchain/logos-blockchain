@@ -284,6 +284,7 @@ mod serde {
 mod tests {
     use ark_ff::Field as _;
     use lb_dynamic_merkle::{MerkleHasher as _, MerkleNode};
+    use lb_utils::num::LosslessFrom as _;
     use num_bigint::BigUint;
     use proptest::prelude::ProptestConfig;
     use proptest_macro::property_test;
@@ -469,7 +470,8 @@ mod tests {
         let mut inserted: Vec<u64> = Vec::new();
         let mut batch: Vec<u64> = Vec::new();
         for (kind, value) in ops {
-            let pick = |nullifiers: &[u64]| nullifiers[value as usize % nullifiers.len()];
+            let pick =
+                |nullifiers: &[u64]| nullifiers[usize::lossless_from(value) % nullifiers.len()];
             let nullifier = match kind % 7 {
                 0 => inserted.iter().min().map_or(value, |min| min / 2),
                 1 => inserted

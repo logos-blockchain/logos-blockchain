@@ -74,10 +74,7 @@ impl ServiceConfig {
                     max_peers_to_sample: network.sync.tip_poll.max_peers_to_sample,
                 },
             },
-            seen_items_subscription_channel_size: network
-                .seen_items_subscription_channel_size
-                .try_into()
-                .unwrap(),
+            seen_items_subscription_channel_size: network.seen_items_subscription_channel_size,
             era_schedule: eras.map(|era| {
                 let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                 lb_chain_network_service::ChainNetworkEraSettings {

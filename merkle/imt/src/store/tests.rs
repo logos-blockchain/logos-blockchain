@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use ark_ff::Field as _;
 use lb_kv_store::{Bytes, DynKvStore, ErasedKv, KvEntry, MemKv, RocksKv};
+use lb_utils::num::LosslessFrom as _;
 use proptest::prelude::*;
 
 use super::*;
@@ -106,7 +107,7 @@ impl Sim {
 
     fn pick(&self, seed: u64) -> u64 {
         let live = self.live();
-        live[seed as usize % live.len()]
+        live[usize::lossless_from(seed) % live.len()]
     }
 
     fn ancestors(&self, mut id: u64) -> Vec<u64> {
@@ -1074,7 +1075,7 @@ fn run_ops(mut sim: Sim, ops: Vec<Op>) {
             }
             Op::Unpin { pick } => {
                 let pinned: Vec<u64> = sim.pins.keys().copied().collect();
-                if let Some(id) = pinned.get(pick as usize % pinned.len().max(1)) {
+                if let Some(id) = pinned.get(usize::lossless_from(pick) % pinned.len().max(1)) {
                     sim.unpin(*id);
                 }
             }
@@ -1082,7 +1083,7 @@ fn run_ops(mut sim: Sim, ops: Vec<Op>) {
                 let candidates: Vec<u64> =
                     sim.live().into_iter().filter(|id| *id != sim.lib).collect();
                 let lost: BTreeSet<u64> = candidates
-                    .get(lose as usize % candidates.len().max(1))
+                    .get(usize::lossless_from(lose) % candidates.len().max(1))
                     .copied()
                     .filter(|_| lose % 2 == 0)
                     .into_iter()

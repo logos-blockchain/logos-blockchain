@@ -438,7 +438,8 @@ static CHANNELS_STATE: LazyLock<LedgerState> = LazyLock::new(|| {
 });
 
 fn channel(index: usize) -> ChannelId {
-    ChannelId::from([0x80 + index as u8; 32])
+    let offset = u8::try_from(index).expect("the bench creates few channels");
+    ChannelId::from([0x80 + offset; 32])
 }
 
 // One transaction per changed channel set, each an inscription with one user

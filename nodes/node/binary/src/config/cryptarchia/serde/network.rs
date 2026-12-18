@@ -15,7 +15,7 @@ pub struct Config {
     pub bootstrap: BootstrapConfig,
     pub sync: SyncConfig,
     pub network: NetworkConfig,
-    pub seen_items_subscription_channel_size: NonZeroU64,
+    pub seen_items_subscription_channel_size: NonZeroUsize,
 }
 
 impl Default for Config {
@@ -24,7 +24,7 @@ impl Default for Config {
             bootstrap: BootstrapConfig::default(),
             sync: SyncConfig::default(),
             network: NetworkConfig::default(),
-            seen_items_subscription_channel_size: NonZeroU64::new(64).unwrap(),
+            seen_items_subscription_channel_size: NonZeroUsize::new(64).unwrap(),
         }
     }
 }

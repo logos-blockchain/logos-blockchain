@@ -4674,6 +4674,7 @@ dependencies = [
  "logos-blockchain-zktransfer",
  "multiaddr",
  "num-bigint",
+ "num-traits",
  "rand 0.10.4",
  "rpds",
  "serde",

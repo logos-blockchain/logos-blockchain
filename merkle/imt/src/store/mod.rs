@@ -303,7 +303,22 @@ where
     S: KvStore + Clone,
     H: Digest,
 {
-    const CAPACITY: u64 = 1 << HEIGHT;
+    const CAPACITY: usize = 1 << HEIGHT;
+
+    /// The level of the root, `HEIGHT`, as the `u8` the store keys levels by.
+    const ROOT_LEVEL: u8 = {
+        assert!(
+            HEIGHT <= u8::MAX as usize,
+            "The store keys a level by a `u8`."
+        );
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "The assertion above bounds the height."
+        )]
+        {
+            HEIGHT as u8
+        }
+    };
 
     fn empty_root(level: u8) -> Fr {
         UtxoMerkleHasher::<H>::empty_subtree_root(usize::from(level))
@@ -321,7 +336,7 @@ where
     }
 
     const fn root_position() -> NodePosition {
-        NodePosition::root(HEIGHT)
+        NodePosition::root(Self::ROOT_LEVEL)
     }
 
     fn base_state(store: S, meta: BaseMeta) -> Self {
@@ -353,7 +368,7 @@ where
             store,
             BaseMeta {
                 len: 0,
-                root: Self::empty_child(HEIGHT as u8),
+                root: Self::empty_child(Self::ROOT_LEVEL),
                 block_id: BlockId([0; 32]),
             },
         )
@@ -904,10 +919,10 @@ where
         // reading each dirty committed node once, from the root down
         let mut committed: HashMap<NodePosition, Child> = HashMap::new();
         committed.insert(Self::root_position(), self.root);
-        for level in (1..=HEIGHT).rev() {
-            for index in &dirty[level] {
+        for level in (1..=Self::ROOT_LEVEL).rev() {
+            for index in &dirty[level as usize] {
                 let position = NodePosition {
-                    level: level as u8,
+                    level,
                     index: *index,
                 };
                 let child = committed[&position];
@@ -920,10 +935,10 @@ where
         let mut nodes = HashTrieMapSync::new_sync();
         let mut replaced = VectorSync::new_sync();
         let mut hashes: HashMap<NodePosition, Fr> = HashMap::new();
-        for (level, indices) in dirty.iter().enumerate() {
+        for (level, indices) in (0..=Self::ROOT_LEVEL).zip(&dirty) {
             for index in indices {
                 let position = NodePosition {
-                    level: level as u8,
+                    level,
                     index: *index,
                 };
                 if let Some(version) = committed[&position].version {

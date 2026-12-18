@@ -523,10 +523,9 @@ fn config_shape(
     let bytes = encode(vec![Op::ChannelConfig(update)], |_, _, hash| {
         OpProof::ChannelMultiSigProof(ChannelMultiSigProof::new(
             IndexedSignatures::try_from_iter(
-                keys.iter()
-                    .take(usize::from(threshold))
-                    .enumerate()
-                    .map(|(index, key)| (index as u16, key.sign_payload(hash))),
+                (0..threshold)
+                    .zip(keys)
+                    .map(|(index, key)| (index, key.sign_payload(hash))),
             )
             .expect("the signatures fit"),
         ))
@@ -555,16 +554,16 @@ pub fn config_key(index: u16) -> Ed25519Key {
 // one, each of which the node decodes from the transaction, decompresses and
 // checks not to be of small order.
 fn configs() -> Vec<OpShape> {
-    let thresholds = [1u16, 2, 4, 8].map(|threshold| {
+    let thresholds = [1u8, 2, 4, 8].map(|threshold| {
         let keys: Vec<Ed25519Key> = (0..threshold)
-            .map(|index| Ed25519Key::from_bytes(&[0x50 + index as u8; 32]))
+            .map(|index| Ed25519Key::from_bytes(&[0x50 + index; 32]))
             .collect();
         config_shape(
             "op/config",
             vec![("threshold", u64::from(threshold))],
-            ChannelId::from([0x40 + threshold as u8; 32]),
+            ChannelId::from([0x40 + threshold; 32]),
             &keys,
-            threshold,
+            u16::from(threshold),
         )
     });
     let key_counts = CONFIG_KEYS.map(|count| {

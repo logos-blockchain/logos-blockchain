@@ -1321,12 +1321,12 @@ pub mod tests {
                     assert!(reorged_blocks.is_empty());
                 } else {
                     // on the last block we trigger the reorg
-                    let expected_reorg_len = tip_height - initial_height;
+                    let expected_reorg_len = usize::lossless_from(tip_height - initial_height);
                     assert_reorged_blocks(
                         &reorged_blocks,
                         &orig_engine.tip(),
                         &short_p,
-                        expected_reorg_len as usize,
+                        expected_reorg_len,
                         &engine,
                     );
                 }
