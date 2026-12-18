@@ -107,14 +107,14 @@ where
     ) -> BlockSlotLookup<Self::BlockId, Self::Error> {
         let storage = &self.storage;
         futures::stream::iter(block_ids.iter().copied())
-            .map(async |block_id| (block_id, storage.try_get_block(&block_id).await))
+            .map(async |block_id| (block_id, storage.try_get_block_header(&block_id).await))
             .buffer_unordered(MAX_CONCURRENT_BLOCK_LOOKUPS)
             .fold(
                 BlockSlotLookup::default(),
                 async |mut lookup, (block_id, result)| {
                     match result {
-                        Ok(Some(block)) => {
-                            lookup.slots.insert(block_id, block.header().slot());
+                        Ok(Some(header)) => {
+                            lookup.slots.insert(block_id, header.slot());
                         }
                         Ok(None) => {}
                         Err(error) => lookup

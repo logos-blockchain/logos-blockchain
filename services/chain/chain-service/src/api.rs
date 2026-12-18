@@ -202,6 +202,34 @@ where
         })
     }
 
+    /// The ID and slot of up to `limit` blocks of the local chain, from the
+    /// tip back towards the LIB, newest first.
+    pub async fn recent_canonical_blocks(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(HeaderId, Slot)>, ApiError> {
+        let (reply_channel, rx) = oneshot::channel();
+
+        self.relay
+            .send(
+                Query::RecentCanonicalBlocks {
+                    limit,
+                    reply_channel,
+                }
+                .into(),
+            )
+            .await
+            .map_err(|error| {
+                ApiError::CommsFailure(format!("{error} while sending RecentCanonicalBlocks"))
+            })?;
+
+        rx.await.map_err(|relay_error| {
+            ApiError::CommsFailure(format!(
+                "{relay_error} while receiving RecentCanonicalBlocks"
+            ))
+        })
+    }
+
     /// Subscribe to new blocks
     pub async fn subscribe_new_blocks(
         &self,

@@ -678,6 +678,16 @@ where
                         error!(target: LOG_TARGET, "Could not send the highest block through channel: {:?}", e);
                     });
             }
+            Query::RecentCanonicalBlocks {
+                limit,
+                reply_channel,
+            } => {
+                reply_channel
+                    .send(self.cryptarchia.recent_canonical_blocks(limit))
+                    .unwrap_or_else(|_| {
+                        error!(target: LOG_TARGET, "Could not send the recent canonical blocks through channel");
+                    });
+            }
             Query::NewBlockSubscribe { sender } => {
                 sender
                     .send(self.new_block_subscription_sender.subscribe())

@@ -39,6 +39,11 @@ use crate::{
 
 const LOG_TARGET: &str = mempool::POOL;
 
+/// How many claim anchors [`Mempool::resolve_claim_anchors`] looks up in
+/// storage before checking whether the ones found already expire the
+/// transaction.
+const MAX_ANCHOR_LOOKUPS_PER_BATCH: usize = 16;
+
 /// Settings for the [`Mempool`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MempoolSettings {
@@ -750,30 +755,61 @@ where
     }
 
     /// Slots of the blocks the `PoW` reward claims in `item` are anchored
-    /// to, for those storage already holds. The rest resolve once the chain
-    /// reports the block processed; that includes anchors whose lookup
-    /// failed, which are logged and left to that notification or the TTL.
+    /// to, as far as they are known. The rest resolve once the chain reports
+    /// the block processed; that includes anchors whose lookup failed, which
+    /// are logged and left to that notification or the TTL.
+    ///
+    /// Anchors are resolved from the blocks the evictor remembers first: those
+    /// are all the processed blocks a claim can still be anchored to without
+    /// being expired. Only the rest are looked up in storage, a batch at a
+    /// time, and the lookup stops as soon as the anchors resolved so far
+    /// expire `item`: one expired claim makes the whole transaction expired,
+    /// so the remaining anchors don't change the outcome. A claim with many
+    /// stored but expired anchors therefore costs a handful of header reads
+    /// rather than one per anchor.
     async fn resolve_claim_anchors(&self, item: &Item) -> BlockSlots<BlockId> {
         // Collected up front: the op iterator borrows `item` and is not `Send`.
         let anchors = item
             .pow_reward_claims()
             .map(|claim| BlockId::from(claim.block_hash))
             .collect::<IndexSet<_>>();
-        if anchors.is_empty() {
-            return BlockSlots::new();
+        let mut block_slots = BlockSlots::new();
+        let mut unresolved = Vec::new();
+        for anchor in anchors {
+            match self.evictor.known_block_slot(&anchor) {
+                Some(slot) => {
+                    block_slots.insert(anchor, slot);
+                }
+                None => unresolved.push(anchor),
+            }
         }
-        let anchors = anchors.into_iter().collect::<Vec<_>>();
-        let BlockSlotLookup { slots, failed } =
-            self.storage_adapter.get_block_slots(&anchors).await;
-        for (anchor, error) in failed {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "Failed to look up the anchor block of a PoW reward claim; \
-                 the claim waits for the block to be processed: \
-                 block_id={anchor:?}, error={error:?}"
-            );
+
+        let expired = |block_slots: &BlockSlots<BlockId>| {
+            !block_slots.is_empty()
+                && self.evictor.is_expired(
+                    item,
+                    current_timestamp_millis(),
+                    self.era_in_force,
+                    block_slots,
+                )
+        };
+        for batch in unresolved.chunks(MAX_ANCHOR_LOOKUPS_PER_BATCH) {
+            if expired(&block_slots) {
+                break;
+            }
+            let BlockSlotLookup { slots, failed } =
+                self.storage_adapter.get_block_slots(batch).await;
+            for (anchor, error) in failed {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "Failed to look up the anchor block of a PoW reward claim; \
+                     the claim waits for the block to be processed: \
+                     block_id={anchor:?}, error={error:?}"
+                );
+            }
+            block_slots.extend(slots);
         }
-        slots
+        block_slots
     }
 
     /// Release the retired items the evictor selects for release, in

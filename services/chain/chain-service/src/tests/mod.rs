@@ -223,6 +223,27 @@ impl IndexStorage {
     }
 }
 
+#[test]
+fn recent_canonical_blocks_run_from_the_tip_to_the_lib() {
+    let (cryptarchia, blocks) = bootstrapping_chain_of_three_blocks();
+    let newest_first = blocks
+        .iter()
+        .rev()
+        .map(|(slot, id)| (*id, *slot))
+        .collect::<Vec<_>>();
+
+    // Bootstrapping keeps the LIB at genesis, so every block is returned,
+    // genesis included.
+    assert_eq!(cryptarchia.recent_canonical_blocks(10), newest_first);
+    // The limit keeps the newest ones.
+    assert_eq!(cryptarchia.recent_canonical_blocks(2), newest_first[..2]);
+    assert_eq!(cryptarchia.recent_canonical_blocks(0), vec![]);
+
+    // Online with k = 1 the LIB is B2, where the walk stops.
+    let (cryptarchia, _) = cryptarchia.online();
+    assert_eq!(cryptarchia.recent_canonical_blocks(10), newest_first[..2]);
+}
+
 fn anchored_lib(cryptarchia: &Cryptarchia) -> Option<HeaderId> {
     lb_ledger::Ledger::<HeaderId>::restore::<LibInfo>(
         cryptarchia.ledger.store(),

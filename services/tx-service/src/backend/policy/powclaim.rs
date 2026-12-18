@@ -45,6 +45,11 @@ impl PowClaimEvictionSettings {
 /// whole transaction. A claim expires under the settings of the era of its
 /// anchor block, the era whose window the ledger accepts it with.
 ///
+/// The policy also remembers the slot of every processed block a claim could
+/// still be anchored to without being expired, so the pool resolves the
+/// anchors of incoming claims from memory instead of storage. A block is
+/// forgotten once a claim anchored to it would be expired anyway.
+///
 /// The policy keeps no persistent state: it learns about transactions as the
 /// pool admits them, so claims pending across a restart are left to the TTL.
 pub struct PowClaimPolicy<Key, BlockId> {
@@ -57,6 +62,12 @@ pub struct PowClaimPolicy<Key, BlockId> {
     parked_by_block: HashMap<BlockId, IndexSet<Key>>,
     /// The unseen anchors of every parked transaction.
     parked_by_key: HashMap<Key, IndexSet<BlockId>>,
+    /// Slot of every processed block whose claims are not expired yet.
+    recent_blocks: HashMap<BlockId, Slot>,
+    /// The blocks in [`Self::recent_blocks`] by the slot their claims expire.
+    recent_blocks_by_deadline: BTreeMap<Slot, Vec<BlockId>>,
+    /// Highest slot of any processed block, `None` until the first one.
+    slot: Option<Slot>,
 }
 
 impl<Key, BlockId> PowClaimPolicy<Key, BlockId>
@@ -72,6 +83,34 @@ where
             keys_by_deadline: BTreeMap::new(),
             parked_by_block: HashMap::new(),
             parked_by_key: HashMap::new(),
+            recent_blocks: HashMap::new(),
+            recent_blocks_by_deadline: BTreeMap::new(),
+            slot: None,
+        }
+    }
+
+    /// Remember that `block_id` is at `slot`, unless a claim anchored to it
+    /// is already expired, and forget the blocks whose claims expired now
+    /// that the chain reached `self.slot`.
+    fn remember_block(&mut self, block_id: &BlockId, slot: Slot) {
+        let current = self.slot.map_or(slot, |current| current.max(slot));
+        self.slot = Some(current);
+
+        let deadline = self.deadline_for(slot);
+        if deadline > current && !self.recent_blocks.contains_key(block_id) {
+            self.recent_blocks.insert(block_id.clone(), slot);
+            self.recent_blocks_by_deadline
+                .entry(deadline)
+                .or_default()
+                .push(block_id.clone());
+        }
+
+        // A claim expires once its deadline is at or below the current slot.
+        let first_unexpired = Slot::from(u64::from(current).saturating_add(1));
+        let unexpired = self.recent_blocks_by_deadline.split_off(&first_unexpired);
+        let expired = std::mem::replace(&mut self.recent_blocks_by_deadline, unexpired);
+        for block_id in expired.into_values().flatten() {
+            self.recent_blocks.remove(&block_id);
         }
     }
 
@@ -203,7 +242,12 @@ where
         }
     }
 
+    fn known_block_slot(&self, block_id: &BlockId) -> Option<Slot> {
+        self.recent_blocks.get(block_id).copied()
+    }
+
     fn on_processed_block(&mut self, block_id: &BlockId, slot: Slot) {
+        self.remember_block(block_id, slot);
         let Some(keys) = self.parked_by_block.remove(block_id) else {
             return;
         };
@@ -535,5 +579,62 @@ mod tests {
             Slot::from(0u64),
         );
         assert_eq!(select(&policy, u64::MAX), NONE);
+    }
+
+    fn processed(policy: &mut Policy, block: [u8; 32], slot: u64) {
+        EvictionPolicy::<Ops, HeaderId>::on_processed_block(
+            policy,
+            &HeaderId::from(block),
+            Slot::from(slot),
+        );
+    }
+
+    fn known_slot(policy: &Policy, block: [u8; 32]) -> Option<Slot> {
+        EvictionPolicy::<Ops, HeaderId>::known_block_slot(policy, &HeaderId::from(block))
+    }
+
+    #[test]
+    fn processed_block_is_remembered_until_its_claims_expire() {
+        let anchor = [1u8; 32];
+        let mut policy = policy();
+        processed(&mut policy, anchor, 100);
+        assert_eq!(known_slot(&policy, anchor), Some(Slot::from(100u64)));
+
+        // A claim anchored at slot 100 is evicted from slot 131.
+        processed(&mut policy, [2u8; 32], 130);
+        assert_eq!(known_slot(&policy, anchor), Some(Slot::from(100u64)));
+        processed(&mut policy, [3u8; 32], 131);
+        assert_eq!(known_slot(&policy, anchor), None);
+        assert!(
+            !policy
+                .recent_blocks_by_deadline
+                .values()
+                .flatten()
+                .any(|block| *block == HeaderId::from(anchor))
+        );
+    }
+
+    #[test]
+    fn block_whose_claims_already_expired_is_not_remembered() {
+        let mut policy = policy();
+        processed(&mut policy, [2u8; 32], 131);
+        // Arriving late, e.g. from a fork, a block at slot 100 is past its
+        // claims' deadline.
+        processed(&mut policy, [1u8; 32], 100);
+        assert_eq!(known_slot(&policy, [1u8; 32]), None);
+        assert_eq!(known_slot(&policy, [2u8; 32]), Some(Slot::from(131u64)));
+    }
+
+    #[test]
+    fn block_processed_twice_is_remembered_once() {
+        let anchor = [1u8; 32];
+        let mut policy = policy();
+        processed(&mut policy, anchor, 100);
+        processed(&mut policy, anchor, 100);
+        assert_eq!(policy.recent_blocks.len(), 1);
+        assert_eq!(
+            policy.recent_blocks_by_deadline.values().flatten().count(),
+            1
+        );
     }
 }
