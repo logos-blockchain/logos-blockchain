@@ -853,8 +853,7 @@ mod tests {
         assert_eq!(finality(&config), (239, 1));
 
         // An override of `K` is kept as it is, and `φ` follows from it. `K =
-        // 20` leaves 3 slots after one delay of `T_M = 17` slots, so `φ
-        // = 0`.
+        // 20` leaves `K − T_M = 3` slots that count, so `φ = 0`.
         let mut with_finality_window = era_overrides;
         with_finality_window.push(override_of(
             "eras.0.cryptarchia.finality_window_in_slots",
@@ -865,8 +864,8 @@ mod tests {
         assert_eq!(finality(&config), (20, 0));
 
         // A Blend override changes `T_M` from 3 · (3 + 2) + 2 = 17 slots to
-        // 1 · (1 + 2) + 2 = 5, and Finality Floor derives `φ = 16` in place of
-        // 10 at k = 20, f = 1/10 and `K = 599`.
+        // 1 · (1 + 2) + 2 = 5, and Finality Floor derives `φ = 21` in place of
+        // 20 at k = 20, f = 1/10 and `K = 599`.
         let blend_overrides = [
             override_of("eras.0.blend.common.num_blend_layers", 1),
             override_of(
@@ -875,9 +874,9 @@ mod tests {
             ),
         ];
         let mut config = test_run_config("test_fit_finality_floor_to_blend");
-        assert_eq!(finality(&config), (599, 10));
+        assert_eq!(finality(&config), (599, 20));
         apply_deployment_config_overrides(&mut config, &blend_overrides).unwrap();
-        assert_eq!(finality(&config), (599, 16));
+        assert_eq!(finality(&config), (599, 21));
     }
 
     #[tokio::test]
