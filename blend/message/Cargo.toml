@@ -16,7 +16,6 @@ workspace = true
 blake2                        = { workspace = true }
 educe                         = { features = ["Debug"], workspace = true }
 hex                           = { workspace = true }
-itertools                     = { workspace = true }
 lb-binary-codec               = { workspace = true }
 lb-blend-crypto               = { workspace = true }
 lb-blend-proofs               = { workspace = true }

@@ -1,9 +1,12 @@
 use core::num::NonZeroU64;
 
 use educe::Educe;
-use itertools::Itertools as _;
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError, take};
-use lb_blend_crypto::{ZkHash, cipher::Cipher, pseudo_random_sized_bytes, random_sized_bytes};
+use lb_blend_crypto::{
+    ZkHash,
+    cipher::{Cipher, Keystream},
+    pseudo_random_sized_bytes, random_sized_bytes,
+};
 use lb_blend_proofs::{
     quota::{self, VerifiedProofOfQuota},
     selection::{self, VerifiedProofOfSelection, inputs::VerifyInputs},
@@ -384,44 +387,49 @@ impl EncapsulatedPrivateHeader {
     // contents. This follows steps 2-4 of the Message Initialization section of
     // the spec: <https://github.com/logos-co/logos-lips/blob/master/docs/blockchain/raw/message-encapsulation.md>.
     //
+    // Blending headers are indexed from `0`, so index `x` is the spec's
+    // position `x + 1`. The blending header that layer `i` (from `0`) removes
+    // sits at index `ß_max - i - 1`. Each earlier layer `j < i` encrypts it at
+    // index `ß_max - i + j`, the index it occupies at that layer, and layer `i`
+    // reconstructs it at index `ß_max`. Pre-encrypting it with those same key
+    // streams cancels them.
+    //
     // Example: for `num_layers` 3 and 2 inputs,
     // BlendingHeaders[0]: RANDOM
-    // BlendingHeaders[1]: Enc(inputs[1], Enc(inputs[0], RND(inputs[1])))
-    // BlendingHeaders[2]:               Enc(inputs[0], RND(inputs[0]))
+    // BlendingHeaders[1]: RND(inputs[1]) ^ s_3(inputs[1]) ^ s_2(inputs[0])
+    // BlendingHeaders[2]: RND(inputs[0]) ^ s_3(inputs[0])
     //
     // Notation:
     // - RANDOM: Pseudo-random bytes generated from fresh entropy,
     //   reconstructable by nobody
-    // - RND(seed): Pseudo-random bytes generated from `seed` with the `HEADER`
-    //   DST
-    // - Enc(key, data): Encrypt `data` by XOR-ing with RND(key)
+    // - RND(seed): Pseudo-random bytes generated from `seed` with the
+    //   `INITIALIZATION` DST
+    // - s_x(key): The key stream of index `x` under `key` ([`HeaderKeystream`])
     fn from_inputs(inputs: &[EncapsulationInput], num_layers: usize) -> Self {
+        // `headers[i]` is the blending header that layer `i` reconstructs.
+        let mut headers = inputs
+            .iter()
+            .map(|input| {
+                EncapsulatedBlendingHeader::initialize(&BlendingHeader::pseudo_random(
+                    input.ephemeral_encryption_key().as_slice(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        // Each layer's key stream is drawn from its own input, and applied to
+        // the blending header it reconstructs and to those of every later
+        // layer.
+        for (j, input) in inputs.iter().enumerate() {
+            let keystream = HeaderKeystream::new(input.ephemeral_encryption_key(), num_layers);
+            headers[j].encapsulate(&keystream, num_layers);
+            for (i, header) in headers.iter_mut().enumerate().skip(j + 1) {
+                header.encapsulate(&keystream, num_layers - i + j);
+            }
+        }
         let unused_layers = num_layers.saturating_sub(inputs.len());
         Self(
             core::iter::repeat_with(EncapsulatedBlendingHeader::random)
                 .take(unused_layers)
-                .chain(
-                    inputs
-                        .iter()
-                        .map(EncapsulationInput::ephemeral_encryption_key)
-                        .rev()
-                        .map(|rng_key| {
-                            let mut header = EncapsulatedBlendingHeader::initialize(
-                                &BlendingHeader::pseudo_random(rng_key.as_slice()),
-                            );
-                            inputs
-                                .iter()
-                                .take_while_inclusive(|&input| {
-                                    input.ephemeral_encryption_key() != rng_key
-                                })
-                                .for_each(|input| {
-                                    let mut header_cipher =
-                                        input.ephemeral_encryption_key().cipher(domains::HEADER);
-                                    header.encapsulate(&mut header_cipher);
-                                });
-                            header
-                        }),
-                )
+                .chain(headers.into_iter().rev())
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
         )
@@ -454,11 +462,11 @@ impl EncapsulatedPrivateHeader {
             is_last,
         }));
 
-        // Encrypt all blending headers
-        self.0.iter_mut().for_each(|header| {
-            let mut header_cipher = shared_key.cipher(domains::HEADER);
-            header.encapsulate(&mut header_cipher);
-        });
+        // Encrypt each blending header with the key stream of its index.
+        let keystream = HeaderKeystream::new(shared_key, self.0.len());
+        for (index, header) in self.0.iter_mut().enumerate() {
+            header.encapsulate(&keystream, index);
+        }
 
         self
     }
@@ -478,11 +486,12 @@ impl EncapsulatedPrivateHeader {
             return Err(Error::EmptyEncapsulationInputs);
         }
 
-        // Decrypt all blending headers
-        self.0.iter_mut().for_each(|header| {
-            let mut header_cipher = key.cipher(domains::HEADER);
-            header.decapsulate(&mut header_cipher);
-        });
+        // Decrypt each blending header with the key stream of its index.
+        let num_layers = self.0.len();
+        let keystream = HeaderKeystream::new(key, num_layers);
+        for (index, header) in self.0.iter_mut().enumerate() {
+            header.decapsulate(&keystream, index);
+        }
 
         // Check if the first blending header which was correctly decrypted
         // by verifying the decrypted proof of selection.
@@ -509,12 +518,12 @@ impl EncapsulatedPrivateHeader {
         // Shift blending headers one leftward.
         self.shift_left();
 
-        // Reconstruct/encrypt the last blending header
-        // in the same way as the initialization step.
+        // Reconstruct the last blending header, and encrypt it with the key
+        // stream of index `ß_max`, which no blending header of the private
+        // header uses.
         let mut last_blending_header =
             EncapsulatedBlendingHeader::initialize(&BlendingHeader::pseudo_random(key.as_slice()));
-        let mut header_cipher = key.cipher(domains::HEADER);
-        last_blending_header.encapsulate(&mut header_cipher);
+        last_blending_header.encapsulate(&keystream, num_layers);
         self.replace_last(last_blending_header);
 
         if is_last {
@@ -638,14 +647,38 @@ impl EncapsulatedBlendingHeader {
         Ok(header)
     }
 
-    /// Add a layer of encapsulation.
-    fn encapsulate(&mut self, cipher: &mut Cipher) {
-        cipher.encrypt(&mut self.0[..]);
+    /// Add a layer of encapsulation, with the key stream of the index the
+    /// blending header occupies.
+    fn encapsulate(&mut self, keystream: &HeaderKeystream, index: usize) {
+        keystream.apply(index, &mut self.0[..]);
     }
 
-    /// Remove a layer of encapsulation.
-    fn decapsulate(&mut self, cipher: &mut Cipher) {
-        cipher.decrypt(&mut self.0[..]);
+    /// Remove a layer of encapsulation, with the key stream of the index the
+    /// blending header occupies.
+    fn decapsulate(&mut self, keystream: &HeaderKeystream, index: usize) {
+        self.encapsulate(keystream, index); // encryption and decryption are symmetric.
+    }
+}
+
+/// One layer's key stream over the private header: `ß_max + 1` blending
+/// headers long, sliced by index from `0`. Index `x` is the spec's position
+/// `x + 1`. Indices `0..ß_max` encrypt the private header, and index `ß_max`
+/// encrypts the blending header reconstructed during decapsulation.
+struct HeaderKeystream(Keystream);
+
+impl HeaderKeystream {
+    fn new(shared_key: &SharedKey, num_layers: usize) -> Self {
+        Self(
+            shared_key
+                .cipher(domains::HEADER)
+                .keystream((num_layers + 1) * BLENDING_HEADER_ENCODED_SIZE),
+        )
+    }
+
+    /// Encrypts or decrypts a blending header with the key stream of `index`.
+    fn apply(&self, index: usize, blending_header: &mut [u8]) {
+        self.0
+            .apply_at(index * BLENDING_HEADER_ENCODED_SIZE, blending_header);
     }
 }
 
@@ -760,5 +793,37 @@ impl BinaryDecode for EncapsulatedPayload {
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (bytes, remaining) = take::<Self>(input, payload_encoded_size(*body_size))?;
         Ok((remaining, Self(bytes.into())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use lb_key_management_system_keys::keys::UnsecuredEd25519Key;
+
+    use super::{BLENDING_HEADER_ENCODED_SIZE, HeaderKeystream};
+
+    /// The key stream of index `3` (the spec's position `4`) for `ß_max = 3`,
+    /// bytes `[867, 1156)` of the stream, under the shared key of the sender
+    /// key `[1; 32]` and the recipient key `[2; 32]`, computed independently
+    /// from the spec.
+    const REFERENCE_INDEX_3: &str = "5e1c463a22c57f2de58c582ccf7803fca0329ea69f50ad2a929da5fa6527ae65e11de89e17e308fcb72ce6335e26a6bc7508e35035b65e63f8b3b63e3ade84c9c716b6331b621e799ab06a52c69b940ea15df3cb25ec7316c1a3a6ccadab5d2707613567897208dd60df7d04dda56fd05b56df2c7ecb8192218f4b5eed2fa48e22a8caae7b37fb622e81330d74c84e3d9aae877e149f7bda9ddc989dfdffaaabb0ecb27a9cd4b678919c3291fec2223de5164b63f928d314367099d000b6d4830f1625097dc8ce63bb5cb7c76698af5187c36a3a90fe8f2862088b7a0477805824dce79861dc29964469051ed31bfce822b63903666423b1aab1f2a9b582d70e8599158915325f28c7a45caa8df2e9fb8d019d672be7873f31bc380181efd866b3";
+
+    #[test]
+    fn header_keystream_index_matches_reference() {
+        let shared_key = UnsecuredEd25519Key::from_bytes(&[1; 32])
+            .derive_x25519()
+            .derive_shared_key(
+                &UnsecuredEd25519Key::from_bytes(&[2; 32])
+                    .public_key()
+                    .derive_x25519(),
+            );
+        assert_eq!(
+            hex::encode({
+                let mut zeros = [0u8; BLENDING_HEADER_ENCODED_SIZE];
+                HeaderKeystream::new(&shared_key, 3).apply(3, &mut zeros);
+                zeros
+            }),
+            REFERENCE_INDEX_3
+        );
     }
 }
