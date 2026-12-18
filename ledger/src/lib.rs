@@ -1789,7 +1789,10 @@ mod tests {
                 },
                 op_proof::samples::SampleProof as _,
                 sdp::{SDPWithdrawOp, SdpError},
-                transfer::{TransferError, TransferOp, test_utils::prove_transfer},
+                transfer::{
+                    TransferError, TransferOp,
+                    test_utils::{prove_transfer, transfer_outputs},
+                },
                 zk_channel::{
                     create::ZkChannelCreateOp,
                     deposit::ZkChannelDepositOp,
@@ -3239,11 +3242,14 @@ mod tests {
             .total_gas_cost(&gas_context)
             .unwrap()
             .into_inner();
-        let output = notes::Note::new(
-            genesis_note.value.checked_sub(fees).unwrap(),
-            Fr::from(5u64),
-            ZkPublicKey::new(Fr::from(1u64)),
-        );
+        let output = transfer_outputs(
+            &[nullifier],
+            &[notes::Note::new(
+                genesis_note.value.checked_sub(fees).unwrap(),
+                Fr::from(5u64),
+                ZkPublicKey::new(Fr::from(1u64)),
+            )],
+        )[0];
         let ops = Ops::new(
             FORK_DIGEST,
             [Op::Transfer(TransferOp::new(
@@ -4643,11 +4649,14 @@ mod tests {
 
         // The excess funds the fee; Alice's channel note contains the
         // remaining value under a different ownership key.
-        let alice_note = notes::Note::new(
-            deposit_input.value - CHANNEL_LIFECYCLE_FEE,
-            Fr::from(105u64),
-            ZkKey::new(alice_secret).to_public_key(),
-        );
+        let alice_note = transfer_outputs(
+            &[note_nullifier(&deposit_input, Fr::from(1u64))],
+            &[notes::Note::new(
+                deposit_input.value - CHANNEL_LIFECYCLE_FEE,
+                Fr::from(105u64),
+                ZkKey::new(alice_secret).to_public_key(),
+            )],
+        )[0];
         assert_eq!(
             deposit_input.value,
             alice_note.value + CHANNEL_LIFECYCLE_FEE
@@ -4746,20 +4755,26 @@ mod tests {
 
         // The transaction fee is funded by an independent ledger note;
         // transferring ownership does not reduce channel value.
-        let bob_note = notes::Note::new(
-            alice_note.value,
-            Fr::from(106u64),
-            ZkKey::new(bob_secret).to_public_key(),
-        );
+        let bob_note = transfer_outputs(
+            &[note_nullifier(&alice_note, alice_secret)],
+            &[notes::Note::new(
+                alice_note.value,
+                Fr::from(106u64),
+                ZkKey::new(bob_secret).to_public_key(),
+            )],
+        )[0];
         assert_eq!(alice_note.value, bob_note.value);
         assert_ne!(alice_note.public_key, bob_note.public_key);
         assert_eq!(bob_note.public_key, ZkKey::new(bob_secret).to_public_key());
 
-        let fee_transfer_change = notes::Note::new(
-            fee_transfer_input.value - CHANNEL_LIFECYCLE_FEE,
-            Fr::from(107u64),
-            fee_transfer_input.public_key,
-        );
+        let fee_transfer_change = transfer_outputs(
+            &[note_nullifier(&fee_transfer_input, fee_transfer_secret)],
+            &[notes::Note::new(
+                fee_transfer_input.value - CHANNEL_LIFECYCLE_FEE,
+                Fr::from(107u64),
+                fee_transfer_input.public_key,
+            )],
+        )[0];
         let (ledger_mmr, _) = note_commitments_with_paths(ledger_commitments);
         let (channel_mmr, _) = note_commitments_with_paths(channel_commitments);
         let user_step = Step {
@@ -5127,14 +5142,23 @@ mod tests {
         let fee_withdraw_input = fixture.fee_withdraw_input;
         let bob_secret = Fr::from(7u64);
 
-        let withdrawal_output =
-            notes::Note::new(bob_note.value, Fr::from(108u64), bob_note.public_key);
+        let withdrawal_output = transfer_outputs(
+            &[note_nullifier(&bob_note, bob_secret)],
+            &[notes::Note::new(
+                bob_note.value,
+                Fr::from(108u64),
+                bob_note.public_key,
+            )],
+        )[0];
         assert_eq!(bob_note.value, withdrawal_output.value);
-        let fee_withdraw_change = notes::Note::new(
-            fee_withdraw_input.value - CHANNEL_LIFECYCLE_FEE,
-            Fr::from(109u64),
-            fee_withdraw_input.public_key,
-        );
+        let fee_withdraw_change = transfer_outputs(
+            &[note_nullifier(&fee_withdraw_input, Fr::from(3u64))],
+            &[notes::Note::new(
+                fee_withdraw_input.value - CHANNEL_LIFECYCLE_FEE,
+                Fr::from(109u64),
+                fee_withdraw_input.public_key,
+            )],
+        )[0];
 
         let withdraw_tx = channel_withdrawal_tx(
             fixture,
@@ -5496,17 +5520,23 @@ mod tests {
         let mut ledger_commitments = pending.progress.ledger_commitments.clone();
         let mut channel_commitments = pending.progress.channel_commitments.clone();
 
-        let carol_note = notes::Note::new(
-            bob_note.value,
-            Fr::from(110u64),
-            ZkKey::new(carol_secret).to_public_key(),
-        );
+        let carol_note = transfer_outputs(
+            &[note_nullifier(&bob_note, bob_secret)],
+            &[notes::Note::new(
+                bob_note.value,
+                Fr::from(110u64),
+                ZkKey::new(carol_secret).to_public_key(),
+            )],
+        )[0];
         assert_eq!(bob_note.value, carol_note.value);
-        let fee_cancel_change = notes::Note::new(
-            fee_cancel_input.value - CHANNEL_LIFECYCLE_FEE,
-            Fr::from(111u64),
-            fee_cancel_input.public_key,
-        );
+        let fee_cancel_change = transfer_outputs(
+            &[note_nullifier(&fee_cancel_input, Fr::from(4u64))],
+            &[notes::Note::new(
+                fee_cancel_input.value - CHANNEL_LIFECYCLE_FEE,
+                Fr::from(111u64),
+                fee_cancel_input.public_key,
+            )],
+        )[0];
 
         // The spend is after the withdrawal request, but before release.
         let cancel_slot = pending.withdraw_slot.strict_add(1u64.into());

@@ -319,7 +319,13 @@ fn op_witness(
     }
     Ok(OpWitness {
         op_index,
-        witness: transfer_witness(&inputs, &opening.outputs, tx_commitment_root, msg),
+        witness: transfer_witness(
+            &inputs,
+            &opening.outputs,
+            opening.nonce_randomness,
+            tx_commitment_root,
+            msg,
+        ),
         signers: inputs.iter().map(|(note, _)| note.public_key).collect(),
     })
 }
@@ -433,6 +439,7 @@ mod tests {
     use std::collections::HashSet;
 
     use lb_core::mantle::{
+        notes::{NonceRandomness, derive_nonce_seed, derive_output_nonce},
         ops::{
             sdp::{SDPDeclareOp, SDPWithdrawOp},
             transfer::TransferOp,
@@ -505,6 +512,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![owned],
                     outputs: vec![exact, change],
+                    nonce_randomness: NonceRandomness::default(),
                 },
             ),
             (
@@ -512,6 +520,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![exact],
                     outputs: vec![],
+                    nonce_randomness: NonceRandomness::default(),
                 },
             ),
             (
@@ -519,6 +528,7 @@ mod tests {
                 ZkTransferOpening {
                     inputs: vec![service],
                     outputs: vec![returned],
+                    nonce_randomness: NonceRandomness::default(),
                 },
             ),
         ]);
@@ -610,7 +620,7 @@ mod tests {
                     outputs: vec![paid],
                     excess: 100,
                     change_pk: pk(1),
-                    change_nonce: Fr::from(5u64),
+                    nonce_randomness: NonceRandomness(Fr::from(5u64)),
                     holder_pks: vec![pk(1)],
                 },
                 &known,
@@ -619,12 +629,19 @@ mod tests {
             .unwrap();
 
         // the largest note covers the payment and the excess, the rest is
-        // change
+        // change, their nonces derived from the nullifier it consumes
         assert_eq!(nullifiers.as_slice(), [nullifier(2)]);
         assert_eq!(opening.inputs, vec![large]);
+        let seed = derive_nonce_seed(&[nullifier(2)], NonceRandomness(Fr::from(5u64)));
         assert_eq!(
             opening.outputs,
-            vec![paid, Note::new(100, Fr::from(5u64), pk(1))]
+            vec![
+                Note {
+                    nonce: derive_output_nonce(seed, 0),
+                    ..paid
+                },
+                Note::new(100, derive_output_nonce(seed, 1), pk(1))
+            ]
         );
         assert_eq!(spend_root, root);
 
@@ -650,7 +667,7 @@ mod tests {
                     outputs: vec![Note::new(1_001, Fr::from(6u64), pk(2))],
                     excess: 0,
                     change_pk: pk(1),
-                    change_nonce: Fr::from(7u64),
+                    nonce_randomness: NonceRandomness(Fr::from(7u64)),
                     holder_pks: vec![pk(1)],
                 },
                 &known,
@@ -709,7 +726,7 @@ mod tests {
                     outputs: vec![Note::new(value, Fr::from(4u64), pk(2))],
                     excess: 0,
                     change_pk: pk(1),
-                    change_nonce: Fr::from(5u64),
+                    nonce_randomness: NonceRandomness(Fr::from(5u64)),
                     holder_pks: vec![pk(1)],
                 },
                 &known,
@@ -832,7 +849,7 @@ mod tests {
                 outputs: vec![Note::new(value, Fr::from(8u64), pk(9))],
                 excess: 0,
                 change_pk: pk(holder),
-                change_nonce: Fr::from(9u64),
+                nonce_randomness: NonceRandomness(Fr::from(9u64)),
                 holder_pks: vec![pk(holder)],
             },
             known,
@@ -950,6 +967,7 @@ mod tests {
             ZkTransferOpening {
                 inputs: vec![owned],
                 outputs: vec![],
+                nonce_randomness: NonceRandomness::default(),
             },
         )]);
 
@@ -1007,7 +1025,7 @@ mod tests {
             .fund_tx(
                 &builder,
                 pk(1),
-                Fr::from(10u64),
+                NonceRandomness(Fr::from(10u64)),
                 [pk(1)],
                 &free_context(),
                 &HashSet::new(),
@@ -1022,7 +1040,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(300, nullifier(2)), (200, nullifier(3))]
         );
-        let change = Note::new(150, Fr::from(10u64), pk(1));
+        let seed = derive_nonce_seed(
+            &[nullifier(2), nullifier(3)],
+            NonceRandomness(Fr::from(10u64)),
+        );
+        let output = Note {
+            nonce: derive_output_nonce(seed, 0),
+            ..output
+        };
+        let change = Note::new(150, derive_output_nonce(seed, 1), pk(1));
         let ops: Vec<Op> = funded.build(FORK_DIGEST).unwrap().iter().cloned().collect();
         assert_eq!(
             ops,
@@ -1055,7 +1081,7 @@ mod tests {
                 .fund_tx(
                     &builder,
                     pk(1),
-                    Fr::from(10u64),
+                    NonceRandomness(Fr::from(10u64)),
                     [pk(1)],
                     &free_context(),
                     &HashSet::new(),
@@ -1087,7 +1113,7 @@ mod tests {
                 .fund_tx(
                     &builder,
                     pk(1),
-                    Fr::from(10u64),
+                    NonceRandomness(Fr::from(10u64)),
                     [pk(1)],
                     &context(execution, storage),
                     &HashSet::new(),

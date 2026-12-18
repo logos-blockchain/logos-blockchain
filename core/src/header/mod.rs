@@ -454,18 +454,16 @@ fn header_proof_verifies_only_against_its_own_pol_msg() {
     let body_root = ContentId([0x22; 32]);
     // The witness helper proves at slot 0.
     let slot = Slot::from(0u64);
-    let reward = crate::mantle::Note::new(
-        0x66,
-        Fr::from(0x55u64),
-        lb_key_management_system_keys::keys::ZkPublicKey::new(Fr::from(0x44u64)),
-    );
     let (public, private) = crate::proofs::leader_proof::test_utils::note_set_leader_inputs(
         Fr::from(7u64),
         1000,
         Fr::from(11u64),
         <Fr as lb_groth16::AdditiveGroup>::ZERO,
-        &reward,
+        0x66,
+        lb_key_management_system_keys::keys::ZkPublicKey::new(Fr::from(0x44u64)),
+        Fr::from(0x55u64),
     );
+    let reward = private.reward_note();
     let fingerprint = ForkFingerprint::new([0x88, 0x99]);
     // The block ID covers the entropy contribution, set before proving.
     let id = block_id(

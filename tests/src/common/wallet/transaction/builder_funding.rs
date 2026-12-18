@@ -274,7 +274,7 @@ fn evaluate_standard_funding_inputs(
         Ordering::Less => Ok(WalletFundingOutcome::NeedsMoreInputs),
         Ordering::Equal => Ok(WalletFundingOutcome::Funded(funded_builder)),
         Ordering::Greater => Ok(funded_builder
-            .return_change(context, change_pk, random_nonce(), priority_fee_percent)?
+            .return_change(context, change_pk, priority_fee_percent)?
             .map_or(
                 WalletFundingOutcome::NeedsMoreInputs,
                 WalletFundingOutcome::Funded,

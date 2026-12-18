@@ -67,7 +67,7 @@ pub fn sample_witness_data() -> PolWitnessInputsData {
         nullifier_key: fr(&json["nf_sk"]),
         staking_secret_key: fr(&json["staking_sk"]),
         reward_public_key: fr(&json["reward_public_key"]),
-        reward_nonce: fr(&json["reward_nonce"]),
+        reward_randomness: fr(&json["reward_randomness"]),
     };
     PolWitnessInputsData::from_chain_and_wallet_data(chain, wallet)
 }

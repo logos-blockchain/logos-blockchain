@@ -540,7 +540,7 @@ mod tests {
             ops::{
                 channel::{GENESIS_CHANNEL_ID, UnverifiedChannelKeys},
                 op_proof::samples::SampleProof as _,
-                transfer::test_utils::prove_transfer,
+                transfer::test_utils::{prove_transfer, transfer_outputs},
             },
             transactions::tx_list::signed_ops::test_utils::make_channel_state,
         },
@@ -1350,15 +1350,17 @@ mod tests {
             .execute_adding(&[input.commitment()])
             .unwrap();
         let note_sets = note_sets.update_channel(set).end_block(1, 1024).unwrap();
-        let output = notes::Note::new(1_000, Fr::from(12u64), ZkPublicKey::new(Fr::from(2u64)));
-        let step = step(
-            &[derive_note_nullifier(
-                &input.commitment(),
-                &ZkKey::new(secret_key).nullifier_key(),
+        let nullifier =
+            derive_note_nullifier(&input.commitment(), &ZkKey::new(secret_key).nullifier_key());
+        let output = transfer_outputs(
+            &[nullifier],
+            &[notes::Note::new(
+                1_000,
+                Fr::from(12u64),
+                ZkPublicKey::new(Fr::from(2u64)),
             )],
-            &[output.commitment()],
-            mmr.frontier_root(),
-        );
+        )[0];
+        let step = step(&[nullifier], &[output.commitment()], mmr.frontier_root());
         let proof = prove_transfer(
             &[(input, secret_key, path)],
             &[output],

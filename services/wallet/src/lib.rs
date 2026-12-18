@@ -31,7 +31,7 @@ use lb_core::{
         gas::{GasCost, GasOverflow, GasProfile},
         ledger::verification_mode::StandardMode,
         note_set::NoteSetIndex,
-        notes::{NoteCommitment, NoteNullifier},
+        notes::{NonceRandomness, NoteCommitment, NoteNullifier},
         ops::{
             ChannelInscribeProof, NoOpProof, OpRef, ZkAndEd25519Proof, ZkTransferProof,
             channel::{ChannelId, inscribe::Step},
@@ -244,13 +244,6 @@ pub enum WalletMsg {
     GenerateRewardKey {
         resp_tx: Sender<Result<ZkPublicKey, WalletServiceError>>,
     },
-    // A leader reward note under a private random nonce, for a block about to
-    // be built. The wallet keeps it only once told to with `TrackLeaderReward`.
-    NewLeaderReward {
-        value: Value,
-        public_key: ZkPublicKey,
-        resp_tx: Sender<Result<Note, WalletServiceError>>,
-    },
     // Keeps a leader reward note, of a block about to be published, answering
     // once it is persisted.
     TrackLeaderReward {
@@ -443,7 +436,6 @@ impl WalletMsg {
             Self::GetTxContext { .. }
             | Self::SignTxWithEd25519 { .. }
             | Self::GenerateRewardKey { .. }
-            | Self::NewLeaderReward { .. }
             | Self::TrackLeaderReward { .. }
             | Self::ImportNote { .. }
             | Self::GetKnownAddresses { .. }
@@ -844,12 +836,11 @@ where
                     }
                 };
 
-                let change_nonce = random_nonce();
                 let funded = match state.fund_tx(
                     tip,
                     &tx_builder,
                     change_pk,
-                    change_nonce,
+                    NonceRandomness(random_nonce()),
                     funding_pks,
                     &context,
                     PriorityFee {
@@ -865,7 +856,7 @@ where
                 };
 
                 if let Err(err) =
-                    Self::add_change_note(&funded, change_pk, change_nonce, state, storage, kms)
+                    Self::add_change_note(&tx_builder, &funded, change_pk, state, storage, kms)
                         .await
                 {
                     state.release_pending_notes(funded.nullifiers_consumed());
@@ -1078,16 +1069,6 @@ where
                 };
                 if resp_tx.send(result).is_err() {
                     debug!(target: LOG_TARGET, "Failed to respond to GenerateRewardKey");
-                }
-            }
-            WalletMsg::NewLeaderReward {
-                value,
-                public_key,
-                resp_tx,
-            } => {
-                let note = Note::new(value, random_nonce(), public_key);
-                if resp_tx.send(Ok(note)).is_err() {
-                    debug!(target: LOG_TARGET, "Failed to respond to NewLeaderReward");
                 }
             }
             WalletMsg::TrackLeaderReward { note, resp_tx } => {
@@ -1790,11 +1771,12 @@ where
         state.store_known_notes(storage, &[known_note]).await
     }
 
-    // Registers the change note `funded` returns to a key of the wallet.
+    // Registers the change note `funded` returns to a key of the wallet: the
+    // funding output it adds past those of `tx_builder`.
     async fn add_change_note(
+        tx_builder: &MantleTxBuilder,
         funded: &MantleTxBuilder,
         change_pk: ZkPublicKey,
-        change_nonce: Fr,
         state: &mut ServiceState<'_>,
         storage: &StorageApi<Tx>,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
@@ -1803,10 +1785,11 @@ where
             return Ok(());
         };
         let change = funded
-            .openings()
-            .into_values()
-            .flat_map(|opening| opening.outputs)
-            .find(|note| note.nonce == change_nonce && note.public_key == change_pk);
+            .funding_opening()
+            .outputs
+            .get(tx_builder.funding_opening().outputs.len())
+            .copied()
+            .filter(|note| note.public_key == change_pk);
         if let Some(change) = change {
             let known_note = Self::known_note(kms, key_id, change, NoteSetIndex::Ledger).await?;
             state.store_known_notes(storage, &[known_note]).await?;
@@ -1837,14 +1820,12 @@ where
             .get(&owner)
             .cloned()
             .ok_or(WalletServiceError::UnknownKey(owner))?;
-        let nonce = random_nonce();
         let (split, opening) = state.exact_note_split(
             tip,
             &tx_builder,
             value,
             owner,
-            nonce,
-            random_nonce(),
+            NonceRandomness(random_nonce()),
             funding_pks,
         )?;
         let nullifiers = split.inputs.iter().copied().collect();
@@ -1853,7 +1834,7 @@ where
         let exact_note = Self::known_note(
             kms,
             key_id.clone(),
-            Note::new(value, nonce, owner),
+            opening.outputs[0],
             NoteSetIndex::Ledger,
         )
         .await?;

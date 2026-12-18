@@ -487,7 +487,9 @@ mod tests {
             1000,
             Fr::from(11u64),
             Fr::ZERO,
-            &crate::mantle::Note::new(0, Fr::ZERO, ZkPublicKey::zero()),
+            0,
+            ZkPublicKey::zero(),
+            Fr::ZERO,
         );
         Groth16LeaderProof::prove(private_inputs).expect("Proof generation should succeed")
     }

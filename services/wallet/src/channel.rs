@@ -3,7 +3,7 @@ use lb_core::{
     mantle::{
         Note, Value,
         note_set::NoteSetIndex,
-        notes::{InputNullifiers, NoteCommitment, OutputCommitments},
+        notes::{InputNullifiers, NonceRandomness, NoteCommitment, OutputCommitments},
         ops::{
             ZkTransferProof,
             channel::{
@@ -15,6 +15,7 @@ use lb_core::{
         transactions::builder::ZkTransferOpening,
     },
 };
+use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_wallet::{
     NoteSetSpend, WalletError,
@@ -79,7 +80,7 @@ pub fn build_step(
     }
     let paid = payments
         .into_iter()
-        .map(|(public_key, value)| Note::new(value, random_nonce(), public_key))
+        .map(|(public_key, value)| Note::new(value, Fr::ZERO, public_key))
         .collect();
     let (inputs, opening, commitment_merkle_root) = state.note_set_spend(
         tip,
@@ -89,11 +90,11 @@ pub fn build_step(
             outputs: paid,
             excess: 0,
             change_pk,
-            change_nonce: random_nonce(),
+            nonce_randomness: NonceRandomness(random_nonce()),
             holder_pks,
         },
     )?;
-    let outputs = OutputCommitments::try_from_iter(opening.outputs.iter().map(Note::commitment))
+    let outputs = OutputCommitments::try_from_iter(opening.output_commitments())
         .map_err(WalletError::from)?;
     let step = Step {
         inputs,
@@ -147,21 +148,22 @@ pub fn build_withdrawal(
         .collect::<Result<Vec<_>, _>>()?;
     let outputs: Vec<Note> = inputs
         .iter()
-        .map(|owned| Note::new(owned.note.value, random_nonce(), owned.note.public_key))
+        .map(|owned| Note::new(owned.note.value, Fr::ZERO, owned.note.public_key))
         .collect();
+    let nullifiers = InputNullifiers::try_from_iter(inputs.iter().map(|owned| owned.nullifier))
+        .map_err(WalletError::from)?;
+    let opening = ZkTransferOpening::new(
+        inputs.iter().map(|owned| owned.note).collect(),
+        outputs,
+        &nullifiers,
+        NonceRandomness(random_nonce()),
+    );
     let op = ChannelWithdrawOp {
         channel_id,
-        inputs: InputNullifiers::try_from_iter(inputs.iter().map(|owned| owned.nullifier))
-            .map_err(WalletError::from)?,
-        outputs: OutputCommitments::try_from_iter(outputs.iter().map(Note::commitment))
+        inputs: nullifiers,
+        outputs: OutputCommitments::try_from_iter(opening.output_commitments())
             .map_err(WalletError::from)?,
         commitment_merkle_root: spend_state.root_of(note_set),
     };
-    Ok(ChannelWithdrawal {
-        op,
-        opening: ZkTransferOpening {
-            inputs: inputs.iter().map(|owned| owned.note).collect(),
-            outputs,
-        },
-    })
+    Ok(ChannelWithdrawal { op, opening })
 }

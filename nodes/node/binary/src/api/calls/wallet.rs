@@ -174,6 +174,7 @@ pub async fn fund(
     let reserved = added_nullifiers(&request.tx_builder, &funded_tx_builder);
     check_funded_tx_fee(&wallet, &funded_tx_builder, request.max_tx_fee, reserved).await?;
 
+    let funding_outputs = funded_tx_builder.funding_opening().outputs;
     let (funded_tx, transfer_proof) = wallet
         .prove_funding(Some(tip), funded_tx_builder)
         .await?
@@ -183,6 +184,7 @@ pub async fn fund(
         tip,
         funded_tx,
         transfer_proof,
+        funding_outputs,
     })
 }
 

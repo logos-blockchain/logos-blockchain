@@ -15,7 +15,10 @@ use crate::{
     mantle::{
         Note, Op, Value,
         gas::{GasCost, GasOverflow, TxGasCalculator as _},
-        notes::{InputNullifiers, NoteNullifier, OutputCommitments},
+        notes::{
+            InputNullifiers, NonceRandomness, NoteCommitment, NoteNullifier, OutputCommitments,
+            derive_nonce_seed, derive_output_nonce,
+        },
         ops::transfer::TransferOp,
         transactions::{
             Ops, TxList,
@@ -59,11 +62,45 @@ impl From<(BoundedError, BoundedTag)> for TxBuilderError {
 }
 
 // The notes a ZkTransfer spends and creates, in the order of the Operation's
-// nullifiers and commitments.
+// nullifiers and commitments, and the randomness of the output nonces.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZkTransferOpening {
     pub inputs: Vec<Note>,
     pub outputs: Vec<Note>,
+    pub nonce_randomness: NonceRandomness,
+}
+
+impl ZkTransferOpening {
+    // The opening of a ZkTransfer consuming `nullifiers`, each of `outputs`
+    // taking the nonce the circuit derives from them and `nonce_randomness`,
+    // whatever nonce it is given.
+    #[must_use]
+    pub fn new(
+        inputs: Vec<Note>,
+        outputs: Vec<Note>,
+        nullifiers: &[NoteNullifier],
+        nonce_randomness: NonceRandomness,
+    ) -> Self {
+        let seed = derive_nonce_seed(nullifiers, nonce_randomness);
+        let outputs = outputs
+            .into_iter()
+            .enumerate()
+            .map(|(output_number, note)| Note {
+                nonce: derive_output_nonce(seed, output_number),
+                ..note
+            })
+            .collect();
+        Self {
+            inputs,
+            outputs,
+            nonce_randomness,
+        }
+    }
+
+    // The commitments of the outputs, in output order.
+    pub fn output_commitments(&self) -> impl Iterator<Item = NoteCommitment> + '_ {
+        self.outputs.iter().map(Note::commitment)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +152,9 @@ pub struct MantleTxBuilder {
     // The ledger set root the funding notes are proven against
     #[serde(with = "serde_fr")]
     funding_root: Fr,
+    // The randomness the nonces of the funding outputs derive from, with the
+    // nullifiers of the funding notes
+    funding_nonce_randomness: NonceRandomness,
     // Maps a ZkTransfer opening to its Op by the Op Index
     openings: BTreeMap<usize, ZkTransferOpening>,
     // Maps a Proof to its Op by the Op Index
@@ -136,6 +176,7 @@ impl MantleTxBuilder {
             funding_inputs: FundingInputs::empty(),
             funding_outputs: FundingOutputs::empty(),
             funding_root: Fr::ZERO,
+            funding_nonce_randomness: NonceRandomness::default(),
             openings: BTreeMap::new(),
             channel_multi_sig_proofs: HashMap::new(),
         }
@@ -181,6 +222,17 @@ impl MantleTxBuilder {
         Ok(self)
     }
 
+    // The funding outputs take the nonces derived from the funding notes and
+    // `nonce_randomness`, whatever nonce they are added with.
+    #[must_use]
+    pub const fn with_funding_nonce_randomness(
+        mut self,
+        nonce_randomness: NonceRandomness,
+    ) -> Self {
+        self.funding_nonce_randomness = nonce_randomness;
+        self
+    }
+
     pub fn add_ledger_output(self, note: Note) -> Result<Self, TxBuilderError> {
         self.extend_ledger_outputs([note])
     }
@@ -203,7 +255,6 @@ impl MantleTxBuilder {
         self,
         context: &OpsContext,
         change_pk: ZkPublicKey,
-        change_nonce: Fr,
         priority_fee: impl Into<PriorityFee>,
     ) -> Result<Option<Self>, TxBuilderError> {
         // Calculate the mandatory fee with a dummy change note so the reserve
@@ -220,7 +271,7 @@ impl MantleTxBuilder {
             Ordering::Equal | Ordering::Greater => {
                 let change = u64::try_from(available_change).expect("change must fit in u64");
                 let tx_with_change =
-                    self.add_ledger_output(Note::new(change, change_nonce, change_pk))?;
+                    self.add_ledger_output(Note::new(change, Fr::ZERO, change_pk))?;
 
                 Ok(Some(tx_with_change))
             }
@@ -371,19 +422,29 @@ impl MantleTxBuilder {
     pub fn openings(&self) -> BTreeMap<usize, ZkTransferOpening> {
         let mut openings = self.openings.clone();
         if self.funds() {
-            openings.insert(
-                self.ops.len(),
-                ZkTransferOpening {
-                    inputs: self
-                        .funding_inputs
-                        .iter()
-                        .map(|funding| funding.note)
-                        .collect(),
-                    outputs: self.funding_outputs.to_vec(),
-                },
-            );
+            openings.insert(self.ops.len(), self.funding_opening());
         }
         openings
+    }
+
+    // The opening of the funding Transfer, its outputs with their derived
+    // nonces.
+    #[must_use]
+    pub fn funding_opening(&self) -> ZkTransferOpening {
+        let nullifiers: Vec<NoteNullifier> = self
+            .funding_inputs
+            .iter()
+            .map(|funding| funding.nullifier)
+            .collect();
+        ZkTransferOpening::new(
+            self.funding_inputs
+                .iter()
+                .map(|funding| funding.note)
+                .collect(),
+            self.funding_outputs.to_vec(),
+            &nullifiers,
+            self.funding_nonce_randomness,
+        )
     }
 
     #[must_use]
@@ -423,7 +484,7 @@ impl MantleTxBuilder {
             )
             .map_err(|err| TxBuilderError::from((err, BoundedTag::Inputs)))?;
             let outputs =
-                OutputCommitments::try_from_iter(self.funding_outputs.iter().map(Note::commitment))
+                OutputCommitments::try_from_iter(self.funding_opening().output_commitments())
                     .map_err(|err| TxBuilderError::from((err, BoundedTag::Outputs)))?;
             ops.try_push(Op::Transfer(TransferOp::new(
                 inputs,
@@ -637,13 +698,25 @@ mod tests {
             .extend_funding_inputs(Fr::from(5u64), [input])
             .unwrap()
             .add_ledger_output(output)
-            .unwrap();
+            .unwrap()
+            .with_funding_nonce_randomness(NonceRandomness(Fr::from(7u64)));
         assert_eq!(builder.net_balance(), 600);
         assert_eq!(
             builder.nullifiers_consumed().collect::<Vec<_>>(),
             vec![NoteNullifier(Fr::from(3u64))]
         );
         let openings = builder.openings();
+        // The funding output takes the nonce derived from the funding notes.
+        let output = Note {
+            nonce: derive_output_nonce(
+                derive_nonce_seed(
+                    &[NoteNullifier(Fr::from(3u64))],
+                    NonceRandomness(Fr::from(7u64)),
+                ),
+                0,
+            ),
+            ..output
+        };
 
         let ops: Vec<Op> = builder
             .build(FORK_DIGEST)
@@ -667,7 +740,8 @@ mod tests {
                 1,
                 ZkTransferOpening {
                     inputs: vec![input.note],
-                    outputs: vec![output]
+                    outputs: vec![output],
+                    nonce_randomness: NonceRandomness(Fr::from(7u64)),
                 }
             )])
         );

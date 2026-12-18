@@ -3,6 +3,7 @@ use lb_api_common::bodies::zk_channel::{
 };
 use lb_core::mantle::{
     Op, Value,
+    notes::NonceRandomness,
     ops::{
         OpId as _,
         channel::{ChannelId, inscribe::Inscription},
@@ -76,9 +77,11 @@ pub async fn prepare_deposit(
                 intent,
                 inscription,
             };
+            // No output takes a nonce.
             let opening = ZkTransferOpening {
                 inputs: vec![exact.note],
                 outputs: Vec::new(),
+                nonce_randomness: NonceRandomness::default(),
             };
             Ok((deposit.op_id(), Op::ZkChannelDeposit(deposit), opening))
         },

@@ -2,7 +2,7 @@ use std::fmt::{Debug, Formatter};
 
 use lb_core::{
     mantle::{Note, Value},
-    proofs::leader_proof::{LeaderPrivate, LeaderPublic, check_winning},
+    proofs::leader_proof::{LeaderPrivate, LeaderPublic, check_winning, derive_reward_randomness},
 };
 use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::{
@@ -112,11 +112,13 @@ impl SecureKeyOperator for BuildPrivateInputsWithLeaderKey {
             reward_value,
         } = *self;
         // The proof never takes the spending secret key: the wallet stakes with
-        // its nullifier key.
+        // its nullifier key. The reward randomness derives from the staking
+        // secret key and the slot, so the seed recovers the reward note.
         let nullifier_key = key.nullifier_key();
         let wallet = PolWalletInputsData {
             nullifier_key,
             staking_secret_key: nullifier_key,
+            reward_randomness: derive_reward_randomness(nullifier_key, leader_public.slot).0,
             ..wallet
         };
         // Not bound to a block yet: the proposer binds it with `with_msg` to
@@ -144,11 +146,14 @@ mod tests {
             1000,
             Fr::from(11u64),
             Fr::from(5u64),
-            &Note::new(3, Fr::from(13u64), ZkPublicKey::new(Fr::from(17u64))),
+            3,
+            ZkPublicKey::new(Fr::from(17u64)),
+            Fr::from(13u64),
         );
         let mut wallet = private.input().wallet.clone();
         wallet.nullifier_key = Fr::ZERO;
         wallet.staking_secret_key = Fr::ZERO;
+        wallet.reward_randomness = Fr::ZERO;
         let (sender, receiver) = oneshot::channel();
         ZkKey::new(Fr::from(7u64))
             .execute(BuildPrivateInputsWithLeaderKey::new(
@@ -164,6 +169,10 @@ mod tests {
                 built.input().wallet.staking_secret_key
             ),
             (nullifier_key, nullifier_key)
+        );
+        assert_eq!(
+            built.input().wallet.reward_randomness,
+            derive_reward_randomness(nullifier_key, public.slot).0
         );
         assert_eq!(built.input().chain.reward_value, 3);
     }

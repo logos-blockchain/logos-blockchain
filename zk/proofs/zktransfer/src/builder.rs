@@ -51,6 +51,7 @@ pub struct ZkTransferWitnessBuilder<S = Unsigned> {
     outputs: Vec<ZkTransferOutputNoteData>,
     tx_commitment_root: Fr,
     msg: Fr,
+    nonce_randomness: Fr,
     state: S,
 }
 
@@ -82,14 +83,16 @@ impl<S> ZkTransferWitnessBuilder<S> {
 
 impl ZkTransferWitnessBuilder<Unsigned> {
     /// A transfer proven against `tx_commitment_root` and bound to `msg`,
-    /// spending and creating no note yet.
+    /// spending and creating no note yet. Its output nonces derive from its
+    /// input nullifiers and `nonce_randomness`.
     #[must_use]
-    pub const fn new(tx_commitment_root: Fr, msg: Fr) -> Self {
+    pub const fn new(tx_commitment_root: Fr, msg: Fr, nonce_randomness: Fr) -> Self {
         Self {
             inputs: Vec::new(),
             outputs: Vec::new(),
             tx_commitment_root,
             msg,
+            nonce_randomness,
             state: Unsigned,
         }
     }
@@ -149,6 +152,7 @@ impl ZkTransferWitnessBuilder<Unsigned> {
             outputs: self.outputs,
             tx_commitment_root: self.tx_commitment_root,
             msg: self.msg,
+            nonce_randomness: self.nonce_randomness,
             state: Signed { secret_keys },
         }
     }
@@ -163,6 +167,7 @@ impl ZkTransferWitnessBuilder<Signed> {
             outputs,
             tx_commitment_root,
             msg,
+            nonce_randomness,
             state: Signed { secret_keys },
         } = self;
         let wallet = ZkTransferWalletInputsData {
@@ -184,6 +189,7 @@ impl ZkTransferWitnessBuilder<Signed> {
                     .copied()
                     .unwrap_or_else(ZkTransferOutputNoteData::inactive)
             }),
+            nonce_randomness,
         };
         let chain = ZkTransferChainInputsData {
             inputs_active: array::from_fn(|i| i < inputs.len()),
@@ -214,7 +220,7 @@ mod tests {
     #[test]
     fn the_circuit_bounds_the_notes() {
         let full = (0..MAX_INPUTS as u64).try_fold(
-            ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO),
+            ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO, Fr::ZERO),
             |builder, value| builder.input(input(value)),
         );
         assert_eq!(
@@ -222,7 +228,7 @@ mod tests {
             Err(ZkTransferInputsError::TooManyInputs(MAX_INPUTS + 1))
         );
         let full = (0..MAX_OUTPUTS).try_fold(
-            ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO),
+            ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO, Fr::ZERO),
             |builder, _| builder.output(ZkTransferOutputNoteData::inactive()),
         );
         assert_eq!(
@@ -233,7 +239,7 @@ mod tests {
 
     #[test]
     fn one_key_per_input() {
-        let builder = ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO)
+        let builder = ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO, Fr::ZERO)
             .input(input(1))
             .and_then(|builder| builder.input(input(2)))
             .unwrap();
@@ -252,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_single_key_spends_every_input() {
-        let witness = ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO)
+        let witness = ZkTransferWitnessBuilder::new(Fr::ZERO, Fr::ZERO, Fr::ZERO)
             .input(input(1))
             .and_then(|builder| builder.input(input(2)))
             .unwrap()

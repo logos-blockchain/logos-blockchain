@@ -123,18 +123,14 @@ mod tests {
         .unwrap();
         wallet.nullifier_key = nullifier_key;
         wallet.staking_secret_key = nullifier_key;
-        let reward = notes::Note::new(
-            0x6666,
-            Fr::from(0x5555u64),
-            ZkPublicKey::new(Fr::from(0x4444u64)),
-        );
-        wallet.reward_public_key = *reward.public_key.as_fr();
-        wallet.reward_nonce = reward.nonce;
+        wallet.reward_public_key = *ZkPublicKey::new(Fr::from(0x4444u64)).as_fr();
+        wallet.reward_randomness = Fr::from(0x5555u64);
 
         let parent = HeaderId::from([1; 32]);
         let schedule_fingerprint = ForkFingerprint::new([0x88, 0x99]);
         let txs = BlockTransactions::<SignedOps<Preverified, StandardMode>>::empty();
-        let unbound = LeaderPrivate::new(public, wallet.clone(), Fr::ZERO, reward.value);
+        let unbound = LeaderPrivate::new(public, wallet.clone(), Fr::ZERO, 0x6666);
+        let reward = unbound.reward_note();
         let msg = block_msg(
             &parent,
             slot,

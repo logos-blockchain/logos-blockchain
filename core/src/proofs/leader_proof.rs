@@ -9,7 +9,7 @@ use lb_binary_codec::{
 use lb_dynamic_merkle::{MerkleNode, MerklePath};
 use lb_groth16::{COMPRESSED_PROOF_SIZE, FR_BYTES_SIZE, Fr, fr_from_bytes, serde::serde_fr};
 use lb_imt::store::LowLeaf;
-use lb_key_management_system_keys::keys::kdf_public_key;
+use lb_key_management_system_keys::keys::{ZkPublicKey, kdf_public_key};
 use lb_log_targets::proofs;
 use lb_poseidon2::{Digest as _, Poseidon2Bn254Hasher};
 use serde::{Deserialize, Serialize};
@@ -354,6 +354,20 @@ impl LeaderPrivate {
         ])
     }
 
+    // The leader reward note whose commitment the proof outputs.
+    #[must_use]
+    pub fn reward_note(&self) -> notes::Note {
+        let wallet = &self.input.wallet;
+        notes::Note::new(
+            self.input.chain.reward_value,
+            derive_reward_nonce(
+                self.input.chain.slot_number,
+                RewardRandomness(wallet.reward_randomness),
+            ),
+            ZkPublicKey::new(wallet.reward_public_key),
+        )
+    }
+
     /// The witness bound to `msg`, the block ID of the header it proves.
     #[must_use]
     pub const fn with_msg(mut self, msg: Fr) -> Self {
@@ -365,6 +379,37 @@ impl LeaderPrivate {
 static NONCE_CONTRIB_V1: LazyLock<Fr> = LazyLock::new(|| {
     fr_from_bytes(b"NONCE_CONTRIB_V1").expect("BigUint should load from constant string")
 });
+
+static REWARD_NONCE_V1: LazyLock<Fr> = LazyLock::new(|| {
+    fr_from_bytes(b"REWARD_NONCE_V1").expect("BigUint should load from constant string")
+});
+
+static REWARD_RANDOMNESS_V1: LazyLock<Fr> = LazyLock::new(|| {
+    fr_from_bytes(b"REWARD_RANDOMNESS_V1").expect("BigUint should load from constant string")
+});
+
+// The private randomness the nonce of a leader reward note derives from.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct RewardRandomness(#[serde(with = "serde_fr")] pub Fr);
+
+// The nonce of the leader reward note of `slot`, as the proof derives it.
+#[must_use]
+pub fn derive_reward_nonce(slot: u64, reward_randomness: RewardRandomness) -> Fr {
+    ZkHasher::digest(&[*REWARD_NONCE_V1, Fr::from(slot), reward_randomness.0])
+}
+
+// The reward randomness the Wallet Technical Standard recommends for `slot`.
+#[must_use]
+pub fn derive_reward_randomness(staking_secret_key: Fr, slot: u64) -> RewardRandomness {
+    RewardRandomness(ZkHasher::digest(&[
+        *REWARD_RANDOMNESS_V1,
+        staking_secret_key,
+        Fr::from(slot),
+    ]))
+}
 
 impl From<LeaderPrivate> for lb_pol::PolWitnessInputsData {
     fn from(value: LeaderPrivate) -> Self {
@@ -414,9 +459,9 @@ fn nodes_and_selectors(
     )
 }
 
-// The wallet half of a PoL witness. The nullifier key and the staking secret
-// key are left 0 for the KMS to fill, the key and the nonce of the reward note
-// for the proposer to set once the block is built.
+// The wallet half of a PoL witness. The nullifier key, the staking secret key
+// and the reward randomness are left 0 for the KMS to fill, the key of the
+// reward note for the proposer to set once the block is built.
 pub fn pol_wallet_inputs(
     note: &notes::Note,
     note_set: NoteSetIndex,
@@ -475,7 +520,7 @@ pub fn pol_wallet_inputs(
         nullifier_key: Fr::ZERO,
         staking_secret_key: Fr::ZERO,
         reward_public_key: Fr::ZERO,
-        reward_nonce: Fr::ZERO,
+        reward_randomness: Fr::ZERO,
     })
 }
 
@@ -520,7 +565,9 @@ pub mod test_utils {
         value: u64,
         nonce: Fr,
         msg: Fr,
-        reward: &Note,
+        reward_value: Value,
+        reward_public_key: ZkPublicKey,
+        reward_randomness: Fr,
     ) -> (LeaderPublic, LeaderPrivate) {
         // The wallet default: the nullifier key is the staking secret key.
         let key = UnsecuredZkKey::new(secret_key);
@@ -572,8 +619,8 @@ pub mod test_utils {
         let wallet = lb_pol::PolWalletInputsData {
             nullifier_key,
             staking_secret_key: nullifier_key,
-            reward_public_key: *reward.public_key.as_fr(),
-            reward_nonce: reward.nonce,
+            reward_public_key: *reward_public_key.as_fr(),
+            reward_randomness,
             ..pol_wallet_inputs(
                 &note,
                 NoteSetIndex::Ledger,
@@ -586,7 +633,7 @@ pub mod test_utils {
         };
         (
             public,
-            LeaderPrivate::new(public, wallet, msg, reward.value),
+            LeaderPrivate::new(public, wallet, msg, reward_value),
         )
     }
 }
@@ -596,7 +643,7 @@ mod tests {
     use std::str::FromStr as _;
 
     use ark_ff::Field as _;
-    use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
+    use lb_key_management_system_keys::keys::UnsecuredZkKey;
     use lb_pol::LotteryConstants;
     use lb_utils::math::ProperFraction;
     use rand::Rng as _;
@@ -717,15 +764,41 @@ mod tests {
         });
     }
 
+    // The test vector of the leader reward nonce in the Proof of Leadership.
+    #[test]
+    fn test_reward_nonce_matches_the_test_vector() {
+        let mut encoded = [0u8; 32];
+        hex::decode_to_slice(
+            "bc95ad721eaa22703880d9a7d394cf5c568dcccb44fadc9510ec300359c79f03",
+            &mut encoded,
+        )
+        .unwrap();
+        assert_eq!(
+            derive_reward_nonce(5, RewardRandomness(Fr::from(7u64))),
+            Fr::from_le_bytes_mod_order(&encoded)
+        );
+    }
+
     #[test]
     fn test_prove_and_verify_with_note_set_witness() {
         let msg = Fr::from(99u64);
-        let reward = notes::Note::new(500, Fr::from(13u64), ZkPublicKey::new(Fr::from(17u64)));
-        let (public, private) =
-            test_utils::note_set_leader_inputs(Fr::from(7u64), 1000, Fr::from(11u64), msg, &reward);
+        let (public, private) = test_utils::note_set_leader_inputs(
+            Fr::from(7u64),
+            1000,
+            Fr::from(11u64),
+            msg,
+            500,
+            ZkPublicKey::new(Fr::from(17u64)),
+            Fr::from(13u64),
+        );
         // The leader computes the entropy contribution before proving, to bind
         // the proof to the block ID that covers it.
         let entropy_contribution = private.entropy_contribution();
+        let reward = private.reward_note();
+        assert_eq!(
+            reward.nonce,
+            derive_reward_nonce(public.slot, RewardRandomness(Fr::from(13u64)))
+        );
         let proof = Groth16LeaderProof::prove(private).unwrap();
         assert!(proof.verify(&public, msg));
         assert_eq!(proof.entropy(), entropy_contribution);

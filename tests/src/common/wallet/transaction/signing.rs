@@ -10,7 +10,7 @@ use lb_core::{
         notes::NoteNullifier,
         ops::{
             ChannelInscribeProof, ZkTransferProof, channel::MsgId,
-            transfer::test_utils::prove_transfer,
+            transfer::test_utils::prove_transfer_with_nonce_randomness,
         },
         traits::Hashable as _,
         transactions::{
@@ -154,12 +154,15 @@ pub(super) fn build_transfer_proofs(
                     })
                     .collect::<Result<Vec<_>, _>>()?;
 
-                Ok(OpProof::ZkTransfer(ZkTransferProof::new(prove_transfer(
-                    &inputs,
-                    &opening.outputs,
-                    transfer_op.commitment_merkle_root,
-                    tx_hash.to_fr(),
-                ))))
+                Ok(OpProof::ZkTransfer(ZkTransferProof::new(
+                    prove_transfer_with_nonce_randomness(
+                        &inputs,
+                        &opening.outputs,
+                        opening.nonce_randomness,
+                        transfer_op.commitment_merkle_root,
+                        tx_hash.to_fr(),
+                    ),
+                )))
             },
         )
         .collect::<Result<Vec<_>, _>>()?;
