@@ -1451,7 +1451,7 @@ where
             .parameters
             .security_param;
         let voucher_nullifier =
-            Self::reserve_claimable_voucher(state, request.tip, security_param)?
+            Self::reserve_claimable_voucher(state, request.tip, security_param, &ledger)?
                 .ok_or(WalletServiceError::NoClaimableVoucher)?;
 
         let result =
@@ -1473,8 +1473,11 @@ where
         state: &mut ServiceState<'_>,
         tip: HeaderId,
         security_param: NonZero<u32>,
+        ledger: &LedgerState,
     ) -> Result<Option<VoucherNullifier>, WalletServiceError> {
-        let claimable_vouchers = state.claimable_vouchers(tip)?;
+        let claimable_vouchers = state.claimable_vouchers(tip, |nf| {
+            ledger.mantle_ledger().leaders.nullifiers().contains(nf)
+        })?;
 
         match (
             claimable_vouchers.available.into_iter().next(),
@@ -1520,28 +1523,33 @@ where
         // The per-voucher payout is a property of the ledger at `tip`, not of
         // the wallet, and it is the same figure the leader claim transaction
         // is built with.
-        let reward_amount = match Self::ledger_state_at(tip, cryptarchia).await {
-            Ok(ledger_state) => ledger_state.mantle_ledger().leader_reward_amount(),
+        let ledger = match Self::ledger_state_at(tip, cryptarchia).await {
+            Ok(ledger_state) => ledger_state,
             Err(err) => {
                 Self::send_err(resp_tx, err);
                 return;
             }
         };
 
-        let response = state.claimable_vouchers(tip).map(|vouchers| TipResponse {
-            tip,
-            response: ClaimableVouchersInfo::new(
-                vouchers
-                    .available
-                    .into_iter()
-                    .map(|voucher| ClaimableVoucherInfo {
-                        commitment: voucher.commitment,
-                        nullifier: voucher.nullifier,
-                    })
-                    .collect(),
-                reward_amount,
-            ),
-        });
+        let reward_amount = ledger.mantle_ledger().leader_reward_amount();
+        let response = state
+            .claimable_vouchers(tip, |nf| {
+                ledger.mantle_ledger().leaders.nullifiers().contains(nf)
+            })
+            .map(|vouchers| TipResponse {
+                tip,
+                response: ClaimableVouchersInfo::new(
+                    vouchers
+                        .available
+                        .into_iter()
+                        .map(|voucher| ClaimableVoucherInfo {
+                            commitment: voucher.commitment,
+                            nullifier: voucher.nullifier,
+                        })
+                        .collect(),
+                    reward_amount,
+                ),
+            });
 
         if resp_tx.send(response).is_err() {
             debug!(target: LOG_TARGET, "Failed to respond to GetClaimableVouchers");
@@ -1855,22 +1863,44 @@ where
             }
         }
 
-        let claimed_nullifiers = Self::collect_claimed_nullifiers_from_blocks(
-            lib_update.pruned_blocks.immutable_blocks.values(),
-            storage,
-        )
-        .await;
+        // Prefer authoritative finalized consensus membership.
+        // If that state is unavailable, preserve LIB progress using
+        // the existing immutable-block reconciliation mechanism.
+        let ledger = match Self::ledger_state_at(lib_update.new_lib, cryptarchia_api).await {
+            Ok(ledger) => Some(ledger),
+            Err(err) => {
+                warn!(
+                    target: LOG_TARGET,
+                    new_lib = ?lib_update.new_lib,
+                    err = %err,
+                    "Finalized ledger unavailable; using immutable blocks"
+                );
+                None
+            }
+        };
 
-        for nullifier in &claimed_nullifiers {
-            state.release_claim_reservation(*nullifier);
-        }
+        let fallback_nullifiers = if ledger.is_none() {
+            Self::collect_claimed_nullifiers_from_blocks(
+                lib_update.pruned_blocks.immutable_blocks.values(),
+                storage,
+            )
+            .await
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+        } else {
+            std::collections::HashSet::new()
+        };
 
         let new_immutable_blocks_count = lib_update.pruned_blocks.immutable_blocks.len() as u64;
+
         state.advance_lib(
             lib_update.new_lib,
             lib_update.pruned_blocks.all(),
             new_immutable_blocks_count,
-            claimed_nullifiers,
+            |nf| match &ledger {
+                Some(ledger) => ledger.mantle_ledger().leaders.nullifiers().contains(nf),
+                None => fallback_nullifiers.contains(nf),
+            },
         );
     }
 
