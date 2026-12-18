@@ -23,6 +23,7 @@ pub fn valid_proof_of_core_quota_inputs(
 ) -> (PublicInputs, ProofOfCoreQuotaInputs) {
     let (lottery_0, lottery_1) =
         LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
+            .unwrap()
             .compute_lottery_values(1);
     let public_inputs = PublicInputs {
         signing_key,
