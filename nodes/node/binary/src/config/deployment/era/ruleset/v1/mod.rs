@@ -184,7 +184,8 @@ mod tests {
         .unwrap();
         // A block may hold a PoW reward claim and nothing more.
         validate(|parameters| {
-            parameters.cryptarchia.max_transactions_size = single_claim_tx_size() as u32;
+            parameters.cryptarchia.max_transactions_size =
+                u32::try_from(single_claim_tx_size()).unwrap();
         })
         .unwrap();
         // 9,000 rounds shared by 2 nodes, 233 blending operations per message:
@@ -315,7 +316,8 @@ mod tests {
     #[test]
     fn a_block_too_small_for_a_pow_reward_claim_is_refused() {
         let reason = rejection(|parameters| {
-            parameters.cryptarchia.max_transactions_size = single_claim_tx_size() as u32 - 1;
+            parameters.cryptarchia.max_transactions_size =
+                u32::try_from(single_claim_tx_size()).unwrap() - 1;
         });
         assert!(
             reason.contains("A block whose transactions take at most"),

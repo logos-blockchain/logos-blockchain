@@ -3,6 +3,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::future::join_all;
 use lb_chain_service::ChainServiceInfo;
+use lb_utils::math::NonNegativeU32Ratio;
 use testing_framework_app::AppHostEnv;
 use testing_framework_core::scenario::{DynError, Expectation, RunContext};
 use thiserror::Error;
@@ -63,11 +64,15 @@ fn consensus_target_blocks(ctx: &RunContext<AppHostEnv>) -> u64 {
         return 0;
     };
 
-    let active_slot_coeff = config.active_slot_coeff.as_f64();
-    let run_secs = ctx.run_duration().as_secs_f64();
-    let slot_secs = slot_duration.as_secs_f64();
-    let expected = run_secs / slot_secs * active_slot_coeff;
-    expected.floor().max(0.0) as u64
+    // `⌊run / slot · coeff⌋`, or none without a slot duration.
+    let NonNegativeU32Ratio {
+        numerator,
+        denominator,
+    } = config.active_slot_coeff;
+    let expected = (ctx.run_duration().as_nanos() * u128::from(numerator))
+        .checked_div(slot_duration.as_nanos() * u128::from(denominator.get()))
+        .unwrap_or(0);
+    u64::try_from(expected).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Error)]

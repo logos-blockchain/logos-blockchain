@@ -76,7 +76,7 @@ pub fn create_general_configs_with_blend_core_subset(
         "n_blend_core_nodes({n_blend_core_nodes}) must be less than or equal to n_nodes({n_nodes})",
     );
 
-    let mut ids: Vec<_> = (0..n_nodes).map(|i| [i as u8; 32]).collect();
+    let mut ids = vec![[0u8; 32]; n_nodes];
     let mut blend_ports = Vec::with_capacity(n_nodes);
 
     for id in &mut ids {

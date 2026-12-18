@@ -1,11 +1,11 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Config {
     #[serde(default = "default_seen_items_subscription_channel_size")]
-    pub seen_items_subscription_channel_size: NonZeroU64,
+    pub seen_items_subscription_channel_size: NonZeroUsize,
     /// How many slots past its acceptance window a transaction carrying a
     /// `PoW` reward claim stays in the mempool before it is evicted. `0`
     /// evicts it in the first slot the ledger would reject it.
@@ -23,6 +23,6 @@ impl Default for Config {
 }
 
 #[must_use]
-pub const fn default_seen_items_subscription_channel_size() -> NonZeroU64 {
-    NonZeroU64::new(64).unwrap()
+pub const fn default_seen_items_subscription_channel_size() -> NonZeroUsize {
+    NonZeroUsize::new(64).unwrap()
 }

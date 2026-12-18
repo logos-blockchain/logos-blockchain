@@ -51,9 +51,9 @@ impl NodePosition {
     }
 
     #[must_use]
-    pub const fn root(height: usize) -> Self {
+    pub const fn root(height: u8) -> Self {
         Self {
-            level: height as u8,
+            level: height,
             index: 0,
         }
     }

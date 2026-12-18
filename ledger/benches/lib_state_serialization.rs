@@ -42,7 +42,7 @@ use logos_blockchain_ledger::{
 use time::OffsetDateTime;
 
 const BACKLOG_SIZES: [usize; 3] = [0, 1_024, 8_192];
-const REPEATED_LIB_ADVANCEMENTS: usize = 16;
+const REPEATED_LIB_ADVANCEMENTS: u8 = 16;
 const SAMPLE_COUNT: u32 = 10;
 type Snapshot = LibState<[u8; 32], u8>;
 
@@ -51,7 +51,7 @@ fn main() {
         let bytes = serialize(&snapshot(backlog_size)).len();
         println!(
             "LIB snapshot backlog={backlog_size}: {bytes} encoded bytes; {REPEATED_LIB_ADVANCEMENTS} advancements={}",
-            bytes * REPEATED_LIB_ADVANCEMENTS
+            bytes * usize::from(REPEATED_LIB_ADVANCEMENTS)
         );
     }
     divan::main();
@@ -109,9 +109,9 @@ fn repeated_snapshots(backlog_size: usize) -> Vec<Snapshot> {
     let base = snapshot(backlog_size);
     (1..=REPEATED_LIB_ADVANCEMENTS)
         .map(|advancement| Snapshot {
-            lib: [advancement as u8; 32],
+            lib: [advancement; 32],
             state: base.state.clone(),
-            info: advancement as u8,
+            info: advancement,
         })
         .collect()
 }

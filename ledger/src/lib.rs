@@ -763,7 +763,7 @@ impl LedgerState {
                 .filter(|TxEvent { payload, .. }| {
                     matches!(payload, TxEventPayload::PoWRewardClaimed { .. })
                 })
-                .count() as u64,
+                .count(),
             config_for_slot(eras, slot),
         );
         let events = header_events
@@ -1065,7 +1065,11 @@ impl LedgerState {
         }
 
         let fee_burned = total_gas_cost;
-        let fee_tip = GasCost::from(balance as Value).checked_sub(fee_burned)?;
+        let fee_tip = GasCost::from(
+            Value::try_from(balance)
+                .expect("The balance fits a `Value`: `add_excess` caps it, and it covers the fee."),
+        )
+        .checked_sub(fee_burned)?;
         let gas_and_fees = GasAndFees {
             execution_gas,
             storage_gas,
@@ -1736,7 +1740,7 @@ impl LedgerState {
         ))
     }
 
-    fn update_pow_reward_difficulty(&mut self, claims_in_block: u64, config: &Config) {
+    fn update_pow_reward_difficulty(&mut self, claims_in_block: usize, config: &Config) {
         self.mantle_ledger
             .pow
             .update_difficulty(claims_in_block, &config.pow_config.reward);
@@ -6933,7 +6937,7 @@ mod tests {
                 .state(&block_1)
                 .expect("block state should exist")
                 .clone();
-            state.update_pow_reward_difficulty(u64::MAX, &config);
+            state.update_pow_reward_difficulty(usize::MAX, &config);
             let hardened = state.mantle_ledger.pow.reward_difficulty();
             assert!(
                 BigUint::from_bytes_le(&lb_groth16::fr_to_bytes(&hardened))

@@ -603,7 +603,11 @@ mod tests {
     }
 
     fn create_chain(size: usize) -> Vec<TestBlock> {
-        (0..size).map(|i| HeaderId::from([i as u8; 32])).collect()
+        (0..=u8::MAX)
+            .cycle()
+            .take(size)
+            .map(|i| HeaderId::from([i; 32]))
+            .collect()
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -827,8 +831,11 @@ mod tests {
         let mut downloader = create_downloader();
 
         let mut added_orphans = Vec::new();
-        for i in 0..downloader.max_pending_orphans.get() {
-            let orphan = [i as u8; 32].into();
+        for i in (0..=u8::MAX)
+            .cycle()
+            .take(downloader.max_pending_orphans.get())
+        {
+            let orphan = [i; 32].into();
             downloader
                 .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
                 .unwrap();
@@ -889,8 +896,11 @@ mod tests {
         let mut downloader = create_downloader();
 
         let mut added_orphans = Vec::new();
-        for i in 0..downloader.max_pending_orphans.get() {
-            let orphan: HeaderId = [i as u8; 32].into();
+        for i in (0..=u8::MAX)
+            .cycle()
+            .take(downloader.max_pending_orphans.get())
+        {
+            let orphan: HeaderId = [i; 32].into();
             downloader
                 .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
                 .unwrap();

@@ -12,12 +12,9 @@ pub mod test_utils {
         tx_hash: &TxHash,
         signing_keys: &[&Ed25519Key],
     ) -> ChannelMultiSigProof {
-        let signatures = IndexedSignatures::try_from_iter(signing_keys.iter().enumerate().map(
-            |(index, key)| {
-                (
-                    index as ChannelKeyIndex,
-                    key.sign_payload(tx_hash.as_signing_bytes()),
-                )
+        let signatures = IndexedSignatures::try_from_iter((0..).zip(signing_keys).map(
+            |(index, key): (ChannelKeyIndex, _)| {
+                (index, key.sign_payload(tx_hash.as_signing_bytes()))
             },
         ))
         .unwrap();

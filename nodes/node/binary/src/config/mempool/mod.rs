@@ -78,11 +78,7 @@ impl ServiceConfig {
                     }
                 }),
             },
-            seen_items_subscription_channel_size: self
-                .user
-                .seen_items_subscription_channel_size
-                .try_into()
-                .unwrap(),
+            seen_items_subscription_channel_size: self.user.seen_items_subscription_channel_size,
             recovery_data: recovery_data.clone(),
         }
     }

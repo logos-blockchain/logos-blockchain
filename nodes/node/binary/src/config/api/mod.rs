@@ -25,8 +25,8 @@ impl ServiceConfig {
                 cors_origins: self.user.backend.cors_origins.clone(),
                 allowed_hosts: self.user.backend.allowed_hosts.clone(),
                 timeout: self.user.backend.timeout,
-                max_body_size: self.user.backend.max_body_size as usize,
-                max_concurrent_requests: self.user.backend.max_concurrent_requests as usize,
+                max_body_size: self.user.backend.max_body_size,
+                max_concurrent_requests: self.user.backend.max_concurrent_requests,
             },
         }
     }

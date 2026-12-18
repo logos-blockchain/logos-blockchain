@@ -23,6 +23,7 @@ mod fixture;
 use std::hint::black_box;
 
 use cycles::{Counter, CounterError, pinned_cpu};
+use lb_utils::num::RoundingFrom as _;
 
 fn spin(iterations: u64) -> u64 {
     let mut acc = 0u64;
@@ -38,7 +39,7 @@ fn busy_loop_scales_linearly() {
     let mut counter = Counter::new().expect("counters must be available and the process pinned");
     let single = counter.measure(|| (), |()| spin(1_000_000));
     let double = counter.measure(|| (), |()| spin(2_000_000));
-    let ratio = double as f64 / single as f64;
+    let ratio = f64::rounding_from(double) / f64::rounding_from(single);
     assert!((1.9..=2.1).contains(&ratio), "ratio {ratio}");
 }
 

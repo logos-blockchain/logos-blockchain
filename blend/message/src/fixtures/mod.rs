@@ -48,7 +48,13 @@ const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
         size <= u16::MAX as usize,
         "The largest proposal must fit a Blend payload."
     );
-    size as u16
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "The assertion above bounds the size."
+    )]
+    {
+        size as u16
+    }
 };
 
 /// The layout of the fixture messages: one blending header, and bodies of
