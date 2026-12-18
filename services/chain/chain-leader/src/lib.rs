@@ -339,23 +339,7 @@ pub struct CryptarchiaLeader<
     ChainNetwork,
     Wallet,
     RuntimeServiceId,
-> where
-    BlendService: lb_blend_service::ServiceComponents,
-    Mempool: RecoverableMempool<BlockId = HeaderId, Key = TxHash>,
-    Mempool::Storage: MempoolStorageAdapter<RuntimeServiceId> + Clone + Send + Sync,
-    Mempool::RecoveryState: Serialize + DeserializeOwned,
-    Mempool::Settings: Clone,
-    Mempool::Item: Clone + Eq + Debug + 'static,
-    Mempool::Item: SignedMantleTx<Preverified, StandardMode>,
-    MempoolNetAdapter:
-        MempoolNetworkAdapter<RuntimeServiceId, Payload = Mempool::Item, Key = Mempool::Key>,
-    <MempoolNetAdapter as MempoolNetworkAdapter<RuntimeServiceId>>::Settings: Send + Sync,
-    TimeBackend: lb_time_service::backends::TimeBackend,
-    TimeBackend::Settings: Clone + Send + Sync + 'static,
-    CryptarchiaService: CryptarchiaServiceData,
-    ChainNetwork: ChainNetworkServiceData,
-    Wallet: lb_wallet_service::api::WalletServiceData,
-{
+> {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     state: LeaderState,
 }
@@ -380,21 +364,6 @@ impl<
         Wallet,
         RuntimeServiceId,
     >
-where
-    BlendService: lb_blend_service::ServiceComponents,
-    Mempool: RecoverableMempool<BlockId = HeaderId, Key = TxHash>,
-    Mempool::RecoveryState: Serialize + DeserializeOwned,
-    Mempool::Storage: MempoolStorageAdapter<RuntimeServiceId> + Clone + Send + Sync,
-    Mempool::Settings: Clone,
-    Mempool::Item: SignedMantleTx<Preverified, StandardMode> + Clone + Eq + Debug,
-    MempoolNetAdapter:
-        MempoolNetworkAdapter<RuntimeServiceId, Payload = Mempool::Item, Key = Mempool::Key>,
-    <MempoolNetAdapter as MempoolNetworkAdapter<RuntimeServiceId>>::Settings: Send + Sync,
-    TimeBackend: lb_time_service::backends::TimeBackend,
-    TimeBackend::Settings: Clone + Send + Sync + 'static,
-    CryptarchiaService: CryptarchiaServiceData,
-    ChainNetwork: ChainNetworkServiceData,
-    Wallet: lb_wallet_service::api::WalletServiceData,
 {
     type Settings = LeaderSettings;
     type State = LeaderState;

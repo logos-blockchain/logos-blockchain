@@ -7,20 +7,12 @@ use std::{
 
 use bytes::Bytes;
 use futures::{StreamExt as _, TryStreamExt as _, future, stream, stream::BoxStream};
-use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
-use lb_core::{
-    header::{Header, HeaderId},
-    mantle::{
-        TxHash,
-        traits::{Hashable, StorageSize},
-    },
-};
+use lb_core::header::{Header, HeaderId};
 use lb_cryptarchia_engine::{Branch, Slot};
 use lb_cryptarchia_sync::{BlocksProviderResponse, BlocksUnavailableReason, ProviderResponse};
 use lb_log_targets::chain;
 use lb_storage_service::api::StorageApi;
 use overwatch::DynError;
-use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::sync::mpsc::Sender;
 use tracing::{debug, error};
@@ -79,12 +71,7 @@ impl<Tx> BlockProvider<Tx> {
 
 impl<Tx> BlockProvider<Tx>
 where
-    Tx: DeserializeOwned
-        + BinaryEncode
-        + BinaryDecode<Context = u32>
-        + Hashable<Hash = TxHash>
-        + StorageSize,
-    Tx: Serialize + Clone + Eq + Send + Sync + 'static,
+    Tx: 'static,
 {
     /// Creates a block stream that leads from one of the [`known_blocks`]
     /// to the [`target_block`], and sends it to the [`reply_sender`].
@@ -564,6 +551,7 @@ where
 mod tests {
     use std::{collections::BTreeMap, num::NonZero};
 
+    use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
     use lb_core::{
         block::{Block, BlockTransactions, UncleHeaders},
         era::ForkFingerprint,

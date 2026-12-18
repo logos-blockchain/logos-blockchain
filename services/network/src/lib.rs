@@ -46,7 +46,7 @@ where
 impl<Backend, TimeBackend, RuntimeServiceId> ServiceCore<RuntimeServiceId>
     for NetworkService<Backend, TimeBackend, RuntimeServiceId>
 where
-    Backend: NetworkBackend<RuntimeServiceId> + Send + 'static,
+    Backend: NetworkBackend<RuntimeServiceId> + Send,
     TimeBackend: lb_time_service::backends::TimeBackend,
     RuntimeServiceId: AsServiceId<Self>
         + AsServiceId<TimeService<TimeBackend, RuntimeServiceId>>

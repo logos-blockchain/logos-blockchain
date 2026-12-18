@@ -220,10 +220,7 @@ impl<Hash: Copy> Node<Hash> {
     fn rebuild_and_validate<H>(
         node: &Arc<Self>,
         tree_height: usize,
-    ) -> Result<Arc<Self>, &'static str>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    ) -> Result<Arc<Self>, &'static str> {
         let node = match node.as_ref() {
             Self::Empty { height } => {
                 if *height > tree_height {
@@ -287,10 +284,7 @@ impl<Hash: Copy> Node<Hash> {
         self: &Arc<Self>,
         index: usize,
         f: F,
-    ) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    ) -> Arc<Self> {
         match self.as_ref() {
             Self::Inner { left, right, .. } => {
                 assert!(
@@ -335,10 +329,7 @@ impl<Hash: Copy> Node<Hash> {
         }
     }
 
-    fn insert_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn insert_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self> {
         self.insert_or_modify::<H, _>(index, |node| match node {
             Self::Empty { .. } => Self::new(value),
             Self::Leaf { .. } => panic!("Cannot insert into a non-empty leaf node"),
@@ -346,20 +337,14 @@ impl<Hash: Copy> Node<Hash> {
         })
     }
 
-    fn remove_at<H>(self: &Arc<Self>, index: usize) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn remove_at<H>(self: &Arc<Self>, index: usize) -> Arc<Self> {
         self.insert_or_modify::<H, _>(index, move |node| match node {
             Self::Leaf { .. } => Self::Empty { height: 0 },
             _ => panic!("Cannot remove from a empty / non-leaf node"),
         })
     }
 
-    fn update_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn update_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self> {
         self.insert_or_modify::<H, _>(index, |node| match node {
             Self::Leaf { .. } => Self::new(value),
             _ => panic!("Cannot update an empty / non-leaf node"),

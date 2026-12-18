@@ -230,7 +230,7 @@ impl Error {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct ServiceState<R: Rewards> {
+struct ServiceState<R> {
     service_type: ServiceType,
     /// Declarations accumulated until the current block.
     declarations: Declarations,
@@ -451,7 +451,7 @@ impl SdpLedger {
     }
 
     #[must_use]
-    fn new_service_state<R: Rewards>(service_type: ServiceType, rewards: R) -> ServiceState<R> {
+    fn new_service_state<R>(service_type: ServiceType, rewards: R) -> ServiceState<R> {
         ServiceState {
             service_type,
             declarations: rpds::RedBlackTreeMapSync::new_sync(),

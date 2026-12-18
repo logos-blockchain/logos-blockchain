@@ -155,7 +155,7 @@ impl<Tx> BlockWithVerifiedHeader<Tx> {
         transactions: BlockTransactions<Tx>,
     ) -> Result<Self, lb_core::block::Error>
     where
-        Tx: Hashable<Hash = TxHash> + StorageSize,
+        Tx: Hashable<Hash = TxHash>,
     {
         Block::validate_body_root(
             &header.header,

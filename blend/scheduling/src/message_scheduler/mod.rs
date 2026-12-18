@@ -50,7 +50,6 @@ fn poll_round_info<ProcessedMessage, DataMessage>(
 ) -> Poll<Option<RoundInfo<ProcessedMessage, DataMessage>>>
 where
     ProcessedMessage: Debug,
-    DataMessage: Debug,
 {
     // We do not return anything if a new round has not elapsed.
     let new_round = match round_clock.poll_next_unpin(cx) {
@@ -106,8 +105,6 @@ pub struct EpochMessageScheduler<Rng, ProcessedMessage, DataMessage> {
 impl<Rng, ProcessedMessage, DataMessage> EpochMessageScheduler<Rng, ProcessedMessage, DataMessage>
 where
     Rng: rand::Rng + Clone + Unpin,
-    ProcessedMessage: Debug + Unpin,
-    DataMessage: Debug + Unpin,
 {
     pub fn new(epoch_info: EpochInfo, rng: Rng, settings: Settings) -> Self {
         let interval = {

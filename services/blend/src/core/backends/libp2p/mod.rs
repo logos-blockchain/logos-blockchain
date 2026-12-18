@@ -83,7 +83,7 @@ impl<Rng, ProofsVerifier, RuntimeServiceId>
     BlendBackend<PeerId, Rng, ProofsVerifier, RuntimeServiceId>
     for Libp2pBlendBackend<ProofsVerifier>
 where
-    Rng: rand::Rng + Clone + Send + 'static,
+    Rng: rand::Rng + Send + 'static,
     ProofsVerifier: ProofsVerifierTrait + Clone + Send + Sync + 'static,
 {
     type Settings = Libp2pBlendBackendSettings;

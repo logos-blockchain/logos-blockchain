@@ -2,10 +2,7 @@ use core::{
     num::{NonZeroU64, NonZeroU128},
     time::Duration,
 };
-use std::{
-    fmt::{Debug, Display},
-    sync::Arc,
-};
+use std::{fmt::Debug, sync::Arc};
 
 use async_trait::async_trait;
 use futures::{StreamExt as _, stream};
@@ -138,7 +135,7 @@ pub async fn spawn_run_with_pol<PolProvider>(
     abstain_on_failure: bool,
 ) -> RunningEdgeService
 where
-    PolProvider: PolInfoProvider<usize, Stream: Unpin + Send> + Send + 'static,
+    PolProvider: PolInfoProvider<usize, Stream: Unpin + Send>,
 {
     let (epoch_sender, epoch_receiver) = mpsc::channel(1);
     let (msg_sender, msg_receiver) = mpsc::channel(1);
@@ -234,11 +231,7 @@ pub struct TestBackend {
 }
 
 #[async_trait::async_trait]
-impl<RuntimeServiceId> BlendBackend<NodeId, RuntimeServiceId> for TestBackend
-where
-    NodeId: Clone,
-    RuntimeServiceId: Debug + Sync + Display,
-{
+impl<RuntimeServiceId> BlendBackend<NodeId, RuntimeServiceId> for TestBackend {
     type Settings = NodeIdSender;
     type EraSettings = ();
 

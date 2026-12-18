@@ -11,8 +11,7 @@ use crate::{
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             Declarations, ExecutableOperation, PreverifiableOperation, ProvableOperation,
-            VerifiableOperation,
-            verification_mode::{StandardMode, VerificationMode},
+            VerifiableOperation, verification_mode::StandardMode,
         },
         note_set::{CommitmentMmr, NoteSetIndex, NoteSets},
         notes::InputNullifiers,
@@ -141,9 +140,7 @@ impl VerifiableOperation<StandardMode>
     }
 }
 
-impl<Mode: VerificationMode> ExecutableOperation
-    for SignedOperation<SDPWithdrawOp, Verified, Mode>
-{
+impl<Mode> ExecutableOperation for SignedOperation<SDPWithdrawOp, Verified, Mode> {
     type Context<'a> = SDPWithdrawExecutionContext;
     type Error = SdpError;
 

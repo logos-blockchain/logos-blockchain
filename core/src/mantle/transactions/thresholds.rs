@@ -45,7 +45,7 @@ impl<C: ChannelSource> ChannelSource for &C {
 // Operations before it, the note sets they changed and the roots their proofs
 // extend. The wallet cannot observe the state its Operations will execute
 // against, so it predicts it from the Operations before.
-pub struct TxGasState<C: ChannelSource> {
+pub struct TxGasState<C> {
     channels: C,
     configuration_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
     buffered: HashMap<NoteSetKey, usize>,

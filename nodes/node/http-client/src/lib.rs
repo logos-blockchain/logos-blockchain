@@ -378,7 +378,7 @@ impl CommonHttpClient {
 
     pub async fn post_transaction<Tx>(&self, base_url: Url, transaction: Tx) -> Result<(), Error>
     where
-        Tx: Serialize + Send + Sync + 'static,
+        Tx: Serialize + Send + Sync,
     {
         let request_url = base_url
             .join(MEMPOOL_ADD_TX.trim_start_matches('/'))
@@ -401,7 +401,7 @@ impl CommonHttpClient {
         transaction: Tx,
     ) -> Result<Id, Error>
     where
-        Tx: Serialize + Send + Sync + 'static,
+        Tx: Serialize + Send + Sync,
         Id: for<'de> Deserialize<'de> + Send + Sync,
     {
         let request_url = base_url

@@ -105,6 +105,7 @@ cryptarchia:
         tips_fetch_min_delay: 250ms
         tips_fetch_max_delay: 1s
         round_delay: 1s
+        tip_download_max_attempts: 10
     sync:
       orphan:
         max_orphan_cache_size: 1000

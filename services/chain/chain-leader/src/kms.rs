@@ -43,8 +43,7 @@ pub trait KmsAdapter<RuntimeServiceId> {
 impl<RuntimeServiceId> KmsAdapter<RuntimeServiceId>
     for KmsServiceApi<PreloadKmsService<RuntimeServiceId>, RuntimeServiceId>
 where
-    RuntimeServiceId:
-        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync + 'static,
+    RuntimeServiceId: AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Sync,
 {
     type KeyId = KeyId;
 

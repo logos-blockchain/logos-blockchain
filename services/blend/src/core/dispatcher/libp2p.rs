@@ -165,7 +165,7 @@ async fn observe_block_proposals<Tx>(
     chain_network_relay: ChainNetworkRelay<Tx>,
 ) -> BoxStream<'static, DataPayload>
 where
-    Tx: Send + 'static,
+    Tx: Send,
 {
     let (result_sender, receiver) = oneshot::channel();
     if let Err(error) = chain_network_relay
@@ -231,7 +231,7 @@ async fn observe_transactions<Item, Key>(
 ) -> BoxStream<'static, DataPayload>
 where
     Item: BinaryEncode + Clone + Send + 'static,
-    Key: PrefixedKey<Prefix: Send> + Send + 'static,
+    Key: PrefixedKey<Prefix: Send> + Send,
 {
     let (reply_channel, receiver) = oneshot::channel();
     if let Err(error) = mempool_relay

@@ -750,8 +750,7 @@ async fn retry_until_spendable<Response, Request>(
     request: impl Fn() -> Request + Send + Sync,
 ) -> Response
 where
-    Response: Send,
-    Request: Future<Output = Result<Response, lb_common_http_client::Error>> + Send,
+    Request: Future<Output = Result<Response, lb_common_http_client::Error>>,
 {
     let mut last_error = None;
     let response = timeout(Duration::from_mins(2), async {
