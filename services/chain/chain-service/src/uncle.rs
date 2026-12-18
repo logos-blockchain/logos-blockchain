@@ -268,7 +268,8 @@ mod tests {
     use crate::tests::{
         GENESIS_ID, SCHEDULE_FINGERPRINT, chain_with_fork, chain_with_fork_on,
         genesis_cryptarchia_on, ledger_config, ledger_config_with_max_uncles,
-        ledger_config_with_uncle_reference_window, note, schedule, single_era, try_build_block,
+        ledger_config_with_uncle_reference_window, note, note_with_secret, schedule, single_era,
+        try_build_block,
     };
 
     #[test]
@@ -642,7 +643,8 @@ mod tests {
 
     #[test]
     fn accept_earlier_era_block_with_more_uncles_than_a_later_era_allows() {
-        let (secret_key, note) = note();
+        // A fixed key: the slots it wins fall where this test needs them.
+        let (secret_key, note) = note_with_secret(42);
         let mut cryptarchia = genesis_lowering_max_uncles(&note);
         let era_1_start = era_1_first_slot(&cryptarchia);
 
