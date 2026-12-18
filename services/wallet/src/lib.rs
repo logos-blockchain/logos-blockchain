@@ -1863,22 +1863,44 @@ where
             }
         }
 
-        let claimed_nullifiers = Self::collect_claimed_nullifiers_from_blocks(
-            lib_update.pruned_blocks.immutable_blocks.values(),
-            storage,
-        )
-        .await;
+        // Prefer authoritative finalized consensus membership.
+        // If that state is unavailable, preserve LIB progress using
+        // the existing immutable-block reconciliation mechanism.
+        let ledger = match Self::ledger_state_at(lib_update.new_lib, cryptarchia_api).await {
+            Ok(ledger) => Some(ledger),
+            Err(err) => {
+                warn!(
+                    target: LOG_TARGET,
+                    new_lib = ?lib_update.new_lib,
+                    err = %err,
+                    "Finalized ledger unavailable; using immutable blocks"
+                );
+                None
+            }
+        };
 
-        for nullifier in &claimed_nullifiers {
-            state.release_claim_reservation(*nullifier);
-        }
+        let fallback_nullifiers = if ledger.is_none() {
+            Self::collect_claimed_nullifiers_from_blocks(
+                lib_update.pruned_blocks.immutable_blocks.values(),
+                storage,
+            )
+            .await
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+        } else {
+            std::collections::HashSet::new()
+        };
 
         let new_immutable_blocks_count = lib_update.pruned_blocks.immutable_blocks.len() as u64;
+
         state.advance_lib(
             lib_update.new_lib,
             lib_update.pruned_blocks.all(),
             new_immutable_blocks_count,
-            claimed_nullifiers,
+            |nf| match &ledger {
+                Some(ledger) => ledger.mantle_ledger().leaders.nullifiers().contains(nf),
+                None => fallback_nullifiers.contains(nf),
+            },
         );
     }
 

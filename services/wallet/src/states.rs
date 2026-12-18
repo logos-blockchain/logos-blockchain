@@ -473,7 +473,7 @@ impl<'u> ServiceState<'u> {
         new_lib: HeaderId,
         pruned_blocks: impl IntoIterator<Item = HeaderId>,
         new_immutable_blocks_count: u64,
-        pruned_nullifiers: impl IntoIterator<Item = VoucherNullifier>,
+        is_consumed: impl Fn(&VoucherNullifier) -> bool,
     ) {
         // The wallet must already hold a `WalletState` for `new_lib`, otherwise
         // `update_state` cannot persist the recovery state. The service
@@ -494,7 +494,7 @@ impl<'u> ServiceState<'u> {
 
         self.lib = new_lib;
         self.wallet.prune_states(pruned_blocks);
-        self.wallet.prune_vouchers(pruned_nullifiers);
+        self.reconcile_finalized_vouchers(is_consumed);
         self.pending_claims
             .evict_expired(new_immutable_blocks_count);
         self.pending_notes
@@ -870,12 +870,7 @@ mod tests {
         // The first post-online LibUpdate delivers a new_lib the wallet never
         // applied (the silent bootstrap->online LIB jump outran the wallet).
         let unseen_lib = HeaderId::from([42; 32]);
-        state.advance_lib(
-            unseen_lib,
-            Vec::<HeaderId>::new(),
-            1,
-            Vec::<VoucherNullifier>::new(),
-        );
+        state.advance_lib(unseen_lib, Vec::<HeaderId>::new(), 1, |_| false);
 
         // No panic: the advance is skipped and the LIB stays at a block whose
         // WalletState exists.
@@ -1032,7 +1027,7 @@ mod tests {
         );
         let saved_at = block(1, genesis, voucher_cm);
         state.apply_block(&saved_at).unwrap();
-        state.advance_lib(saved_at.id, [genesis], 1, Vec::<VoucherNullifier>::new());
+        state.advance_lib(saved_at.id, [genesis], 1, |_| false);
         let saved: RecoveryState = receiver.borrow().clone().unwrap();
         assert_eq!(saved.saved_at(), Some(saved_at.id));
 
@@ -1091,7 +1086,7 @@ mod tests {
         let ledger =
             LedgerState::from_utxos([], &ledger_config(), 0, &ConsensusExcludedKeys::empty());
 
-        let (sender, _receiver) = tokio::sync::watch::channel(None);
+        let (sender, receiver) = tokio::sync::watch::channel(None);
 
         let updater = StateUpdater::new(Arc::new(sender));
 
@@ -1182,5 +1177,68 @@ mod tests {
         println!("PASS: valid voucher path preserved");
         println!("PASS: derivation index preserved");
         println!("PASS: reconciliation is idempotent");
+
+        // An unapplied LIB must not trigger permanent deletion.
+        let previous_lib = state.lib();
+
+        state.advance_lib(HeaderId::from([42; 32]), Vec::<HeaderId>::new(), 1, |_| {
+            true
+        });
+
+        assert_eq!(state.lib(), previous_lib);
+        assert_eq!(state.wallet().vouchers().count(), 2);
+
+        println!("PASS: unapplied LIB cannot prune vouchers");
+
+        // Finalization catches a consumed voucher even when no
+        // historical claim transaction was delivered to the wallet.
+
+        // Simulate an unavailable finalized ledger and an empty
+        // immutable-block fallback. LIB progress must continue.
+        state.advance_lib(tip, Vec::<HeaderId>::new(), 1, |_| false);
+
+        assert_eq!(state.lib(), tip);
+        assert_eq!(state.wallet().vouchers().count(), 2);
+
+        let fallback_saved = receiver.borrow().clone().unwrap();
+
+        assert_eq!(fallback_saved.saved_at(), Some(tip));
+
+        // Even during incomplete reconciliation, authoritative
+        // tip membership prevents stale voucher selection.
+        let claimable = state.claimable_vouchers(tip, |nf| *nf == nf1).unwrap();
+
+        assert!(claimable.available.is_empty());
+
+        println!("PASS: fallback preserves LIB progress");
+        println!("PASS: stale voucher remains unclaimable");
+
+        // The next successful finalized lookup repairs the gap.
+        let mut next = block(5, tip, voucher(100).0);
+        next.epoch = 1.into();
+
+        state.apply_block(&next).unwrap();
+
+        state.advance_lib(next.id, Vec::<HeaderId>::new(), 1, |nf| *nf == nf1);
+
+        assert_eq!(state.lib(), next.id);
+
+        println!("PASS: subsequent finalization repairs fallback gap");
+
+        assert!(state.wallet().get_voucher_by_nullifier(&nf1).is_none());
+        assert!(state.wallet().get_voucher_by_nullifier(&nf2).is_some());
+        assert!(state.pending_claims.is_reserved(&nf2));
+
+        assert_eq!(state.next_new_voucher_index(), index_before);
+
+        let saved = receiver.borrow().clone().unwrap();
+
+        assert_eq!(saved.saved_at(), Some(next.id));
+        assert_eq!(saved.vouchers.count(), 1);
+        assert_eq!(saved.next_new_voucher_index, index_before);
+
+        println!("PASS: LIB reconciliation repairs missed claims");
+        println!("PASS: valid reservation preserved");
+        println!("PASS: reconciled LIB state persisted");
     }
 }
