@@ -346,10 +346,10 @@ where
         network_items: &mut Box<dyn futures::Stream<Item = (Pool::Key, Pool::Item)> + Unpin + Send>,
         era_events: &mut EraEventStream,
         accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
-    ) -> Result<(), overwatch::DynError>
+    ) -> !
     where
-        Pool::Settings: Send + Sync,
-        NetworkAdapter::Settings: Send + Sync,
+        Pool::Settings: Sync,
+        NetworkAdapter::Settings: Sync,
     {
         let mut housekeeping_ticks = interval(HOUSEKEEPING_INTERVAL);
         housekeeping_ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -422,8 +422,8 @@ where
         accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
     ) -> bool
     where
-        Pool::Settings: Send + Sync,
-        NetworkAdapter::Settings: Send + Sync,
+        Pool::Settings: Sync,
+        NetworkAdapter::Settings: Sync,
     {
         match message {
             MempoolMsg::Add {
@@ -509,10 +509,7 @@ where
         entered: HashMap<Pool::Key, Slot>,
         reorged: Vec<TxInBlock<Pool::Item>>,
         accepted_items_channel_sender: &broadcast::Sender<Pool::Item>,
-    ) where
-        Pool::Settings: Send + Sync,
-        NetworkAdapter::Settings: Send + Sync,
-    {
+    ) {
         let readmitted = pool.on_canonical_chain_updated(entered, reorged).await;
 
         // Txs admitted again after a reorg are not broadcast: every node

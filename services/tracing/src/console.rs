@@ -9,10 +9,7 @@ pub fn create_console_layer<S>(
     config: &TokioConsoleConfig,
 ) -> Result<Option<Box<dyn Layer<S> + Send + Sync>>, io::Error>
 where
-    S: tracing::Subscriber
-        + for<'span> tracing_subscriber::registry::LookupSpan<'span>
-        + Send
-        + Sync,
+    S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
 {
     let bind_addr = format!("{}:{}", config.bind_address, config.port);
 
@@ -24,9 +21,7 @@ where
                 prepare_recording_path(recording_path)?;
                 builder = builder.recording_path(recording_path);
             }
-            Ok(Some(
-                Box::new(builder.spawn()) as Box<dyn Layer<S> + Send + Sync>
-            ))
+            Ok(Some(builder.spawn().boxed()))
         },
     )
 }

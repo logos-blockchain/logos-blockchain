@@ -70,9 +70,9 @@ where
 impl<NodeId, Dispatcher, TimeBackend, ChainService, RuntimeServiceId> ServiceCore<RuntimeServiceId>
     for BlendService<NodeId, Dispatcher, TimeBackend, ChainService, RuntimeServiceId>
 where
-    NodeId: Clone + Debug + Eq + Hash + Send + Sync + node_id::TryFrom + 'static,
+    NodeId: Clone + Debug + Eq + Hash + Send + Sync + node_id::TryFrom,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Send + Sync,
-    TimeBackend: lb_time_service::backends::TimeBackend + Send,
+    TimeBackend: lb_time_service::backends::TimeBackend,
     ChainService: CryptarchiaServiceData<Tx: Send>,
     RuntimeServiceId: AsServiceId<Self>
         + AsServiceId<PreloadKmsService<RuntimeServiceId>>
@@ -86,7 +86,6 @@ where
         + Display
         + Send
         + Sync
-        + Unpin
         + 'static,
 {
     fn init(
@@ -245,7 +244,7 @@ async fn run<NodeId, Dispatcher, RuntimeServiceId>(
     local_node_id: &NodeId,
     minimum_network_sizes: &EraSchedule<NonZeroU64>,
 ) where
-    NodeId: Clone + Eq + Hash + Sync,
+    NodeId: Clone + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
 {
     loop {
@@ -355,7 +354,7 @@ mod tests {
     #[async_trait]
     impl<RuntimeServiceId> PayloadDispatcher<RuntimeServiceId> for RecordingDispatcher
     where
-        RuntimeServiceId: Send + 'static,
+        RuntimeServiceId: 'static,
     {
         type Backend = TestNetworkBackend;
         type MempoolService = TestMempoolService<RuntimeServiceId>;

@@ -27,7 +27,7 @@ impl<Tx> MempoolAdapter<Tx> {
 #[async_trait::async_trait]
 impl<Tx> MempoolAdapterTrait<Tx> for MempoolAdapter<Tx>
 where
-    Tx: Send + 'static,
+    Tx: Send,
 {
     async fn rotate_era(&mut self, _era: Era) {}
 

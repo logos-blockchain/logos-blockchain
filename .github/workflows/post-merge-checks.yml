@@ -25,15 +25,34 @@ jobs:
             label: self-hosted-linux
           - os: bladerunner-macos
             label: self-hosted-macos
-        # The node's feature combinations take about as long as every other crate's together, so they are split
-        # across two jobs. `dhat-heap` replaces jemalloc as the allocator, so the two are not checked together.
+        # The jobs run in parallel, so the packages are grouped to take about the same time in each:
+        # - node: has many feature combinations, and each one is slow to build.
+        # - tests-and-tools: the other slow packages.
+        # - rest: everything else. It excludes the packages above, so new crates land here automatically.
         shard:
-          - name: node-1-of-2
-            selection: --package logos-blockchain-node --partition 1/2 --mutually-exclusive-features dhat-heap,jemalloc
-          - name: node-2-of-2
-            selection: --package logos-blockchain-node --partition 2/2 --mutually-exclusive-features dhat-heap,jemalloc
-          - name: other-crates
-            selection: --workspace --exclude logos-blockchain-node
+          # `dhat-heap` replaces jemalloc as the allocator, so the two are not checked together.
+          - name: node
+            selection: >-
+              --package logos-blockchain-node
+              --mutually-exclusive-features dhat-heap,jemalloc
+          - name: tests-and-tools
+            selection: >-
+              --package logos-blockchain-c
+              --package logos-blockchain-config
+              --package logos-blockchain-tests
+              --package logos-blockchain-tools
+              --package blockchain-test-interop
+              --package blockchain-test-logos
+          - name: rest
+            selection: >-
+              --workspace
+              --exclude logos-blockchain-node
+              --exclude logos-blockchain-c
+              --exclude logos-blockchain-config
+              --exclude logos-blockchain-tests
+              --exclude logos-blockchain-tools
+              --exclude blockchain-test-interop
+              --exclude blockchain-test-logos
     runs-on: ${{ matrix.platform.os }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer

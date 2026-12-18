@@ -21,8 +21,7 @@ use crate::{
         },
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, Value,
-            VerifiableOperation,
-            verification_mode::{StandardMode, VerificationMode},
+            VerifiableOperation, verification_mode::StandardMode,
         },
         note_set::{NoteSetError, NoteSetIndex, NoteSets, TxNoteState},
         notes::{InputNullifiers, NoteCommitment, OutputCommitments, derive_note_nonce},
@@ -407,9 +406,7 @@ impl VerifiableOperation<StandardMode>
     }
 }
 
-impl<Mode: VerificationMode> ExecutableOperation
-    for SignedOperation<ZkChannelProveOp, Verified, Mode>
-{
+impl<Mode> ExecutableOperation for SignedOperation<ZkChannelProveOp, Verified, Mode> {
     type Context<'a> = ZkChannelProveExecutionContext<'a>;
     type Error = Error;
 

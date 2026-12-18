@@ -12,7 +12,7 @@ where
     T: Serialize,
 {
     let stream = stream.map(|item| {
-        let mut bytes = serde_json::to_vec(&item).map_err(|error| Box::new(error) as DynError)?;
+        let mut bytes = serde_json::to_vec(&item)?;
         bytes.push(b'\n');
         Ok::<_, DynError>(bytes)
     });

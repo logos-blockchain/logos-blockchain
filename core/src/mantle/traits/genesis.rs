@@ -3,8 +3,8 @@ use crate::mantle::{
     ledger::verification_mode::GenesisMode,
     notes::Note,
     ops::{SignedOperation, channel::inscribe::InscriptionOp},
-    traits::{Hashable, MantleTx},
-    transactions::{GenesisDeclarations, hash::TxHash, states::Verified},
+    traits::MantleTx,
+    transactions::{GenesisDeclarations, states::Verified},
 };
 
 pub struct GenesisOps {
@@ -15,7 +15,7 @@ pub struct GenesisOps {
 
 /// A genesis transaction as specified in the
 /// [Spec](https://lip.logos.co/blockchain/raw/bedrock-genesis-block.html).
-pub trait GenesisTx: Hashable<Hash = TxHash> + MantleTx {
+pub trait GenesisTx: MantleTx {
     fn into_genesis_ops(self) -> GenesisOps;
     fn genesis_parameters(&self) -> GenesisParameters;
     /// The initial notes, created from the distribution inscription.

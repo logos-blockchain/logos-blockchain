@@ -8,27 +8,23 @@ use crate::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, VerifiableOperation,
             verification_mode::VerificationMode,
         },
-        transactions::states::{Preverified, Unverified, VerificationState, Verified},
+        transactions::states::{Preverified, Unverified, Verified},
     },
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SignedOperation<T: ProvableOperation, State: VerificationState, Mode: VerificationMode> {
+pub struct SignedOperation<T: ProvableOperation, State, Mode> {
     operation: T,
     proof: T::Proof,
     _marker: PhantomData<(State, Mode)>,
 }
 
-impl<T: ProvableOperation, State: VerificationState, Mode: VerificationMode>
-    SignedOperation<T, State, Mode>
-{
+impl<T: ProvableOperation, State, Mode> SignedOperation<T, State, Mode> {
     /// Converts a `SignedOperation<T, State, Mode>` into a
     /// `SignedOperation<T, NewState, Mode>` without performing any
     /// verification.
     #[must_use]
-    pub(crate) fn into_state<NewState: VerificationState>(
-        self,
-    ) -> SignedOperation<T, NewState, Mode> {
+    pub(crate) fn into_state<NewState>(self) -> SignedOperation<T, NewState, Mode> {
         let Self {
             operation,
             proof,
@@ -57,14 +53,12 @@ impl<T: ProvableOperation, State: VerificationState, Mode: VerificationMode>
     /// verification.
     #[cfg(any(test, feature = "test-utils"))]
     #[must_use]
-    pub fn into_state_trusted<NewState: VerificationState>(
-        self,
-    ) -> SignedOperation<T, NewState, Mode> {
+    pub fn into_state_trusted<NewState>(self) -> SignedOperation<T, NewState, Mode> {
         self.into_state()
     }
 }
 
-impl<T: ProvableOperation, Mode: VerificationMode> SignedOperation<T, Unverified, Mode> {
+impl<T: ProvableOperation, Mode> SignedOperation<T, Unverified, Mode> {
     #[must_use]
     pub const fn new(operation: T, proof: T::Proof) -> Self {
         Self {

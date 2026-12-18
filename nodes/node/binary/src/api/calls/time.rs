@@ -16,7 +16,8 @@ pub async fn fork_digest_in_force(handle: &Handle) -> Result<ForkDigest, Error> 
 /// fingerprint is that of the fork of the next era of the deployment, the
 /// first that has not begun, or that of the era in force when the deployment
 /// holds no later era. The blocks the node proposes carry it, but for the rest
-/// of the epoch its leader starts in, when they carried another before.
+/// of the epoch its leader starts in, when the schedule it reported from before
+/// gives another one then.
 pub async fn chain_fork(handle: &Handle) -> Result<ChainForkResponseBody, Error> {
     let era =
         request::<TimeService, _>(handle, |sender| TimeServiceMessage::CurrentSlot { sender })

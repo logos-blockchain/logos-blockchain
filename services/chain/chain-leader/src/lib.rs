@@ -77,7 +77,6 @@ use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 use tracing::{Instrument as _, Level, debug, error, info, instrument, span, trace};
 use tx_selection::{TransactionSelection, block_leader_reward, select_transactions};
 
-pub use crate::wallet::LeaderWalletConfig;
 use crate::{
     blend::BlendAdapter,
     kms::{KmsAdapter as _, PreloadKmsService},
@@ -90,6 +89,7 @@ use crate::{
     relays::CryptarchiaConsensusRelays,
     schedule_fingerprint::ReportedScheduleFingerprint,
 };
+pub use crate::{schedule_fingerprint::FingerprintSchedule, wallet::LeaderWalletConfig};
 
 /// How many slots wait for the one underway before the next ones are skipped. A
 /// slot that doesn't win takes a fraction of a slot, so they only pile up
@@ -264,9 +264,9 @@ pub struct LeaderSettings {
     /// node's schedule fingerprint in an epoch is that of the next era, the
     /// first that has not begun, or that of the era in force when the schedule
     /// holds no later era. The leader reports it from the first slot of the
-    /// epoch after the one it starts in, and the one it reported before until
-    /// then ([`LeaderState`]), or that of the era in force if it has reported
-    /// none, as
+    /// epoch after the one it starts in, and until then what the schedule it
+    /// reported from before gives ([`LeaderState`]), or that of the era in
+    /// force if it has kept none, as
     /// [Readiness](https://lip.logos.co/blockchain/raw/bedrock-eras.html#readiness)
     /// describes.
     pub fork_fingerprints: EraSchedule<ForkFingerprint>,
@@ -287,12 +287,16 @@ impl StorageRecoverySettings for LeaderSettings {
 /// What the leader keeps across restarts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaderState {
-    /// The last schedule fingerprint the leader reported from the node's
-    /// schedule. When the leader starts, it keeps reporting it until the next
-    /// epoch begins, if the node's schedule fingerprint is another one then, as
-    /// after an update that changes the next era of the node's schedule. `None`
-    /// until the leader has reported one.
-    pub reported_schedule_fingerprint: Option<ForkFingerprint>,
+    /// The schedule the leader reports from, once it is the node's: the first
+    /// epoch and the fork fingerprint of each of its eras. When the leader
+    /// starts, it reports what this schedule gives until the next epoch
+    /// begins, if the node's schedule fingerprint is another one then, as after
+    /// an update that changes the next era of the node's schedule. A schedule
+    /// rather than a fingerprint, which changes when an era begins, so that a
+    /// leader stopped across the start of an era reports what the other nodes
+    /// of its schedule report when it starts again. `None` until the leader has
+    /// reported from the node's schedule.
+    pub reported_schedule: Option<FingerprintSchedule>,
 }
 
 impl ServiceState for LeaderState {
@@ -304,25 +308,24 @@ impl ServiceState for LeaderState {
     }
 }
 
-/// Keeps the schedule fingerprint the leader reports across restarts, once it
-/// is the node's own and unless it is kept already.
-fn keep_reported_schedule_fingerprint(
+/// Keeps the schedule the leader reports from across restarts, once it is the
+/// node's and unless it is kept already.
+fn keep_reported_schedule(
     reported: &ReportedScheduleFingerprint,
     state: &mut LeaderState,
     state_updater: &StateUpdater<Option<LeaderState>>,
 ) {
-    let Some(schedule_fingerprint) = reported.fingerprint_to_keep() else {
+    let Some(schedule) = reported.schedule_to_keep() else {
         return;
     };
-    if state.reported_schedule_fingerprint == Some(schedule_fingerprint) {
+    if state.reported_schedule.as_ref() == Some(schedule) {
         return;
     }
-    state.reported_schedule_fingerprint = Some(schedule_fingerprint);
+    state.reported_schedule = Some(schedule.clone());
     state_updater.update(Some(state.clone()));
-    info!(
+    debug!(
         target: LOG_TARGET,
-        %schedule_fingerprint,
-        "Reporting the node's schedule fingerprint"
+        "Keeping the node's schedule to report its fingerprint from across restarts"
     );
 }
 
@@ -336,23 +339,7 @@ pub struct CryptarchiaLeader<
     ChainNetwork,
     Wallet,
     RuntimeServiceId,
-> where
-    BlendService: lb_blend_service::ServiceComponents,
-    Mempool: RecoverableMempool<BlockId = HeaderId, Key = TxHash>,
-    Mempool::Storage: MempoolStorageAdapter<RuntimeServiceId> + Clone + Send + Sync,
-    Mempool::RecoveryState: Serialize + DeserializeOwned,
-    Mempool::Settings: Clone,
-    Mempool::Item: Clone + Eq + Debug + 'static,
-    Mempool::Item: SignedMantleTx<Preverified, StandardMode>,
-    MempoolNetAdapter:
-        MempoolNetworkAdapter<RuntimeServiceId, Payload = Mempool::Item, Key = Mempool::Key>,
-    <MempoolNetAdapter as MempoolNetworkAdapter<RuntimeServiceId>>::Settings: Send + Sync,
-    TimeBackend: lb_time_service::backends::TimeBackend,
-    TimeBackend::Settings: Clone + Send + Sync + 'static,
-    CryptarchiaService: CryptarchiaServiceData,
-    ChainNetwork: ChainNetworkServiceData,
-    Wallet: lb_wallet_service::api::WalletServiceData,
-{
+> {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     state: LeaderState,
 }
@@ -377,21 +364,6 @@ impl<
         Wallet,
         RuntimeServiceId,
     >
-where
-    BlendService: lb_blend_service::ServiceComponents,
-    Mempool: RecoverableMempool<BlockId = HeaderId, Key = TxHash>,
-    Mempool::RecoveryState: Serialize + DeserializeOwned,
-    Mempool::Storage: MempoolStorageAdapter<RuntimeServiceId> + Clone + Send + Sync,
-    Mempool::Settings: Clone,
-    Mempool::Item: SignedMantleTx<Preverified, StandardMode> + Clone + Eq + Debug,
-    MempoolNetAdapter:
-        MempoolNetworkAdapter<RuntimeServiceId, Payload = Mempool::Item, Key = Mempool::Key>,
-    <MempoolNetAdapter as MempoolNetworkAdapter<RuntimeServiceId>>::Settings: Send + Sync,
-    TimeBackend: lb_time_service::backends::TimeBackend,
-    TimeBackend::Settings: Clone + Send + Sync + 'static,
-    CryptarchiaService: CryptarchiaServiceData,
-    ChainNetwork: ChainNetworkServiceData,
-    Wallet: lb_wallet_service::api::WalletServiceData,
 {
     type Settings = LeaderSettings;
     type State = LeaderState;
@@ -588,13 +560,16 @@ where
         let mut state = core::mem::take(&mut self.state);
         let mut reported_schedule_fingerprint = ReportedScheduleFingerprint::starting_in(
             current_slot_tick.epoch,
-            fork_fingerprints,
-            state.reported_schedule_fingerprint,
+            &fork_fingerprints,
+            state.reported_schedule.clone(),
         );
-        if reported_schedule_fingerprint
-            .fingerprint_to_keep()
-            .is_none()
-        {
+        if reported_schedule_fingerprint.schedule_to_keep().is_some() {
+            info!(
+                target: LOG_TARGET,
+                schedule_fingerprint = %reported_schedule_fingerprint.reported(),
+                "Reporting the node's schedule fingerprint"
+            );
+        } else {
             info!(
                 target: LOG_TARGET,
                 reported = %reported_schedule_fingerprint.reported(),
@@ -602,11 +577,7 @@ where
                 "Reporting another schedule fingerprint than the node's until the next epoch begins"
             );
         }
-        keep_reported_schedule_fingerprint(
-            &reported_schedule_fingerprint,
-            &mut state,
-            &state_updater,
-        );
+        keep_reported_schedule(&reported_schedule_fingerprint, &mut state, &state_updater);
 
         // Proposals take seconds of proving, so the loop polls the one underway
         // along with its other inputs, to see every slot.
@@ -664,13 +635,14 @@ where
                             relays.mempool_adapter_mut().rotate_era(era).await;
                             current_era = era;
                         }
+                        let reported_before = reported_schedule_fingerprint.reported();
                         reported_schedule_fingerprint.advance_to(epoch);
-                        keep_reported_schedule_fingerprint(
-                            &reported_schedule_fingerprint,
-                            &mut state,
-                            &state_updater,
-                        );
-                        if slots.try_send((slot, reported_schedule_fingerprint.reported())).is_err() {
+                        keep_reported_schedule(&reported_schedule_fingerprint, &mut state, &state_updater);
+                        let schedule_fingerprint = reported_schedule_fingerprint.reported();
+                        if schedule_fingerprint != reported_before {
+                            info!(target: LOG_TARGET, %schedule_fingerprint, "Reporting the node's schedule fingerprint");
+                        }
+                        if slots.try_send((slot, schedule_fingerprint)).is_err() {
                             metrics::consensus_proposals_create_failed("slots_queue_full");
                             error!(target: LOG_TARGET, "Too many slots waiting for the one underway: skipping {slot:?}");
                         }
@@ -1206,7 +1178,13 @@ mod tests {
         for state in [
             LeaderState::default(),
             LeaderState {
-                reported_schedule_fingerprint: Some(ForkFingerprint::new([0x88, 0x99])),
+                reported_schedule: Some(
+                    FingerprintSchedule::try_from(vec![
+                        (Epoch::new(0), ForkFingerprint::new([0x00, 0x01])),
+                        (Epoch::new(100), ForkFingerprint::new([0x88, 0x99])),
+                    ])
+                    .unwrap(),
+                ),
             },
         ] {
             let bytes = state.to_bytes().unwrap();

@@ -11,7 +11,7 @@ use crate::{
         ledger::{
             Declarations, ExecutableOperation, PreverifiableOperation, ProvableOperation,
             ProviderIndex, VerifiableOperation,
-            verification_mode::{GenesisMode, StandardMode, VerificationMode},
+            verification_mode::{GenesisMode, StandardMode},
         },
         note_set::{NoteSets, TxNoteState},
         ops::{OpId, SignedOperation, ZkAndEd25519Proof, zk_transfer::defer_zk_transfer},
@@ -235,7 +235,7 @@ impl VerifiableOperation<GenesisMode> for SignedOperation<SDPDeclareOp, Preverif
     }
 }
 
-impl<Mode: VerificationMode> ExecutableOperation for SignedOperation<SDPDeclareOp, Verified, Mode> {
+impl<Mode> ExecutableOperation for SignedOperation<SDPDeclareOp, Verified, Mode> {
     type Context<'a> = SDPDeclareExecutionContext;
     type Error = SdpError;
 

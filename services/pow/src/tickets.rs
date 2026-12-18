@@ -143,8 +143,8 @@ impl TicketGenerator {
     ) -> Result<Self, lb_chain_service::api::ApiError>
     where
         CryptarchiaServiceData:
-            Send + Sync + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
-        Tx: Send + 'static,
+            Send + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
+        Tx: Send,
     {
         let stream = BroadcastStream::new(cryptarchia_api.subscribe_new_blocks().await?);
         let processed_block_stream: Pin<
@@ -258,8 +258,8 @@ async fn process_block_event<Tx, CryptarchiaServiceData>(
 ) -> Option<(EpochState, LedgerState, ProcessedBlockEvent)>
 where
     CryptarchiaServiceData:
-        Send + Sync + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
-    Tx: Send + 'static,
+        Send + overwatch::services::ServiceData<Message = ConsensusMsg<Tx>> + 'static,
+    Tx: Send,
 {
     match event {
         Ok(event @ ProcessedBlockEvent { block_id, .. }) => {
@@ -814,11 +814,8 @@ mod tests {
     async fn poll_terminates_on_closed_upstream_dropping_active_searches() {
         // Even with a search still running, a closed upstream terminates the
         // generator: we want to stop mining, not keep churning on old blocks.
-        let mut tickets_search = StreamMap::new();
-        tickets_search.insert(
-            HeaderId::from([1u8; 32]),
-            Box::pin(stream::pending()) as WinnerTicketStream,
-        );
+        let mut tickets_search: StreamMap<HeaderId, WinnerTicketStream> = StreamMap::new();
+        tickets_search.insert(HeaderId::from([1u8; 32]), Box::pin(stream::pending()));
         let mut generator = TicketGenerator {
             processed_block_stream: no_blocks(),
             tickets_search,

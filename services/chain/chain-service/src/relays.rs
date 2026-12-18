@@ -1,15 +1,12 @@
 use std::fmt::{Debug, Display};
 
-use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::{BlockBroadcastMsg, BlockBroadcastService};
-use lb_core::mantle::traits::{PreverifiedMantleTransaction, StorageSize};
 use lb_storage_service::{StorageService, api::StorageApi};
 use lb_time_service::{TimeService, TimeServiceMessage};
 use overwatch::{
     OpaqueServiceResourcesHandle,
     services::{AsServiceId, relay::OutboundRelay},
 };
-use serde::{Serialize, de::DeserializeOwned};
 
 use crate::CryptarchiaConsensus;
 
@@ -44,26 +41,10 @@ impl<Tx> CryptarchiaConsensusRelays<Tx> {
         >,
     ) -> Self
     where
-        Tx: PreverifiedMantleTransaction
-            + Debug
-            + Clone
-            + Eq
-            + Serialize
-            + DeserializeOwned
-            + BinaryEncode
-            + BinaryDecode<Context = u32>
-            + Send
-            + Sync
-            + Unpin
-            + 'static
-            + StorageSize,
         TimeBackend: lb_time_service::backends::TimeBackend,
-        TimeBackend::Settings: Clone + Send + Sync + 'static,
         RuntimeServiceId: Debug
             + Sync
-            + Send
             + Display
-            + 'static
             + AsServiceId<BlockBroadcastService<RuntimeServiceId>>
             + AsServiceId<StorageService<RuntimeServiceId>>
             + AsServiceId<TimeService<TimeBackend, RuntimeServiceId>>,

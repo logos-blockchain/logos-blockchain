@@ -34,9 +34,6 @@ const LOG_TARGET: &str = kms::SERVICE;
 pub struct KMSService<Backend, RuntimeServiceId>
 where
     Backend: KMSBackend + 'static,
-    Backend::KeyId: Debug,
-    Backend::Key: Debug,
-    Backend::Settings: Clone,
 {
     backend: Backend,
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
@@ -45,9 +42,6 @@ where
 impl<Backend, RuntimeServiceId> ServiceData for KMSService<Backend, RuntimeServiceId>
 where
     Backend: KMSBackend + 'static,
-    Backend::KeyId: Debug,
-    Backend::Key: Debug,
-    Backend::Settings: Clone,
 {
     type Settings = Backend::Settings;
     type State = NoState<Self::Settings>;

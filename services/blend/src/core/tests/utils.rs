@@ -332,7 +332,7 @@ pub struct TestPayloadDispatcher;
 #[async_trait]
 impl<RuntimeServiceId> PayloadDispatcher<RuntimeServiceId> for TestPayloadDispatcher
 where
-    RuntimeServiceId: Send + 'static,
+    RuntimeServiceId: 'static,
 {
     type Backend = TestNetworkBackend;
     type ChainNetworkService = TestChainNetworkService<RuntimeServiceId>;

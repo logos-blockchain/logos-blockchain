@@ -31,7 +31,6 @@ pub struct CryptarchiaConsensusRelays<BlendService, Mempool, MempoolNetAdapter, 
 where
     BlendService: ServiceData,
     Mempool: RecoverableMempool<BlockId = HeaderId, Key = TxHash>,
-    MempoolNetAdapter: MempoolNetworkAdapter<RuntimeServiceId>,
 {
     blend_relay: BlendRelay<BlendService>,
     mempool_adapter: adapter::MempoolAdapter<Mempool::Item>,

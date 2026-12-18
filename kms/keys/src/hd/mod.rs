@@ -261,6 +261,6 @@ fn blake2b512(
 ///
 /// Replace with `a.div_exact(b)` once `usize::div_exact` is stabilized.
 const fn div_exact(a: usize, b: usize) -> usize {
-    assert!(a.is_multiple_of(b));
+    assert!(a.is_multiple_of(b), "the division must be exact");
     a / b
 }

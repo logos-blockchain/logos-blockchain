@@ -18,8 +18,7 @@ use crate::{
         gas::{Gas, GasOverflow, GasProfile, OpGasCalculator, OpGasContext},
         ledger::{
             ExecutableOperation, PreverifiableOperation, ProvableOperation, Value,
-            VerifiableOperation,
-            verification_mode::{StandardMode, VerificationMode},
+            VerifiableOperation, verification_mode::StandardMode,
         },
         note_set::{NoteSetError, NoteSetIndex, NoteSets, TxNoteState},
         notes::{InputNullifiers, Note, OutputCommitments},
@@ -169,7 +168,7 @@ pub struct TransferExecutionContext<'a> {
     pub tx_notes: &'a mut TxNoteState,
 }
 
-impl<Mode: VerificationMode> ExecutableOperation for SignedOperation<TransferOp, Verified, Mode> {
+impl<Mode> ExecutableOperation for SignedOperation<TransferOp, Verified, Mode> {
     type Context<'a> = TransferExecutionContext<'a>;
     type Error = TransferError;
 

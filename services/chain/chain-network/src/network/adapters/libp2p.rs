@@ -43,10 +43,7 @@ type BlockDownloadStream<Tx> = BoxedStream<BlockStreamItem<Tx>>;
 const LOG_TARGET: &str = chain::network::LIBP2P;
 
 #[derive(Clone)]
-pub struct LibP2pAdapter<Tx, RuntimeServiceId>
-where
-    Tx: Clone + Eq,
-{
+pub struct LibP2pAdapter<Tx, RuntimeServiceId> {
     network_relay: OutboundRelay<BackendNetworkMsg<Libp2p, RuntimeServiceId>>,
     settings: LibP2pAdapterSettings,
     /// The era the adapter is in.
@@ -121,10 +118,7 @@ where
     )
 }
 
-impl<Tx, RuntimeServiceId> LibP2pAdapter<Tx, RuntimeServiceId>
-where
-    Tx: Clone + Eq + Serialize,
-{
+impl<Tx, RuntimeServiceId> LibP2pAdapter<Tx, RuntimeServiceId> {
     // Requests a blocks stream from a single peer and validates the first item
     // before this peer is considered a successful candidate by `select_ok`.
     //
@@ -221,7 +215,7 @@ where
             return Err(Box::new(error));
         }
 
-        let connected_peers = receiver.await.map_err(|e| Box::new(e) as DynError)?;
+        let connected_peers = receiver.await?;
         Ok(connected_peers)
     }
 
@@ -238,7 +232,7 @@ where
             return Err(Box::new(error));
         }
 
-        receiver.await.map_err(|e| Box::new(e) as DynError)
+        receiver.await.map_err(DynError::from)
     }
 
     async fn get_discovered_peers(
@@ -256,7 +250,7 @@ where
             return Err(Box::new(error));
         }
 
-        let discovered_peers = receiver.await.map_err(|e| Box::new(e) as DynError)?;
+        let discovered_peers = receiver.await?;
 
         Ok(discovered_peers)
     }
@@ -535,14 +529,11 @@ where
 
         let era_schedule = self.settings.era_schedule.clone();
         let stream = receiver.await?;
-        let stream = stream
-            .map_err(|e| Box::new(e) as DynError)
-            .map(move |result| {
-                let bytes = result?;
-                let block: Self::Block =
-                    decode_block(&bytes, &era_schedule).map_err(|e| Box::new(e) as DynError)?;
-                Ok((block.header().id(), block))
-            });
+        let stream = stream.map_err(DynError::from).map(move |result| {
+            let bytes = result?;
+            let block: Self::Block = decode_block(&bytes, &era_schedule)?;
+            Ok((block.header().id(), block))
+        });
 
         Ok(Box::new(stream))
     }

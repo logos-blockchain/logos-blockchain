@@ -1,4 +1,4 @@
-use std::{collections::HashMap, hash::BuildHasher, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use lb_core::sdp::ServiceType;
 use lb_libp2p::{Multiaddr, PeerId, Protocol};
@@ -457,7 +457,7 @@ pub fn build_user_wallets(
     Ok(wallet_info)
 }
 
-pub fn insert_started_node_info<S: BuildHasher>(
+pub fn insert_started_node_info<S>(
     world: &mut CucumberWorld,
     logical_node_name: &str,
     started_node: StartedNode<LbcEnv>,

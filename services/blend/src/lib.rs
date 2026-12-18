@@ -91,7 +91,6 @@ pub struct BlendService<
     RuntimeServiceId,
 > where
     CoreService: ServiceData + CoreServiceComponents<RuntimeServiceId>,
-    EdgeService: EdgeServiceComponents,
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     _phantom: PhantomData<(
@@ -115,7 +114,6 @@ impl<CoreService, EdgeService, BroadcastService, SdpService, WalletService, Runt
     >
 where
     CoreService: ServiceData + CoreServiceComponents<RuntimeServiceId>,
-    EdgeService: EdgeServiceComponents,
 {
     type Settings = OrchestratorSettings;
     type State = NoState<Self::Settings>;

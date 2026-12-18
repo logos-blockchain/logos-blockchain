@@ -259,10 +259,7 @@ impl<Tx> StorageApi<Tx> {
         .await
     }
 
-    pub async fn remove_transactions(&self, hashes: &[TxHash]) -> Result<(), DynError>
-    where
-        Tx: Hashable<Hash: Into<TxHash>>,
-    {
+    pub async fn remove_transactions(&self, hashes: &[TxHash]) -> Result<(), DynError> {
         self.relay
             .send(StorageMsg::RemoveTransactions {
                 tx_hashes: hashes.to_vec(),

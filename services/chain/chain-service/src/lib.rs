@@ -606,7 +606,7 @@ impl Cryptarchia {
         current_slot: Slot,
     ) -> Result<BlockWithVerifiedHeader<Tx>, Error>
     where
-        Tx: StorageSize + lb_core::mantle::traits::Hashable<Hash = TxHash>,
+        Tx: lb_core::mantle::traits::Hashable<Hash = TxHash>,
     {
         let header = StatelessVerifiedBlockHeader::new(
             block.header().clone(),
@@ -733,7 +733,10 @@ impl Cryptarchia {
     ///
     /// It is for the Bootstrapping mode, in which the LIB does not move.
     pub(crate) fn keep_recent_ledger_states(&mut self) {
-        debug_assert!(self.is_bootstrapping());
+        debug_assert!(
+            self.is_bootstrapping(),
+            "only Bootstrapping, whose LIB does not move, keeps the recent ledger states"
+        );
 
         let mut blocks = self.consensus.blocks_down_to_lib_candidates();
         blocks.insert(self.lib());
@@ -809,11 +812,7 @@ impl From<GenesisBlock> for StartingState {
 /// The chain service. `NullifierStore` is the store of the nullifier trees of
 /// the ledger states, which the service opens from
 /// [`CryptarchiaSettings::nullifier_store`].
-pub struct CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId>
-where
-    Tx: PreverifiedMantleTransaction + Clone + Eq + Debug,
-    TimeBackend: lb_time_service::backends::TimeBackend,
-{
+pub struct CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId> {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     new_block_subscription_sender: broadcast::Sender<ProcessedBlockEvent>,
     lib_subscription_sender: broadcast::Sender<LibUpdate>,
@@ -825,9 +824,6 @@ where
 
 impl<Tx, TimeBackend, NullifierStore, RuntimeServiceId> ServiceData
     for CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId>
-where
-    Tx: PreverifiedMantleTransaction + Clone + Eq + Debug,
-    TimeBackend: lb_time_service::backends::TimeBackend,
 {
     type Settings = CryptarchiaSettings;
     type State = CryptarchiaConsensusState;
@@ -856,7 +852,6 @@ where
         + Unpin
         + 'static,
     TimeBackend: lb_time_service::backends::TimeBackend,
-    TimeBackend::Settings: Clone + Send + Sync + 'static,
     RuntimeServiceId: Debug
         + Clone
         + Send
@@ -1054,8 +1049,7 @@ where
         + Sync
         + Unpin
         + 'static,
-    TimeBackend: lb_time_service::backends::TimeBackend,
-    RuntimeServiceId: Display + AsServiceId<Self> + 'static,
+    RuntimeServiceId: Display + AsServiceId<Self>,
 {
     fn settings(&self) -> CryptarchiaSettings {
         self.service_resources_handle

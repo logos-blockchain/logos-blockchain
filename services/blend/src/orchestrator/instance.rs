@@ -1,8 +1,5 @@
 use core::{num::NonZeroU64, time::Duration};
-use std::{
-    fmt::{Debug, Display},
-    hash::Hash,
-};
+use std::fmt::{Debug, Display};
 
 use lb_blend::scheduling::epoch::EpochEvent;
 use lb_log_targets::diagnostic::BLEND_REACHABILITY;
@@ -157,10 +154,7 @@ where
         event: EpochEvent<MembershipInfo<NodeId>>,
         overwatch_handle: &OverwatchHandle<RuntimeServiceId>,
         minimum_network_size: NonZeroU64,
-    ) -> Result<Self, orchestrator::Error<CoreService::Message>>
-    where
-        NodeId: Eq + Hash,
-    {
+    ) -> Result<Self, orchestrator::Error<CoreService::Message>> {
         match event {
             EpochEvent::NewEpoch(membership_info) => {
                 self.transition(

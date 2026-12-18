@@ -948,6 +948,92 @@ async fn a_block_failing_to_be_stored_is_applied_once_the_storage_recovers() {
     assert_eq!(cryptarchia.tip(), id);
 }
 
+/// A block write that `RocksDB` itself refuses (here a read-only database)
+/// fails the apply, leaves the chain and its subscribers untouched, and the
+/// same block applies once the database accepts writes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_block_write_can_be_retried() {
+    let db_dir = TempDir::new().unwrap();
+    let settings = RocksBackendSettings {
+        db_path: db_dir.path().join("db"),
+        read_only: false,
+        column_family: None,
+    };
+    drop(RocksBackend::new(settings.clone()).unwrap());
+    let read_only = RocksBackend::new(RocksBackendSettings {
+        read_only: true,
+        ..settings.clone()
+    })
+    .unwrap();
+
+    let (storage_tx, mut storage_rx) = mpsc::channel(10);
+    let storage_svc = tokio::spawn(async move {
+        let first = storage_rx.recv().await.unwrap();
+        assert!(matches!(first, StorageMsg::StoreBlockData { .. }));
+        StorageService::<TestRuntimeServiceId>::handle_storage_message(first, &read_only);
+        drop(read_only);
+
+        let writable = RocksBackend::new(settings).unwrap();
+        while let Some(msg) = storage_rx.recv().await {
+            StorageService::<TestRuntimeServiceId>::handle_storage_message(msg, &writable);
+        }
+    });
+
+    let (broadcast_tx, _broadcast_rx) = mpsc::channel(10);
+    let (time_tx, _time_rx) = mpsc::channel(10);
+    let relays = CryptarchiaConsensusRelays::<SignedOps<Preverified, StandardMode>>::new(
+        OutboundRelay::new(broadcast_tx),
+        StorageApi::new(OutboundRelay::new(storage_tx)),
+        OutboundRelay::new(time_tx),
+    );
+    let (new_block_tx, mut new_block_rx) = broadcast::channel(10);
+    let (lib_tx, mut lib_rx) = broadcast::channel(10);
+
+    let (mut cryptarchia, block) = test_chain_with_next_block();
+    let initial_info = cryptarchia.info();
+    let (id, slot) = (block.header().id(), block.header().slot());
+    let storage = relays.storage();
+
+    let failure = verify_and_process_block(
+        &mut cryptarchia,
+        block.clone(),
+        slot,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .err()
+    .expect("the write to read-only storage must fail");
+
+    assert!(matches!(
+        apply_block_api_error(failure, id),
+        ApiError::Storage { id: failed, reason } if failed == id && reason.contains("RocksDB error")
+    ));
+    assert_eq!(cryptarchia.info(), initial_info);
+    assert!(new_block_rx.try_recv().is_err());
+    assert!(lib_rx.try_recv().is_err());
+    assert!(storage.get_block_bytes(&id).await.unwrap().is_none());
+
+    verify_and_process_block(
+        &mut cryptarchia,
+        block,
+        slot,
+        &relays,
+        &new_block_tx,
+        &lib_tx,
+    )
+    .await
+    .expect("the same block applies once storage accepts writes");
+
+    assert_eq!(cryptarchia.tip(), id);
+    assert_eq!(new_block_rx.try_recv().unwrap().block_id, id);
+    assert!(storage.get_block_bytes(&id).await.unwrap().is_some());
+
+    drop(relays);
+    storage_svc.await.unwrap();
+}
+
 /// The nullifier tree reads its store while a block is applied: a failure there
 /// is a storage failure, while a nullifier the tree refuses is the block's.
 #[test]

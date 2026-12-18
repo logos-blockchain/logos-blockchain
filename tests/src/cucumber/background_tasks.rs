@@ -285,7 +285,7 @@ impl CucumberWorld {
     pub(super) fn spawn_background_task<F, Fut>(&mut self, name: &str, task: F) -> StepResult
     where
         F: FnOnce(tokio_watch::Receiver<bool>) -> Fut + Send + 'static,
-        Fut: Future<Output = StepResult> + Send + 'static,
+        Fut: Future<Output = StepResult> + Send,
     {
         if self.background_tasks.tasks.contains_key(name) {
             return Err(StepError::LogicalError {

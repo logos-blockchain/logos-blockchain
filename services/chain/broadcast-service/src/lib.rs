@@ -49,7 +49,7 @@ impl<RuntimeServiceId> ServiceData for BlockBroadcastService<RuntimeServiceId> {
 #[async_trait]
 impl<RuntimeServiceId> ServiceCore<RuntimeServiceId> for BlockBroadcastService<RuntimeServiceId>
 where
-    RuntimeServiceId: AsServiceId<Self> + Clone + Display + Send + Sync + 'static,
+    RuntimeServiceId: AsServiceId<Self> + Display + Send,
 {
     fn init(
         service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
