@@ -26,6 +26,7 @@ use crate::{
             RequiredProofOfSelectionVerificationInputs,
         },
     },
+    fixtures::FIXTURE_LAYOUT,
     input::EncapsulationInput,
     message::{
         blending_header::BLENDING_HEADER_ENCODED_SIZE,
@@ -1035,12 +1036,14 @@ fn the_dummy_proof_of_quota_is_drawn_afresh_with_its_key_nullifier_below_the_mod
 
 #[test]
 fn the_reference_message_decapsulates_at_every_hop() {
-    // Layer `i` (from `0`) of `three_layer_message` has the recipient key
+    // Layer `i` (from `0`) of the well-known message has the recipient key
     // `[1 + 3i; 32]`, so the hops use them from the outermost layer in.
     let recipient = |seed: u8| UnsecuredEd25519Key::from_bytes(&[seed; 32]).derive_x25519();
-    let mut message =
-        deserialize_encapsulated_message(&hex::decode(THREE_LAYER_MESSAGE).unwrap(), &layout(3))
-            .unwrap()
+    let mut message = deserialize_encapsulated_message(
+        &hex::decode(include_str!("../fixtures/encapsulated_message.hex").trim()).unwrap(),
+        &FIXTURE_LAYOUT,
+    )
+    .unwrap()
             .verify_public_header(&NeverFailingProofsVerifier)
             .unwrap();
     for seed in [7, 4] {
@@ -1072,8 +1075,9 @@ fn the_reference_message_decapsulates_at_every_hop() {
         fully_decapsulated_message.payload_type(),
         PayloadType::BlockProposal
     );
-    assert_eq!(
-        fully_decapsulated_message.payload_body(),
-        [0xAA; PAYLOAD_BODY_SIZE as usize]
-    );
+    let body = fully_decapsulated_message.payload_body();
+    let prefix = b"well-known blend message payload";
+    assert_eq!(body.len(), usize::from(FIXTURE_LAYOUT.payload_body_size));
+    assert!(body.starts_with(prefix));
+    assert!(body[prefix.len()..].iter().all(|&byte| byte == 0xAA));
 }
