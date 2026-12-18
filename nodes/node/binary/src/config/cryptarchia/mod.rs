@@ -164,7 +164,7 @@ pub(crate) fn ledger_config_for_era(
 ) -> Result<lb_ledger::Config, InvalidDeployment> {
     let EraRuleset::V1(parameters) = &era.ruleset;
     let deployment = &parameters.cryptarchia;
-    let blend_rewards_params = parameters.blend_reward_params();
+    let blend_rewards_params = parameters.blend_reward_params(&era.derived);
     Ok(lb_ledger::Config {
         consensus_config: deployment.consensus_config()?,
         max_transactions: deployment.max_transactions.get(),

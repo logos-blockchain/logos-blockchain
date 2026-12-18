@@ -38,7 +38,7 @@ use lb_blend::{
     },
 };
 use lb_chain_service::Epoch;
-use lb_core::crypto::ZkHash;
+use lb_core::{blend::DataMessageQuotas, crypto::ZkHash};
 use lb_cryptarchia_engine::Era;
 use lb_groth16::{AdditiveGroup as _, Fr, fr_from_bytes_unchecked, fr_to_bytes};
 use lb_key_management_system_service::keys::{Ed25519PublicKey, UnsecuredEd25519Key};
@@ -118,7 +118,8 @@ pub fn settings(
             num_blend_layers: NonZeroUsize::MIN,
             payload_body_size: PAYLOAD_BODY_SIZE,
             minimum_network_size,
-            data_replication_factor,
+            data_message_quotas: DataMessageQuotas::new(NonZeroUsize::MIN, data_replication_factor)
+                .unwrap(),
             activity_threshold_sensitivity: 1,
         },
         RuntimeComponents {
@@ -477,7 +478,7 @@ pub fn new_epoch_info(
         poq_leadership_public_inputs: LeaderInputs {
             pol_eligible_aged: ZkHash::ZERO,
             pol_epoch_nonce: fr_from_bytes_unchecked(&epoch.into_inner().to_le_bytes()),
-            message_quota: settings.epoch_leadership_quota(),
+            message_quota: settings.data_message_quotas.leadership(),
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
             pol_window_first_slot: 0,

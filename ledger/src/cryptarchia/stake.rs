@@ -205,7 +205,11 @@ mod tests {
                             .unwrap(),
                         cover_replication_factor: 0,
                         num_blend_layers: 1.try_into().unwrap(),
-                        data_replication_factor: 0,
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            1.try_into().unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         minimum_network_size: 1.try_into().unwrap(),
                         activity_threshold_sensitivity: 1,
                     },

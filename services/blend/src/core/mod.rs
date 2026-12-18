@@ -627,7 +627,7 @@ where
                         poq_leadership_public_inputs: LeaderInputs {
                             pol_eligible_aged: aged,
                             pol_epoch_nonce: nonce,
-                            message_quota: config.epoch_leadership_quota(),
+                            message_quota: config.data_message_quotas.leadership(),
                             lottery_0,
                             lottery_1,
                             pol_window_first_slot: first_slot.into_inner(),
@@ -635,7 +635,7 @@ where
                         },
                         poq_pow_public_inputs: PowInputs {
                             pow_blend_difficulty: pow_difficulty,
-                            pow_quota: config.epoch_pow_quota(),
+                            pow_quota: config.data_message_quotas.pow(),
                         },
                     },
                     core_poq_generator,
@@ -1280,9 +1280,7 @@ where
             )
         }
         ServiceMessage::Blend(DataPayload::BlockProposal(proposal)) => {
-            let copies = NonZeroU64::new(blend_config.data_replication_factor.strict_add(1))
-                .expect("A block proposal is always sent at least once.");
-            pending_proposals.queue(proposal, copies);
+            pending_proposals.queue(proposal, blend_config.data_message_quotas.copies());
             recovery_checkpoint
         }
         ServiceMessage::GetNetworkInfo { reply } => {

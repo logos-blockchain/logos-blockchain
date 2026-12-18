@@ -8,7 +8,7 @@ use lb_blend_crypto::merkle::MerkleTree;
 use lb_blend_message::reward::{BlendingToken, BlendingTokenEvaluation};
 use lb_blend_proofs::{
     quota::{
-        Quota, VerifiedProofOfQuota,
+        VerifiedProofOfQuota,
         inputs::prove::{
             PrivateInputs, PublicInputs,
             private::ProofOfCoreQuotaInputs,
@@ -63,18 +63,13 @@ pub fn generate_activity_proof(
         SINGLE_NODE_SNAPSHOT_SIZE,
     )
     .expect("Core Quota must fit within the width the `PoQ` circuit allows.");
-    let num_blend_layers = blend_params.num_blend_layers.get();
-    let message_quota = Quota::try_new(
-        num_blend_layers + (num_blend_layers * blend_params.data_replication_factor),
-    )
-    .expect("Leader Quota must fit within the width the `PoQ` circuit allows.");
     // Match `RewardsParameters::leader_inputs(target_epoch_state, ..)`: the
     // target snapshot's `proof_verifier` was constructed with these values,
     // so any proof must reproduce them exactly.
     let leader_inputs = LeaderInputs {
         pol_eligible_aged: target_epoch_state.eligible_root(),
         pol_epoch_nonce: *target_epoch_state.nonce(),
-        message_quota,
+        message_quota: blend_params.data_message_quotas.leadership(),
         lottery_0: target_epoch_state.lottery_0,
         lottery_1: target_epoch_state.lottery_1,
         pol_window_first_slot: target_epoch_slots.start().into_inner(),
@@ -106,7 +101,7 @@ pub fn generate_activity_proof(
         // exactly, even though this proof takes the core branch.
         pow: PowInputs {
             pow_blend_difficulty: target_epoch_state.blend_pow_difficulty,
-            pow_quota: message_quota,
+            pow_quota: blend_params.data_message_quotas.pow(),
         },
     };
     for message_release_index in public_inputs.core.quota.values_range() {

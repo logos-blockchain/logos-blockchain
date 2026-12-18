@@ -2003,7 +2003,11 @@ fn ledger_config_with_uncles(
                     cover_replication_factor: 0,
                     num_blend_layers: 3.try_into().unwrap(),
                     minimum_network_size: 1.try_into().unwrap(),
-                    data_replication_factor: 0,
+                    data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                        3.try_into().unwrap(),
+                        0,
+                    )
+                    .unwrap(),
                     activity_threshold_sensitivity: 1,
                 },
             },

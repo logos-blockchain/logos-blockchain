@@ -11,9 +11,10 @@ pub mod mempool;
 pub mod time;
 
 use self::{
-    blend::Settings as BlendDeploymentSettings,
+    blend::{DerivedSettings as BlendDerivedSettings, Settings as BlendDeploymentSettings},
     cryptarchia::Settings as CryptarchiaDeploymentSettings,
-    mempool::Settings as MempoolDeploymentSettings, time::Settings as TimeDeploymentSettings,
+    mempool::Settings as MempoolDeploymentSettings,
+    time::Settings as TimeDeploymentSettings,
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -28,14 +29,24 @@ impl Parameters {
     /// Checks the values of the era's parameters, each alone and together, and
     /// against those of the era before it, `previous`, if there is one: the
     /// values the specifications rule out, and those the node could not run
-    /// with. Refuses the first found invalid.
-    pub(super) fn validate(&self, previous: Option<&Self>) -> Result<(), InvalidDeployment> {
-        self.cryptarchia
+    /// with. Refuses the first found invalid, and gives the values derived from
+    /// the parameters that only valid ones have.
+    pub(super) fn validate(
+        &self,
+        previous: Option<&Self>,
+    ) -> Result<DerivedParameters, InvalidDeployment> {
+        let blend_payload_body_size = self
+            .cryptarchia
             .validate(previous.map(|previous| &previous.cryptarchia))?;
-        self.blend.validate(
+        let blend = self.blend.validate(
             self.cryptarchia.slots_per_epoch(),
-            &self.time.slot_duration(),
-        )
+            self.cryptarchia.average_slots_per_block(),
+            self.time.slot_duration_in_seconds,
+        )?;
+        Ok(DerivedParameters {
+            blend,
+            blend_payload_body_size,
+        })
     }
 
     #[must_use]
@@ -43,9 +54,34 @@ impl Parameters {
         self.blend.round_duration(&self.time.slot_duration())
     }
 
+    /// The parameters Blend rewards are computed with in the era, by the
+    /// values `derived` from these parameters.
     #[must_use]
-    pub fn blend_reward_params(&self) -> RewardsParameters {
-        self.blend.rewards_params(&self.cryptarchia, &self.time)
+    pub fn blend_reward_params(&self, derived: &DerivedParameters) -> RewardsParameters {
+        self.blend.rewards_params(&self.cryptarchia, &derived.blend)
+    }
+}
+
+/// The values an era runs with that its parameters give only once checked:
+/// computed when the deployment loads, which refuses an era that cannot run
+/// with them.
+#[derive(Debug, Clone, Copy)]
+pub struct DerivedParameters {
+    blend: BlendDerivedSettings,
+    blend_payload_body_size: u16,
+}
+
+impl DerivedParameters {
+    #[must_use]
+    pub const fn blend(&self) -> &BlendDerivedSettings {
+        &self.blend
+    }
+
+    /// The size of the body of every Blend payload of the era: its largest
+    /// proposal, as Blend pads every message to it.
+    #[must_use]
+    pub const fn blend_payload_body_size(&self) -> u16 {
+        self.blend_payload_body_size
     }
 }
 
@@ -68,7 +104,9 @@ mod tests {
     }
 
     /// Validates the default parameters with `change`, as a genesis era.
-    fn validate(change: impl FnOnce(&mut Parameters)) -> Result<(), InvalidDeployment> {
+    fn validate(
+        change: impl FnOnce(&mut Parameters),
+    ) -> Result<DerivedParameters, InvalidDeployment> {
         let mut parameters = parameters();
         change(&mut parameters);
         parameters.validate(None)
@@ -320,13 +358,51 @@ mod tests {
     }
 
     #[test]
+    fn a_blend_leadership_quota_past_the_poq_circuit_is_refused() {
+        // 1 blending operation per message, sent in 2²⁰ copies.
+        let reason = rejection(|parameters| {
+            parameters.blend.common.num_blend_layers = NonZero::new(1).unwrap();
+            parameters.blend.common.data_replication_factor = 1 << 20;
+        });
+        assert!(
+            reason.contains("value 1048577 does not fit in 20 bits"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn a_blend_edge_node_send_deadline_beyond_a_timeout_is_refused() {
+        // 2⁶⁴ − 1 rounds of 2 seconds.
         let reason = rejection(|parameters| {
             parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
             parameters.blend.core.edge_node_send_deadline_in_rounds =
                 RoundCount::new(NonZero::<u64>::MAX);
         });
-        assert!(reason.contains("`T_E` must fit"), "{reason}");
+        assert!(
+            reason.contains("`T_E`, 18446744073709551615 rounds of 2 seconds, overflows"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_blend_message_traversal_beyond_a_u64_number_of_rounds_is_refused() {
+        // 2⁶³ blending layers, each taking at least 2 rounds.
+        let reason = rejection(|parameters| {
+            parameters.blend.common.num_blend_layers = NonZero::new(1 << 63).unwrap();
+        });
+        assert!(reason.contains("must be below `u64::MAX`"), "{reason}");
+    }
+
+    #[test]
+    fn a_blend_epoch_transition_period_beyond_a_u64_number_of_seconds_is_refused() {
+        // At least 2 slots of 2⁶³ seconds.
+        let reason = rejection(|parameters| {
+            parameters.time.slot_duration_in_seconds = NonZero::new(1 << 63).unwrap();
+        });
+        assert!(
+            reason.contains("The epoch transition period") && reason.contains("overflows"),
+            "{reason}"
+        );
     }
 
     #[test]
