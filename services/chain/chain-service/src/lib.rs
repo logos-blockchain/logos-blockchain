@@ -1312,7 +1312,8 @@ where
 
         // What the blocks not replayed wrote in the nullifier store: forks lost
         // with the stop, or blocks of a pruning the stop interrupted.
-        let discarded = cryptarchia.ledger.discard_lost_blocks()?;
+        let tree = cryptarchia.consensus.branches().block_ids();
+        let discarded = cryptarchia.ledger.discard_lost_blocks(tree)?;
         if discarded > 0 {
             info!(target: LOG_TARGET, "discarded the nullifier trees of {discarded} blocks not replayed");
         }
