@@ -1013,7 +1013,7 @@ mod tests {
         proofs::leader_proof::Groth16LeaderProof,
     };
     use lb_cryptarchia_engine::Era;
-    use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
+    use lb_cryptarchia_sync::{AdditionalBlocks, Tip};
     use lb_network_service::{backends::mock::Mock, message::BackendNetworkMsg};
     use lb_tx_service::TxsByPrefix;
     use overwatch::services::relay::OutboundRelay;
@@ -1294,11 +1294,11 @@ mod tests {
             unimplemented!()
         }
 
-        async fn request_tip(&self, _peer: Self::PeerId) -> Result<TipResponse, DynError> {
+        async fn request_tip(&self, _peer: Self::PeerId) -> Result<Tip, DynError> {
             unimplemented!()
         }
 
-        async fn sample_tips(&self, _max_peers: usize) -> BoxedStream<TipResponse> {
+        async fn sample_tips(&self, _max_peers: usize) -> BoxedStream<Tip> {
             unimplemented!()
         }
 

@@ -5,7 +5,7 @@ use lb_cryptarchia_engine::Slot;
 use lb_utils::bounded::UpperBoundedBTreeSet;
 
 use crate::{
-    BlocksUnavailableReason, TipResponse, TipResponseFailureReason,
+    BlocksUnavailableReason, Tip, TipResponse, TipResponseFailureReason,
     libp2p::messages::{BlocksRequest, BlocksResponse, KnownBlocks, RequestMessage},
 };
 
@@ -17,11 +17,11 @@ codec_fixtures!(
 
 codec_fixtures!(
     TipResponse,
-    Self::Tip {
+    Self::Tip(Tip {
         tip: HeaderId::from([1; 32]),
         slot: Slot::new(2),
         height: 3,
-    } => "00010101010101010101010101010101010101010101010101010101010101010102000000000000000300000000000000",
+    }) => "00010101010101010101010101010101010101010101010101010101010101010102000000000000000300000000000000",
     Self::Failure(TipResponseFailureReason::NodeNotOnline) => "0100"
 );
 

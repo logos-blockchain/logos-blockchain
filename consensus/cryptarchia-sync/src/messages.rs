@@ -35,16 +35,20 @@ impl TryFrom<u8> for TipResponseFailureReason {
     }
 }
 
+/// The wire response to a tip request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TipResponse {
     /// A success response.
-    Tip {
-        tip: HeaderId,
-        slot: Slot,
-        height: u64,
-    },
+    Tip(Tip),
     /// A response indicating that the request failed.
     Failure(TipResponseFailureReason),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tip {
+    pub tip: HeaderId,
+    pub slot: Slot,
+    pub height: u64,
 }
 
 impl TipResponse {
@@ -57,7 +61,7 @@ impl TipResponse {
 
     const fn kind(&self) -> TipResponseKind {
         match self {
-            Self::Tip { .. } => TipResponseKind::Tip,
+            Self::Tip(_) => TipResponseKind::Tip,
             Self::Failure(_) => TipResponseKind::Failure,
         }
     }
@@ -75,7 +79,7 @@ impl BinaryEncode for TipResponse {
     fn encoded_length(&self) -> usize {
         size_of::<u8>()
             + match self {
-                Self::Tip { tip, slot, height } => {
+                Self::Tip(Tip { tip, slot, height }) => {
                     tip.encoded_length() + slot.encoded_length() + height.encoded_length()
                 }
                 Self::Failure(reason) => reason.encoded_length(),
@@ -85,7 +89,7 @@ impl BinaryEncode for TipResponse {
     fn encode_into(&self, out: &mut Vec<u8>) {
         (self.kind() as u8).encode_into(out);
         match self {
-            Self::Tip { tip, slot, height } => {
+            Self::Tip(Tip { tip, slot, height }) => {
                 tip.encode_into(out);
                 slot.encode_into(out);
                 height.encode_into(out);
@@ -110,7 +114,7 @@ impl BinaryDecode for TipResponse {
                 let (input, tip) = HeaderId::decode(input, &())?;
                 let (input, slot) = Slot::decode(input, &())?;
                 let (input, height) = u64::decode(input, &())?;
-                Ok((input, Self::Tip { tip, slot, height }))
+                Ok((input, Self::Tip(Tip { tip, slot, height })))
             }
             TipResponseKind::Failure => {
                 let (input, reason) = TipResponseFailureReason::decode(input, &())?;

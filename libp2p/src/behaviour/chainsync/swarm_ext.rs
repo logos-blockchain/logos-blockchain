@@ -1,5 +1,5 @@
 use lb_cryptarchia_sync::{
-    AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse,
+    AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, Tip,
 };
 use libp2p::PeerId;
 use rand::SeedableRng;
@@ -33,7 +33,7 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     pub fn request_tip(
         &self,
         peer_id: PeerId,
-        reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
+        reply_sender: oneshot::Sender<Result<Tip, ChainSyncError>>,
     ) {
         self.swarm
             .behaviour()

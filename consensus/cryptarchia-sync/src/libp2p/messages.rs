@@ -239,7 +239,7 @@ mod tests {
 
     use super::{BlocksRequest, BlocksResponse, RequestMessage, max_blocks_response_size};
     use crate::{
-        BlocksUnavailableReason, TipResponse, TipResponseFailureReason,
+        BlocksUnavailableReason, Tip, TipResponse, TipResponseFailureReason,
         libp2p::provider::MAX_ADDITIONAL_BLOCKS,
     };
 
@@ -263,11 +263,11 @@ mod tests {
 
     #[test]
     fn tip_bound_covers_every_tip_response() {
-        let tip = TipResponse::Tip {
+        let tip = TipResponse::Tip(Tip {
             tip: HeaderId::from([0; 32]),
             slot: Slot::new(u64::MAX),
             height: u64::MAX,
-        };
+        });
 
         assert_eq!(tip.encoded_length(), TipResponse::MAX_ENCODED_SIZE);
         for reason in [

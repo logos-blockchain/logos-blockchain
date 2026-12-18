@@ -4,7 +4,7 @@ use lb_cryptarchia_sync::{BlocksUnavailableReason, ProviderResponse, TipResponse
 use lb_libp2p::{
     PeerId,
     cryptarchia_sync::{
-        AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, TipResponse,
+        AdditionalBlocks, BoxedStream, ChainSyncError, HeaderId, SerialisedBlock, Tip,
     },
 };
 use lb_log_targets::network_service;
@@ -26,7 +26,7 @@ pub enum ChainSyncCommand {
     },
     RequestTip {
         peer: PeerId,
-        reply_sender: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
+        reply_sender: oneshot::Sender<Result<Tip, ChainSyncError>>,
     },
     DownloadBlocks {
         peer: PeerId,
