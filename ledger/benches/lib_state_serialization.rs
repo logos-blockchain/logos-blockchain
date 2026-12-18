@@ -231,6 +231,7 @@ fn config() -> Config {
         )
         .unwrap(),
         gas_profile: GAS_PROFILE,
+        min_total_stake_estimate: 1,
         pow_config: PoWConfig {
             blend: BlendPoWConfig {
                 base_difficulty: ModulusShift::new::<234>(),

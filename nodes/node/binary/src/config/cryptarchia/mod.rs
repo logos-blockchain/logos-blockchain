@@ -211,5 +211,6 @@ pub(crate) fn ledger_config_for_era(era: &EraDefinition) -> lb_ledger::Config {
         storage_market: deployment.storage_market,
         block_rewards: era.block_rewards,
         gas_profile: deployment.gas_profile,
+        min_total_stake_estimate: era.min_total_stake_estimate,
     }
 }

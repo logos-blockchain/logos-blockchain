@@ -216,6 +216,7 @@ mod tests {
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
+            min_total_stake_estimate: 1,
             pow_config: crate::config::PoWConfig {
                 blend: crate::config::BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),
