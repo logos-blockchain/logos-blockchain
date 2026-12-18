@@ -143,6 +143,17 @@ impl Settings {
                 max_gas_per_block.into_inner()
             );
         }
+        // The base fee update multiplies a base fee of up to `2^64 - 1` by up
+        // to `G_max` times the denominator of `φ`, in a `u128`.
+        let fee_rate_denominator = self.execution_market.fee_adjustment_rate.get().denominator;
+        ensure!(
+            u128::from(max_gas_per_block.into_inner()) * u128::from(fee_rate_denominator.get())
+                <= 1 << 64,
+            "The execution gas a block may consume, {}, times the denominator of the base fee \
+             adjustment rate, {fee_rate_denominator}, exceeds 2^64, so the base fee update could \
+             overflow.",
+            max_gas_per_block.into_inner()
+        );
 
         let BlendPoWConfig {
             base_difficulty,
