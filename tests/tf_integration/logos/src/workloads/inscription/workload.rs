@@ -339,7 +339,7 @@ fn derive_channel_signing_key(index: usize, run_salt: &[u8; 32]) -> Ed25519Key {
     for (position, byte) in run_salt.iter().copied().enumerate() {
         key[position] ^= byte;
     }
-    key[31] = 0x7f;
+    key[31] = 0x7F;
     Ed25519Key::from_bytes(&key)
 }
 

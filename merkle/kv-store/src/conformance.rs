@@ -144,7 +144,7 @@ fn get_prev_stays_within_prefix<S: KvStore>(store: &S) {
 }
 
 fn get_prev_handles_bounds<S: KvStore>(store: &S) {
-    put_all(store, &[(&[0x00], b"lo"), (&[0xff, 0xff], b"hi")]);
+    put_all(store, &[(&[0x00], b"lo"), (&[0xFF, 0xFF], b"hi")]);
     assert_eq!(
         store.get_prev(b"", &[0x00]).unwrap(),
         None,
@@ -156,8 +156,8 @@ fn get_prev_handles_bounds<S: KvStore>(store: &S) {
         "the smallest key is below a greater bound"
     );
     assert_eq!(
-        store.get_prev(&[0xff], &[0xff, 0xff, 0x00]).unwrap(),
-        Some(entry(&[0xff, 0xff], b"hi")),
+        store.get_prev(&[0xFF], &[0xFF, 0xFF, 0x00]).unwrap(),
+        Some(entry(&[0xFF, 0xFF], b"hi")),
         "a key of `0xff` bytes is found below a longer bound"
     );
     assert_eq!(
@@ -224,21 +224,21 @@ fn delete_prefix_handles_max_bytes<S: KvStore>(store: &S) {
     put_all(
         store,
         &[
-            (&[0xff, 0x01], b"a"),
-            (&[0xff, 0xff, 0x02], b"b"),
-            (&[0xfe], b"c"),
+            (&[0xFF, 0x01], b"a"),
+            (&[0xFF, 0xFF, 0x02], b"b"),
+            (&[0xFE], b"c"),
         ],
     );
     let mut batch = WriteBatch::new();
-    batch.delete_prefix(&[0xff][..]);
+    batch.delete_prefix(&[0xFF][..]);
     store.write_batch(batch).unwrap();
     assert_eq!(
-        store.scan_prefix(&[0xff]).unwrap(),
+        store.scan_prefix(&[0xFF]).unwrap(),
         vec![],
         "a prefix of `0xff` bytes is deleted whole"
     );
     assert_eq!(
-        store.get(&[0xfe]).unwrap(),
+        store.get(&[0xFE]).unwrap(),
         Some(Bytes::from_static(b"c")),
         "a key below the deleted prefix is kept"
     );

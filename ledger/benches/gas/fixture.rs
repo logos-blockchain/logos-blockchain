@@ -184,7 +184,7 @@ fn build() -> Fixture {
         .note_set_index(channel)
         .expect("the channel has a note set");
 
-    let mut rng = StdRng::seed_from_u64(0x6a5);
+    let mut rng = StdRng::seed_from_u64(0x6A5);
     let mut note_sets = state.latest_note_sets().clone();
     // The ledger set already holds the genesis notes and the channel set
     // nothing: both are filled up to `fill() + 1` commitments, an odd count, so

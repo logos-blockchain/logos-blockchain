@@ -165,8 +165,8 @@ mod tests {
             Ok(NonZero::<u16>::MAX)
         );
         assert_eq!(
-            NonZero::<u16>::decode(&[1, 0, 0xff]),
-            Ok((&[0xff][..], NonZero::<u16>::MIN))
+            NonZero::<u16>::decode(&[1, 0, 0xFF]),
+            Ok((&[0xFF][..], NonZero::<u16>::MIN))
         );
     }
 }

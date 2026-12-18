@@ -991,10 +991,10 @@ mod tests {
 
         let seq = result.as_sequence().expect("result should be a sequence");
         assert_eq!(seq.len(), 4);
-        assert_eq!(seq[0].as_i64(), Some(0xde));
-        assert_eq!(seq[1].as_i64(), Some(0xad));
-        assert_eq!(seq[2].as_i64(), Some(0xbe));
-        assert_eq!(seq[3].as_i64(), Some(0xef));
+        assert_eq!(seq[0].as_i64(), Some(0xDE));
+        assert_eq!(seq[1].as_i64(), Some(0xAD));
+        assert_eq!(seq[2].as_i64(), Some(0xBE));
+        assert_eq!(seq[3].as_i64(), Some(0xEF));
     }
 
     #[test]

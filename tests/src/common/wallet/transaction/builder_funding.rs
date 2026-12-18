@@ -315,7 +315,7 @@ mod tests {
         let tx_builder = MantleTxBuilder::new()
             .push_op(Op::ChannelInscribe(InscriptionOp {
                 channel_id: ChannelId::from([0xAA; 32]),
-                inscription: Inscription::new_unchecked(vec![0xab; 1024]),
+                inscription: Inscription::new_unchecked(vec![0xAB; 1024]),
                 parent: MsgId::root(),
                 signer: signing_key.public_key().into_unverified(),
                 mini_blocks: MiniBlocks::default(),

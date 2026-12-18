@@ -241,20 +241,20 @@ mod tests {
         let store = RocksKv::open(directory.path()).expect("the database opens");
         let mut batch = WriteBatch::new();
         batch
-            .put(&[0xff, 0x01][..], &b"stored"[..])
+            .put(&[0xFF, 0x01][..], &b"stored"[..])
             .put(&[0x01][..], &b"kept"[..]);
         store.write_batch(batch).expect("the batch is written");
         let mut batch = WriteBatch::new();
         batch
-            .put(&[0xff, 0xff, 0xff, 0x07][..], &b"put"[..])
-            .delete_prefix(&[0xff][..])
-            .put(&[0xff, 0x02][..], &b"after"[..]);
+            .put(&[0xFF, 0xFF, 0xFF, 0x07][..], &b"put"[..])
+            .delete_prefix(&[0xFF][..])
+            .put(&[0xFF, 0x02][..], &b"after"[..]);
         store.write_batch(batch).expect("the batch is written");
         assert_eq!(
             store.scan_prefix(b"").expect("the store is read"),
             vec![
                 RocksKv::entry(&[0x01], b"kept"),
-                RocksKv::entry(&[0xff, 0x02], b"after"),
+                RocksKv::entry(&[0xFF, 0x02], b"after"),
             ]
         );
 

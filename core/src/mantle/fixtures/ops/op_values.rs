@@ -96,7 +96,7 @@ pub static DEPOSIT: LazyLock<DepositOp> = LazyLock::new(|| DepositOp {
 pub static CHANNEL_WITHDRAW: LazyLock<ChannelWithdrawOp> = LazyLock::new(|| ChannelWithdrawOp {
     channel_id: ChannelId::from([18u8; 32]),
     inputs: [NoteNullifier(Fr::from(0x13u64))].into(),
-    outputs: [NoteCommitment(Fr::from(0x2au64))].into(),
+    outputs: [NoteCommitment(Fr::from(0x2Au64))].into(),
     commitment_merkle_root: Fr::from(0x29u64),
 });
 
@@ -156,7 +156,7 @@ pub static ZK_CHANNEL_CREATE: LazyLock<ZkChannelCreateOp> = LazyLock::new(|| {
     };
     ZkChannelCreateOp {
         zk_channel: ChannelId::from([0x40u8; 32]),
-        parent: MsgId::from([0x3fu8; 32]),
+        parent: MsgId::from([0x3Fu8; 32]),
         config: ZkChannelConfig {
             keys: [
                 key("1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca"),
@@ -223,8 +223,8 @@ pub static ZK_CHANNEL_DEPOSIT: LazyLock<ZkChannelDepositOp> =
         inputs: [NoteNullifier(Fr::from(0x47u64))].into(),
         commitment_merkle_root: Fr::from(0x48u64),
         excess_value: 0x49,
-        value: 0x4a,
-        intent: Fr::from(0x4bu64),
+        value: 0x4A,
+        intent: Fr::from(0x4Bu64),
         inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
     });
 
@@ -233,12 +233,12 @@ pub const ZK_CHANNEL_DEPOSIT_PAYLOAD_HEX: &str = "464646464646464646464646464646
 
 /// The `ZK_CHANNEL_PROVE` vector of Mantle, with a next configuration.
 pub static ZK_CHANNEL_PROVE: LazyLock<ZkChannelProveOp> = LazyLock::new(|| ZkChannelProveOp {
-    zk_channel: ChannelId::from([0x4cu8; 32]),
+    zk_channel: ChannelId::from([0x4Cu8; 32]),
     inscription_id: [0x56; 32],
-    deposits: [[0x4d; 32]].into(),
+    deposits: [[0x4D; 32]].into(),
     transfers: [ZkChannelTransfer {
-        inputs: [NoteNullifier(Fr::from(0x4eu64))].into(),
-        outputs: [NoteCommitment(Fr::from(0x4fu64))].into(),
+        inputs: [NoteNullifier(Fr::from(0x4Eu64))].into(),
+        outputs: [NoteCommitment(Fr::from(0x4Fu64))].into(),
         payouts: [NoteCommitment(Fr::from(0x50u64))].into(),
     }]
     .into(),

@@ -577,7 +577,7 @@ async fn future_block_is_rejected_only_from_network() {
 /// the fingerprint of no known fork or the zero bytes of the genesis block.
 #[test]
 fn a_block_is_valid_whatever_schedule_fingerprint_it_carries() {
-    for schedule_fingerprint in [ForkFingerprint::new([0xde, 0xad]), ForkFingerprint::GENESIS] {
+    for schedule_fingerprint in [ForkFingerprint::new([0xDE, 0xAD]), ForkFingerprint::GENESIS] {
         let (secret_key, note) = note();
         let mut cryptarchia = genesis_cryptarchia(note);
         let (_, aged_path) = CommitmentMmr::new()

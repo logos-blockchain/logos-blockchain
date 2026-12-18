@@ -151,7 +151,7 @@ mod tests {
     fn operation() -> ZkChannelCreateOp {
         ZkChannelCreateOp {
             zk_channel: ChannelId::from([0x40; 32]),
-            parent: MsgId::from([0x3f; 32]),
+            parent: MsgId::from([0x3F; 32]),
             config: sample_config([Ed25519Key::from_bytes(&[0x41; 32]).public_key()].into()),
             state_root: Fr::from(0x43u64),
         }
