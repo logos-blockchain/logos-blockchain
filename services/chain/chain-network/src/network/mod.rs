@@ -3,7 +3,7 @@ pub mod adapters;
 use futures::Stream;
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Era;
-use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
+use lb_cryptarchia_sync::{AdditionalBlocks, ChainSyncError, TipResponse};
 use lb_network_service::{
     backends::NetworkBackend,
     message::{BackendNetworkMsg, ChainSyncEvent},
@@ -11,6 +11,16 @@ use lb_network_service::{
 use overwatch::{DynError, services::relay::OutboundRelay};
 
 pub(crate) type BoxedStream<T> = Box<dyn Stream<Item = T> + Send + Unpin>;
+
+/// Whether a request ended only because it was dropped at the end of the
+/// transition period of the era it was sent in. Such a request has not failed,
+/// and is sent again under the era in force.
+#[must_use]
+pub fn ended_with_its_era(error: &DynError) -> bool {
+    error
+        .downcast_ref::<ChainSyncError>()
+        .is_some_and(ChainSyncError::is_era_ended)
+}
 
 #[async_trait::async_trait]
 pub trait NetworkAdapter<RuntimeServiceId> {
