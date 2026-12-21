@@ -506,6 +506,36 @@ mod tests {
         assert!(key.as_unverified().verify(b"logos", &signature).is_ok());
     }
 
+    /// A signature whose `R` is the neutral element and whose `S` is the
+    /// challenge times the secret scalar satisfies the verification equation,
+    /// and the non-strict `verify` of the library accepts it. Verification
+    /// refuses an `R` of small order, so both key types refuse it.
+    #[test]
+    fn a_signature_with_a_small_order_r_is_refused() {
+        use ed25519_dalek::{Digest as _, Verifier as _};
+
+        let message = b"logos";
+        let secret = ExpandedSecretKey::from_bytes(&[7; 64]);
+        let key = VerifyingKey::from(&secret);
+        let neutral = EIGHT_TORSION[0].compress().to_bytes();
+        let challenge = Scalar::from_hash(
+            Sha512::new()
+                .chain_update(neutral)
+                .chain_update(key.as_bytes())
+                .chain_update(message),
+        );
+        let mut bytes = [0; 64];
+        bytes[..32].copy_from_slice(&neutral);
+        bytes[32..].copy_from_slice((challenge * secret.scalar).as_bytes());
+        let signature = Ed25519Signature::from_bytes(&bytes);
+
+        // Only the order of `R` refuses the signature.
+        assert!(key.verify(message, signature.as_inner()).is_ok());
+        let checked = PublicKey::try_from(key).unwrap();
+        assert!(checked.verify(message, &signature).is_err());
+        assert!(checked.as_unverified().verify(message, &signature).is_err());
+    }
+
     #[test]
     fn public_key_has_exact_bincode_size() {
         let key = UnverifiedPublicKey::from_bytes(&[0x11; 32]).unwrap();
