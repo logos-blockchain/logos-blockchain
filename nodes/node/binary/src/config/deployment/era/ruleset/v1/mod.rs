@@ -54,7 +54,8 @@ impl Parameters {
     /// Checks that a transaction matures while it is pending and while a block
     /// may still include its `PoW` reward claim: the transaction maturity must
     /// be shorter than the transaction TTL, and than the acceptance window of
-    /// a claim.
+    /// a claim. The mempool keeps a claim for a grace of twice its window, so
+    /// the check on the window also keeps that grace longer than the maturity.
     fn validate_transaction_maturity(&self) -> Result<(), InvalidDeployment> {
         let maturity = self.transaction_maturity().as_secs();
         let ttl = self.mempool.transaction_ttl_in_seconds.get();
