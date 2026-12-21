@@ -172,6 +172,21 @@ impl PublicKey {
         Self::try_from(UnverifiedPublicKey::from_bytes(bytes)?)
     }
 
+    /// The public key of a secret key, built without checking its order.
+    ///
+    /// The key is `[s]B`, where `s` is the clamped secret scalar: bits 0 to 2
+    /// cleared and bit 254 set, so `s = 8a'` with `2^251 <= a' < 2^252 < l`.
+    /// `B` is of order `l`, and `s` is not a multiple of `l`, so `[s]B` is of
+    /// order `l`: not weak, and torsion-free.
+    pub(super) fn from_secret_key_unchecked(key: VerifyingKey) -> Self {
+        let key = UnverifiedPublicKey(key);
+        debug_assert!(
+            !key.is_weak() && key.is_torsion_free(),
+            "the public key of a secret key is of prime order"
+        );
+        Self(key)
+    }
+
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; KEY_SIZE] {
         self.0.as_bytes()
@@ -422,6 +437,15 @@ mod tests {
                     .to_bytes()
             })
             .collect()
+    }
+
+    /// The constructor for keys of a secret checks their order in debug builds.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the public key of a secret key is of prime order")]
+    fn the_unchecked_constructor_asserts_the_order_in_debug_builds() {
+        let bytes = mixed_order_keys()[0];
+        let _key = PublicKey::from_secret_key_unchecked(VerifyingKey::from_bytes(&bytes).unwrap());
     }
 
     #[test]
