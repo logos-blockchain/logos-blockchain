@@ -19,7 +19,7 @@ jobs:
       # Assigns the author to the pull request.
       pull-requests: write
     steps:
-      - uses: toshimaru/auto-author-assign@16f0022cf3d7970c106d8d1105f75a1165edb516  # v2.1.1
+      - uses: toshimaru/auto-author-assign@415448809ea5ba0e171b251632720b009df3d8d6  # v3.1.1
 
   conventional-commits:
     name: Conventional Commits
@@ -29,7 +29,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Validate and Label
-        uses: ytanikin/pr-conventional-commits@6ac1cea04190fc076b0e539025501d7e7d241ac1 # 1.4.0
+        uses: ytanikin/pr-conventional-commits@639145d78959c53c43112365837e3abd21ed67c1 # 1.5.2
         with:
           task_types: '["feat","fix","docs","test","ci","refactor","perf","chore","revert"]'
           custom_labels: '{"feat": "feature", "fix": "fix", "docs": "documentation", "test": "test", "ci": "CI/CD", "refactor": "refactor", "perf": "performance", "chore": "chore", "revert": "revert", "wip": "WIP"}'
