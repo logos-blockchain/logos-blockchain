@@ -30,7 +30,22 @@ pip install pre-commit
 pre-commit install
 ```
 
-3. That's it! The pre-commit hooks will now run automatically when you make a commit.
+3. Install the nightly toolchain that the `fmt` hook uses:
+
+```bash
+rustup toolchain install nightly-2026-09-26 --profile minimal --component rustfmt
+```
+
+The version is pinned in `.pre-commit-config.yaml` and `.github/workflows/code-check.yml`.
+
+4. That's it! The pre-commit hooks will now run automatically when you make a commit.
+
+## Pull Request Titles
+
+PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), e.g.
+`fix(sdp): release the funding notes`. CI checks this.
+The type must be one of `feat`, `fix`, `docs`, `test`, `ci`, `refactor`, `perf`, `chore` or `revert`.
+The scope is optional.
 
 ## Logging Guidelines
 
