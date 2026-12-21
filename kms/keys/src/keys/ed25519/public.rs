@@ -9,7 +9,7 @@ use crate::keys::{Ed25519Signature, UnverifiedX25519PublicKey, ed25519::x25519::
 
 pub const KEY_SIZE: usize = PUBLIC_KEY_LENGTH;
 
-/// An Ed25519 public key that has not been verified for small order.
+/// An Ed25519 public key that has not been checked to be of prime order.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, BinaryDecode)]
 #[decode(try_from = "[u8; KEY_SIZE]")]
 pub struct UnverifiedPublicKey(VerifyingKey);
@@ -56,11 +56,17 @@ impl UnverifiedPublicKey {
         *self.as_bytes()
     }
 
+    /// Verifies `signature` on `message` (Common Cryptographic Components,
+    /// EdDSA): the key must be of prime order, and the signature must pass
+    /// `verify_strict`.
     pub fn verify(
         &self,
         message: &[u8],
         signature: &Ed25519Signature,
     ) -> Result<(), SignatureError> {
+        if !self.is_torsion_free() {
+            return Err(SignatureError::new());
+        }
         self.0.verify_strict(message, signature.as_inner())
     }
 
@@ -68,6 +74,13 @@ impl UnverifiedPublicKey {
     #[must_use]
     pub fn is_weak(&self) -> bool {
         self.0.is_weak()
+    }
+
+    /// Checks if the public key has no component of small order. A key is of
+    /// prime order when it is torsion-free and not weak.
+    #[must_use]
+    pub fn is_torsion_free(&self) -> bool {
+        self.0.to_edwards().is_torsion_free()
     }
 
     #[must_use]
@@ -127,14 +140,19 @@ pub enum KeyError {
     Signature(#[from] SignatureError),
     #[error("Small order Ed255109 public key.")]
     SmallOrder,
+    #[error("Mixed order Ed25519 public key.")]
+    MixedOrder,
 }
 
 impl TryFrom<UnverifiedPublicKey> for PublicKey {
     type Error = KeyError;
 
     fn try_from(value: UnverifiedPublicKey) -> Result<Self, Self::Error> {
-        if value.0.is_weak() {
+        if value.is_weak() {
             return Err(KeyError::SmallOrder);
+        }
+        if !value.is_torsion_free() {
+            return Err(KeyError::MixedOrder);
         }
 
         Ok(Self(value))
@@ -169,7 +187,8 @@ impl PublicKey {
         message: &[u8],
         signature: &Ed25519Signature,
     ) -> Result<(), SignatureError> {
-        self.0.verify(message, signature)
+        // The key was checked to be of prime order when it was built.
+        self.0.0.verify_strict(message, signature.as_inner())
     }
 
     #[must_use]
@@ -219,8 +238,14 @@ impl AsRef<[u8]> for PublicKey {
 
 #[cfg(test)]
 mod tests {
-    use curve25519_dalek::constants::EIGHT_TORSION;
-    use ed25519_dalek::VerifyingKey;
+    use curve25519_dalek::{
+        Scalar,
+        constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION},
+    };
+    use ed25519_dalek::{
+        Sha512, VerifyingKey,
+        hazmat::{ExpandedSecretKey, raw_sign},
+    };
     use lb_binary_codec::{
         bincode::{BoundedSerializeOp as _, SerializeOp},
         canonical::{BinaryDecode as _, BinaryEncode as _},
@@ -312,6 +337,7 @@ mod tests {
         for seed in 0..=u8::MAX {
             let derived = Ed25519Key::from_bytes(&[seed; 32]).public_key();
             assert!(!derived.as_inner().is_weak(), "seed {seed}");
+            assert!(derived.as_unverified().is_torsion_free(), "seed {seed}");
             // ...and so the checked constructor agrees with the unchecked one.
             PublicKey::from_bytes(&derived.to_bytes())
                 .unwrap_or_else(|error| panic!("seed {seed} was rejected: {error}"));
@@ -360,6 +386,124 @@ mod tests {
             // Would panic if the exchange were non-contributory.
             drop(secret.derive_shared_key(&checked.derive_x25519()));
         }
+    }
+
+    /// The key of the secret `[7; 64]` plus the point of small order
+    /// `torsion`, with a signature on `message` that `verify_strict` accepts.
+    ///
+    /// `verify_strict` accepts such a signature when the challenge scalar times
+    /// `torsion` is the neutral element, so the nonce is ground until it is.
+    fn mixed_order_key_and_signature(
+        torsion: usize,
+        message: &[u8],
+    ) -> (UnverifiedPublicKey, Ed25519Signature) {
+        let mut secret = ExpandedSecretKey::from_bytes(&[7; 64]);
+        let point = ED25519_BASEPOINT_POINT * secret.scalar + EIGHT_TORSION[torsion];
+        let key = VerifyingKey::from_bytes(&point.compress().to_bytes()).unwrap();
+        for prefix in 0u32.. {
+            secret.hash_prefix[..4].copy_from_slice(&prefix.to_le_bytes());
+            let signature = raw_sign::<Sha512>(&secret, message, &key);
+            if key.verify_strict(message, &signature).is_ok() {
+                return (key.into(), signature.into());
+            }
+        }
+        unreachable!("the challenge cancels the torsion for one nonce in eight on average")
+    }
+
+    /// The canonical encodings of seven keys of mixed order: a key of prime
+    /// order plus each point of small order but the neutral one.
+    fn mixed_order_keys() -> Vec<[u8; KEY_SIZE]> {
+        let prime_order = Ed25519Key::from_bytes(&[3; 32]).public_key();
+        EIGHT_TORSION[1..]
+            .iter()
+            .map(|torsion| {
+                (prime_order.as_inner().to_edwards() + torsion)
+                    .compress()
+                    .to_bytes()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mixed_order_keys_are_rejected_on_every_route_in() {
+        for bytes in mixed_order_keys() {
+            let unverified = UnverifiedPublicKey::from_bytes(&bytes).unwrap();
+            let hex = hex::encode(bytes);
+            assert!(!unverified.is_weak(), "{hex} is of small order");
+            assert!(!unverified.is_torsion_free(), "{hex} is torsion-free");
+
+            assert!(
+                matches!(PublicKey::from_bytes(&bytes), Err(KeyError::MixedOrder)),
+                "from_bytes accepted {hex}"
+            );
+            assert!(
+                matches!(PublicKey::try_from(unverified), Err(KeyError::MixedOrder)),
+                "TryFrom<UnverifiedPublicKey> accepted {hex}"
+            );
+            assert!(
+                matches!(
+                    PublicKey::try_from(VerifyingKey::from_bytes(&bytes).unwrap()),
+                    Err(KeyError::MixedOrder)
+                ),
+                "TryFrom<VerifyingKey> accepted {hex}"
+            );
+            let json = serde_json::to_string(&unverified).unwrap();
+            assert!(
+                serde_json::from_str::<PublicKey>(&json).is_err(),
+                "JSON deserialization accepted {hex}"
+            );
+            assert!(
+                PublicKey::decode(&unverified.encode(), &()).is_err(),
+                "binary decoding accepted {hex}"
+            );
+
+            // The unverified type still decodes it.
+            let encoded = unverified.encode();
+            let (rest, decoded) = UnverifiedPublicKey::decode(&encoded, &()).unwrap();
+            assert_eq!(rest, b"");
+            assert_eq!(decoded.to_bytes(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_mixed_order_key_verifies_nothing() {
+        let message = b"logos";
+        for torsion in 1..EIGHT_TORSION.len() {
+            let (key, signature) = mixed_order_key_and_signature(torsion, message);
+            // Only the key's order refuses the signature.
+            assert!(
+                key.as_inner()
+                    .verify_strict(message, signature.as_inner())
+                    .is_ok()
+            );
+            assert!(
+                key.verify(message, &signature).is_err(),
+                "torsion {torsion}"
+            );
+        }
+    }
+
+    /// The check refuses no key of prime order, whether or not it comes from a
+    /// clamped secret.
+    #[test]
+    fn every_key_of_prime_order_is_accepted() {
+        let multiples = (1u64..=64)
+            .chain([u64::MAX])
+            .map(|n| ED25519_BASEPOINT_POINT * Scalar::from(n))
+            .chain([ED25519_BASEPOINT_POINT * -Scalar::ONE]);
+        for point in multiples {
+            let bytes = point.compress().to_bytes();
+            let key = UnverifiedPublicKey::from_bytes(&bytes).unwrap();
+            assert!(key.is_torsion_free(), "{}", hex::encode(bytes));
+            PublicKey::from_bytes(&bytes)
+                .unwrap_or_else(|error| panic!("{} was rejected: {error}", hex::encode(bytes)));
+        }
+
+        let signing_key = Ed25519Key::from_bytes(&[5; 32]);
+        let signature = signing_key.sign_payload(b"logos");
+        let key = signing_key.public_key();
+        assert!(key.verify(b"logos", &signature).is_ok());
+        assert!(key.as_unverified().verify(b"logos", &signature).is_ok());
     }
 
     #[test]
