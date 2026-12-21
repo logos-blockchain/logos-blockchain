@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{num::NonZeroU64, sync::LazyLock};
 
 use astro_float::{BigFloat, Consts, Radix, RoundingMode, Sign};
 use lb_groth16::Fr;
@@ -142,8 +142,9 @@ impl LotteryConstants {
     }
 
     /// Computes the lottery values t₀ and t₁ for a given total stake.
-    pub fn compute_lottery_values(&self, total_stake: u64) -> (Fr, Fr) {
-        let total_stake = BigUint::from(total_stake);
+    pub fn compute_lottery_values(&self, total_stake: NonZeroU64) -> (Fr, Fr) {
+        // The divisors are a `NonZeroU64` and its square, so neither is zero.
+        let total_stake = BigUint::from(total_stake.get());
 
         let lottery_0 = &self.t0_constant / &total_stake;
         let lottery_1 = P
@@ -205,7 +206,8 @@ mod tests {
         let constants =
             LotteryConstants::new(ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap())
                 .unwrap();
-        let (lottery_0, lottery_1) = constants.compute_lottery_values(1000);
+        let (lottery_0, lottery_1) =
+            constants.compute_lottery_values(NonZeroU64::new(1000).unwrap());
 
         assert_eq!(
             lottery_0,
@@ -236,7 +238,7 @@ mod tests {
         let constants =
             LotteryConstants::new(ProperU32Fraction::new(632, 1000.try_into().unwrap()).unwrap())
                 .unwrap();
-        let (lottery_0, lottery_1) = constants.compute_lottery_values(1);
+        let (lottery_0, lottery_1) = constants.compute_lottery_values(NonZeroU64::MIN);
         assert_eq!(BigUint::from(lottery_0), constants.t0_constant);
         assert_eq!(BigUint::from(lottery_1), &*P - &constants.t1_constant);
 

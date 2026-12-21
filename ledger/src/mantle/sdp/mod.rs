@@ -942,7 +942,7 @@ mod tests {
             nonce: NONCE,
             blend_pow_difficulty: Fr::ZERO,
             note_sets: NoteSets::new(),
-            total_stake: 100,
+            total_stake: NonZeroU64::new(100).unwrap(),
             lottery_0: LOTTERY_0,
             lottery_1: LOTTERY_1,
             active_declarations: Arc::new(lb_core::sdp::Declarations::default()),
@@ -968,7 +968,7 @@ mod tests {
             nonce: NONCE,
             blend_pow_difficulty: Fr::ZERO,
             note_sets: NoteSets::new(),
-            total_stake: 100,
+            total_stake: NonZeroU64::new(100).unwrap(),
             lottery_0: LOTTERY_0,
             lottery_1: LOTTERY_1,
             active_declarations: Arc::new(

@@ -21,7 +21,10 @@
 //!   --ignored --nocapture
 //! ```
 
-use std::{num::NonZero, sync::Arc};
+use std::{
+    num::{NonZero, NonZeroU64},
+    sync::Arc,
+};
 
 use lb_core::{
     crypto::{Digest as _, Hasher},
@@ -173,7 +176,7 @@ fn simulate(scenario: Scenario) -> Outcome {
     }
 
     Outcome {
-        inferred_total_stake: current_estimated_total_stake(&ledger, &engine),
+        inferred_total_stake: current_estimated_total_stake(&ledger, &engine).get(),
         total_blocks,
         blocks_on_forks,
         uncle_refs,
@@ -208,7 +211,7 @@ fn leader_utxo() -> Note {
 
 /// A ledger holding a single leader whose note is the entire stake.
 fn genesis_ledger(config: &Config, leader_utxo: Note) -> Ledger<HeaderId> {
-    let total_stake = leader_utxo.value;
+    let total_stake = NonZeroU64::new(leader_utxo.value).expect("the leader holds a stake");
     let (lottery_0, lottery_1) = config
         .lottery_constants()
         .compute_lottery_values(total_stake);
@@ -268,7 +271,7 @@ fn block_id(parent: HeaderId, slot: Slot) -> HeaderId {
 fn current_estimated_total_stake(
     ledger: &Ledger<HeaderId>,
     engine: &Cryptarchia<HeaderId>,
-) -> Value {
+) -> NonZeroU64 {
     ledger
         .state(&engine.tip())
         .expect("tip state")
@@ -283,11 +286,11 @@ fn current_estimated_total_stake(
 /// - f: the slot activation coefficient
 /// - v: the stake of a leader
 /// - S: the estimated total stake
-fn slot_won(config: &Config, total_stake_estimate: Value, rng: &mut StdRng) -> bool {
+fn slot_won(config: &Config, total_stake_estimate: NonZeroU64, rng: &mut StdRng) -> bool {
     let slot_activation_coeff = config.consensus_config.slot_activation_coeff().as_f64();
     let winning_prob = 1.0
         - (1.0 - slot_activation_coeff)
-            .powf(f64::rounding_from(TOTAL_STAKE) / f64::rounding_from(total_stake_estimate));
+            .powf(f64::rounding_from(TOTAL_STAKE) / f64::rounding_from(total_stake_estimate.get()));
     rng.random_bool(winning_prob)
 }
 

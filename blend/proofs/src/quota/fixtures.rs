@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use lb_pol::LotteryConstants;
 use lb_utils::math::ProperU32Fraction;
 use num_bigint::BigUint;
@@ -24,7 +26,7 @@ pub fn valid_proof_of_core_quota_inputs(
     let (lottery_0, lottery_1) =
         LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
             .unwrap()
-            .compute_lottery_values(1);
+            .compute_lottery_values(NonZeroU64::MIN);
     let public_inputs = PublicInputs {
         signing_key,
         core: CoreInputs {

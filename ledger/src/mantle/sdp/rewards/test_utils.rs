@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, num::NonZeroU64, sync::Arc};
 
 use lb_core::{
     crypto::ZkHash,
@@ -50,7 +50,7 @@ pub fn create_epoch_state(
         epoch,
         nonce,
         note_sets: NoteSets::new(),
-        total_stake: 0,
+        total_stake: NonZeroU64::MIN,
         lottery_0: Fr::ZERO,
         lottery_1: Fr::ZERO,
         blend_pow_difficulty: Fr::ZERO,

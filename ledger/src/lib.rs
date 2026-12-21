@@ -1242,9 +1242,9 @@ impl LedgerState {
         ) else {
             return Err(LedgerError::GenesisReservesExceedMaxSupply);
         };
-        if total_stake != expected {
+        if total_stake.get() != expected {
             return Err(LedgerError::GenesisSupplyMismatch {
-                total: total_stake,
+                total: total_stake.get(),
                 expected,
             });
         }
@@ -2875,11 +2875,11 @@ mod tests {
         let distributed: Value = allocations.iter().map(|allocation| allocation.value).sum();
         // Initial Epoch State item 3: D counts the amounts of the declarations.
         assert_eq!(
-            state.epoch_state().total_stake(),
+            state.epoch_state().total_stake().get(),
             distributed + declaration.amount
         );
         assert_eq!(
-            state.next_epoch_state().total_stake(),
+            state.next_epoch_state().total_stake().get(),
             distributed + declaration.amount
         );
 

@@ -1,4 +1,7 @@
-use core::{num::NonZero, time::Duration};
+use core::{
+    num::{NonZero, NonZeroU128},
+    time::Duration,
+};
 use std::collections::BTreeMap;
 
 use lb_chain_service::TipEra;
@@ -16,7 +19,10 @@ use lb_time::{
     Epoch, Slot,
     era::{EpochLength, EraEntriesAfterGenesis, SlotDuration},
 };
-use lb_utils::yaml::{OnUnknownKeys, deserialize_embedded_value};
+use lb_utils::{
+    math::{NonNegativeU32Ratio, ProperU32Fraction},
+    yaml::{OnUnknownKeys, deserialize_embedded_value},
+};
 use serde::{Deserialize, Serialize};
 
 pub mod era;
@@ -130,6 +136,18 @@ impl DeploymentSettings {
                      the release's weight rounds down to zero, or a reward overflows an i128."
                 ))
             })?;
+            let max_adjustment_factor = parameters.cryptarchia.storage_market.max_adjustment_factor;
+            if !storage_price_fits(max_supply, max_adjustment_factor) {
+                let NonNegativeU32Ratio {
+                    numerator,
+                    denominator,
+                } = max_adjustment_factor.get();
+                return Err(InvalidDeployment::new(format!(
+                    "Era {era}: its storage price can reach ⌈{max_supply} · (1 + \
+                     {numerator}/{denominator})⌉, the supply cap of the genesis times one plus \
+                     the maximum adjustment factor, which does not fit a u64."
+                )));
+            }
             let digest = EraDigest::compute(first_epoch, ruleset);
             era_digests.push(digest);
             let fork_digest = ForkDigest::compute(genesis_id, era_digests.iter().copied());
@@ -374,6 +392,26 @@ impl Default for DeploymentSettings {
     }
 }
 
+/// Whether the storage price fits the `u64` it is kept in. It never exceeds
+/// `⌈S_cap · (1 + α)⌉`, with `S_cap` the supply cap and `α` the maximum
+/// adjustment factor ([Storage Markets]): a transaction paid at least the
+/// price out of a balance of at most `S_cap`, and one update raises the price
+/// by at most `1 + α`, rounded up.
+///
+/// [Storage Markets]: https://lip.logos.co/blockchain/raw/storage-markets.html
+fn storage_price_fits(max_supply: u64, max_adjustment_factor: ProperU32Fraction) -> bool {
+    let NonNegativeU32Ratio {
+        numerator,
+        denominator,
+    } = max_adjustment_factor.get();
+    let denominator = NonZeroU128::from(denominator).get();
+    // A `u64` times `α_den + α_num`, below 2^33, fits a `u128`.
+    let bound = u128::from(max_supply)
+        .strict_mul(denominator.strict_add(u128::from(numerator)))
+        .div_ceil(denominator);
+    bound <= u128::from(u64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use core::num::NonZero;
@@ -382,7 +420,10 @@ mod tests {
     use lb_chain_service::TipEra;
     use lb_core::era::{AcceptedForkDigests, ForkDigest};
     use lb_time::{Epoch, Era, Slot, era::EpochLength as _};
-    use lb_utils::{math::NonNegativeU32Ratio, yaml::INCLUDE_TAG};
+    use lb_utils::{
+        math::{NonNegativeU32Ratio, ProperU32Fraction},
+        yaml::INCLUDE_TAG,
+    };
     use serde_yaml::Value;
 
     use super::{
@@ -602,6 +643,29 @@ mod tests {
             .to_string();
         assert!(
             reason.contains("Era 1: The Blend PoW damping denominator `BLEND_DAMPING_DEN`, 1 + 4"),
+            "{reason}"
+        );
+    }
+
+    /// With the default supply cap of 10^19, the storage price fits a `u64`
+    /// up to `α` = 0.8446…
+    #[test]
+    fn a_later_era_whose_storage_price_can_pass_a_u64_is_refused() {
+        let with_alpha = |numerator| {
+            ruleset(|parameters| {
+                parameters.cryptarchia.storage_market.max_adjustment_factor =
+                    ProperU32Fraction::new(numerator, NonZero::new(100).unwrap()).unwrap();
+            })
+        };
+        assert!(deployment([(0, ruleset(|_| ())), (10, with_alpha(84))]).is_ok());
+
+        let reason = deployment([(0, ruleset(|_| ())), (10, with_alpha(85))])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("Era 1: its storage price can reach")
+                && reason.contains("10000000000000000000")
+                && reason.contains("(1 + 85/100)"),
             "{reason}"
         );
     }
