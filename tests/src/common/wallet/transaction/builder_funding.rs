@@ -97,7 +97,7 @@ fn required_fee_with_priority(
         .and_then(|fee| fee.checked_add(99))
         .ok_or(lb_core::mantle::gas::GasOverflow)?
         / 100;
-    u64::try_from(mandatory_fee + priority_fee)
+    u64::try_from(mandatory_fee.strict_add(priority_fee))
         .map_err(|_| lb_core::mantle::gas::GasOverflow.into())
 }
 
@@ -180,7 +180,7 @@ fn add_sender_change_output(
     output_total: u64,
     input_total: u64,
 ) -> Result<MantleTxBuilder, WalletError> {
-    let change = input_total - output_total;
+    let change = input_total.strict_sub(output_total);
     if change > 0 {
         tx_builder
             .add_ledger_output(Note::new(change, random_nonce(), change_pk))
@@ -244,7 +244,12 @@ fn evaluate_funding_inputs(
         return Ok(WalletFundingOutcome::NeedsMoreInputs);
     }
 
-    if tx_builder.funding_inputs().len() + selected_inputs.len() <= MAX_INPUTS {
+    if tx_builder
+        .funding_inputs()
+        .len()
+        .strict_add(selected_inputs.len())
+        <= MAX_INPUTS
+    {
         return evaluate_standard_funding_inputs(
             tx_builder,
             selected_inputs,

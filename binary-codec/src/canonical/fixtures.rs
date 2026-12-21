@@ -258,7 +258,7 @@ where
     V: CodecExamples,
 {
     let fixtures = V::fixtures();
-    let position = index % fixtures.len();
+    let position = index.strict_rem(fixtures.len());
     fixtures
         .into_iter()
         .nth(position)

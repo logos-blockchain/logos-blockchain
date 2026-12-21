@@ -51,7 +51,7 @@ fn main() {
         let bytes = serialize(&snapshot(backlog_size)).len();
         println!(
             "LIB snapshot backlog={backlog_size}: {bytes} encoded bytes; {REPEATED_LIB_ADVANCEMENTS} advancements={}",
-            bytes * usize::from(REPEATED_LIB_ADVANCEMENTS)
+            bytes.strict_mul(usize::from(REPEATED_LIB_ADVANCEMENTS))
         );
     }
     divan::main();
@@ -83,7 +83,7 @@ fn snapshot(backlog_size: usize) -> Snapshot {
                 note_set_index: NoteSetIndex::Sdp,
                 inputs: InputNullifiers::default(),
                 outputs: OutputCommitments::try_from_iter([NoteCommitment(Fr::from(
-                    index as u64 + 1,
+                    (index as u64).strict_add(1),
                 ))])
                 .expect("one output is within the withdrawal output bound"),
             })

@@ -385,7 +385,9 @@ impl PoWServiceState {
     /// Tickets held whose reward has not been paid out of the pool yet: the
     /// ready ones plus those whose claim is published but not yet settled.
     const fn outstanding_tickets(&self) -> usize {
-        self.ready_to_claim.len() + self.pending_to_claim.len()
+        self.ready_to_claim
+            .len()
+            .strict_add(self.pending_to_claim.len())
     }
 
     /// Whether any ticket is held whose reward has not been paid yet.
@@ -1524,10 +1526,10 @@ fn prune_expired_tickets(
             reward_window(era_schedule, ticket.block_slot),
         )
     };
-    let before = state.ready_to_claim.len() + state.pending_to_claim.len();
+    let before = state.outstanding_tickets();
     state.ready_to_claim.retain(is_claimable);
     state.pending_to_claim.retain(is_claimable);
-    let pruned = before - (state.ready_to_claim.len() + state.pending_to_claim.len());
+    let pruned = before.strict_sub(state.outstanding_tickets());
     if pruned > 0 {
         info!(target: LOG_TARGET, "Pruned {pruned} expired PoW ticket(s)");
     }
@@ -1591,7 +1593,7 @@ async fn retire_settled_claims<CryptarchiaService>(
     };
     let before = state.outstanding_tickets();
     prune_expired_tickets(state, tip_slot, era_schedule);
-    let expired = before - state.outstanding_tickets();
+    let expired = before.strict_sub(state.outstanding_tickets());
     let settled = prune_settled_pending(cryptarchia_api, state, block_id)
         .await
         .unwrap_or_else(|error| {
@@ -1613,7 +1615,7 @@ async fn retire_settled_claims<CryptarchiaService>(
              ready to claim again"
         );
     }
-    if expired + settled + requeued > 0 {
+    if expired > 0 || settled > 0 || requeued > 0 {
         state_updater.update(Some(state.clone()));
     }
 }
@@ -1658,7 +1660,7 @@ where
     let unsettled = |ticket: &WinningTicket| !settled.contains(&ticket.claim.get_puzzle_ticket());
     state.pending_to_claim.retain(unsettled);
     state.ready_to_claim.retain(unsettled);
-    Ok(before - state.outstanding_tickets())
+    Ok(before.strict_sub(state.outstanding_tickets()))
 }
 
 /// Processed blocks a published claim may stay unsettled before its tickets
@@ -1706,7 +1708,7 @@ fn prune_claimed_tickets(
     let unclaimed = |ticket: &WinningTicket| !is_claimed(&ticket.claim.get_puzzle_ticket());
     state.ready_to_claim.retain(unclaimed);
     state.pending_to_claim.retain(unclaimed);
-    before - state.outstanding_tickets()
+    before.strict_sub(state.outstanding_tickets())
 }
 
 /// Summarizes how long each ready ticket remains within its reward window.
@@ -1740,12 +1742,17 @@ fn claimable_rewards_info(
 /// Largest claim count whose ops — the claims plus the `ceil(c / 4)` transfers
 /// that spend their reward notes — fit within [`MAX_OPS_PER_TX`].
 const fn max_claims_by_ops() -> usize {
+    MAX_CLAIMS_BY_OPS
+}
+
+/// [`max_claims_by_ops`], computed when the crate builds.
+const MAX_CLAIMS_BY_OPS: usize = {
     let mut claims: usize = 0;
     while (claims + 1) + (claims + 1).div_ceil(MAX_TRANSFER_INPUTS) <= MAX_OPS_PER_TX {
         claims += 1;
     }
     claims
-}
+};
 
 /// Size, in bytes, of the claim transaction a batch of `claims` tickets
 /// produces once signed, measured through the codec [`publish_reward_claim`]
@@ -1953,7 +1960,7 @@ fn reward_claim_count(
         return Err(PoWError::RewardsDisabled);
     }
     let claim_count = tickets
-        .min(usize::lossless_from(reward_pool / reward_value))
+        .min(usize::lossless_from(reward_pool.strict_div(reward_value)))
         .min(max_claims_by_ops())
         .min(max_claims_by_payload_size);
     if claim_count == 0 {
@@ -2000,7 +2007,11 @@ fn build_reward_claim_tx_inner(
     let fee_shares: Vec<Value> = nullifiers
         .chunks(MAX_TRANSFER_INPUTS)
         .zip(&change_values)
-        .map(|(group, &change)| group.len() as Value * reward_value - change)
+        .map(|(group, &change)| {
+            (group.len() as Value)
+                .strict_mul(reward_value)
+                .strict_sub(change)
+        })
         .collect();
     let transfers = transfer_ops(nullifiers, &change_notes, ledger_root, &fee_shares)?
         .into_iter()
@@ -2100,7 +2111,7 @@ fn claim_ops_proofs(
     let mut remaining = claims;
     for zk_transfer in zk_transfers {
         let group = remaining.min(MAX_TRANSFER_INPUTS);
-        remaining -= group;
+        remaining = remaining.strict_sub(group);
         for _ in 0..group {
             ops_proofs.try_push(OpProof::None(NoOpProof))?;
         }
@@ -2128,8 +2139,8 @@ fn change_outputs(
             .checked_mul(reward_value)
             .ok_or(PoWError::RewardOverflow)?;
         let fee_charged = fee_remaining.min(group_reward);
-        fee_remaining -= fee_charged;
-        outputs.push(group_reward - fee_charged);
+        fee_remaining = fee_remaining.strict_sub(fee_charged);
+        outputs.push(group_reward.strict_sub(fee_charged));
     }
     if fee_remaining != 0 {
         return Err(PoWError::RewardBelowFee);
@@ -2269,7 +2280,7 @@ mod tests {
 
     /// The wallet reward key of mining run `run`.
     fn reward_key(run: u64) -> UnsecuredZkKey {
-        UnsecuredZkKey::new(Fr::from(7 + run))
+        UnsecuredZkKey::new(Fr::from(7u64.strict_add(run)))
     }
 
     /// The secret key of the reward key `public_key` of one of the runs.

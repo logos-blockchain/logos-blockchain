@@ -69,8 +69,11 @@ fn slot_interval(
                 let tick_delay_from_start =
                     era_schedules.time_of(era_first_ticking_slot) - start_time;
                 let first_tick = now
-                    + Duration::try_from(tick_delay_from_start)
-                        .expect("could not set slot timer duration");
+                    .checked_add(
+                        Duration::try_from(tick_delay_from_start)
+                            .expect("could not set slot timer duration"),
+                    )
+                    .expect("could not set slot timer duration");
                 let slot_duration = era.parameters.slot_duration;
                 let mut interval = interval_at(first_tick, slot_duration);
                 interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -83,8 +86,10 @@ fn slot_interval(
                 // era, which never ends.
                 IntervalStream::new(interval)
                     .map(move |tick| {
-                        let slots_since_first_tick =
-                            (tick - first_tick).as_nanos() / slot_duration.as_nanos();
+                        let slots_since_first_tick = tick
+                            .saturating_duration_since(first_tick)
+                            .as_nanos()
+                            .strict_div(slot_duration.as_nanos());
                         era_first_ticking_slot.strict_add(Slot::new(
                             slots_since_first_tick
                                 .try_into()

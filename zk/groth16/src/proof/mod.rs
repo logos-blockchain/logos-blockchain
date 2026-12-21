@@ -105,8 +105,8 @@ impl CompressedProof<Bn254> {
         let g2 = <Bn254 as CompressSize>::G2CompressedSize::to_usize();
 
         bytes[..g1].copy_from_slice(&self.pi_a);
-        bytes[g1..g1 + g2].copy_from_slice(&self.pi_b);
-        bytes[g1 + g2..].copy_from_slice(&self.pi_c);
+        bytes[g1..g1.strict_add(g2)].copy_from_slice(&self.pi_b);
+        bytes[g1.strict_add(g2)..].copy_from_slice(&self.pi_c);
 
         bytes
     }
@@ -146,8 +146,8 @@ impl CompressedProof<Bn254> {
         let mut pi_c = GenericArray::default();
 
         pi_a.copy_from_slice(&bytes[..g1]);
-        pi_b.copy_from_slice(&bytes[g1..g1 + g2]);
-        pi_c.copy_from_slice(&bytes[g1 + g2..]);
+        pi_b.copy_from_slice(&bytes[g1..g1.strict_add(g2)]);
+        pi_c.copy_from_slice(&bytes[g1.strict_add(g2)..]);
 
         Self { pi_a, pi_b, pi_c }
     }

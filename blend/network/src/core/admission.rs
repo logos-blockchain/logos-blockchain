@@ -42,7 +42,7 @@ impl RoundShare {
         if self.remaining_message_count == 0 {
             return false;
         }
-        self.remaining_message_count -= 1;
+        self.remaining_message_count = self.remaining_message_count.strict_sub(1);
         true
     }
 }

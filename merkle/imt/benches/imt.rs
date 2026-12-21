@@ -57,13 +57,16 @@ impl Fixture {
             ErasedKv::into_dyn(RocksKv::open(directory.path()).expect("the database opens"));
         let len = 1u64 << log_n;
         let leaves: Vec<NullifierLeaf> = (0..len)
-            .map(|index| NullifierLeaf {
-                nullifier: Fr::from(index * STEP),
-                next_nullifier: Fr::from(if index + 1 == len {
-                    0
-                } else {
-                    (index + 1) * STEP
-                }),
+            .map(|index| {
+                let next = index.strict_add(1);
+                NullifierLeaf {
+                    nullifier: Fr::from(index.strict_mul(STEP)),
+                    next_nullifier: Fr::from(if next == len {
+                        0
+                    } else {
+                        next.strict_mul(STEP)
+                    }),
+                }
             })
             .collect();
         let tree =
@@ -95,12 +98,12 @@ impl Fixture {
         value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
         value ^= value >> 27;
         value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
-        (value ^ (value >> 31)) % below
+        (value ^ (value >> 31)).strict_rem(below)
     }
 
     // `count` nullifiers absent from the tree: none is a multiple of `STEP`.
     fn fresh(&self, count: usize) -> Vec<Fr> {
-        let below = self.tree().len() as u64 * STEP;
+        let below = (self.tree().len() as u64).strict_mul(STEP);
         let mut nullifiers = Vec::with_capacity(count);
         while nullifiers.len() < count {
             let value = self.random(below);

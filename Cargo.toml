@@ -406,7 +406,6 @@ use_debug                         = { level = "allow" }
 wildcard_enum_match_arm           = { level = "allow" }
 
 # TODO: Address these lints at some point. To allow them, move them to the section where they belong (e.g., pedantic), and keep allowing them. To enforce them, since all lints are "warn" by default, just remove them from this list.
-arithmetic_side_effects            = { level = "allow" }
 assertions_on_result_states        = { level = "allow" }
 definition_in_module_root          = { level = "allow" }
 doc_paragraphs_missing_punctuation = { level = "allow" }

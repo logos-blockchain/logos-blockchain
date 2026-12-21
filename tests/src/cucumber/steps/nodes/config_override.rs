@@ -228,7 +228,9 @@ fn parse_now_plus_seconds_value(arg: &str, step: &str, raw: &str) -> Result<Yaml
         .parse::<i64>()
         .map_err(|_| step_error(step, &format!("invalid now_plus_seconds override '{raw}'")))?;
 
-    let timestamp = OffsetDateTime::now_utc() + TimeDuration::seconds(seconds);
+    let timestamp = OffsetDateTime::now_utc()
+        .checked_add(TimeDuration::seconds(seconds))
+        .expect("now_plus_seconds override should be a representable timestamp");
     serde_yaml::to_value(timestamp).map_err(|source| {
         step_error(
             step,
@@ -472,7 +474,7 @@ fn set_seq(
     })?;
 
     if sequence.len() <= index {
-        sequence.resize(index + 1, YamlValue::Null);
+        sequence.resize(index.strict_add(1), YamlValue::Null);
     }
 
     if is_last {

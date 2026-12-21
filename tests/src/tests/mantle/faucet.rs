@@ -115,7 +115,7 @@ async fn faucet_drips_concurrent_requests_in_order() {
     .await;
 
     let faucet_balance = get_wallet_balance(&validator.client, faucet_account.public_key()).await;
-    let paid_out = FAUCET_FUNDS - faucet_balance;
+    let paid_out = FAUCET_FUNDS.strict_sub(faucet_balance);
     assert!(
         (2 * DRIP_AMOUNT..=2 * DRIP_AMOUNT + MAX_TOTAL_FEES).contains(&paid_out),
         "faucet should have paid out two drips plus bounded gas fees, paid_out={paid_out}"
@@ -148,7 +148,9 @@ async fn spawn_faucet(node: &NodeHttpClient, faucet_pk: ZkPublicKey) -> String {
 }
 
 async fn wait_for_balance(node: &NodeHttpClient, pk: ZkPublicKey, expected: u64, label: &str) {
-    let deadline = tokio::time::Instant::now() + BALANCE_TIMEOUT;
+    let deadline = tokio::time::Instant::now()
+        .checked_add(BALANCE_TIMEOUT)
+        .expect("deadline should not overflow");
     let mut last_balance = get_wallet_balance(node, pk).await;
     while tokio::time::Instant::now() < deadline {
         if last_balance == expected {

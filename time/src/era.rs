@@ -308,7 +308,7 @@ impl<Parameters> EraSchedule<Parameters> {
             .iter()
             .enumerate()
             .map(|(index, (&first_epoch, era_view))| {
-                let era = u16::try_from(index + 1).unwrap();
+                let era = u16::try_from(index.strict_add(1)).unwrap();
                 (
                     first_epoch,
                     era_view.view(Era::new(era), epoch_of_key(first_epoch)),
@@ -399,15 +399,17 @@ where
         let era_at_time = self.last_started(|era| era.start_time <= time)?;
         let since_start = u128::try_from((time - era_at_time.start_time).whole_nanoseconds())
             .expect("Non-negative time delta when genesis era starts after the provided time.");
-        let slot = u64::try_from(since_start / era_at_time.parameters.slot_duration().as_nanos())
-            .ok()
-            .and_then(|elapsed_era_slots| {
-                era_at_time
-                    .first_slot
-                    .into_inner()
-                    .checked_add(elapsed_era_slots)
-            })
-            .expect("The slot in progress fits a `u64`.");
+        let slot = u64::try_from(
+            since_start.strict_div(era_at_time.parameters.slot_duration().as_nanos()),
+        )
+        .ok()
+        .and_then(|elapsed_era_slots| {
+            era_at_time
+                .first_slot
+                .into_inner()
+                .checked_add(elapsed_era_slots)
+        })
+        .expect("The slot in progress fits a `u64`.");
         Some(Slot::new(slot))
     }
 
@@ -511,7 +513,9 @@ mod tests {
     }
 
     fn seconds(seconds: f64) -> OffsetDateTime {
-        GENESIS + time::Duration::seconds_f64(seconds)
+        GENESIS
+            .checked_add(time::Duration::seconds_f64(seconds))
+            .expect("the test instants are in range")
     }
 
     #[test]

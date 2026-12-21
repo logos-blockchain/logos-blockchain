@@ -94,7 +94,9 @@ pub async fn execute_coin_splits_all_user_wallets(
             step,
             wallet_name,
             180,
-            splits_per_wallet as u64 * outputs as u64 * value,
+            (splits_per_wallet as u64)
+                .strict_mul(outputs as u64)
+                .strict_mul(value),
             WalletSendReadiness::TotalValueOnly,
             &mut available_utxos,
             &HashSet::new(),
@@ -486,7 +488,9 @@ fn verify_next_wallet_workload_complete(
     transactions_per_wallet: usize,
     unique_hash_count: usize,
 ) -> Result<(), StepError> {
-    let expected_total = cycles * wallet_count * transactions_per_wallet;
+    let expected_total = cycles
+        .strict_mul(wallet_count)
+        .strict_mul(transactions_per_wallet);
     if unique_hash_count != expected_total {
         return Err(StepError::StepFail {
             message: format!(
@@ -544,7 +548,7 @@ async fn execute_continuous_next_wallet_user_wallet_inner(
         let displayed_round = if dependent_state.is_some() {
             round_number
         } else {
-            cycle + 1
+            cycle.strict_add(1)
         };
         let cycle_index_for_logs = displayed_round.saturating_sub(1);
         if let Some(dependent_state) = dependent_state {
@@ -562,7 +566,7 @@ async fn execute_continuous_next_wallet_user_wallet_inner(
             mempool_diagnostics,
             workload_mode,
             round_number,
-            wallet_names.len() * transactions_per_wallet,
+            wallet_names.len().strict_mul(transactions_per_wallet),
         );
         if let Some(context) = reservation_retirement {
             let _summary =
@@ -600,7 +604,7 @@ async fn execute_continuous_next_wallet_user_wallet_inner(
             world,
             step,
             &cycle_tx_hashes,
-            wallet_names.len() * transactions_per_wallet,
+            wallet_names.len().strict_mul(transactions_per_wallet),
             Some(displayed_round),
             mode,
             cancellation.as_deref_mut(),
@@ -845,7 +849,8 @@ impl ContinuousWorkloadReservations {
         let mut summary = ContinuousReservationMaintenanceSummary::default();
         for tx_hash in observed_workload_tx_hashes {
             if self.active.remove(tx_hash).is_some() {
-                summary.included_reservation_count += 1;
+                summary.included_reservation_count =
+                    summary.included_reservation_count.strict_add(1);
             }
             if self.retired.contains(tx_hash) && self.reported_late_inclusions.insert(*tx_hash) {
                 summary.late_inclusion_tx_hashes.push(*tx_hash);
@@ -860,7 +865,8 @@ impl ContinuousWorkloadReservations {
             if current_height < reservation.reserved_height || !anchor_is_canonical {
                 reservation.reserved_height = current_height;
                 reservation.reserved_tip = current_tip;
-                summary.reorg_reanchored_reservation_count += 1;
+                summary.reorg_reanchored_reservation_count =
+                    summary.reorg_reanchored_reservation_count.strict_add(1);
             }
         }
 
@@ -888,12 +894,16 @@ impl ContinuousWorkloadReservations {
             .values()
             .filter(|reservation| reservation.eligible_for_retirement)
         {
-            summary.eligible_input_count += reservation.inputs.len();
-            summary.eligible_input_value += reservation
-                .inputs
-                .iter()
-                .map(|utxo| utxo.note.value)
-                .sum::<u64>();
+            summary.eligible_input_count = summary
+                .eligible_input_count
+                .strict_add(reservation.inputs.len());
+            summary.eligible_input_value = summary.eligible_input_value.strict_add(
+                reservation
+                    .inputs
+                    .iter()
+                    .map(|utxo| utxo.note.value)
+                    .sum::<u64>(),
+            );
         }
 
         let mut candidates = Vec::new();
@@ -904,7 +914,8 @@ impl ContinuousWorkloadReservations {
             {
                 continue;
             }
-            summary.age_eligible_reservation_count += 1;
+            summary.age_eligible_reservation_count =
+                summary.age_eligible_reservation_count.strict_add(1);
             let inputs = reservation
                 .inputs
                 .iter()
@@ -937,11 +948,13 @@ impl ContinuousWorkloadReservations {
         self.active.remove(&candidate.tx_hash);
         self.retired.insert(candidate.tx_hash);
         self.retired_wallets.insert(candidate.wallet_name.clone());
-        self.retired_input_count += released_inputs.len();
-        self.retired_input_value += released_inputs
-            .iter()
-            .map(|utxo| utxo.note.value)
-            .sum::<u64>();
+        self.retired_input_count = self.retired_input_count.strict_add(released_inputs.len());
+        self.retired_input_value = self.retired_input_value.strict_add(
+            released_inputs
+                .iter()
+                .map(|utxo| utxo.note.value)
+                .sum::<u64>(),
+        );
         self.latest_retired_height = self.latest_retired_height.max(current_height);
     }
 
@@ -1041,7 +1054,7 @@ fn evaluate_continuous_round_completion(
             if expected_transaction_hashes.contains(transaction_hash)
                 && included_transaction_hashes.insert(*transaction_hash)
             {
-                newly_included_count += 1;
+                newly_included_count = newly_included_count.strict_add(1);
             }
         }
 
@@ -1062,7 +1075,7 @@ fn evaluate_continuous_round_completion(
             && latest_inclusion_height.is_some_and(|height| block.height > height)
             && block.transaction_count <= OPEN_BLOCK_MAX_TRANSACTIONS
         {
-            qualifying_open_block_count += 1;
+            qualifying_open_block_count = qualifying_open_block_count.strict_add(1);
             if qualifying_open_block_count == 3 {
                 return Some(continuous_round_completion(
                     expected_transaction_hashes,
@@ -1320,16 +1333,21 @@ fn maintain_continuous_workload_reservations(
             })?;
         if released_inputs.is_empty() {
             workload_reservations.resolve_without_retirement(candidate.tx_hash);
-            summary.reconciled_reservation_count += 1;
+            summary.reconciled_reservation_count =
+                summary.reconciled_reservation_count.strict_add(1);
             continue;
         }
         workload_reservations.mark_retired(&candidate, &released_inputs, current_height);
-        summary.retired_reservation_count += 1;
-        summary.retired_input_count += released_inputs.len();
-        summary.retired_input_value += released_inputs
-            .iter()
-            .map(|utxo| utxo.note.value)
-            .sum::<u64>();
+        summary.retired_reservation_count = summary.retired_reservation_count.strict_add(1);
+        summary.retired_input_count = summary
+            .retired_input_count
+            .strict_add(released_inputs.len());
+        summary.retired_input_value = summary.retired_input_value.strict_add(
+            released_inputs
+                .iter()
+                .map(|utxo| utxo.note.value)
+                .sum::<u64>(),
+        );
     }
 
     if summary.included_reservation_count > 0
@@ -1425,8 +1443,9 @@ async fn log_continuous_workload_round_diagnostics(
         "continuous_workload_round_completed",
         &serde_json::json!({
             "round": round,
-            "submitted_transactions": completion.included_transaction_count
-                + completion.outstanding_transaction_count,
+            "submitted_transactions": completion
+                .included_transaction_count
+                .strict_add(completion.outstanding_transaction_count),
             "included_transactions": completion.included_transaction_count,
             "outstanding_transactions": completion.outstanding_transaction_count,
             "completion_reason": completion.reason,
@@ -1525,7 +1544,7 @@ pub(super) fn log_phase_counts(
     info!(
         target: TARGET,
         "{tag} cycle {} {phase}: {kind} tx counts by sender wallet: {counts}",
-        cycle + 1,
+        cycle.strict_add(1),
     );
 }
 
@@ -1563,7 +1582,7 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
     let displayed_round = if dependent_state.is_some() {
         round_number
     } else {
-        cycle + 1
+        cycle.strict_add(1)
     };
     let cycle_index_for_logs = displayed_round.saturating_sub(1);
     if reservation_retirement.is_some() {
@@ -1584,7 +1603,7 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
         );
     }
     if let Some(dependent_state) = dependent_state {
-        let transaction_count = wallet_names.len() * transactions_per_wallet;
+        let transaction_count = wallet_names.len().strict_mul(transactions_per_wallet);
         dependent_state.begin_burst(round_number, transaction_count);
         info!(
             target: TARGET,
@@ -1596,7 +1615,8 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
     }
 
     let preparation_started = Instant::now();
-    let mut signed_submissions = Vec::with_capacity(wallet_names.len() * transactions_per_wallet);
+    let mut signed_submissions =
+        Vec::with_capacity(wallet_names.len().strict_mul(transactions_per_wallet));
     let mut prepared_counts = BTreeMap::new();
 
     for from in wallet_names {
@@ -1605,7 +1625,7 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
             "{mode} round {displayed_round} A: Await funds",
         );
 
-        let required_available = transactions_per_wallet as u64 * value;
+        let required_available = (transactions_per_wallet as u64).strict_mul(value);
         let readiness = WalletSendReadiness::EligibleUtxoBatch {
             min_required_outputs: transactions_per_wallet,
             min_value_per_transaction: value,
@@ -1648,7 +1668,7 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
     let mut reservation_anchors = HashMap::new();
     for i in 0..wallet_names.len() {
         let from = &wallet_names[i];
-        let to = &wallet_names[(i + 1) % wallet_names.len()];
+        let to = &wallet_names[i.strict_add(1).strict_rem(wallet_names.len())];
 
         if let Some(context) = reservation_retirement {
             reservation_anchors.insert(
@@ -1855,7 +1875,8 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
         "Completed burst wallet bookkeeping"
     );
     for (sender, _) in &submitted_hashes {
-        *submitted_counts.entry(sender.clone()).or_insert(0usize) += 1;
+        let count = submitted_counts.entry(sender.clone()).or_insert(0usize);
+        *count = count.strict_add(1);
     }
     log_phase_counts(
         mode,

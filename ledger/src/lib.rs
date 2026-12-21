@@ -2087,7 +2087,9 @@ mod tests {
     const BLEND_SHARE: Value = 57_077_625_571;
 
     fn expected_reserve(blocks: Value, returned: Value) -> Value {
-        1_000_000_000_000_000_000 - blocks * MAX_RELEASE + returned
+        1_000_000_000_000_000_000u64
+            .strict_sub(blocks.strict_mul(MAX_RELEASE))
+            .strict_add(returned)
     }
 
     /// Block Rewards, Deterministic Implementation: below the minimum network
@@ -2767,11 +2769,13 @@ mod tests {
         };
         let allocations: [GenesisAllocation; 9] = core::array::from_fn(|i| GenesisAllocation {
             value: if i == 8 {
-                GENESIS_STAKE_SUPPLY - 36_000 - declaration.amount
+                GENESIS_STAKE_SUPPLY
+                    .strict_sub(36_000)
+                    .strict_sub(declaration.amount)
             } else {
-                1_000 * (i as u64 + 1)
+                (i as u64).strict_add(1).strict_mul(1_000)
             },
-            public_key: ZkPublicKey::new(Fr::from(100 + i as u64)),
+            public_key: ZkPublicKey::new(Fr::from(100u64.strict_add(i as u64))),
         });
         (
             genesis_tx_of(&allocations, declaration.clone()),
@@ -4236,7 +4240,7 @@ mod tests {
         let reward_note = notes::Note::new(
             reward_value,
             Fr::from(reward_nonce),
-            ZkKey::new(Fr::from(reward_nonce + 1_000)).to_public_key(),
+            ZkKey::new(Fr::from(reward_nonce.strict_add(1_000))).to_public_key(),
         );
         let (state, _) = state
             .try_finish_block::<HeaderId>(
@@ -4269,7 +4273,10 @@ mod tests {
 
     fn assert_fee_budget(gas_and_fees: &GasAndFees, budget: Value) {
         assert_eq!(
-            gas_and_fees.fee_burned.into_inner() + gas_and_fees.fee_tip.into_inner(),
+            gas_and_fees
+                .fee_burned
+                .into_inner()
+                .strict_add(gas_and_fees.fee_tip.into_inner()),
             budget,
             "the operation excess is fully accounted for as fees and tips"
         );
@@ -4484,7 +4491,7 @@ mod tests {
             );
             state = next;
             ledger_commitments.push(reward);
-            *reward_nonce += 1;
+            *reward_nonce = reward_nonce.strict_add(1);
         }
         state
     }
@@ -4613,14 +4620,15 @@ mod tests {
                 &snapshot.ledger,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )) + eligible_stake_value(pol_witness_for(
+            ))
+            .strict_add(eligible_stake_value(pol_witness_for(
                 alice_note,
                 alice_secret,
                 channel_set,
                 &snapshot.channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )),
+            ))),
             alice_note.value,
             "the spent ledger input and replacement channel note contribute stake only once"
         );
@@ -4649,13 +4657,13 @@ mod tests {
         // The excess funds the fee; Alice's channel note contains the
         // remaining value under a different ownership key.
         let alice_note = notes::Note::new(
-            deposit_input.value - CHANNEL_LIFECYCLE_FEE,
+            deposit_input.value.strict_sub(CHANNEL_LIFECYCLE_FEE),
             Fr::from(105u64),
             ZkKey::new(alice_secret).to_public_key(),
         );
         assert_eq!(
             deposit_input.value,
-            alice_note.value + CHANNEL_LIFECYCLE_FEE
+            alice_note.value.strict_add(CHANNEL_LIFECYCLE_FEE)
         );
         assert_ne!(deposit_input.public_key, alice_note.public_key);
         assert_eq!(
@@ -4678,7 +4686,7 @@ mod tests {
 
         let (mut state, reward_commitment) =
             finish_test_block(state, eras, &deposit_fees, reward_nonce);
-        reward_nonce += 1;
+        reward_nonce = reward_nonce.strict_add(1);
         ledger_commitments.push(reward_commitment);
         channel_commitments.push(alice_note.commitment());
 
@@ -4761,7 +4769,7 @@ mod tests {
         assert_eq!(bob_note.public_key, ZkKey::new(bob_secret).to_public_key());
 
         let fee_transfer_change = notes::Note::new(
-            fee_transfer_input.value - CHANNEL_LIFECYCLE_FEE,
+            fee_transfer_input.value.strict_sub(CHANNEL_LIFECYCLE_FEE),
             Fr::from(107u64),
             fee_transfer_input.public_key,
         );
@@ -4881,14 +4889,15 @@ mod tests {
                 &snapshot.channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )) + eligible_stake_value(pol_witness_for(
+            ))
+            .strict_add(eligible_stake_value(pol_witness_for(
                 bob_note,
                 bob_secret,
                 channel_set,
                 &snapshot.channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )),
+            ))),
             bob_note.value,
             "a channel transfer moves eligible stake from Alice's spent note to Bob's replacement"
         );
@@ -4971,7 +4980,7 @@ mod tests {
         channel_parent = transfer_inscription.id();
         let (mut state, reward_commitment) =
             finish_test_block(state, eras, &transfer_fees, reward_nonce);
-        reward_nonce += 1;
+        reward_nonce = reward_nonce.strict_add(1);
         ledger_commitments.push(reward_commitment);
 
         assert_set_commitments(state.latest_note_sets().ledger(), &ledger_commitments);
@@ -5100,14 +5109,15 @@ mod tests {
                 &pending.transfer_snapshot.channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )) + eligible_stake_value(pol_witness_for(
+            ))
+            .strict_add(eligible_stake_value(pol_witness_for(
                 &pending.withdrawal_output,
                 bob_secret,
                 NoteSetIndex::Ledger,
                 &pending.transfer_snapshot.ledger,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )),
+            ))),
             pending.bob_note.value,
             "a pending withdrawal does not duplicate Bob's stake into the ledger"
         );
@@ -5136,7 +5146,7 @@ mod tests {
             notes::Note::new(bob_note.value, Fr::from(108u64), bob_note.public_key);
         assert_eq!(bob_note.value, withdrawal_output.value);
         let fee_withdraw_change = notes::Note::new(
-            fee_withdraw_input.value - CHANNEL_LIFECYCLE_FEE,
+            fee_withdraw_input.value.strict_sub(CHANNEL_LIFECYCLE_FEE),
             Fr::from(109u64),
             fee_withdraw_input.public_key,
         );
@@ -5186,7 +5196,7 @@ mod tests {
         ledger_commitments.push(fee_withdraw_change.commitment());
         let (state, reward_commitment) =
             finish_test_block(state, eras, &withdraw_fees, reward_nonce);
-        reward_nonce += 1;
+        reward_nonce = reward_nonce.strict_add(1);
         ledger_commitments.push(reward_commitment);
 
         let pending = PendingChannelWithdrawal {
@@ -5274,14 +5284,15 @@ mod tests {
                 &pending.transfer_snapshot.channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )) + eligible_stake_value(pol_witness_for(
+            ))
+            .strict_add(eligible_stake_value(pol_witness_for(
                 &withdrawal_output,
                 bob_secret,
                 NoteSetIndex::Ledger,
                 &pending.transfer_snapshot.ledger,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )),
+            ))),
             0,
             "released value is not eligible before the ledger snapshot matures"
         );
@@ -5339,14 +5350,15 @@ mod tests {
                 released_snapshot_channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )) + eligible_stake_value(pol_witness_for(
+            ))
+            .strict_add(eligible_stake_value(pol_witness_for(
                 &withdrawal_output,
                 bob_secret,
                 NoteSetIndex::Ledger,
                 released_snapshot_ledger,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )),
+            ))),
             withdrawal_output.value,
             "released value becomes eligible once, after the ledger snapshot matures"
         );
@@ -5385,7 +5397,7 @@ mod tests {
 
         let (released_state, reward_commitment) =
             finish_test_block(released_state, eras, &GasAndFees::default(), reward_nonce);
-        reward_nonce += 1;
+        reward_nonce = reward_nonce.strict_add(1);
         released_ledger_commitments.push(reward_commitment);
         let released_snapshot_ledger = released_ledger_commitments.clone();
         let released_state = advance_channel_snapshot(
@@ -5508,7 +5520,7 @@ mod tests {
         );
         assert_eq!(bob_note.value, carol_note.value);
         let fee_cancel_change = notes::Note::new(
-            fee_cancel_input.value - CHANNEL_LIFECYCLE_FEE,
+            fee_cancel_input.value.strict_sub(CHANNEL_LIFECYCLE_FEE),
             Fr::from(111u64),
             fee_cancel_input.public_key,
         );
@@ -5558,7 +5570,7 @@ mod tests {
         channel_commitments.push(carol_note.commitment());
         let (state, reward_commitment) =
             finish_test_block(cancel_state, eras, &cancel_fees, reward_nonce);
-        reward_nonce += 1;
+        reward_nonce = reward_nonce.strict_add(1);
         ledger_commitments.push(reward_commitment);
 
         SpentBeforeRelease {
@@ -5677,21 +5689,23 @@ mod tests {
                 cancel_snapshot_channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )) + eligible_stake_value(pol_witness_for(
+            ))
+            .strict_add(eligible_stake_value(pol_witness_for(
                 carol_note,
                 carol_secret,
                 channel_set,
                 cancel_snapshot_channel,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )) + eligible_stake_value(pol_witness_for(
+            )))
+            .strict_add(eligible_stake_value(pol_witness_for(
                 &withdrawal_output,
                 bob_secret,
                 NoteSetIndex::Ledger,
                 cancel_snapshot_ledger,
                 state.aged_note_sets(),
                 state.latest_note_sets(),
-            )),
+            ))),
             carol_note.value,
             "cancellation leaves Carol's replacement as the sole eligible channel value"
         );
@@ -5735,7 +5749,7 @@ mod tests {
 
         let (state, reward_commitment) =
             finish_test_block(state, eras, &GasAndFees::default(), reward_nonce);
-        reward_nonce += 1;
+        reward_nonce = reward_nonce.strict_add(1);
         ledger_commitments.push(reward_commitment);
 
         let cancel_snapshot_ledger = ledger_commitments.clone();

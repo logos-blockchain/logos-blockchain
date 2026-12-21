@@ -149,12 +149,12 @@ where
     /// Transactions tracked for eviction, parked ones included.
     #[cfg(test)]
     fn tracked(&self) -> usize {
-        self.deadline_by_key.len()
-            + self
-                .parked_by_key
+        self.deadline_by_key.len().strict_add(
+            self.parked_by_key
                 .keys()
                 .filter(|key| !self.deadline_by_key.contains_key(key))
-                .count()
+                .count(),
+        )
     }
 }
 

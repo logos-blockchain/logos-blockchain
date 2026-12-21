@@ -19,7 +19,8 @@ where
     T: BinaryEncode,
 {
     fn encoded_length(&self) -> usize {
-        OptionTag::encoded_length() + self.as_ref().map_or(0, BinaryEncode::encoded_length)
+        OptionTag::encoded_length()
+            .strict_add(self.as_ref().map_or(0, BinaryEncode::encoded_length))
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

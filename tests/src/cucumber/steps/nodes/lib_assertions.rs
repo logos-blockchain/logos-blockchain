@@ -160,7 +160,7 @@ where
         }
 
         current = parent;
-        current_height -= 1;
+        current_height = current_height.strict_sub(1);
         child_slot = Some(slot);
     }
 }
@@ -340,7 +340,9 @@ where
     }
 
     let start = Instant::now();
-    let deadline = start + timeout;
+    let deadline = start
+        .checked_add(timeout)
+        .expect("deadline should not overflow");
     let expected = node_names.iter().cloned().collect::<HashSet<_>>();
     let mut last_observations = node_names
         .iter()
@@ -463,7 +465,7 @@ where
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         sleep(Duration::from_millis(100).min(remaining)).await;
-        poll_count += 1;
+        poll_count = poll_count.strict_add(1);
     }
 }
 

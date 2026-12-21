@@ -198,7 +198,7 @@ fn build() -> Fixture {
                 .collect();
         let filled_commitments: Vec<NoteCommitment> =
             std::iter::repeat_with(|| NoteCommitment(Fr::from(rng.random::<u128>())))
-                .take(fill() + 1 - held)
+                .take(fill().strict_add(1).strict_sub(held))
                 .collect();
         let set = note_sets
             .get(index)

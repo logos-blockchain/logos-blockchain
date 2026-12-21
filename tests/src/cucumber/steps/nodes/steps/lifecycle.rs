@@ -306,9 +306,10 @@ async fn step_start_mining_nodes_with_wallet_resources(
             parse_mining_wallet_resources_table_row(&step.value, row)?;
 
         if is_mining_wallet {
-            *node_mining_wallet_count
+            let mining_wallet_count = node_mining_wallet_count
                 .entry(node_name.clone())
-                .or_insert(0) += 1;
+                .or_insert(0);
+            *mining_wallet_count = mining_wallet_count.strict_add(1);
             let account = WalletAccount::deterministic(wallet_start_info.account_index, 0, true)
                 .map_err(|source| StepError::InvalidArgument {
                     message: format!(

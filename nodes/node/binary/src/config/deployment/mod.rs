@@ -112,8 +112,8 @@ impl DeploymentSettings {
             genesis_parameters.max_supply,
         );
         let eras_after_genesis = eras.eras_after_genesis();
-        let mut era_digests = Vec::with_capacity(eras_after_genesis.len() + 1);
-        let mut accepted_fork_digests = Vec::with_capacity(eras_after_genesis.len() + 1);
+        let mut era_digests = Vec::with_capacity(eras_after_genesis.len().strict_add(1));
+        let mut accepted_fork_digests = Vec::with_capacity(eras_after_genesis.len().strict_add(1));
         let mut previous_ruleset: Option<EraRuleset> = None;
         // Called in activation order: the fork digest of an era is over the
         // digests of the eras up to it, and an era accepts the fork digests
@@ -174,8 +174,13 @@ impl DeploymentSettings {
             .zip(after_genesis_derived)
             .enumerate()
             .map(|(index, ((&first_epoch, ruleset), derived))| {
-                definition(index + 1, Epoch::new(first_epoch.get()), ruleset, derived)
-                    .map(|definition| (first_epoch, definition))
+                definition(
+                    index.strict_add(1),
+                    Epoch::new(first_epoch.get()),
+                    ruleset,
+                    derived,
+                )
+                .map(|definition| (first_epoch, definition))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let after_genesis = EraEntriesAfterGenesis::try_from_iter(after_genesis)

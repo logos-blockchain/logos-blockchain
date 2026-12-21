@@ -82,7 +82,7 @@ macro_rules! empty_subtree_root {
             PRECOMPUTED_EMPTY_ROOTS.get_or_init(|| {
                 let mut hashes = [Self::EMPTY_VALUE; $crate::MAX_TREE_HEIGHT + 1];
                 for i in 1..=$crate::MAX_TREE_HEIGHT {
-                    hashes[i] = Self::compress(&hashes[i - 1], &hashes[i - 1]);
+                    hashes[i] = Self::compress(&hashes[i.strict_sub(1)], &hashes[i.strict_sub(1)]);
                 }
                 hashes
             })[height]
@@ -166,13 +166,13 @@ impl<Hash> Node<Hash> {
         Self::Leaf { value }
     }
 
-    fn size(&self) -> usize {
+    const fn size(&self) -> usize {
         match self {
             Self::Inner {
                 left_subtree_size,
                 right_subtree_size,
                 ..
-            } => left_subtree_size + right_subtree_size,
+            } => left_subtree_size.strict_add(*right_subtree_size),
             Self::Leaf { .. } => 1,
             Self::Empty { .. } => 0,
         }
@@ -191,7 +191,7 @@ impl<Hash> Node<Hash> {
                 } else if right.size() < right.capacity() {
                     right
                         .first_empty_index()
-                        .map(|index| left.capacity() + index)
+                        .map(|index| left.capacity().strict_add(index))
                 } else {
                     None
                 }
@@ -261,7 +261,7 @@ impl<Hash: Copy> Node<Hash> {
                 "empty sibling subtrees must have equal heights"
             );
             return Self::Empty {
-                height: left_height + 1,
+                height: left_height.strict_add(1),
             };
         }
 
@@ -273,7 +273,7 @@ impl<Hash: Copy> Node<Hash> {
         Self::Inner {
             right_subtree_size: right.size(),
             left_subtree_size: left.size(),
-            height: left.height() + 1,
+            height: left.height().strict_add(1),
             value: LazyHash::new(),
             left,
             right,
@@ -304,7 +304,7 @@ impl<Hash: Copy> Node<Hash> {
                     // modify the right subtree
                     Arc::new(Self::new_inner(
                         Arc::clone(left),
-                        right.insert_or_modify::<H, _>(index - left.capacity(), f),
+                        right.insert_or_modify::<H, _>(index.strict_sub(left.capacity()), f),
                     ))
                 }
             }
@@ -315,8 +315,13 @@ impl<Hash: Copy> Node<Hash> {
                     "Cannot expand an empty subtree more than one node at a time",
                 );
                 Arc::new(Self::new_inner(
-                    Arc::new(Self::Empty { height: height - 1 }).insert_or_modify::<H, _>(index, f),
-                    Arc::new(Self::Empty { height: height - 1 }),
+                    Arc::new(Self::Empty {
+                        height: height.strict_sub(1),
+                    })
+                    .insert_or_modify::<H, _>(index, f),
+                    Arc::new(Self::Empty {
+                        height: height.strict_sub(1),
+                    }),
                 ))
             }
             Self::Leaf { .. } | Self::Empty { .. } => {
@@ -363,7 +368,9 @@ impl<Hash: Copy> Node<Hash> {
         let (left, right) = match self.as_ref() {
             Self::Inner { left, right, .. } => (Arc::clone(left), Arc::clone(right)),
             Self::Empty { height } if *height > 0 => {
-                let half = Arc::new(Self::Empty { height: height - 1 });
+                let half = Arc::new(Self::Empty {
+                    height: height.strict_sub(1),
+                });
                 (Arc::clone(&half), half)
             }
             Self::Leaf { .. } | Self::Empty { .. } => {
@@ -374,7 +381,7 @@ impl<Hash: Copy> Node<Hash> {
                 return Arc::new(Self::new(items[0].1));
             }
         };
-        let midpoint = subtree_start + left.capacity();
+        let midpoint = subtree_start.strict_add(left.capacity());
         let split = items.partition_point(|(index, _)| *index < midpoint);
         Arc::new(Self::new_inner(
             left.set_batch::<H>(&items[..split], subtree_start),
@@ -408,7 +415,8 @@ impl<Hash: Copy> Node<Hash> {
                     Some(path)
                 } else {
                     // Going down right subtree, store left sibling hash
-                    let mut path = right.path::<H>(index - left.capacity(), tree_height)?;
+                    let mut path =
+                        right.path::<H>(index.strict_sub(left.capacity()), tree_height)?;
                     if path.len() >= tree_height {
                         return None;
                     }
@@ -675,7 +683,7 @@ impl<H: MerkleHasher, const HEIGHT: usize> DynamicMerkleTree<H, HEIGHT> {
         };
         let subtree_capacity = 1usize << height;
         assert!(
-            position >= subtree_start && position - subtree_start < subtree_capacity,
+            position >= subtree_start && position.strict_sub(subtree_start) < subtree_capacity,
             "indices must be strictly increasing and within bounds"
         );
         if height == 0 {
@@ -683,22 +691,26 @@ impl<H: MerkleHasher, const HEIGHT: usize> DynamicMerkleTree<H, HEIGHT> {
             return Arc::new(Node::new(value));
         }
 
-        let midpoint = subtree_start + (subtree_capacity / 2);
+        let midpoint = subtree_start.strict_add(subtree_capacity / 2);
         let left = if items
             .peek()
             .is_some_and(|(position, _)| *position < midpoint)
         {
-            Self::build_sparse_subtree(items, subtree_start, height - 1)
+            Self::build_sparse_subtree(items, subtree_start, height.strict_sub(1))
         } else {
-            Arc::new(Node::Empty { height: height - 1 })
+            Arc::new(Node::Empty {
+                height: height.strict_sub(1),
+            })
         };
         let right = if items
             .peek()
-            .is_some_and(|(position, _)| *position < subtree_start + subtree_capacity)
+            .is_some_and(|(position, _)| *position < subtree_start.strict_add(subtree_capacity))
         {
-            Self::build_sparse_subtree(items, midpoint, height - 1)
+            Self::build_sparse_subtree(items, midpoint, height.strict_sub(1))
         } else {
-            Arc::new(Node::Empty { height: height - 1 })
+            Arc::new(Node::Empty {
+                height: height.strict_sub(1),
+            })
         };
         Arc::new(Node::new_inner(left, right))
     }
@@ -1084,7 +1096,7 @@ mod tests {
             const EMPTY_VALUE: Fr = TestHasher::EMPTY_VALUE;
 
             fn compress(left: &Fr, right: &Fr) -> Fr {
-                COMPRESSIONS.set(COMPRESSIONS.get() + 1);
+                COMPRESSIONS.set(COMPRESSIONS.get().strict_add(1));
                 TestHasher::compress(left, right)
             }
 
@@ -1466,7 +1478,7 @@ mod tests {
                     (left.as_ref(), right.as_ref()),
                     (Node::Empty { .. }, Node::Empty { .. })
                 ));
-                assert_eq!(*height, left.height() + 1);
+                assert_eq!(*height, left.height().strict_add(1));
                 assert_eq!(*left_subtree_size, left.size());
                 assert_eq!(*right_subtree_size, right.size());
                 assert_canonical(left);
@@ -1485,7 +1497,7 @@ mod tests {
                 if index < left.capacity() {
                     subtree_at(left, index, target_height)
                 } else {
-                    subtree_at(right, index - left.capacity(), target_height)
+                    subtree_at(right, index.strict_sub(left.capacity()), target_height)
                 }
             }
             Node::Empty { .. } => panic!("empty subtree is already canonical at this range"),
@@ -1519,14 +1531,18 @@ mod tests {
                 } else {
                     Arc::new(Node::new_inner(
                         Arc::clone(left),
-                        insert_at_any_position(right, index - left.capacity(), value),
+                        insert_at_any_position(right, index.strict_sub(left.capacity()), value),
                     ))
                 }
             }
             Node::Empty { height } if *height > 0 => {
-                let half = 1usize << (height - 1);
-                let left = Arc::new(Node::Empty { height: height - 1 });
-                let right = Arc::new(Node::Empty { height: height - 1 });
+                let half = 1usize << height.strict_sub(1);
+                let left = Arc::new(Node::Empty {
+                    height: height.strict_sub(1),
+                });
+                let right = Arc::new(Node::Empty {
+                    height: height.strict_sub(1),
+                });
                 if index < half {
                     Arc::new(Node::new_inner(
                         insert_at_any_position(&left, index, value),
@@ -1535,7 +1551,7 @@ mod tests {
                 } else {
                     Arc::new(Node::new_inner(
                         left,
-                        insert_at_any_position(&right, index - half, value),
+                        insert_at_any_position(&right, index.strict_sub(half), value),
                     ))
                 }
             }
@@ -1552,9 +1568,11 @@ mod tests {
         let left = if height == 1 {
             Arc::new(Node::Empty { height: 0 })
         } else {
-            noncanonical_empty_tree::<H>(height - 1)
+            noncanonical_empty_tree::<H>(height.strict_sub(1))
         };
-        let right = Arc::new(Node::Empty { height: height - 1 });
+        let right = Arc::new(Node::Empty {
+            height: height.strict_sub(1),
+        });
         Arc::new(Node::Inner {
             value: LazyHash(OnceLock::from(hash::<H>(&left, &right))),
             left_subtree_size: left.size(),

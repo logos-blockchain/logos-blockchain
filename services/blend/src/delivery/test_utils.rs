@@ -32,7 +32,10 @@ pub async fn until<Detection>(
 where
     Detection: Stream<Item = Vec<DataPayload>> + Unpin,
 {
-    let stop = start + ROUND * u32::try_from(round).expect("The tests turn few rounds.");
+    let rounds = ROUND
+        .checked_mul(u32::try_from(round).expect("The tests turn few rounds."))
+        .unwrap();
+    let stop = start.checked_add(rounds).unwrap();
     let mut expired = Vec::new();
     let _timed_out = tokio::time::timeout_at(stop, async {
         while let Some(batch) = detection.next().await {

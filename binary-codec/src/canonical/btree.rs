@@ -170,7 +170,7 @@ where
 {
     with_prefix_length::<MAX>(
         map.iter()
-            .map(|(key, value)| key.encoded_length() + value.encoded_length())
+            .map(|(key, value)| key.encoded_length().strict_add(value.encoded_length()))
             .sum(),
     )
 }

@@ -69,13 +69,13 @@ impl FaucetTask {
         tokio::spawn(async move {
             info!(target: TARGET, "Faucet request(s) start");
             let mut next_index: usize = 0;
-            let mut number_of_loops = 0;
-            let total_requests = wallet_addresses.len() * rounds_per_wallet.get();
+            let mut number_of_loops = 0usize;
+            let total_requests = wallet_addresses.len().strict_mul(rounds_per_wallet.get());
             loop {
                 match Self::check_block_height(&client, &cryptarchia_endpoint_peers).await {
                     Ok(height) => {
                         if height > last_height {
-                            number_of_loops += 1;
+                            number_of_loops = number_of_loops.strict_add(1);
                             let address = &wallet_addresses[next_index];
                             last_height = height;
 
@@ -100,7 +100,8 @@ impl FaucetTask {
                                 }
                             }
 
-                            next_index = (next_index + 1) % wallet_addresses.len();
+                            next_index =
+                                next_index.strict_add(1).strict_rem(wallet_addresses.len());
                             if number_of_loops >= total_requests {
                                 break;
                             }
@@ -154,7 +155,8 @@ impl FaucetTask {
         for r in results {
             match r {
                 Ok(height) => {
-                    *counts.entry(height).or_insert(0) += 1;
+                    let count = counts.entry(height).or_insert(0);
+                    *count = count.strict_add(1);
                 }
                 Err(e) => last_err = Some(e),
             }

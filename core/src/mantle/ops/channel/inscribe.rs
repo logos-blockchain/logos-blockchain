@@ -162,11 +162,11 @@ impl InscriptionOp {
     /// count together against the era's `max_op_data_size`.
     #[must_use]
     pub fn inscriptions_len(&self) -> usize {
-        self.inscription.len()
-            + self
-                .steps()
+        self.inscription.len().strict_add(
+            self.steps()
                 .map(|step| step.inscription.len())
-                .sum::<usize>()
+                .sum::<usize>(),
+        )
     }
 
     /// The steps of the inscription, in the order they apply.

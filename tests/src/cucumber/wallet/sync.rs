@@ -470,8 +470,8 @@ where
             .filter(|utxo| utxo.note.value >= min_value_per_transaction)
             .take(readiness.max_inputs())
         {
-            eligible_outputs += 1;
-            eligible_value += utxo.note.value;
+            eligible_outputs = eligible_outputs.strict_add(1);
+            eligible_value = eligible_value.strict_add(utxo.note.value);
         }
 
         let is_ready =

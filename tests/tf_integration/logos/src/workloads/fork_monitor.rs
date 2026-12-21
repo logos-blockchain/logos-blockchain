@@ -334,9 +334,9 @@ fn propagation_budget(
                     .delayer
                     .maximum_release_delay_in_rounds
                     .get()
-                    * parameters.blend.common.num_blend_layers.get() as u64)
-                    .try_into()
-                    .expect("blend latency multiplier must fit u32"),
+                    .strict_mul(parameters.blend.common.num_blend_layers.get() as u64))
+                .try_into()
+                .expect("blend latency multiplier must fit u32"),
             )
         };
 
@@ -409,7 +409,11 @@ impl Expectation<AppHostEnv> for ClusterForkMonitor {
 impl ClusterForkMonitor {
     /// Resets all runtime state at the start of a new capture window.
     fn reset_capture_state(&mut self) {
-        self.next_progress_log_at = Some(Instant::now() + PROGRESS_LOG_INTERVAL);
+        self.next_progress_log_at = Some(
+            Instant::now()
+                .checked_add(PROGRESS_LOG_INTERVAL)
+                .expect("next progress log time should not overflow"),
+        );
         self.max_tip_set_size = 0;
         self.max_lib_set_size = 0;
         self.longest_node_tip_stall = Duration::ZERO;
@@ -438,7 +442,11 @@ impl ClusterForkMonitor {
     /// Emits a periodic progress snapshot when the log interval elapses.
     fn maybe_log_progress(&mut self, analysis: &SnapshotAnalysis<'_>) {
         let Some(next_log_at) = self.next_progress_log_at else {
-            self.next_progress_log_at = Some(Instant::now() + PROGRESS_LOG_INTERVAL);
+            self.next_progress_log_at = Some(
+                Instant::now()
+                    .checked_add(PROGRESS_LOG_INTERVAL)
+                    .expect("next progress log time should not overflow"),
+            );
 
             return;
         };
@@ -447,7 +455,11 @@ impl ClusterForkMonitor {
             return;
         }
 
-        self.next_progress_log_at = Some(Instant::now() + PROGRESS_LOG_INTERVAL);
+        self.next_progress_log_at = Some(
+            Instant::now()
+                .checked_add(PROGRESS_LOG_INTERVAL)
+                .expect("next progress log time should not overflow"),
+        );
 
         let progress = ReportFormatter::progress_snapshot(
             analysis.node_heads,
@@ -648,7 +660,7 @@ fn has_proven_lib_conflict(
 ) -> bool {
     let libs = distinct_libs_with_heights(node_heads);
     for i in 0..libs.len() {
-        for j in (i + 1)..libs.len() {
+        for j in i.strict_add(1)..libs.len() {
             if lib_pair_conflicts(libs[i], libs[j], parent_edges, security_param) {
                 return true;
             }

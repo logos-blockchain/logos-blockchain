@@ -178,7 +178,7 @@ where
                 .filter(|tip| {
                     let attempt = attempts.entry(*tip).or_default();
                     if *attempt < config.tip_download_max_attempts {
-                        *attempt += 1;
+                        *attempt = attempt.strict_add(1);
                         return true;
                     }
                     if given_up.insert(*tip) {
@@ -265,7 +265,7 @@ where
         .into_iter()
         .flatten()
         .collect();
-        Ok((fetched - unsynced_tips.len(), unsynced_tips))
+        Ok((fetched.strict_sub(unsynced_tips.len()), unsynced_tips))
     }
 }
 
@@ -858,7 +858,7 @@ mod tests {
 
         fn next_tip(&self) -> Result<Block, ()> {
             let idx = self.tip_call_count.fetch_add(1, Ordering::SeqCst);
-            let pos = idx.min(self.tips.len() - 1);
+            let pos = idx.min(self.tips.len().strict_sub(1));
             self.tips[pos].clone()
         }
 
@@ -871,7 +871,7 @@ mod tests {
             let start_pos = self.chain[..=target_pos]
                 .iter()
                 .rposition(|block| known_blocks.contains(&block.id))
-                .map_or(0, |pos| pos + 1);
+                .map_or(0, |pos| pos.strict_add(1));
             Some(self.chain[start_pos..=target_pos].to_vec())
         }
     }

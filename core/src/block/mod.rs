@@ -125,7 +125,9 @@ impl References {
     /// era allows `max_transactions`.
     #[must_use]
     pub const fn max_encoded_size(max_transactions: u16) -> usize {
-        size_of::<u16>() + max_transactions as usize * TxHashPrefix::CANONICAL_ENCODED_SIZE
+        size_of::<u16>().strict_add(
+            (max_transactions as usize).strict_mul(TxHashPrefix::CANONICAL_ENCODED_SIZE),
+        )
     }
 
     /// Constructs a `References` instance from a list of transactions,
@@ -188,7 +190,10 @@ where
             transactions,
         } = self;
 
-        header.encoded_length() + uncle_headers.encoded_length() + transactions.encoded_length()
+        header
+            .encoded_length()
+            .strict_add(uncle_headers.encoded_length())
+            .strict_add(transactions.encoded_length())
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
@@ -242,8 +247,8 @@ impl Proposal {
     #[must_use]
     pub const fn max_encoded_size(limits: BlockLimits) -> usize {
         Header::CANONICAL_ENCODED_SIZE
-            + UncleHeaders::max_encoded_size(limits.max_uncles)
-            + References::max_encoded_size(limits.max_transactions)
+            .strict_add(UncleHeaders::max_encoded_size(limits.max_uncles))
+            .strict_add(References::max_encoded_size(limits.max_transactions))
     }
 
     #[must_use]
@@ -339,9 +344,9 @@ impl<Tx> Block<Tx> {
     #[must_use]
     pub const fn max_encoded_size(limits: BlockLimits) -> usize {
         Header::CANONICAL_ENCODED_SIZE
-            + UncleHeaders::max_encoded_size(limits.max_uncles)
-            + size_of::<u16>()
-            + limits.max_transactions_size
+            .strict_add(UncleHeaders::max_encoded_size(limits.max_uncles))
+            .strict_add(size_of::<u16>())
+            .strict_add(limits.max_transactions_size)
     }
 
     pub fn validate_total_transactions_size(transactions: &[Tx], max: usize) -> Result<usize, Error>

@@ -68,7 +68,8 @@ async fn prepare_and_submit_round_robin_transactions(
     let preparation_started = Instant::now();
     let policy = build_cycle_fee_policy(world, step, &wallet_names[0], epochs_headroom).await?;
 
-    let mut signed_submissions = Vec::with_capacity(wallet_names.len() * num_transactions);
+    let mut signed_submissions =
+        Vec::with_capacity(wallet_names.len().strict_mul(num_transactions));
     let mut prepared_counts = BTreeMap::new();
     let mut workload_pools = utils::WorkloadUtxoPools::from_cache(available_utxos);
     let candidate_counts = wallet_names
@@ -97,11 +98,15 @@ async fn prepare_and_submit_round_robin_transactions(
                 message: format!(
                     "CONTINUOUS ROUND ROBIN cycle {} failed to prepare transactions for sender \
                     '{sender}': {e}",
-                    cycle + 1,
+                    cycle.strict_add(1),
                 ),
             })?;
-        reservation_duration += wallet_reservation_duration;
-        finalization_duration += wallet_finalization_duration;
+        reservation_duration = reservation_duration
+            .checked_add(wallet_reservation_duration)
+            .expect("reservation duration should not overflow");
+        finalization_duration = finalization_duration
+            .checked_add(wallet_finalization_duration)
+            .expect("finalization duration should not overflow");
 
         prepared_counts.insert(sender.clone(), prepared.len());
         validate_fee_horizon_after_wallet_batch(world, &policy, sender, prepared.len()).await?;
@@ -109,12 +114,12 @@ async fn prepare_and_submit_round_robin_transactions(
     }
 
     let total_preparation_duration = preparation_started.elapsed();
-    let transaction_count = wallet_names.len() * num_transactions;
+    let transaction_count = wallet_names.len().strict_mul(num_transactions);
     let transactions_per_second =
         super::transactions::transactions_per_second(transaction_count, total_preparation_duration);
     info!(
         target: TARGET,
-        cycle = cycle + 1,
+        cycle = cycle.strict_add(1),
         wallets = wallet_names.len(),
         transactions_per_wallet = num_transactions,
         total_transactions = transaction_count,
@@ -129,7 +134,7 @@ async fn prepare_and_submit_round_robin_transactions(
     BlendDiagnosticEventLogger::from_world(world).append_named_timeline_record(
         "continuous_round_robin_preparation",
         &serde_json::json!({
-            "cycle": cycle + 1,
+            "cycle": cycle.strict_add(1),
             "wallet_count": wallet_names.len(),
             "transactions_per_wallet": num_transactions,
             "total_transactions": transaction_count,
@@ -166,7 +171,8 @@ async fn prepare_and_submit_round_robin_transactions(
     .await?;
     let mut submitted_counts = BTreeMap::new();
     for (sender, _) in &submitted_hashes {
-        *submitted_counts.entry(sender.clone()).or_insert(0usize) += 1;
+        let count = submitted_counts.entry(sender.clone()).or_insert(0usize);
+        *count = count.strict_add(1);
     }
     log_phase_counts(
         "CONTINUOUS ROUND ROBIN",
@@ -222,7 +228,7 @@ async fn manage_round_robin_coin_splits_with_utxo_cache(
         step,
         &split_tx_hashes,
         wallet_names.len(),
-        Some(cycle + 1),
+        Some(cycle.strict_add(1)),
         "CONTINUOUS ROUND ROBIN",
         "B",
         None,
@@ -275,7 +281,7 @@ pub(super) fn verify_no_duplicate_transactions(
             message: format!(
                 "{scenario_tag} cycle {} prepared/submitted {} duplicate transaction hash(es) from \
                 previous cycles",
-                cycle + 1,
+                cycle.strict_add(1),
                 duplicate_hashes.len(),
             ),
         })
@@ -303,7 +309,7 @@ pub(super) async fn execute_continuous_round_robin(
         info!(
             target: TARGET,
             "CONTINUOUS ROUND ROBIN cycle {} A: Wait for available coin-split funds all wallets",
-            cycle + 1
+            cycle.strict_add(1)
         );
 
         // Each wallet funds its split with one transaction: the change of the
@@ -312,7 +318,7 @@ pub(super) async fn execute_continuous_round_robin(
             world,
             step,
             &wallet_names,
-            coin_split_outputs as u64 * coin_split_value,
+            (coin_split_outputs as u64).strict_mul(coin_split_value),
             WalletSendReadiness::SingleTransaction,
             &mut available_utxos,
             &used_input_note_ids,
@@ -322,7 +328,7 @@ pub(super) async fn execute_continuous_round_robin(
         info!(
             target: TARGET,
             "CONTINUOUS ROUND ROBIN cycle {} B: Perform coin splits all wallets and wait mined",
-            cycle + 1
+            cycle.strict_add(1)
         );
 
         let split_used_input_note_ids = manage_round_robin_coin_splits_with_utxo_cache(
@@ -341,14 +347,14 @@ pub(super) async fn execute_continuous_round_robin(
         info!(
             target: TARGET,
             "CONTINUOUS ROUND ROBIN cycle {} C: Wait all wallets ready with coin-split outputs",
-            cycle + 1
+            cycle.strict_add(1)
         );
 
         refresh_round_robin_sender_cache_entries(
             world,
             step,
             &wallet_names,
-            num_transactions as u64 * coin_split_value,
+            (num_transactions as u64).strict_mul(coin_split_value),
             WalletSendReadiness::EligibleUtxoBatch {
                 min_required_outputs: num_transactions,
                 min_value_per_transaction: coin_split_value,
@@ -361,7 +367,7 @@ pub(super) async fn execute_continuous_round_robin(
         info!(
             target: TARGET,
             "CONTINUOUS ROUND ROBIN cycle {} D: Prepare and send all round robin transactions",
-            cycle + 1
+            cycle.strict_add(1)
         );
 
         let (cycle_tx_hashes, cycle_used_input_note_ids) =
@@ -389,8 +395,8 @@ pub(super) async fn execute_continuous_round_robin(
             world,
             step,
             &cycle_tx_hashes,
-            wallet_names.len() * num_transactions,
-            Some(cycle + 1),
+            wallet_names.len().strict_mul(num_transactions),
+            Some(cycle.strict_add(1)),
             "CONTINUOUS ROUND ROBIN",
             "E",
             None,
@@ -455,14 +461,14 @@ async fn wait_for_n_blocks_or_warn(
             &best_node_info.best_node_for_wallet(world, &wallet_names[0])?,
         )?;
         let height = node.consensus_info().await?.cryptarchia_info.height;
-        if height >= start_height + blocks_to_wait {
+        if height >= start_height.strict_add(blocks_to_wait) {
             return Ok(());
         }
         if start.elapsed() > time_out {
             warn!(
                 target: TARGET,
                 "Step `{step}` cycle {}: Chain could not grow by {blocks_to_wait} blocks in {time_out:.2?}",
-                cycle + 1
+                cycle.strict_add(1)
             );
             return Ok(());
         }
@@ -480,7 +486,7 @@ async fn perform_coin_splits_for_round_robin_with_utxo_cache(
     available_utxos: &mut WalletUtxos,
     policy: &TransactionFeePolicy,
 ) -> Result<(HashSet<TxHash>, HashSet<NoteNullifier>), StepError> {
-    info!(target: TARGET, "CONTINUOUS ROUND ROBIN cycle {} B: Perform coin splits all wallets", cycle + 1);
+    info!(target: TARGET, "CONTINUOUS ROUND ROBIN cycle {} B: Perform coin splits all wallets", cycle.strict_add(1));
 
     let (signed_submissions, prepared_split_counts) =
         prepare_coin_splits_all_wallets_with_utxo_cache(
@@ -518,9 +524,10 @@ async fn perform_coin_splits_for_round_robin_with_utxo_cache(
     .await?;
     let mut submitted_split_counts = BTreeMap::new();
     for (sender, _) in &submitted_split_hashes {
-        *submitted_split_counts
+        let count = submitted_split_counts
             .entry(sender.clone())
-            .or_insert(0usize) += 1;
+            .or_insert(0usize);
+        *count = count.strict_add(1);
     }
     log_phase_counts(
         "CONTINUOUS ROUND ROBIN",
@@ -570,7 +577,7 @@ async fn prepare_round_robin_with_utxo_cache(
     let reservation_started = Instant::now();
 
     for i in 0..transactions {
-        let receiver_name = &recipients[i % recipients.len()];
+        let receiver_name = &recipients[i.strict_rem(recipients.len())];
         let receiver = world.resolve_recipient(receiver_name)?;
         let receiver_pk = receiver.public_key;
 

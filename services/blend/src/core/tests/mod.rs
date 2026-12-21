@@ -2335,7 +2335,9 @@ async fn spawn_core_watching_the_broadcasting_channel() -> (
         PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     settings.time.round_duration_in_seconds = FALLBACK_TEST_ROUND_IN_SECONDS;
     let deadline = Duration::from_secs(
-        FALLBACK_TEST_ROUND_IN_SECONDS.get() * settings.max_data_message_delay_in_rounds().get(),
+        FALLBACK_TEST_ROUND_IN_SECONDS
+            .get()
+            .strict_mul(settings.max_data_message_delay_in_rounds().get()),
     );
 
     let (inbound_relay, inbound_message_sender) = new_stream();
@@ -2428,7 +2430,8 @@ async fn spawn_core_watching_the_broadcasting_channel() -> (
 
 /// Long enough that reaching it means the assertion has already failed.
 fn past(deadline: Duration) -> Duration {
-    deadline + Duration::from_secs(FALLBACK_TEST_ROUND_IN_SECONDS.get()) * 4
+    const MARGIN: Duration = Duration::from_secs(FALLBACK_TEST_ROUND_IN_SECONDS.get() * 4);
+    deadline.checked_add(MARGIN).unwrap()
 }
 
 /// A core node reacts to a delivery failure exactly as an edge node does: at
@@ -2471,7 +2474,7 @@ async fn a_proposal_the_network_delivers_is_never_broadcast_in_the_clear() {
     // Halfway to the deadline: past the round the proposal is released in, so
     // that the observation cannot land before the message it answers, and well
     // short of the deadline it has to cancel.
-    sleep(deadline / 2).await;
+    sleep(deadline.checked_div(2).unwrap()).await;
     broadcasting_channel
         .carrying
         .send(DataPayload::BlockProposal(proposal))

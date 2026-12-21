@@ -83,10 +83,6 @@ pub const ROUNDS: usize = 15;
 /// round, each round of a case gets its own.
 pub fn in_turn<T: Clone>(values: Vec<T>) -> impl FnMut() -> T {
     assert!(!values.is_empty(), "a setup hands out at least one value");
-    let mut next = 0;
-    move || {
-        let value = values[next % values.len()].clone();
-        next += 1;
-        value
-    }
+    let mut values = values.into_iter().cycle();
+    move || values.next().expect("a cycle of values never ends")
 }

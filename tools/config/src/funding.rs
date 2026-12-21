@@ -68,10 +68,12 @@ pub fn fill_leader_stake(transfer: &mut Distribution, leader_keys: &[ZkPublicKey
         .count();
     assert!(leaders > 0, "a test genesis needs a leader note");
     let leaders = leaders as u64;
-    let mut remainder = stake % leaders;
+    let mut remainder = stake.strict_rem(leaders);
     for output in transfer.iter_mut() {
         if leader_keys.contains(&output.public_key) {
-            output.value = stake / leaders + u64::from(remainder > 0);
+            output.value = stake
+                .strict_div(leaders)
+                .strict_add(u64::from(remainder > 0));
             remainder = remainder.saturating_sub(1);
         }
     }
@@ -88,7 +90,7 @@ fn fit_sdp_funding_outputs_to_genesis_capacity(
         .iter()
         .filter(|note| funding_keys.contains(&note.public_key))
         .count();
-    let non_sdp_outputs = transfer_op.len() - current_sdp_outputs;
+    let non_sdp_outputs = transfer_op.len().strict_sub(current_sdp_outputs);
     let required_non_sdp_outputs = non_sdp_outputs
         .checked_add(additional_wallet_outputs)
         .expect("genesis output count overflow while fitting SDP funding outputs");
@@ -99,7 +101,9 @@ fn fit_sdp_funding_outputs_to_genesis_capacity(
                 "genesis distribution capacity exhausted before SDP funding outputs: limit={GENESIS_DISTRIBUTION_LIMIT}, non_sdp_outputs={non_sdp_outputs}, additional_wallet_outputs={additional_wallet_outputs}",
             )
         });
-    let max_sdp_notes_per_node = available_for_sdp / n_participants;
+    let max_sdp_notes_per_node = available_for_sdp
+        .checked_div(n_participants)
+        .expect("SDP funding needs at least one funding key");
     let selected_sdp_notes_per_node =
         max_sdp_notes_per_node.min(sdp_funding_config.target_notes_per_node);
     let required_sdp_outputs = n_participants
@@ -134,7 +138,7 @@ fn fit_sdp_funding_outputs_to_genesis_capacity(
                     *retained,
                     selected_sdp_notes_per_node,
                 );
-                *retained += 1;
+                *retained = retained.strict_add(1);
                 Some(note)
             })
             .collect::<Vec<_>>();
@@ -149,7 +153,7 @@ fn fit_sdp_funding_outputs_to_genesis_capacity(
                     *retained,
                     selected_sdp_notes_per_node,
                 );
-                *retained += 1;
+                *retained = retained.strict_add(1);
             }
         }
     }
@@ -160,8 +164,13 @@ fn sdp_funding_note_value(
     note_index: usize,
     note_count: usize,
 ) -> u64 {
+    // The callers assert at least one note per node.
     let note_count = note_count as u64;
-    let base_value = sdp_funding_config.total_value_per_node / note_count;
-    let remainder = sdp_funding_config.total_value_per_node % note_count;
-    base_value + u64::from((note_index as u64) < remainder)
+    let base_value = sdp_funding_config
+        .total_value_per_node
+        .strict_div(note_count);
+    let remainder = sdp_funding_config
+        .total_value_per_node
+        .strict_rem(note_count);
+    base_value.strict_add(u64::from((note_index as u64) < remainder))
 }

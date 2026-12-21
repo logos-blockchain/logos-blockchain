@@ -543,11 +543,11 @@ impl NoteSet {
             if start == 0 {
                 break base.clone();
             }
-            start = (start - 1) / PREFIX_CHECKPOINT * PREFIX_CHECKPOINT;
+            start = (start.strict_sub(1) / PREFIX_CHECKPOINT).strict_mul(PREFIX_CHECKPOINT);
         };
-        for len in start + 1..=buffered {
+        for len in start.strict_add(1)..=buffered {
             mmr = mmr
-                .push(buffer.commitments[len - 1])
+                .push(buffer.commitments[len.strict_sub(1)])
                 .map_err(|_| NoteSetError::MmrFull)?;
             if len % PREFIX_CHECKPOINT == 0 {
                 cache.insert(
@@ -980,7 +980,7 @@ impl NoteSets {
         let (eligible, leaf) = self.eligible.insert(set.eligible_leaf());
         assert_eq!(
             leaf,
-            FIRST_CHANNEL_LEAF + self.channels.size(),
+            FIRST_CHANNEL_LEAF.strict_add(self.channels.size()),
             "eligible leaves follow the sets"
         );
         self.eligible = eligible;
@@ -1503,7 +1503,7 @@ impl<'de> Deserialize<'de> for NoteSets {
             let set = unattached(NoteSetIndex::Channel(channel_id), set);
             let kind = Channel {
                 id: channel_id,
-                leaf: FIRST_CHANNEL_LEAF + position,
+                leaf: FIRST_CHANNEL_LEAF.strict_add(position),
             };
             channels.insert_mut(channel_id, TypedNoteSet { kind, set });
         }
@@ -1666,7 +1666,7 @@ mod test {
 
     impl ScannedRoots {
         fn record(&mut self, committed: Fr, block: BlockNumber, root_window: BlockNumber) {
-            let expires_at = block + root_window;
+            let expires_at = block.strict_add(root_window);
             if self.roots.contains_key(&self.committed) {
                 self.roots.insert(self.committed, expires_at);
             }

@@ -532,7 +532,9 @@ async fn wait_all_nodes_enter_era(world: &mut CucumberWorld, seconds: u64) -> St
     let proof = proof_for_node(world, &names[0])?;
     let target_era = proof.target_era;
     let boundary = proof.boundary_slot;
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .expect("deadline should not overflow");
     loop {
         let mut ready = true;
         let mut observations = Vec::with_capacity(names.len());
@@ -584,7 +586,9 @@ async fn verify_target_era_fork_digest(world: &mut CucumberWorld, seconds: u64) 
     if names.is_empty() {
         return Err(failure("No running nodes"));
     }
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .expect("deadline should not overflow");
     let mut last_observations = HashMap::new();
     let mut observed_fork_digests = HashMap::new();
     loop {
@@ -1016,9 +1020,9 @@ where
             )));
         }
         if slot >= target_era_first_slot {
-            result.target_era_blocks += 1;
+            result.target_era_blocks = result.target_era_blocks.strict_add(1);
         } else if slot >= previous_era_first_slot {
-            result.previous_era_blocks += 1;
+            result.previous_era_blocks = result.previous_era_blocks.strict_add(1);
         }
         if anchor == Some(current) {
             result.includes_anchor = true;
@@ -1059,7 +1063,9 @@ async fn wait_for_era_blocks(
     if names.is_empty() {
         return Err(failure("No running nodes"));
     }
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .expect("deadline should not overflow");
     let mut last_observations = HashMap::new();
     let genesis = world
         .chain
@@ -1186,7 +1192,9 @@ async fn verify_late_joiner_history_and_finality(
         .chain
         .genesis_block_id
         .ok_or_else(|| failure("Genesis block id not recorded"))?;
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .expect("deadline should not overflow");
     let mut last_observations = HashMap::new();
 
     loop {
@@ -1363,7 +1371,9 @@ async fn preserve_finality(world: &mut CucumberWorld, seconds: u64) -> StepResul
     if names.is_empty() {
         return Err(failure("No running nodes"));
     }
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .expect("deadline should not overflow");
     let mut last_observations = HashMap::new();
     let genesis = world
         .chain

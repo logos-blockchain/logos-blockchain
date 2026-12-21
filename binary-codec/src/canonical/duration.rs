@@ -6,7 +6,9 @@ use super::{BinaryEncode, codec_fixtures};
 // second, so two durations encode alike exactly when they are equal.
 impl BinaryEncode for Duration {
     fn encoded_length(&self) -> usize {
-        self.as_secs().encoded_length() + self.subsec_nanos().encoded_length()
+        self.as_secs()
+            .encoded_length()
+            .strict_add(self.subsec_nanos().encoded_length())
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

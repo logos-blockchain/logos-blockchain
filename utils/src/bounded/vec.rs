@@ -151,7 +151,7 @@ impl<T, const MIN: usize, const MAX: usize> Bounded<Vec<T>, MIN, MAX> {
     pub fn try_push(&mut self, item: T) -> Result<(), BoundedError> {
         if self.len() >= MAX {
             return Err(BoundedError::TooManyItems {
-                count: self.len() + 1,
+                count: self.len().saturating_add(1),
                 max: MAX,
             });
         }
@@ -164,11 +164,11 @@ impl<T, const MIN: usize, const MAX: usize> Bounded<Vec<T>, MIN, MAX> {
     /// Returns `Ok(None)` when the vector is empty or already at its minimum
     /// length.
     pub fn try_pop(&mut self) -> Result<Option<T>, BoundedError> {
-        if self.is_empty() || self.len() - 1 < MIN {
+        if self.is_empty() || self.len().strict_sub(1) < MIN {
             return Ok(None);
         }
 
-        self.try_remove(self.len() - 1).map(Some)
+        self.try_remove(self.len().strict_sub(1)).map(Some)
     }
 
     /// Removes and returns the element at `index` if the minimum length is
@@ -187,7 +187,7 @@ impl<T, const MIN: usize, const MAX: usize> Bounded<Vec<T>, MIN, MAX> {
             });
         }
 
-        let new_len = self.len() - 1;
+        let new_len = self.len().strict_sub(1);
         if new_len < MIN {
             return Err(BoundedError::TooFewItems {
                 count: new_len,

@@ -165,6 +165,7 @@ async fn step_start_epoch_driven_blend_churn(world: &mut CucumberWorld, step: &S
                         observed_epoch,
                         time_info.current_epoch,
                     ) && next_schedule_index < schedule.len() {
+                        let next_transition_index = next_schedule_index.strict_add(1);
                         warn!(
                             target: TARGET,
                             event = "blend_churn_epoch_gap",
@@ -172,7 +173,7 @@ async fn step_start_epoch_driven_blend_churn(world: &mut CucumberWorld, step: &S
                             previous_epoch = observed_epoch,
                             current_epoch = time_info.current_epoch,
                             skipped_epochs,
-                            next_transition_index = next_schedule_index + 1,
+                            next_transition_index,
                             "Failing Blend churn because a scheduled provider state was skipped"
                         );
                         event_logger.append_timeline_record(&serde_json::json!({
@@ -183,13 +184,13 @@ async fn step_start_epoch_driven_blend_churn(world: &mut CucumberWorld, step: &S
                             "previous_epoch": observed_epoch,
                             "current_epoch": time_info.current_epoch,
                             "skipped_epochs": skipped_epochs,
-                            "next_transition_index": next_schedule_index + 1,
+                            "next_transition_index": next_transition_index,
                         }));
                         return Err(StepError::StepFail {
                             message: format!(
                                 "epoch-driven Blend churn on `{reference_node}` skipped {skipped_epochs} epoch(s) between epoch {observed_epoch} and {} before schedule row {}",
                                 time_info.current_epoch,
-                                next_schedule_index + 1,
+                                next_transition_index,
                             ),
                         });
                     }
@@ -199,9 +200,9 @@ async fn step_start_epoch_driven_blend_churn(world: &mut CucumberWorld, step: &S
                         let Some(desired_unreachable) = schedule.get(next_schedule_index) else {
                             continue;
                         };
-                        let transition_index = next_schedule_index + 1;
+                        let transition_index = next_schedule_index.strict_add(1);
                         let desired_unreachable = desired_unreachable.clone();
-                        next_schedule_index += 1;
+                        next_schedule_index = transition_index;
                         let transition: BlendReachabilityTransition =
                             apply_blend_reachability_set(
                             &relays,
@@ -289,7 +290,7 @@ fn skipped_churn_epochs(previous_epoch: u32, current_epoch: u32) -> Option<u32> 
     current_epoch
         .checked_sub(previous_epoch)
         .filter(|distance| *distance > 1)
-        .map(|distance| distance - 1)
+        .map(|distance| distance.strict_sub(1))
 }
 
 #[cfg(test)]
@@ -357,7 +358,9 @@ async fn step_stop_blend_provider_churn(world: &mut CucumberWorld) -> StepResult
     };
     let rows_applied = Arc::clone(&progress.rows_applied);
     let total_rows = progress.total_rows;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(30))
+        .expect("deadline should not overflow");
     while rows_applied.load(Ordering::Acquire) < total_rows {
         world.ensure_background_task_healthy(BLEND_CHURN_TASK)?;
         if Instant::now() >= deadline {

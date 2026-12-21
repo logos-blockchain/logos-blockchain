@@ -237,9 +237,9 @@ mod test {
             ..DepositOp::sample()
         }
         .encode_to_vec();
-        bytes.truncate(bytes.len() - 4);
+        bytes.truncate(bytes.len().strict_sub(4));
         bytes.extend_from_slice(&declared.to_le_bytes());
-        bytes.resize(bytes.len() + carried, 0xAB);
+        bytes.resize(bytes.len().strict_add(carried), 0xAB);
         bytes
     }
 

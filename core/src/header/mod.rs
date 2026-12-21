@@ -696,7 +696,7 @@ mod body_root_test_vectors {
             HeaderId([byte; 32]),
             ContentId([byte; 32]),
             Slot::from(u64::from(byte)),
-            ForkFingerprint::new([byte + 1, byte + 2]),
+            ForkFingerprint::new([byte.strict_add(1), byte.strict_add(2)]),
             Groth16LeaderProof::from_parts(
                 // `[1]G1`, `[1]G2`, `[1]G1`, real points whose flags are clear.
                 lb_pol::PoLProof::try_from_bytes(

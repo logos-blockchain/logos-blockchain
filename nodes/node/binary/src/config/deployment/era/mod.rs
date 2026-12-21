@@ -80,7 +80,7 @@ impl EraDeclarations {
             .map(|(index, ruleset)| {
                 let derived = ruleset
                     .validate(Some(previous))
-                    .map_err(|reason| invalid(index + 1, reason))?;
+                    .map_err(|reason| invalid(index.strict_add(1), reason))?;
                 previous = ruleset;
                 Ok(derived)
             })

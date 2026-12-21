@@ -360,7 +360,7 @@ where
         let mut count = 0usize;
         for (key, slot) in entered {
             let admitted_at = if let Some(admitted_at) = self.pending_items.shift_remove(&key) {
-                count += 1;
+                count = count.strict_add(1);
                 admitted_at
             } else if let Some(admitted_at) = self.removed_items.remove(&key) {
                 admitted_at
@@ -523,9 +523,11 @@ where
         // `by_prefix` is derived, so it is rebuilt rather than restored.
         let mut by_prefix: HashMap<<ItemKey<Item> as PrefixedKey>::Prefix, Vec<ItemKey<Item>>> =
             HashMap::with_capacity(
-                state.pending_items.len()
-                    + state.removed_items.len()
-                    + state.included_in_canonical.len(),
+                state
+                    .pending_items
+                    .len()
+                    .strict_add(state.removed_items.len())
+                    .strict_add(state.included_in_canonical.len()),
             );
         for key in state
             .pending_items
@@ -718,7 +720,7 @@ where
                 continue;
             };
             self.removed_items.insert(key, admitted_at);
-            count += 1;
+            count = count.strict_add(1);
         }
 
         log_retired_items(count, cause, self.pending_items.len());

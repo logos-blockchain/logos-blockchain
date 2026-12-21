@@ -46,9 +46,10 @@ fn dim(dims: &[(&str, u64)], name: &str) -> Option<u64> {
 }
 
 fn series(names: impl Iterator<Item = &'static str>) -> BTreeMap<&'static str, usize> {
-    let mut counts = BTreeMap::new();
+    let mut counts = BTreeMap::<_, usize>::new();
     for name in names {
-        *counts.entry(name).or_default() += 1;
+        let count = counts.entry(name).or_default();
+        *count = count.strict_add(1);
     }
     counts
 }

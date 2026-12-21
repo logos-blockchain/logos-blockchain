@@ -196,14 +196,14 @@ mod tests {
             .get()
             .checked_mul(num_core_nodes.get() as u64)
             .unwrap();
-        let mut i = 0;
+        let mut i: u64 = 0;
         for _ in 0..(total_core_quota.checked_sub(1).unwrap()) {
             let signing_key: u8 = i.try_into().unwrap();
             let proof: u8 = i.try_into().unwrap();
             let token = blending_token(signing_key, proof, proof);
             tokens.collect(token.clone());
             assert!(tokens.tokens().contains(&token));
-            i += 1;
+            i = i.strict_add(1);
         }
 
         // Prepare a new epoch info.

@@ -72,7 +72,7 @@ impl Config {
     /// era.
     #[must_use]
     pub fn genesis_epoch_slots(&self) -> RangeInclusive<Slot> {
-        Slot::genesis()..=Slot::new(self.epoch_length() - 1)
+        Slot::genesis()..=Slot::new(self.epoch_length().strict_sub(1))
     }
 
     /// `N_b`: the number of blocks a full epoch is expected to produce.
@@ -98,9 +98,9 @@ impl Config {
     #[must_use]
     pub fn claim_rate_denominator(&self) -> NonZeroU128 {
         let configured = self.pow_config.reward.claim_rate_scale();
-        let denominator =
-            u128::from(configured.get()) * u128::from(self.expected_blocks_per_epoch().get());
-        NonZeroU128::new(denominator).expect("product of non-zero values is non-zero")
+        NonZeroU128::from(configured)
+            .checked_mul(NonZeroU128::from(self.expected_blocks_per_epoch()))
+            .expect("A `u64` times a `u64` fits a `u128`.")
     }
 
     /// The number of slots in Stake Distribution Snapshot + Buffer phases
@@ -500,7 +500,7 @@ impl EmaSmoothing {
     /// `P - F`: the weight of the fresh observation.
     #[must_use]
     pub const fn observation_weight(self) -> NonZeroU64 {
-        NonZeroU64::new(self.precision.get() - self.factor)
+        NonZeroU64::new(self.precision.get().strict_sub(self.factor))
             .expect("P - F is never zero, as F is below P.")
     }
 
@@ -550,8 +550,8 @@ impl PowFeeShare {
     /// most 1.
     #[must_use]
     pub fn of(self, value: Value) -> Value {
-        let share =
-            u128::from(value) * u128::from(self.pow_share) / NonZeroU128::from(self.share_den);
+        let share = u128::from(value).strict_mul(u128::from(self.pow_share))
+            / NonZeroU128::from(self.share_den);
         Value::try_from(share).expect("A share of at most 1 of a Value fits a Value.")
     }
 }
@@ -691,9 +691,10 @@ impl BinaryEncode for ExecutionMarketConfig {
             fee_adjustment_rate,
             ema_smoothing_factor,
         } = self;
-        max_gas_per_block.encoded_length()
-            + fee_adjustment_rate.encoded_length()
-            + ema_smoothing_factor.encoded_length()
+        max_gas_per_block
+            .encoded_length()
+            .strict_add(fee_adjustment_rate.encoded_length())
+            .strict_add(ema_smoothing_factor.encoded_length())
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
@@ -729,7 +730,9 @@ impl BinaryEncode for StorageMarketConfig {
             max_adjustment_factor,
             ema_smoothing_factor,
         } = self;
-        max_adjustment_factor.encoded_length() + ema_smoothing_factor.encoded_length()
+        max_adjustment_factor
+            .encoded_length()
+            .strict_add(ema_smoothing_factor.encoded_length())
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
@@ -918,7 +921,7 @@ impl BlockRewardsConfig {
     /// Whether no step of a reward overflows an `i128` while the window pools
     /// at most `pooled_fees_window` times `max_supply`.
     const fn fits_in_i128(&self, max_supply: Value) -> bool {
-        let pooled_fees = self.pooled_fees_window.get() as i128 * max_supply as i128;
+        let pooled_fees = (self.pooled_fees_window.get() as i128).strict_mul(max_supply as i128);
         let scale = self.emission_factor_scale.get() as i128;
         // The release's weight, its release and the pool's payout.
         let weight = match (self.fee_average_numerator as i128).checked_mul(pooled_fees) {
@@ -1135,7 +1138,7 @@ const fn product(factors: &[u128]) -> Option<u128> {
             Some(product) => product,
             None => return None,
         };
-        index += 1;
+        index = index.strict_add(1);
     }
     Some(product)
 }
@@ -1153,7 +1156,7 @@ const fn quotient_of_products(numerators: &[u128], denominators: &[u128]) -> Opt
 /// The greatest common divisor of `a` and `b`, zero if both are.
 const fn gcd(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
-        (a, b) = (b, a % b);
+        (a, b) = (b, a.strict_rem(b));
     }
     a
 }

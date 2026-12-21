@@ -82,7 +82,10 @@ fn select_tranche_utxos(
 
     // Replace selected UTXOs progressively with every unselected UTXO.
     for (swap_offset, replacement) in unselected_set.iter().enumerate() {
-        let selected_index = selected_set.len() - 1 - (swap_offset % selected_set.len());
+        let selected_index = selected_set
+            .len()
+            .strict_sub(1)
+            .strict_sub(swap_offset.strict_rem(selected_set.len()));
 
         selected_value = selected_value
             .saturating_sub(selected_set[selected_index].note.value)
@@ -142,7 +145,7 @@ pub async fn drain_user_wallet(
                 );
                 break 'drain;
             }
-            let amount = tranche_total - fee;
+            let amount = tranche_total.strict_sub(fee);
             info!(
                 target: TARGET,
                 "Drain wallet: `{}`, selected count: {}, amount: {amount}, estimated fee: {fee}",
@@ -199,7 +202,7 @@ pub async fn drain_user_wallet(
             .await;
             match submit_response {
                 Ok(tx_hash) => {
-                    submitted += 1;
+                    submitted = submitted.strict_add(1);
                     if !tx_hashes.insert(tx_hash) {
                         return Err(StepError::LogicalError {
                             message: format!(
@@ -361,7 +364,7 @@ pub async fn drain_node_wallet(
         wait_for_transactions_inclusion(&node.client, &[tx_hash], DRAIN_TRANSACTION_TIMEOUT)
             .await?;
 
-        submitted += 1;
+        submitted = submitted.strict_add(1);
         remaining_tranches = remaining_tranches.saturating_sub(1);
         let balance_response = node.client.wallet_balance(sender.public_key()?, None).await;
         let Ok(refreshed_balance) = balance_response else {
@@ -434,7 +437,7 @@ fn drain_amount(total: u64, tranches: usize, fee: u64) -> Result<u64, StepError>
     let distributable = total.checked_sub(fee_total).ok_or_else(|| {
         StepError::WalletError(lb_wallet::WalletError::InsufficientFunds { available: total })
     })?;
-    let amount = distributable / tranches as u64;
+    let amount = distributable.strict_div(tranches as u64);
     if amount == 0 {
         return Err(StepError::LogicalError {
             message: "Drain amount after fees is zero".to_owned(),
@@ -448,7 +451,7 @@ fn estimate_drain_fee_with_values(
     value: u64,
     gas_prices: &GasPrices,
 ) -> Result<u64, StepError> {
-    let input_value = value / input_count.get() as u64;
+    let input_value = value.strict_div(input_count.get() as u64);
     let input_utxos = (0..input_count.get())
         .map(|index| OwnedNote {
             note: Note::new(input_value, Fr::from(index as u64), ZkPublicKey::zero()),
@@ -474,7 +477,7 @@ fn add_priority_fee_reserve(
             message: "Drain priority fee estimate overflowed".to_owned(),
         })?
         / 100;
-    u64::try_from(mandatory_fee + priority_fee).map_err(|_| StepError::LogicalError {
+    u64::try_from(mandatory_fee.strict_add(priority_fee)).map_err(|_| StepError::LogicalError {
         message: "Drain fee estimate overflowed".to_owned(),
     })
 }

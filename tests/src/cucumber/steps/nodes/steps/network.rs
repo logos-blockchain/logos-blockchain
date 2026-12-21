@@ -391,7 +391,7 @@ async fn step_node_is_at_height(
             });
         }
         sleep(Duration::from_millis(100)).await;
-        count += 1;
+        count = count.strict_add(1);
     }
 }
 
@@ -440,7 +440,9 @@ async fn step_node_reaches_blocks_beyond_recorded_height(
     let recorded_height = world.node_height_snapshots.height(&height_alias)?;
     let expected_height = recorded_height.saturating_add(additional_blocks);
     let client = world.resolve_node_http_client(&node_name)?;
-    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(timeout_seconds))
+        .expect("deadline should not overflow");
     loop {
         let response = tokio::time::timeout_at(deadline, client.consensus_info())
             .await

@@ -34,7 +34,7 @@ async fn step_submit_inscription_transaction(
     payload_kib: usize,
     wallet_name: String,
 ) -> StepResult {
-    let payload_size = payload_kib * 1024;
+    let payload_size = payload_kib.strict_mul(1024);
     submit_inscription_transaction(
         world,
         step,

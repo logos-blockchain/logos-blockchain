@@ -15,7 +15,7 @@ use crate::core::{
     with_core::behaviour::{
         ConnectionUpgradeFailureReason, Event,
         tests::utils::{
-            BehaviourBuilder, PEERING_DEGREE, maximum_accepted_peers, new_nodes_with_empty_address,
+            BehaviourBuilder, MAXIMUM_ACCEPTED_PEERS, PEERING_DEGREE, new_nodes_with_empty_address,
         },
     },
 };
@@ -55,7 +55,7 @@ async fn a_handshake_that_does_not_complete_within_its_deadline_is_abandoned() {
     ));
     assert_eq!(
         core.behaviour().available_connection_slots(),
-        slots_while_pending + 1,
+        slots_while_pending.strict_add(1),
         "and the degree slot it was holding must be handed back"
     );
 }
@@ -74,7 +74,7 @@ async fn a_handshake_that_does_not_complete_within_its_deadline_is_abandoned() {
 async fn pending_inbound_handshakes_count_against_what_the_node_accepts() {
     let filled = TestSwarm::new_ephemeral(|id| {
         BehaviourBuilder::new(id)
-            .with_handshakes_in_progress(maximum_accepted_peers())
+            .with_handshakes_in_progress(MAXIMUM_ACCEPTED_PEERS)
             .build()
     });
 
@@ -84,13 +84,13 @@ async fn pending_inbound_handshakes_count_against_what_the_node_accepts() {
     );
     assert_eq!(
         filled.behaviour().connections_to_open([]),
-        PEERING_DEGREE.get() - 2,
+        PEERING_DEGREE.get().strict_sub(2),
         "peers stalling handshakes left the node with nothing to dial into"
     );
 
     let with_room = TestSwarm::new_ephemeral(|id| {
         BehaviourBuilder::new(id)
-            .with_handshakes_in_progress(maximum_accepted_peers() - 1)
+            .with_handshakes_in_progress(MAXIMUM_ACCEPTED_PEERS - 1)
             .build()
     });
     assert!(
@@ -106,7 +106,7 @@ async fn pending_inbound_handshakes_count_against_what_the_node_accepts() {
 async fn a_dial_part_way_through_a_handshake_holds_its_slot_already() {
     let filled = TestSwarm::new_ephemeral(|id| {
         BehaviourBuilder::new(id)
-            .with_handshakes_in_progress(maximum_accepted_peers())
+            .with_handshakes_in_progress(MAXIMUM_ACCEPTED_PEERS)
             .build()
     });
     let behaviour = filled.behaviour();
@@ -117,7 +117,7 @@ async fn a_dial_part_way_through_a_handshake_holds_its_slot_already() {
     // one of the latter.
     assert_eq!(
         behaviour.connections_to_open([&handshaking_peer, &PeerId::random()]),
-        PEERING_DEGREE.get() - 3,
+        PEERING_DEGREE.get().strict_sub(3),
         "a dial part way through its handshake was counted against the slots left a second time"
     );
 }

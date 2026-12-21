@@ -105,7 +105,7 @@ pub(super) async fn execute_coin_split(
         step,
         wallet_name,
         180,
-        outputs as u64 * value,
+        (outputs as u64).strict_mul(value),
         WalletSendReadiness::TotalValueOnly,
         &mut available_utxos,
         &HashSet::new(),
@@ -308,7 +308,7 @@ fn approximate_equal_split_value(
         })?;
     let chunk_value = available_value
         .checked_sub(required_fee_reserve)
-        .map(|remaining| remaining / output_and_change_count)
+        .map(|remaining| remaining.strict_div(output_and_change_count))
         .filter(|value| *value > 0)
         .ok_or(StepError::FundsDeficit {
             available: available_value,
@@ -364,7 +364,8 @@ pub(super) async fn prepare_coin_splits_all_wallets_with_utxo_cache(
         let wallet = world.resolve_wallet(wallet_name)?;
         let self_pk = wallet.public_key()?;
         let receivers = vec![(self_pk, value); outputs];
-        *prepared_counts.entry(wallet_name.clone()).or_insert(0usize) += 1;
+        let count = prepared_counts.entry(wallet_name.clone()).or_insert(0usize);
+        *count = count.strict_add(1);
         requests.push((wallet_name.clone(), receivers));
     }
 
@@ -397,7 +398,7 @@ pub(super) async fn execute_send(
         step,
         from,
         180,
-        number_of_transactions as u64 * value,
+        (number_of_transactions as u64).strict_mul(value),
         WalletSendReadiness::EligibleUtxoBatch {
             min_required_outputs: number_of_transactions,
             min_value_per_transaction: value,
@@ -421,7 +422,7 @@ pub(super) async fn execute_send(
         if let Err(StepError::WalletError(WalletError::InsufficientFunds { available })) = result {
             return Err(StepError::FundsDeficit {
                 available,
-                num_utxos_required: number_of_transactions - i,
+                num_utxos_required: number_of_transactions.strict_sub(i),
                 value_per_utxos_required: value,
             });
         }

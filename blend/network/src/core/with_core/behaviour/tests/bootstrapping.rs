@@ -16,7 +16,7 @@ use crate::core::{
     with_core::behaviour::{
         ConnectionDirection, ConnectionUpgradeFailureReason, Event,
         tests::utils::{
-            BehaviourBuilder, PEERING_DEGREE, SwarmExt as _, maximum_accepted_peers, maximum_peers,
+            BehaviourBuilder, MAXIMUM_ACCEPTED_PEERS, MAXIMUM_PEERS, PEERING_DEGREE, SwarmExt as _,
             new_nodes_with_empty_address,
         },
     },
@@ -37,14 +37,14 @@ async fn dialing_peer_not_supporting_blend_protocol() {
                 if let SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } = blend_event {
                     assert_eq!(peer_id, *dummy_swarm.local_peer_id());
                     assert!(endpoint.is_listener());
-                    events_to_match -= 1;
+                    events_to_match = events_to_match.strict_sub(1);
                 }
             }
             dummy_event = dummy_swarm.select_next_some() => {
                 if let SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } = dummy_event {
                     assert_eq!(peer_id, *blend_swarm.local_peer_id());
                     assert!(endpoint.is_dialer());
-                    events_to_match -= 1;
+                    events_to_match = events_to_match.strict_sub(1);
                 }
             }
         }
@@ -69,14 +69,14 @@ async fn listening_peer_not_supporting_blend_protocol() {
                 if let SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } = blend_event {
                     assert_eq!(peer_id, *dummy_swarm.local_peer_id());
                     assert!(endpoint.is_dialer());
-                    events_to_match -= 1;
+                    events_to_match = events_to_match.strict_sub(1);
                 }
             }
             dummy_event = dummy_swarm.select_next_some() => {
                 if let SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } = dummy_event {
                     assert_eq!(peer_id, *blend_swarm.local_peer_id());
                     assert!(endpoint.is_listener());
-                    events_to_match -= 1;
+                    events_to_match = events_to_match.strict_sub(1);
                 }
             }
         }
@@ -145,7 +145,7 @@ async fn incoming_attempt_with_max_negotiated_peering_degree() {
     let (mut identities, nodes) = new_nodes_with_empty_address(3);
     // One slot short of the number of connections the node accepts, so the
     // first dialer fills it and the second is the one over the limit.
-    let listener_neighbours = maximum_accepted_peers() - 1;
+    let listener_neighbours = MAXIMUM_ACCEPTED_PEERS - 1;
     let mut listening_swarm = TestSwarm::new(&identities.next().unwrap(), |id| {
         BehaviourBuilder::new(id)
             .with_membership(&nodes)
@@ -188,7 +188,7 @@ async fn incoming_attempt_with_max_negotiated_peering_degree() {
 async fn concurrent_incoming_connections() {
     let (mut identities, nodes) = new_nodes_with_empty_address(3);
     // One slot left, which the two concurrent dialers race for.
-    let listener_neighbours = maximum_accepted_peers() - 1;
+    let listener_neighbours = MAXIMUM_ACCEPTED_PEERS - 1;
     let mut listening_swarm = TestSwarm::new(&identities.next().unwrap(), |id| {
         BehaviourBuilder::new(id)
             .with_membership(&nodes)
@@ -322,7 +322,7 @@ async fn outgoing_attempt_with_max_negotiated_peering_degree() {
     let (mut identities, nodes) = new_nodes_with_empty_address(3);
     // One slot short of the most connections the node holds at all, which is
     // what bounds the ones it opens itself.
-    let dialer_neighbours = maximum_peers() - 1;
+    let dialer_neighbours = MAXIMUM_PEERS - 1;
     let mut dialing_swarm = TestSwarm::new(&identities.next().unwrap(), |id| {
         BehaviourBuilder::new(id)
             .with_membership(&nodes)
@@ -394,7 +394,7 @@ async fn outgoing_attempt_with_max_negotiated_peering_degree() {
 async fn concurrent_outgoing_connections() {
     let (mut identities, nodes) = new_nodes_with_empty_address(3);
     // One slot left, which the two concurrent dials race for.
-    let dialer_neighbours = maximum_peers() - 1;
+    let dialer_neighbours = MAXIMUM_PEERS - 1;
     let mut dialing_swarm = TestSwarm::new(&identities.next().unwrap(), |id| {
         BehaviourBuilder::new(id)
             .with_membership(&nodes)
@@ -432,10 +432,10 @@ async fn concurrent_outgoing_connections() {
             listener_swarm_1_event = listening_swarm_1.select_next_some() => {
                 match listener_swarm_1_event {
                     SwarmEvent::Behaviour(Event::InboundConnectionUpgradeSucceeded(peer_id)) if peer_id == *dialing_swarm.local_peer_id() => {
-                        upgraded += 1;
+                        upgraded = upgraded.strict_add(1);
                     }
                     SwarmEvent::Behaviour(Event::PeerDisconnected(peer_id)) if peer_id == *dialing_swarm.local_peer_id() => {
-                        disconnections_reported += 1;
+                        disconnections_reported = disconnections_reported.strict_add(1);
                     }
                     _ => {}
                 }
@@ -443,10 +443,10 @@ async fn concurrent_outgoing_connections() {
             listener_swarm_2_event = listening_swarm_2.select_next_some() => {
                 match listener_swarm_2_event {
                     SwarmEvent::Behaviour(Event::InboundConnectionUpgradeSucceeded(peer_id)) if peer_id == *dialing_swarm.local_peer_id() => {
-                        upgraded += 1;
+                        upgraded = upgraded.strict_add(1);
                     }
                     SwarmEvent::Behaviour(Event::PeerDisconnected(peer_id)) if peer_id == *dialing_swarm.local_peer_id() => {
-                        disconnections_reported += 1;
+                        disconnections_reported = disconnections_reported.strict_add(1);
                     }
                     _ => {}
                 }

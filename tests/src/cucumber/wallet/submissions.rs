@@ -136,7 +136,7 @@ impl WorkloadUtxoPool {
                 .or_default()
                 .insert(note_id, utxo.clone());
             pool.value_by_note_id.insert(note_id, value);
-            pool.candidate_count += 1;
+            pool.candidate_count = pool.candidate_count.strict_add(1);
         }
         pool
     }
@@ -151,7 +151,7 @@ impl WorkloadUtxoPool {
                 bucket.remove(&note_id);
                 bucket.is_empty()
             });
-            self.candidate_count -= 1;
+            self.candidate_count = self.candidate_count.strict_sub(1);
             if remove_value_bucket {
                 self.by_value.remove(&value);
             }
@@ -230,7 +230,7 @@ impl WorkloadCandidateSet {
 
     fn inputs(&self, dust_count: usize) -> Vec<OwnedNote> {
         let dust_count = dust_count.min(self.dust.len());
-        let mut inputs = Vec::with_capacity(dust_count + self.primary_inputs.len());
+        let mut inputs = Vec::with_capacity(dust_count.strict_add(self.primary_inputs.len()));
         inputs.extend_from_slice(&self.primary_inputs);
         inputs.extend_from_slice(&self.dust[..dust_count]);
         inputs
@@ -892,17 +892,17 @@ pub(crate) async fn submit_signed_user_wallet_submissions_to_nodes(
 
     let mut accepted = Vec::new();
     let mut first_error = None;
-    let mut failed_transaction_count = 0;
+    let mut failed_transaction_count = 0usize;
 
     while let Some(result) = join_set.join_next().await {
         match result {
             Ok(Ok(signed_submission)) => accepted.push(signed_submission),
             Ok(Err(error)) => {
-                failed_transaction_count += 1;
+                failed_transaction_count = failed_transaction_count.strict_add(1);
                 first_error.get_or_insert(error);
             }
             Err(error) => {
-                failed_transaction_count += 1;
+                failed_transaction_count = failed_transaction_count.strict_add(1);
                 first_error.get_or_insert_with(|| StepError::LogicalError {
                     message: format!("Concurrent transaction submission task failed: {error}"),
                 });

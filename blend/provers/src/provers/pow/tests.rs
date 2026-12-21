@@ -37,7 +37,8 @@ fn settings(pow_overrides: Option<PowInputs>) -> ProofsGeneratorSettings {
         // Deliberately more encapsulations than one solution's quota covers:
         // a message spanning several solutions is the generator's business,
         // not an error.
-        encapsulation_layers: NonZeroUsize::new(usize::lossless_from(POW_QUOTA) + 1).unwrap(),
+        encapsulation_layers: NonZeroUsize::new(usize::lossless_from(POW_QUOTA).strict_add(1))
+            .unwrap(),
         epoch: Epoch::new(0),
         pow_mining_pool: Arc::new(ThreadPoolBuilder::new().build().unwrap()),
     }

@@ -34,7 +34,10 @@ pub fn core_quota(
         .checked_mul(u128::from(numerator))
         .and_then(|operations| operations.checked_mul(num_blend_layers.get() as u128))
         .and_then(|operations| operations.checked_mul(cover_replication_factor as u128 + 1));
-    let shares = NonZeroU128::new(u128::from(denominator.get()) * membership_size.get() as u128);
+    let shares = NonZeroU128::from(denominator)
+        .get()
+        .checked_mul(membership_size.get() as u128)
+        .and_then(NonZeroU128::new);
 
     // `Q_c = ceil(C * (ß_c + R_c * ß_c) / N)`. Operations past a `u128`, or no
     // node to share them, leave a quota no circuit holds.

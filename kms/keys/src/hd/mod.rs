@@ -222,13 +222,13 @@ impl HardenedIndex {
     /// `child_number` instead of the large index.
     #[must_use]
     pub const fn new(child_number: u31) -> Self {
-        Self(child_number.value() + Self::OFFSET)
+        Self(child_number.value().strict_add(Self::OFFSET))
     }
 
     /// The child number this index was converted from.
     #[must_use]
     pub const fn child_number(self) -> u31 {
-        u31::new(self.0 - Self::OFFSET)
+        u31::new(self.0.strict_sub(Self::OFFSET))
     }
 
     const fn to_be_bytes(self) -> [u8; 4] {
@@ -262,5 +262,5 @@ fn blake2b512(
 /// Replace with `a.div_exact(b)` once `usize::div_exact` is stabilized.
 const fn div_exact(a: usize, b: usize) -> usize {
     assert!(a.is_multiple_of(b), "the division must be exact");
-    a / b
+    a.strict_div(b)
 }

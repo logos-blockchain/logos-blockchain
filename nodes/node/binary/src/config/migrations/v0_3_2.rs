@@ -152,7 +152,10 @@ pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
                 let units = units
                     .as_u64()
                     .ok_or_else(|| anyhow!("`{old}`: {units} is not a whole, positive duration"))?;
-                duration_string(Duration::from_millis(units * unit_ms))
+                let millis = units
+                    .checked_mul(*unit_ms)
+                    .ok_or_else(|| anyhow!("`{old}`: {units} is too long a duration"))?;
+                duration_string(Duration::from_millis(millis))
             }
             value => value,
         };

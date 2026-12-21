@@ -16,7 +16,7 @@ const OPENINGS: &[u8] = b"wallet/openings/";
 const REWARD_KEY_COUNT: &[u8] = b"wallet/reward_key_count";
 
 fn opening_key(commitment: &NoteCommitment) -> Bytes {
-    let mut key = Vec::with_capacity(OPENINGS.len() + 32);
+    let mut key = Vec::with_capacity(OPENINGS.len().strict_add(32));
     key.extend_from_slice(OPENINGS);
     key.extend_from_slice(&fr_to_bytes(&commitment.0));
     key.into()

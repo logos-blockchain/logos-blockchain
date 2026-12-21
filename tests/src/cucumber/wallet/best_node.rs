@@ -618,7 +618,7 @@ fn summarize_tip_groups(snapshots: &[NodeConsensusSnapshot]) -> String {
         let entry = grouped
             .entry(tip_key(&snapshot.consensus))
             .or_insert((0, 0));
-        entry.0 += 1;
+        entry.0 = entry.0.strict_add(1);
         entry.1 = entry.1.max(snapshot.consensus.height);
     }
 
@@ -655,7 +655,7 @@ fn select_majority_tip_group(snapshots: &[NodeConsensusSnapshot]) -> Option<Vec<
 
     grouped
         .into_values()
-        .filter(|idxs| idxs.len() * 2 > responsive_nodes)
+        .filter(|idxs| idxs.len().strict_mul(2) > responsive_nodes)
         .max_by(|left, right| {
             let left_best_height = left
                 .iter()

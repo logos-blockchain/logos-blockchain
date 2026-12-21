@@ -34,7 +34,7 @@ pub fn create_sdp_configs(genesis_tx: &GenesisTx, count: usize) -> Vec<GeneralSd
 
     configs.extend(repeat_n(
         GeneralSdpConfig { declaration: None },
-        count - configs.len(),
+        count.strict_sub(configs.len()),
     ));
     configs
 }

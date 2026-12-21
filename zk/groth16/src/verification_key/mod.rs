@@ -4,7 +4,7 @@ use core::fmt::{self, Debug, Formatter};
 use ark_ec::{AffineRepr, pairing::Pairing};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize as _, SerializationError};
 pub use deserialize::VerificationKeyJsonDeser;
-use generic_array::{GenericArray, typenum::Unsigned as _};
+use generic_array::{GenericArray, typenum::Unsigned};
 
 use crate::{
     from_json_error::FromJsonError,
@@ -199,19 +199,26 @@ impl CompressedVerificationKey<ark_bn254::Bn254> {
 
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let g1 = <ark_bn254::Bn254 as CompressSize>::G1CompressedSize::to_usize();
-        let g2 = <ark_bn254::Bn254 as CompressSize>::G2CompressedSize::to_usize();
-        let ic = bytes.get(g1 + 3 * g2..)?;
-        if !ic.len().is_multiple_of(g1) {
+        // The compressed sizes of a G1 and a G2 point, and where `γ`, `δ` and
+        // the input points start, after `α` and `β`.
+        const G1: usize = <<ark_bn254::Bn254 as CompressSize>::G1CompressedSize as Unsigned>::USIZE;
+        const G2: usize = <<ark_bn254::Bn254 as CompressSize>::G2CompressedSize as Unsigned>::USIZE;
+        const GAMMA: usize = G1 + G2;
+        const DELTA: usize = G1 + 2 * G2;
+        const IC: usize = G1 + 3 * G2;
+        let ic = bytes.get(IC..)?;
+        if !ic.len().is_multiple_of(G1) {
             return None;
         }
         Some(Self {
-            alpha_1: *GenericArray::from_slice(&bytes[..g1]),
-            beta_2: *GenericArray::from_slice(&bytes[g1..g1 + g2]),
-            gamma_2: *GenericArray::from_slice(&bytes[g1 + g2..g1 + 2 * g2]),
-            delta_2: *GenericArray::from_slice(&bytes[g1 + 2 * g2..g1 + 3 * g2]),
+            alpha_1: *GenericArray::from_slice(&bytes[..G1]),
+            beta_2: *GenericArray::from_slice(&bytes[G1..GAMMA]),
+            gamma_2: *GenericArray::from_slice(&bytes[GAMMA..DELTA]),
+            delta_2: *GenericArray::from_slice(&bytes[DELTA..IC]),
             ic: ic
-                .chunks_exact(g1)
+                .as_chunks::<G1>()
+                .0
+                .iter()
                 .map(|point| *GenericArray::from_slice(point))
                 .collect(),
         })

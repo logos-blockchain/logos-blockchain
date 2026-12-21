@@ -99,7 +99,7 @@ where
             .lca(cmax, chain)
             .expect("local chain and fork must have a common ancestor");
         let (k, s_gen) = params_at(lowest_common_ancestor.slot);
-        let m = cmax.length - lowest_common_ancestor.length;
+        let m = cmax.length.strict_sub(lowest_common_ancestor.length);
         if m <= k.get() {
             // Classic longest chain rule with parameter k
             if cmax.length < chain.length {
@@ -148,7 +148,7 @@ where
             .lca(cmax, chain)
             .expect("local chain and fork must have a common ancestor");
         let k = security_param_at_slot(lowest_common_ancestor.slot);
-        let m = cmax.length - lowest_common_ancestor.length;
+        let m = cmax.length.strict_sub(lowest_common_ancestor.length);
         if m <= k.get() && cmax.length < chain.length {
             // Classic longest chain rule with parameter k
             cmax = chain;
@@ -957,7 +957,9 @@ impl<Id> PrunedBlocks<Id> {
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.stale_blocks.len() + self.immutable_blocks.len()
+        self.stale_blocks
+            .len()
+            .strict_add(self.immutable_blocks.len())
     }
 
     /// Returns an iterator over all pruned blocks, both stale and immutable.
@@ -2325,7 +2327,13 @@ mod uncle_tests {
         // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
         // allows. A window of no slots is one of no blocks.
         let uncle_reference_window_in_block = uncle_reference_window_in_slot.min(1);
-        let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot.max(1) + 2).unwrap();
+        let f_denominator = NonZeroU32::new(
+            uncle_reference_window_in_slot
+                .max(1)
+                .strict_mul(3)
+                .strict_add(2),
+        )
+        .unwrap();
 
         Config::new(
             NonZero::new(10).unwrap(),

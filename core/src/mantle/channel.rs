@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_cryptarchia_engine::Slot;
@@ -463,7 +463,7 @@ impl ChannelData {
             .filter(|_| is_timed_out)
             .or(timeframe_elapsed)
             .map_or(self.tip_sequencer, |slot| {
-                ChannelKeyIndex::try_from((tip_sequencer + slot) % num_sequencers)
+                ChannelKeyIndex::try_from(tip_sequencer.strict_add(slot).strict_rem(num_sequencers))
                     .expect("An index below the number of keys is a key index.")
             });
 
@@ -472,12 +472,12 @@ impl ChannelData {
             .filter(|_| is_timed_out)
             .map(|sequencers_timed_out| {
                 self.tip_slot
-                    .strict_add((sequencers_timed_out * posting_timeout).into())
+                    .strict_add(sequencers_timed_out.strict_mul(posting_timeout).into())
             })
             .or_else(|| {
                 timeframe_elapsed.map(|timeframe_elapsed| {
                     self.tip_sequencer_starting_slot
-                        .strict_add((timeframe_elapsed * posting_timeframe).into())
+                        .strict_add(timeframe_elapsed.strict_mul(posting_timeframe).into())
                 })
             })
             .unwrap_or(self.tip_sequencer_starting_slot);
@@ -494,12 +494,9 @@ impl ChannelData {
     pub fn next_round_robin_boundary(&self, slot: Slot) -> Option<Slot> {
         let current = slot.into_inner();
         let next_on_grid = |anchor: Slot, period: u32| -> Option<u64> {
-            if period == 0 {
-                return None;
-            }
-            let (anchor, period) = (anchor.into_inner(), u64::from(period));
+            let (anchor, period) = (anchor.into_inner(), NonZeroU64::new(u64::from(period))?);
             let periods_elapsed = current.saturating_sub(anchor) / period;
-            anchor.checked_add(periods_elapsed.checked_add(1)?.checked_mul(period)?)
+            anchor.checked_add(periods_elapsed.checked_add(1)?.checked_mul(period.get())?)
         };
         let by_timeout = next_on_grid(self.tip_slot, self.posting_timeout.0);
         let timed_out = self.posting_timeout.0 != 0

@@ -845,7 +845,7 @@ where
         match error {
             BoundedError::TooManyItems { count, .. } => {
                 Error::InvalidGenesisTx(genesis_tx::Error::TooManyOps {
-                    count: GENESIS_REQUIRED_OPS + count,
+                    count: GENESIS_REQUIRED_OPS.strict_add(count),
                 })
             }
             BoundedError::EmptyInput | BoundedError::TooFewItems { .. } => {
@@ -870,7 +870,9 @@ fn try_push_genesis_declaration(
 ) -> Result<GenesisSDPDeclareOps> {
     declarations.try_push(declaration).map_err(|_| {
         Error::InvalidGenesisTx(genesis_tx::Error::TooManyOps {
-            count: GENESIS_REQUIRED_OPS + declarations.len() + 1,
+            count: GENESIS_REQUIRED_OPS
+                .strict_add(declarations.len())
+                .strict_add(1),
         })
     })?;
     Ok(declarations)
@@ -886,7 +888,9 @@ where
     for item in new_items {
         declarations.try_push(item).map_err(|_| {
             Error::InvalidGenesisTx(genesis_tx::Error::TooManyOps {
-                count: GENESIS_REQUIRED_OPS + declarations.len() + 1,
+                count: GENESIS_REQUIRED_OPS
+                    .strict_add(declarations.len())
+                    .strict_add(1),
             })
         })?;
     }
@@ -1394,7 +1398,7 @@ mod tests {
     fn make_note(value: u64) -> GenesisAllocation {
         GenesisAllocation {
             value,
-            public_key: ZkPublicKey::from(BigUint::from(value + 1)),
+            public_key: ZkPublicKey::from(BigUint::from(value.strict_add(1))),
         }
     }
 

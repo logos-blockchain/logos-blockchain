@@ -42,7 +42,7 @@ pub async fn stream_blocks_range(
             continue;
         }
 
-        streamed_blocks += 1;
+        streamed_blocks = streamed_blocks.strict_add(1);
         let events = block_events(client, event.block.header.id).await?;
         on_block(event.block, events)?;
     }

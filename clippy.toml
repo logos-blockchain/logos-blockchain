@@ -1,0 +1,20 @@
+# `clippy::arithmetic_side_effects` leaves alone the arithmetic of these types, which cannot overflow:
+# - `BigUint` and `BigInt` are unbounded. A subtraction, a division or a remainder can still panic, so the code says
+#   why each of its operands is in range.
+# - `ark_ff::Fp` is a prime field element, the type of `Fr` and `Fq`, and `ark_ff::QuadExtField` an element of an
+#   extension field, the type of `Fq12`: their operations are modular. A division by zero would panic: the code
+#   divides no field element.
+# - The points of `ark_ec::short_weierstrass` form groups, in which addition and negation always succeed.
+# - An `ark_relations::r1cs::LinearCombination` is a list of terms, to which adding one always succeeds.
+# - The difference of two `OffsetDateTime`s always fits a `time::Duration`.
+arithmetic-side-effects-allowed = [
+  "ark_ec::short_weierstrass::Affine",
+  "ark_ec::short_weierstrass::Projective",
+  "ark_ff::Fp",
+  "ark_ff::QuadExtField",
+  "ark_ff::fields::models::fp::Fp",
+  "ark_relations::r1cs::LinearCombination",
+  "num_bigint::BigInt",
+  "num_bigint::BigUint",
+]
+arithmetic-side-effects-allowed-binary = [["time::OffsetDateTime", "time::OffsetDateTime"]]

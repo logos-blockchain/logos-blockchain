@@ -189,7 +189,8 @@ impl TargetEpochTracker {
         epoch_income: Value,
         premium_providers: &HashTrieSetSync<ProviderId>,
     ) -> Option<Value> {
-        let shares = self.submitted_proofs.size() as u64 + premium_providers.size() as u64;
+        let shares =
+            (self.submitted_proofs.size() as u64).strict_add(premium_providers.size() as u64);
         epoch_income.checked_div(shares)
     }
 
@@ -211,7 +212,7 @@ impl TargetEpochTracker {
         let estimated_reward = match (did_submit_proof, is_premium) {
             (false, _) => 0,
             (true, false) => base_reward,
-            (true, true) => base_reward * 2,
+            (true, true) => base_reward.strict_mul(2),
         };
 
         let network = Network {
@@ -253,7 +254,7 @@ impl TargetEpochTracker {
         let mut rewards = HashMap::new();
         for (provider_id, (zk_id, _)) in self.submitted_proofs.iter() {
             let reward = if premium_providers.contains(provider_id) {
-                base_reward * 2
+                base_reward.strict_mul(2)
             } else {
                 base_reward
             };

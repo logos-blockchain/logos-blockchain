@@ -136,9 +136,10 @@ mod tests {
             buffer: &mut [u8],
         ) -> Poll<io::Result<usize>> {
             if self.offset < self.prefix.len() {
-                let count = (self.prefix.len() - self.offset).min(buffer.len());
-                buffer[..count].copy_from_slice(&self.prefix[self.offset..self.offset + count]);
-                self.offset += count;
+                let remaining = &self.prefix[self.offset..];
+                let count = remaining.len().min(buffer.len());
+                buffer[..count].copy_from_slice(&remaining[..count]);
+                self.offset = self.offset.strict_add(count);
                 Poll::Ready(Ok(count))
             } else {
                 self.payload_requested = true;

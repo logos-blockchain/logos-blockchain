@@ -87,7 +87,7 @@ impl<T, Max, const MIN: usize> ResizableRuntimeBounded<Vec<T>, Max, MIN> {
 
         // `-1` will never underflow because we already checked that the length
         // is greater than MIN.
-        self.try_remove(self.len() - 1).map(Some)
+        self.try_remove(self.len().strict_sub(1)).map(Some)
     }
 
     /// Removes and returns the element at `index` if the minimum length is
@@ -110,7 +110,7 @@ impl<T, Max, const MIN: usize> ResizableRuntimeBounded<Vec<T>, Max, MIN> {
             return Err(BoundedError::TooFewItems {
                 // `-1` will never underflow because we checked above that the index is >= than our
                 // length, which must be grater than `0`.
-                count: self.len() - 1,
+                count: self.len().strict_sub(1),
                 min: MIN,
             });
         }
@@ -165,7 +165,7 @@ where
         let max = self.max_len.to_usize();
         if self.len() >= max {
             return Err(BoundedError::TooManyItems {
-                count: self.len() + 1,
+                count: self.len().saturating_add(1),
                 max,
             });
         }

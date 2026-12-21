@@ -121,17 +121,17 @@ async fn undeserializable_message_received() {
                 match listening_swarm_event {
                     SwarmEvent::Behaviour(Event::PeerDisconnected(peer_id)) => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     SwarmEvent::Behaviour(Event::PeerBlacklisted { peer, reason }) => {
                         assert_eq!(peer, *dialing_swarm.local_peer_id());
                         assert_eq!(reason, BlacklistReason::UndeserializableMessage);
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
                         assert!(endpoint.is_listener());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     _ => {}
                 }
@@ -182,7 +182,7 @@ async fn message_with_unexpected_layer_count_disconnects_peer() {
                 match listening_swarm_event {
                     SwarmEvent::Behaviour(Event::PeerDisconnected(peer_id)) => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     // The reason is deliberately not pinned. With no length on
                     // the wire, a node reads the number of bytes its own layer
@@ -192,7 +192,7 @@ async fn message_with_unexpected_layer_count_disconnects_peer() {
                     // never accepted and the sender is excluded.
                     SwarmEvent::Behaviour(Event::PeerBlacklisted { peer, .. }) => {
                         assert_eq!(peer, *dialing_swarm.local_peer_id());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     SwarmEvent::Behaviour(Event::Message { .. }) => {
                         panic!("A message built for a different layer count must never be accepted.");
@@ -200,7 +200,7 @@ async fn message_with_unexpected_layer_count_disconnects_peer() {
                     SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
                         assert!(endpoint.is_listener());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     _ => {}
                 }
@@ -393,18 +393,18 @@ async fn invalid_signature_message_received() {
                 match listening_swarm_event {
                     SwarmEvent::Behaviour(Event::PeerDisconnected(peer_id)) => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     SwarmEvent::Behaviour(Event::PeerBlacklisted { peer, reason }) => {
                         assert_eq!(peer, *dialing_swarm.local_peer_id());
                         assert_eq!(reason, BlacklistReason::InvalidHeaderSignature);
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
                         assert!(endpoint.is_listener());
 
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     _ => {}
                 }
@@ -456,17 +456,17 @@ async fn invalid_proof_of_quota_message_received() {
                     }
                     SwarmEvent::Behaviour(Event::PeerDisconnected(peer_id)) => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     SwarmEvent::Behaviour(Event::PeerBlacklisted { peer, reason }) => {
                         assert_eq!(peer, *dialing_swarm.local_peer_id());
                         assert_eq!(reason, BlacklistReason::InvalidProofOfQuota);
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } => {
                         assert_eq!(peer_id, *dialing_swarm.local_peer_id());
                         assert!(endpoint.is_listener());
-                        events_to_match -= 1;
+                        events_to_match = events_to_match.strict_sub(1);
                     }
                     _ => {}
                 }

@@ -173,7 +173,7 @@ async fn step_submit_underfunded_self_transfer(
         &wallet_name,
         &node_name,
         transaction_alias,
-        -i128::from(shortfall),
+        i128::from(shortfall).strict_neg(),
     )
     .await
 }

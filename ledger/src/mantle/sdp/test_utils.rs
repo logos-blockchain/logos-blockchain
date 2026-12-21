@@ -29,7 +29,7 @@ const SINGLE_NODE_SNAPSHOT_SIZE: NonZeroUsize = NonZeroUsize::MIN;
 /// slots.
 pub fn epoch_slots(epoch: Epoch) -> RangeInclusive<Slot> {
     let first_slot = u64::from(epoch.into_inner()) * 100;
-    Slot::new(first_slot)..=Slot::new(first_slot + 99)
+    Slot::new(first_slot)..=Slot::new(first_slot.strict_add(99))
 }
 
 /// Generates an activity proof with a real `PoQ` + `PoSel` that the

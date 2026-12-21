@@ -151,12 +151,13 @@ async fn withdraw_and_wait_for_removal(
     // the service note is unlocked and the declaration is removed.
     wait_for_tip_slot(
         node,
-        (u64::from(
+        u64::from(
             withdraw_epoch
                 .strict_add(NumberOfEpochs::new(2))
                 .into_inner(),
-        ) * slots_per_epoch)
-            .into(),
+        )
+        .strict_mul(slots_per_epoch)
+        .into(),
         Duration::from_mins(3),
     )
     .await

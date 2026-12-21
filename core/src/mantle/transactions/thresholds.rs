@@ -256,7 +256,9 @@ mod tests {
         Step {
             inputs: [NoteNullifier(Fr::from(nullifier))].into(),
             outputs: OutputCommitments::try_from_iter((0..outputs).map(|output| {
-                crate::mantle::notes::NoteCommitment(Fr::from(100 + nullifier + output))
+                crate::mantle::notes::NoteCommitment(Fr::from(
+                    100u64.strict_add(nullifier).strict_add(output),
+                ))
             }))
             .unwrap(),
             commitment_merkle_root: Fr::from(root),

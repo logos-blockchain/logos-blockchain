@@ -211,7 +211,9 @@ impl TxGasCalculator for OpRefs<'_> {
 
 impl BinaryEncode for Ops {
     fn encoded_length(&self) -> usize {
-        self.fork_digest.encoded_length() + self.ops.0.encoded_length()
+        self.fork_digest
+            .encoded_length()
+            .strict_add(self.ops.0.encoded_length())
     }
     fn encode_into(&self, out: &mut Vec<u8>) {
         self.fork_digest.encode_into(out);

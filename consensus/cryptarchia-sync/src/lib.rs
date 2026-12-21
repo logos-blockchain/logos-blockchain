@@ -42,11 +42,10 @@ impl BlocksUnavailableReason {
 
 impl BinaryEncode for BlocksUnavailableReason {
     fn encoded_length(&self) -> usize {
-        size_of::<u8>()
-            + match self {
-                Self::BlockNotFound(block) => block.encoded_length(),
-                Self::StartBlockNotFound | Self::Unknown => 0,
-            }
+        size_of::<u8>().strict_add(match self {
+            Self::BlockNotFound(block) => block.encoded_length(),
+            Self::StartBlockNotFound | Self::Unknown => 0,
+        })
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

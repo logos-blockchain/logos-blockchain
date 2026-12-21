@@ -50,8 +50,8 @@ impl WalletConfig {
             });
         }
 
-        let base_allocation = total_funds / user_count_u64;
-        let remainder = total_funds % user_count_u64;
+        let base_allocation = total_funds.strict_div(user_count_u64);
+        let remainder = total_funds.strict_rem(user_count_u64);
 
         let accounts = (0..user_count_u64)
             .map(|idx| {
@@ -100,7 +100,7 @@ impl WalletConfig {
 }
 
 fn allocation_for(index: u64, base_allocation: u64, remainder: u64) -> u64 {
-    base_allocation + u64::from(index < remainder)
+    base_allocation.strict_add(u64::from(index < remainder))
 }
 
 /// Wallet account that may hold funds in the genesis state.

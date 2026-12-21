@@ -380,7 +380,7 @@ async fn record_gas_prices(
 
     while let Some(event) = block_stream.next().await {
         let slot = u64::from(event.block.header.slot);
-        let stop_at = *stop_at_slot.get_or_insert(slot + slots);
+        let stop_at = *stop_at_slot.get_or_insert_with(|| slot.strict_add(slots));
 
         let blocks = if initial_history_loaded {
             block_and_missed_ancestors(client, event.block, last_recorded, genesis_id).await?

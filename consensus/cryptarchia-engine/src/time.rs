@@ -84,12 +84,13 @@ impl EpochConfig {
         let epoch_length = self
             .epoch_length(security_param, slot_activation_coeff)
             .get();
-        let (numerator, denominator) = (u64::from(numerator), NonZeroU64::from(denominator).get());
+        let (numerator, denominator) = (u64::from(numerator), NonZeroU64::from(denominator));
         // `⌊L·f_num/f_den⌋` without the product `L·f_num`, which can pass
         // `u64::MAX`: both terms stay below `L`, and the remainder's product
         // below `f_den·f_num`, a product of two `u32`s.
-        let blocks = epoch_length / denominator * numerator
-            + epoch_length % denominator * numerator / denominator;
+        let blocks = (epoch_length / denominator)
+            .strict_mul(numerator)
+            .strict_add((epoch_length % denominator).strict_mul(numerator) / denominator);
         NonZero::new(blocks).expect("an epoch expects at least `3k/2` blocks")
     }
 }

@@ -247,11 +247,11 @@ impl<State, Mode> IntoIterator for SignedOps<State, Mode> {
 /// neither codec trait, which is what makes a second count unrepresentable.
 impl<State: VerificationState, Mode: VerificationMode> BinaryEncode for SignedOps<State, Mode> {
     fn encoded_length(&self) -> usize {
-        self.op_refs().encoded_length()
-            + self
-                .op_proof_refs_iter()
+        self.op_refs().encoded_length().strict_add(
+            self.op_proof_refs_iter()
                 .map(|proof| proof.encoded_length())
-                .sum::<usize>()
+                .sum::<usize>(),
+        )
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

@@ -404,7 +404,7 @@ impl Nonce {
         if sequence == u32::MAX {
             None
         } else {
-            Some(Self::new(self.lifecycle_epoch(), sequence + 1))
+            Some(Self::new(self.lifecycle_epoch(), sequence.strict_add(1)))
         }
     }
 
@@ -788,9 +788,9 @@ const ACTIVE_METADATA_BLEND_TYPE: u8 = 1;
 impl BinaryEncode for ActivityMetadata {
     fn encoded_length(&self) -> usize {
         match self {
-            Self::Blend(proof) => {
-                ACTIVE_METADATA_BLEND_TYPE.encoded_length() + proof.encoded_length()
-            }
+            Self::Blend(proof) => ACTIVE_METADATA_BLEND_TYPE
+                .encoded_length()
+                .strict_add(proof.encoded_length()),
         }
     }
 

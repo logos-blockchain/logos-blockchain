@@ -219,9 +219,9 @@ async fn channel_deposit() {
     })
     .await
     .expect("timed out waiting for the wallet to apply the deposit");
-    let spent = balance_before - balance_after;
+    let spent = balance_before.strict_sub(balance_after);
     assert!(
-        spent >= deposit_amount && spent <= deposit_amount + MAX_CHANNEL_TX_FEE,
+        spent >= deposit_amount && spent <= deposit_amount.strict_add(MAX_CHANNEL_TX_FEE),
         "wallet balance should decrease by deposit plus fee: before={balance_before}, after={balance_after}, deposit_amount={deposit_amount}",
     );
 }
@@ -401,7 +401,7 @@ async fn prepared_transactions_can_be_submitted_and_retried_after_restart() {
     for saved in [&deposit_json, &transfer_json] {
         discard_submission_response(&restarted, &saved["transaction"]).await;
     }
-    wait_for_nodes_height(&[&restarted], height + 3, Duration::from_mins(2)).await;
+    wait_for_nodes_height(&[&restarted], height.strict_add(3), Duration::from_mins(2)).await;
     assert_eq!(
         get_wallet_balance(&restarted, funding_pk).await,
         confirmed_balance
@@ -664,7 +664,7 @@ async fn channel_note_round_trip() {
             channel_id,
             funding_pk,
             vec![],
-            change + 1,
+            change.strict_add(1),
         ))
         .await
         .err()
@@ -697,7 +697,7 @@ async fn channel_note_round_trip() {
     wait_for_wallet_balance(
         &validator.client,
         funding_pk,
-        balance_after_fee + paid,
+        balance_after_fee.strict_add(paid),
         Duration::from_mins(3),
     )
     .await;

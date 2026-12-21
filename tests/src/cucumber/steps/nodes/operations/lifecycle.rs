@@ -929,7 +929,7 @@ async fn verify_online(
             return Ok(());
         }
         sleep(Duration::from_millis(100)).await;
-        count += 1;
+        count = count.strict_add(1);
     }
 }
 
@@ -1042,7 +1042,7 @@ pub async fn verify_reponsive_and_network_ready_with_timeout(
             return Ok(());
         }
         sleep(Duration::from_millis(100)).await;
-        count += 1;
+        count = count.strict_add(1);
     }
 }
 
@@ -1158,7 +1158,7 @@ pub(super) fn node_wallet_name(
         NodeWalletKeyRole::VoucherMaster => "VOUCHER_MASTER".to_owned(),
         NodeWalletKeyRole::BlendZk => "BLEND_ZK".to_owned(),
         NodeWalletKeyRole::General => {
-            *generic_key_index += 1;
+            *generic_key_index = generic_key_index.strict_add(1);
             format!("GENERAL_{}", *generic_key_index)
         }
     };

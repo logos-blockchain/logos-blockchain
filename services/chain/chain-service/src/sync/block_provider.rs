@@ -813,7 +813,7 @@ mod tests {
 
             for i in 0..count {
                 // Genesis slot is not allowed for normal blocks
-                let slot = Slot::from(slot_offset + (i + 1) as u64);
+                let slot = Slot::from(slot_offset.strict_add(i.strict_add(1) as u64));
                 let block = self
                     .build_block_with_parent(prev_header, slot)
                     .expect("Failed to build block with parent");

@@ -24,7 +24,7 @@ impl Version {
 
     #[must_use]
     pub const fn next(self) -> Self {
-        Self(self.0 + 1)
+        Self(self.0.strict_add(1))
     }
 }
 
@@ -61,7 +61,7 @@ impl NodePosition {
     #[must_use]
     pub const fn parent(self) -> Self {
         Self {
-            level: self.level + 1,
+            level: self.level.strict_add(1),
             index: self.index >> 1,
         }
     }
@@ -69,7 +69,7 @@ impl NodePosition {
     #[must_use]
     pub const fn left(self) -> Self {
         Self {
-            level: self.level - 1,
+            level: self.level.strict_sub(1),
             index: self.index << 1,
         }
     }
@@ -77,7 +77,7 @@ impl NodePosition {
     #[must_use]
     pub const fn right(self) -> Self {
         Self {
-            level: self.level - 1,
+            level: self.level.strict_sub(1),
             index: (self.index << 1) | 1,
         }
     }
@@ -90,7 +90,7 @@ impl NodePosition {
     /// The child of `self` on the way down to `target`, a position below it.
     #[must_use]
     pub const fn child_towards(self, target: Self) -> Self {
-        let shift = self.level - 1 - target.level;
+        let shift = self.level.strict_sub(1).strict_sub(target.level);
         if (target.index >> shift) & 1 == 1 {
             self.right()
         } else {
@@ -246,7 +246,7 @@ impl<'a> Reader<'a> {
 
     const fn take<const N: usize>(&mut self) -> Result<[u8; N], CodecError> {
         let Some((head, rest)) = self.bytes.split_first_chunk::<N>() else {
-            return Err(CodecError::Truncated(N - self.bytes.len()));
+            return Err(CodecError::Truncated(N.strict_sub(self.bytes.len())));
         };
         self.bytes = rest;
         Ok(*head)

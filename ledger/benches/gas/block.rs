@@ -333,7 +333,7 @@ fn withdrawals_header(
         .iter()
         .enumerate()
         .map(|(index, &(inputs, outputs))| {
-            let salt = 900 + index as u64;
+            let salt = 900u64.strict_add(index as u64);
             let op = ChannelWithdrawOp {
                 channel_id: fixture.channel,
                 inputs: fresh_nullifiers(inputs, salt),
@@ -350,7 +350,7 @@ fn withdrawals_header(
     let due = state
         .slot()
         .strict_add(parameters(config).channel_withdraw_delay);
-    let parent = Slot::from(u64::from(due) - 1);
+    let parent = Slot::from(u64::from(due).strict_sub(1));
     assert_eq!(
         epoch_of(config, parent),
         epoch_of(config, due),
@@ -378,7 +378,7 @@ fn sdp_release_header(withdrawals: usize) -> HeaderShape {
     let mut txs = Vec::new();
     for index in 0..withdrawals {
         let declare = setup_declaration(index, root);
-        let salt = 0x3_0000 + index as u64;
+        let salt = 0x3_0000u64.strict_add(index as u64);
         let withdraw = SDPWithdrawOp {
             declaration_id: declare.id(),
             service_note_nullifier: nullifiers(1, salt)[0],
@@ -401,7 +401,7 @@ fn sdp_release_header(withdrawals: usize) -> HeaderShape {
         dims: vec![("withdrawals", withdrawals as u64)],
         state,
         config: config.clone(),
-        slot: Slot::from(release * parameters(config).epoch_length()),
+        slot: Slot::from(release.strict_mul(parameters(config).epoch_length())),
         released,
     }
 }
@@ -439,7 +439,7 @@ static CHANNELS_STATE: LazyLock<LedgerState> = LazyLock::new(|| {
 
 fn channel(index: usize) -> ChannelId {
     let offset = u8::try_from(index).expect("the bench creates few channels");
-    ChannelId::from([0x80 + offset; 32])
+    ChannelId::from([0x80u8.strict_add(offset); 32])
 }
 
 // One transaction per changed channel set, each an inscription with one user
@@ -461,7 +461,7 @@ fn note_sets_shape(changed: usize) -> BlockShape {
                 .get(set)
                 .expect("the set exists")
                 .commitment_root();
-            let salt = 500 + index as u64;
+            let salt = 500u64.strict_add(index as u64);
             let op = InscriptionOp {
                 channel_id: channel(index),
                 inscription: Inscription::new_unchecked(vec![1]),
@@ -498,11 +498,11 @@ const PAYLOAD: usize = 64;
 fn mixed() -> BlockShape {
     let fixture = filled_state();
     let mut txs: Vec<Vec<u8>> = (0..TRANSFERS)
-        .map(|index| transfer_tx(2, 2, 600 + index as u64))
+        .map(|index| transfer_tx(2, 2, 600u64.strict_add(index as u64)))
         .collect();
     let mut parent = channel_tip();
     for index in 0..USER_INSCRIPTIONS {
-        let salt = 700 + index as u64;
+        let salt = 700u64.strict_add(index as u64);
         let op = inscription(parent, vec![user_step(1, 1, salt)], PAYLOAD);
         parent = op.id();
         txs.push(encode_inscription(op, &[zk_transfer(index)]));

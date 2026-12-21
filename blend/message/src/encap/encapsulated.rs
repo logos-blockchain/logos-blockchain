@@ -698,7 +698,7 @@ impl EncapsulatedPayload {
 
     /// The size the body of the payload is padded to.
     fn body_size(&self) -> u16 {
-        u16::try_from(self.0.len() - PAYLOAD_HEADER_SIZE)
+        u16::try_from(self.0.len().strict_sub(PAYLOAD_HEADER_SIZE))
             .expect("An encapsulated payload holds the bytes of a payload.")
     }
 

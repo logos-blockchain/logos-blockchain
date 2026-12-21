@@ -108,7 +108,7 @@ pub mod codec {
     #[must_use]
     pub const fn calculate_channel_multi_sig_proof_byte_size(threshold: ChannelKeyIndex) -> usize {
         // Encoding: u16 signature count + N * (u16 key index + Ed25519 sig)
-        2 + (threshold as usize) * (2 + ED25519_SIGNATURE_SIZE)
+        2usize.strict_add((threshold as usize).strict_mul(2 + ED25519_SIGNATURE_SIZE))
     }
 }
 

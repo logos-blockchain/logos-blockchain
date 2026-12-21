@@ -197,7 +197,7 @@ impl BlockFeedState {
 
         for source in sources {
             let discovered = self.refresh_source(source).await?;
-            processed += discovered.len();
+            processed = processed.strict_add(discovered.len());
             new_blocks.extend(discovered);
         }
 
@@ -396,7 +396,7 @@ impl BlockFeedState {
         self.seen.retain(|header| {
             let keep = retain.contains(header);
             if !keep {
-                removed += 1;
+                removed = removed.strict_add(1);
             }
 
             keep

@@ -208,7 +208,9 @@ async fn step_fund_payment_transactions_with_retry(
 ) -> StepResult {
     for i in 1..=count {
         let alias = format!("{prefix}_{i}");
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_secs(timeout_seconds))
+            .expect("deadline should not overflow");
 
         loop {
             match fund_and_submit_payment(
@@ -257,7 +259,9 @@ async fn step_node_alone_reaches_height(
     timeout_seconds: u64,
 ) -> StepResult {
     let client = world.resolve_node_http_client(&node_name)?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(Duration::from_secs(timeout_seconds))
+        .expect("deadline should not overflow");
 
     loop {
         let current = match client.consensus_info().await {
@@ -325,7 +329,9 @@ async fn step_transactions_with_prefix_finalized(
     }
 
     let client = world.resolve_node_http_client(&node_name)?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(Duration::from_secs(timeout_seconds))
+        .expect("deadline should not overflow");
 
     loop {
         if let Ok(consensus) = client.consensus_info().await {

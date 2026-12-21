@@ -32,6 +32,7 @@ const NODE_COUNT: usize = 2;
 const SECURITY_PARAM: u32 = 7;
 const MIN_LIB_HEIGHT: u64 = 3;
 const MIN_BLOCKS_ABOVE_LIB: u64 = 2;
+const REQUIRED_TIP_HEIGHT: u64 = SECURITY_PARAM as u64 + MIN_LIB_HEIGHT + MIN_BLOCKS_ABOVE_LIB;
 const WAIT_FOR_LIB_AND_TIP_TIMEOUT: Duration = Duration::from_mins(10);
 
 #[derive(Clone)]
@@ -92,12 +93,8 @@ fn blocks_streaming_config(mut config: RunConfig) -> RunConfig {
     config
 }
 
-fn required_tip_height() -> u64 {
-    u64::from(SECURITY_PARAM) + MIN_LIB_HEIGHT + MIN_BLOCKS_ABOVE_LIB
-}
-
 async fn wait_for_lib_and_tip(nodes: &[StartedNode<LbcEnv>]) -> lb_chain_service::CryptarchiaInfo {
-    let min_height = required_tip_height();
+    let min_height = REQUIRED_TIP_HEIGHT;
     let timeout = WAIT_FOR_LIB_AND_TIP_TIMEOUT;
     println!(
         "waiting for canonical chain with height >= {min_height}, lib height >= {MIN_LIB_HEIGHT} and tip at least {MIN_BLOCKS_ABOVE_LIB} above LIB: timeout:{timeout:?}",
@@ -120,7 +117,7 @@ async fn wait_for_lib_and_tip(nodes: &[StartedNode<LbcEnv>]) -> lb_chain_service
                 if all_reached_min_height {
                     let chain = canonical_chain(&nodes[0].client, &infos[0]).await;
                     if chain.lib_height >= MIN_LIB_HEIGHT
-                        && chain.tip_height >= chain.lib_height + MIN_BLOCKS_ABOVE_LIB
+                        && chain.tip_height >= chain.lib_height.strict_add(MIN_BLOCKS_ABOVE_LIB)
                     {
                         break;
                     }
@@ -217,7 +214,7 @@ async fn canonical_chain(
         }
 
         current_id = block.header.parent_block;
-        current_height -= 1;
+        current_height = current_height.strict_sub(1);
     }
 
     CanonicalChain {
@@ -425,7 +422,7 @@ async fn test_blocks_streaming() {
     );
     assert!(chain.lib_height >= 3, "lib height must be at least 3");
     assert!(
-        chain.tip_height >= chain.lib_height + 2,
+        chain.tip_height >= chain.lib_height.strict_add(2),
         "tip height must allow streaming three blocks starting from LIB"
     );
 
@@ -433,7 +430,7 @@ async fn test_blocks_streaming() {
 
     println!("case: legacy immutable block range preserves finite-range semantics");
     let first_immutable_slot = slot_for_height(&chain, 1);
-    let below_lib_slot = slot_for_height(&chain, chain.lib_height - 1);
+    let below_lib_slot = slot_for_height(&chain, chain.lib_height.strict_sub(1));
 
     let blocks_below_lib =
         request_legacy_immutable_blocks(node, first_immutable_slot, below_lib_slot).await;
@@ -507,7 +504,7 @@ async fn test_blocks_streaming() {
         Some(nz(1)),
         Some(nz(4)),
         Some(nz(usize::lossless_from(chain.lib_height))),
-        Some(nz(usize::lossless_from(chain.tip_height + 10))),
+        Some(nz(usize::lossless_from(chain.tip_height.strict_add(10)))),
     ] {
         for descending in [false, true] {
             chain = refresh_chain(node, &chain).await;
@@ -545,9 +542,9 @@ async fn test_blocks_streaming() {
     println!("case: single block below LIB, at LIB and above LIB");
 
     for target_height in [
-        nz_height(chain.lib_height - 3),
+        nz_height(chain.lib_height.strict_sub(3)),
         nz_height(chain.lib_height),
-        nz_height(chain.lib_height + 1),
+        nz_height(chain.lib_height.strict_add(1)),
     ] {
         chain = refresh_chain(node, &chain).await;
         let (slot_from, slot_to) = blocks_request(&chain, target_height, target_height);
@@ -587,13 +584,13 @@ async fn test_blocks_streaming() {
     for (blocks_limit, blocks_from, blocks_to) in [
         (
             None,
-            nz_height(chain.lib_height - 2),
+            nz_height(chain.lib_height.strict_sub(2)),
             nz_height(chain.lib_height),
         ),
         (
             None,
             nz_height(chain.lib_height),
-            nz_height(chain.lib_height + 2),
+            nz_height(chain.lib_height.strict_add(2)),
         ),
         (None, nz_height(1), nz_height(chain.tip_height)),
         (Some(nz(3)), nz_height(1), nz_height(chain.tip_height)),
@@ -608,7 +605,7 @@ async fn test_blocks_streaming() {
             Some(nz(1)),
             Some(nz(4)),
             Some(nz(usize::lossless_from(chain.lib_height))),
-            Some(nz(usize::lossless_from(chain.tip_height + 10))),
+            Some(nz(usize::lossless_from(chain.tip_height.strict_add(10)))),
             Some(MAX_BLOCKS_STREAM_CHUNK_SIZE),
         ] {
             for descending in [false, true] {
@@ -681,7 +678,7 @@ async fn test_blocks_streaming() {
 
     chain = refresh_chain(node, &chain).await;
     let blocks_from = nz_height(chain.lib_height);
-    let blocks_to = nz_height(chain.lib_height + 2);
+    let blocks_to = nz_height(chain.lib_height.strict_add(2));
     let (slot_from, slot_to) = blocks_request(&chain, blocks_from, blocks_to);
     let events = request_stream_events(
         node,
@@ -729,7 +726,7 @@ async fn test_blocks_streaming() {
     chain = refresh_chain(node, &chain).await;
     let mut url = node.base_url().clone();
     url.set_path(BLOCKS_RANGE_STREAM);
-    url.set_query(Some(&format!("slot_to={}", tip_slot + 1)));
+    url.set_query(Some(&format!("slot_to={}", tip_slot.strict_add(1))));
 
     let resp = client
         .get(url)
@@ -770,7 +767,7 @@ async fn test_blocks_streaming() {
     url.set_path(BLOCKS_RANGE_STREAM);
     url.set_query(Some(&format!(
         "slot_to={}&immutable_only=true",
-        lib_slot + 1
+        lib_slot.strict_add(1)
     )));
 
     let resp = client
@@ -809,7 +806,7 @@ async fn test_blocks_streaming() {
     );
 
     chain = refresh_chain(node, &chain).await;
-    let target_height = nz_height(chain.lib_height + 3);
+    let target_height = nz_height(chain.lib_height.strict_add(3));
     let (slot_from, slot_to) = blocks_request(&chain, target_height, target_height);
     let Err(err) = node
         .blocks_range_stream(BlocksStreamQuery {

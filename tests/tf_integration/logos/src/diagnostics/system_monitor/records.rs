@@ -215,8 +215,8 @@ pub(super) fn collect_node_process_summary(processes: &[&Process]) -> NodeProces
         .copied()
         .filter(|process| is_logos_node_process(process))
     {
-        count += 1;
-        total_rss_bytes += process.memory();
+        count = count.strict_add(1);
+        total_rss_bytes = total_rss_bytes.strict_add(process.memory());
     }
 
     NodeProcessSummary {
@@ -245,7 +245,7 @@ pub(super) fn collect_thread_count(processes: &[&Process]) -> Option<usize> {
         };
 
         observed = true;
-        total += tasks.len();
+        total = total.strict_add(tasks.len());
     }
 
     observed.then_some(total)

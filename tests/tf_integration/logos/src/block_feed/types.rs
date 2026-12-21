@@ -66,7 +66,9 @@ impl BlockFeed {
         after_cycle: u64,
         timeout: Duration,
     ) -> Result<BlockFeedObservation, BlockFeedWaitError> {
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .expect("deadline should not overflow");
 
         loop {
             if let Some(observation) = self.latest_observation()

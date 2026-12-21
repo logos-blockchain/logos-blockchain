@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::{NonZeroU64, NonZeroU128, NonZeroUsize},
     ops::RangeInclusive,
     time::Duration,
 };
@@ -61,8 +61,13 @@ impl Settings {
         // verification rate is what a node at its peering degree reads,
         // divided evenly between the connections it may hold and the edge
         // nodes it serves.
-        let readable_per_round = 2 * rate / 3;
-        let shares = self.core.target_peering_degree.get().get() + 1;
+        let readable_per_round = rate.strict_mul(2) / 3;
+        let shares = self
+            .core
+            .target_peering_degree
+            .get()
+            .checked_add(1)
+            .expect("The peering degree is at most 5.");
         let connection_share_per_round = NonZeroUsize::new(readable_per_round / shares)
             .ok_or_else(|| {
                 InvalidDeployment::new(
@@ -163,13 +168,14 @@ impl Settings {
         } = cover.message_frequency_per_round.get();
         // `M_W` and the cover messages of a round, `F_C · (1 + R_C) · β_C`,
         // both times the denominator of `F_C`.
-        let messages = self.core.expected_deliveries_per_observation_window.get() as u128
-            * (peering_degree - 1)
-            * u128::from(denominator.get());
-        let cover_messages_per_round = (peering_degree - 2)
-            * u128::from(numerator)
-            * (1 + cover.replication_factor.get() as u128)
-            * self.common.num_blend_layers.get() as u128;
+        let messages = (self.core.expected_deliveries_per_observation_window.get() as u128)
+            .strict_mul(peering_degree.strict_sub(1))
+            .strict_mul(NonZeroU128::from(denominator).get());
+        let cover_messages_per_round = peering_degree
+            .strict_sub(2)
+            .strict_mul(u128::from(numerator))
+            .strict_mul((cover.replication_factor.get() as u128).strict_add(1))
+            .strict_mul(self.common.num_blend_layers.get() as u128);
         // Both sides are positive, so `W` is at least one round.
         let rounds = messages.div_ceil(cover_messages_per_round);
         u64::try_from(rounds)

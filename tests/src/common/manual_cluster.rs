@@ -305,7 +305,7 @@ pub async fn wait_for_spend_depth(client: &NodeHttpClient, duration: Duration) {
         .expect("consensus info request should not fail")
         .cryptarchia_info
         .height;
-    wait_for_height(client, height + SPEND_ROOT_DEPTH as u64, duration)
+    wait_for_height(client, height.strict_add(SPEND_ROOT_DEPTH as u64), duration)
         .await
         .expect("a note of the tip should reach the spend depth");
 }

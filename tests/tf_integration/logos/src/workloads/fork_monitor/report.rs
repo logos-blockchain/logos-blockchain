@@ -218,7 +218,7 @@ impl<'a> ReportFormatter<'a> {
 
         let mut relations = Vec::new();
         for (idx, left) in libs.iter().enumerate() {
-            for right in libs.iter().skip(idx + 1) {
+            for right in libs.iter().skip(idx.strict_add(1)) {
                 let left_on_right = self.reachability(*right, *left);
                 let right_on_left = self.reachability(*left, *right);
                 relations.push(format!(

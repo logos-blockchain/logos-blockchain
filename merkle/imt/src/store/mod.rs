@@ -566,11 +566,11 @@ where
         //
         // A scan visits roughly 2 * snapshot_len + HEIGHT nodes.
         // Count one index seek as two node reads to compare the costs.
-        let scan_cost = snapshot_len + (HEIGHT / 2) as u128;
+        let scan_cost = snapshot_len.strict_add((HEIGHT / 2) as u128);
 
         // Compare newer_entries / (snapshot_len + 1) to scan_cost
         // without rounding the estimated skip count.
-        Ok(newer_entries > (snapshot_len + 1) * scan_cost)
+        Ok(newer_entries > snapshot_len.strict_add(1).strict_mul(scan_cost))
     }
 
     fn scanned_predecessor(&self, key: NullifierKey) -> Result<IndexedNullifier, ImtError> {
@@ -644,7 +644,7 @@ where
         child: Child,
     ) -> Result<ChildPair, ImtError> {
         let Some(version) = child.version else {
-            let empty = Self::empty_child(position.level - 1);
+            let empty = Self::empty_child(position.level.strict_sub(1));
             return Ok(ChildPair {
                 left: empty,
                 right: empty,
@@ -846,7 +846,7 @@ where
         Self {
             store: self.store.clone(),
             root: self.root,
-            len: self.len + 1,
+            len: self.len.strict_add(1),
             index: self.index.insert(key, IndexEntry { leaf_index: index }),
             unfinalized: self.unfinalized.clone(),
             pending: Some(pending),
@@ -901,7 +901,7 @@ where
 
     fn compute_seal(&self, pending: &Pending) -> Result<Sealed, ImtError> {
         // the positions the block writes, level by level from the leaves
-        let mut dirty: Vec<BTreeSet<usize>> = Vec::with_capacity(HEIGHT + 1);
+        let mut dirty: Vec<BTreeSet<usize>> = Vec::with_capacity(HEIGHT.strict_add(1));
         dirty.push(
             pending
                 .leaves
@@ -910,7 +910,7 @@ where
                 .collect(),
         );
         for level in 1..=HEIGHT {
-            let below = &dirty[level - 1];
+            let below = &dirty[level.strict_sub(1)];
             let parents = below.iter().map(|index| index >> 1).collect();
             dirty.push(parents);
         }

@@ -87,13 +87,14 @@ async fn resumed_generator_is_bounded_by_what_the_quota_has_left() {
         CorePoQGeneratorFromPrivateCoreQuotaInputs::new(private_inputs),
     );
 
+    let left = core_quota.get().strict_sub(SPENT);
     let mut generated = 0u64;
     while core_proofs_generator.get_next_proof().await.is_some() {
-        generated += 1;
+        generated = generated.strict_add(1);
         assert!(
-            generated <= core_quota.get() - SPENT,
+            generated <= left,
             "a resumed generator must not outlive the quota it inherited"
         );
     }
-    assert_eq!(generated, core_quota.get() - SPENT);
+    assert_eq!(generated, left);
 }

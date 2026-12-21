@@ -159,7 +159,7 @@ where
     /// Returns `Ok(None)` when the map is empty or already at its minimum
     /// length.
     pub fn try_pop(&mut self) -> Result<Option<(K, V)>, BoundedError> {
-        if self.is_empty() || self.len() - 1 < MIN {
+        if self.is_empty() || self.len().strict_sub(1) < MIN {
             return Ok(None);
         }
         Ok(self.0.pop())
@@ -176,7 +176,7 @@ where
         if index >= len {
             return Err(BoundedError::IndexOutOfBounds { index, len });
         }
-        let new_len = len - 1;
+        let new_len = len.strict_sub(1);
         if new_len < MIN {
             return Err(BoundedError::TooFewItems {
                 count: new_len,

@@ -340,7 +340,10 @@ where
             // each retry. A delay of 2^63 seconds already means no
             // retry, so it grows no further and the shift never
             // overflows.
-            let doublings = (new_dial_attempt_number.get() - 1).min(u64::BITS as usize - 1);
+            let doublings = new_dial_attempt_number
+                .get()
+                .strict_sub(1)
+                .min((u64::BITS as usize).strict_sub(1));
             Duration::from_secs(1 << doublings)
         };
         debug!(

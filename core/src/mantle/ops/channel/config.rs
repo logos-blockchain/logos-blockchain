@@ -559,7 +559,7 @@ mod tests {
     /// The fixture encoding with its trailing threshold replaced.
     fn encoding_with_threshold(configuration_threshold: u16) -> Vec<u8> {
         let mut encoded = decode_fixture_hex(CHANNEL_CONFIG_PAYLOAD_HEX);
-        let threshold = encoded.len() - 2;
+        let threshold = encoded.len().strict_sub(2);
         encoded.truncate(threshold);
         encoded.extend_from_slice(&configuration_threshold.to_le_bytes());
         encoded

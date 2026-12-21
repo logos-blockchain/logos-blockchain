@@ -184,7 +184,7 @@ async fn check_peer_connections(
     peer_ids: &[PeerId],
 ) -> Result<(), DynError> {
     timeout(Duration::from_secs(30), async {
-        let mut consecutive_polls = 0;
+        let mut consecutive_polls = 0u32;
 
         loop {
             let mut all_connected = true;
@@ -194,7 +194,7 @@ async fn check_peer_connections(
             }
 
             if all_connected {
-                consecutive_polls += 1;
+                consecutive_polls = consecutive_polls.strict_add(1);
                 if consecutive_polls == 2 {
                     return Ok::<_, DynError>(());
                 }

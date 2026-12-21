@@ -102,9 +102,11 @@ pub async fn wallet_debited_exactly_fee(
         message: format!("Step `{}` error: {message}", step.value),
     })?;
 
-    let expected = genesis_funds - burned;
+    let expected = genesis_funds.strict_sub(burned);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let deadline = tokio::time::Instant::now()
+        .checked_add(Duration::from_secs(timeout_secs))
+        .expect("deadline should not overflow");
     let mut last = "not yet queried".to_owned();
     while tokio::time::Instant::now() < deadline {
         match client.wallet_balance(account.public_key(), None).await {
@@ -317,9 +319,9 @@ pub fn gas_prices_cross_epoch_boundary(
 
     let records = recorded_gas_prices(world, step)?;
     let first_slot = records[0].slot;
-    let last_slot = records[records.len() - 1].slot;
-    let first_epoch = first_slot / slots_per_epoch;
-    let last_epoch = last_slot / slots_per_epoch;
+    let last_slot = records[records.len().strict_sub(1)].slot;
+    let first_epoch = first_slot.strict_div(slots_per_epoch);
+    let last_epoch = last_slot.strict_div(slots_per_epoch);
 
     if first_epoch == last_epoch {
         return Err(StepError::StepFail {

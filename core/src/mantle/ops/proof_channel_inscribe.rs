@@ -36,18 +36,18 @@ impl ChannelInscribeProof {
     /// The size of the encoded proof of `operation`.
     #[must_use]
     pub fn encoded_length_for(operation: &InscriptionOp) -> usize {
-        ED25519_SIGNATURE_SIZE + operation.steps_len() * COMPRESSED_PROOF_SIZE
+        ED25519_SIGNATURE_SIZE.strict_add(operation.steps_len().strict_mul(COMPRESSED_PROOF_SIZE))
     }
 }
 
 impl BinaryEncode for ChannelInscribeProof {
     fn encoded_length(&self) -> usize {
-        ED25519_SIGNATURE_SIZE
-            + self
-                .step_proofs
+        ED25519_SIGNATURE_SIZE.strict_add(
+            self.step_proofs
                 .iter()
                 .map(BinaryEncode::encoded_length)
-                .sum::<usize>()
+                .sum::<usize>(),
+        )
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

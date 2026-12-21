@@ -279,7 +279,8 @@ impl Config {
 /// Computed in integers, as `⌊k · f_den / (4 · f_num)⌋`: a double can fall just
 /// short of the whole number the quotient equals, and its floor then loses a
 /// slot. Both products fit a `u64`, being at most a `u32` times a `u32` and
-/// four times a `u32`.
+/// four times a `u32`, and `f_num` is above zero, `f` lying strictly between 0
+/// and 1.
 const fn genesis_density_window(
     security_param: NonZeroU32,
     slot_activation_coeff: SlotActivationCoeff,
@@ -288,7 +289,9 @@ const fn genesis_density_window(
         numerator,
         denominator,
     } = slot_activation_coeff.ratio();
-    (security_param.get() as u64 * denominator.get() as u64) / (4 * numerator as u64)
+    (security_param.get() as u64)
+        .strict_mul(denominator.get() as u64)
+        .strict_div((numerator as u64).strict_mul(4))
 }
 
 /// `⌊k/f⌋`, the slots of a base period: the slots in which `k` blocks are
@@ -304,7 +307,8 @@ pub fn base_period_length(
 /// `⌊n/f⌋`: the slots in which `n` blocks are expected.
 ///
 /// At least `n`, as `f` is below 1, and at most `n · f_den`, as `f` is at least
-/// `1/f_den`: a product of two `u32`s, which a `u64` fits.
+/// `1/f_den`: a product of two `u32`s, which a `u64` fits. `f` lies strictly
+/// between 0 and 1, so `f_num` is above zero and below `f_den`.
 #[must_use]
 pub fn average_slots_for_blocks(
     num_blocks: NonZeroU32,
@@ -314,21 +318,25 @@ pub fn average_slots_for_blocks(
         numerator,
         denominator,
     } = slot_activation_coeff.ratio();
-    let beyond_num_blocks = u64::from(num_blocks.get()) * u64::from(denominator.get() - numerator)
-        / u64::from(numerator);
+    let beyond_num_blocks = NonZeroU64::from(num_blocks)
+        .get()
+        .strict_mul(u64::from(denominator.get().strict_sub(numerator)))
+        .strict_div(u64::from(numerator));
     NonZeroU64::from(num_blocks)
         .checked_add(beyond_num_blocks)
         .expect("`n/f` slots, at most `n * f_den`, a product of two `u32`s, fit a `u64`.")
 }
 
 /// `⌊n/f⌋`, in integers: `n · f_den / f_num`, a product of two `u32`s, which
-/// fits a `u64`.
+/// fits a `u64`, over `f_num`, which is above zero.
 const fn slots_for_blocks(num_blocks: u32, slot_activation_coeff: SlotActivationCoeff) -> u64 {
     let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = slot_activation_coeff.ratio();
-    num_blocks as u64 * denominator.get() as u64 / numerator as u64
+    (num_blocks as u64)
+        .strict_mul(denominator.get() as u64)
+        .strict_div(numerator as u64)
 }
 
 #[cfg(test)]

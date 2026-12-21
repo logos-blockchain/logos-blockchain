@@ -142,7 +142,7 @@ where
         check_position(index, max).map_err(A::Error::custom)?;
         collection.add(item);
         // `index` stays below `max`, so it cannot overflow.
-        index += 1;
+        index = index.strict_add(1);
     }
     Ok(collection)
 }
@@ -262,7 +262,7 @@ where
             let value = entries.next_value()?;
             map.add((key, value));
             // `index` stays below `MAX`, so it cannot overflow.
-            index += 1;
+            index = index.strict_add(1);
         }
         Bounded::try_new(map).map_err(A::Error::custom)
     }
