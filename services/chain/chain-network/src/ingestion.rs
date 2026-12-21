@@ -556,6 +556,7 @@ where
                     Some(parent),
                     info.tip,
                     info.lib,
+                    info.tip_ancestors.clone(),
                 ) {
                     error!(
                         target: LOG_TARGET, %e, ?block_id, ?parent,
@@ -588,10 +589,13 @@ where
     /// record the outcome.
     fn enqueue_polled_tip(&mut self, polled: PolledTip) {
         let PolledTip { tip, height, local } = polled;
-        match self
-            .orphan_downloader()
-            .enqueue_orphan(tip, None, local.tip, local.lib)
-        {
+        match self.orphan_downloader().enqueue_orphan(
+            tip,
+            None,
+            local.tip,
+            local.lib,
+            local.tip_ancestors,
+        ) {
             Ok(()) => {
                 info!(
                     target: LOG_TARGET,
@@ -840,6 +844,7 @@ mod tests {
                 slot: Slot::genesis(),
                 height: 0,
                 state: State::Online,
+                tip_ancestors: lb_cryptarchia_sync::AdditionalBlocks::empty(),
             },
         }
     }

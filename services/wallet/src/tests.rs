@@ -739,6 +739,7 @@ fn chain_api() -> CryptarchiaServiceApi<DummyCryptarchia> {
                         slot: Slot::from(0),
                         height: 0,
                         state: State::Online,
+                        tip_ancestors: lb_chain_service::AdditionalBlocks::empty(),
                     },
                     phase: PhaseTag::Following,
                 })

@@ -167,6 +167,25 @@ fn cryptarchia_switch_to_online() {
     assert!(cryptarchia.ledger.state(&block_ids[1]).is_none());
 }
 
+#[test]
+fn tip_ancestors_stop_at_the_lib() {
+    let (cryptarchia, blocks) = bootstrapping_chain_of_three_blocks();
+    let block_ids = blocks.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+
+    // [G, B1, B2, B3] with G as LIB: B2 and B1 are 1 and 2 blocks below the
+    // tip, and the tree ends before depth 4.
+    assert_eq!(Vec::from(cryptarchia.info().tip_ancestors), {
+        let mut expected = vec![block_ids[1], block_ids[2]];
+        expected.sort();
+        expected
+    });
+
+    // Online, B2 is the LIB, so no ancestor of B3 is above it.
+    let (cryptarchia, _) = cryptarchia.online();
+    assert_eq!(cryptarchia.lib(), block_ids[2]);
+    assert!(cryptarchia.info().tip_ancestors.is_empty());
+}
+
 /// An immutable index write as the storage received it.
 struct IndexWrite {
     ids: BTreeMap<Slot, HeaderId>,

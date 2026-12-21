@@ -40,6 +40,7 @@ use lb_core::{
 };
 use lb_cryptarchia_engine::{Branch, EraSchedule, PrunedBlocks, ReorgedBlocks, UncleSlots};
 pub use lb_cryptarchia_engine::{Epoch, Slot, State};
+pub use lb_cryptarchia_sync::AdditionalBlocks;
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_kv_store::{DynKvStore, ErasedKv, KvStoreSettings, OpenKvStore};
 pub use lb_ledger::EpochState;
@@ -331,7 +332,17 @@ pub struct CryptarchiaInfo {
     pub slot: Slot,
     pub height: u64,
     pub state: State,
+    /// The ancestors of `tip` that the first block download request of a
+    /// download lists as known: those [`TIP_ANCESTOR_DEPTHS`] blocks below
+    /// `tip` that are above `lib`.
+    #[serde(skip)]
+    pub tip_ancestors: AdditionalBlocks,
 }
+
+/// The depths below the local tip of the ancestors that the first block
+/// download request of a download lists as known, one for each entry
+/// `AdditionalBlocks` allows.
+pub const TIP_ANCESTOR_DEPTHS: [u64; 5] = [1, 2, 4, 8, 16];
 
 /// The Blend rewards of a declaration.
 #[derive(Debug, Clone, Serialize)]
@@ -540,7 +551,34 @@ impl Cryptarchia {
             slot: tip_branch.slot(),
             height: tip_branch.length(),
             state: *self.state(),
+            tip_ancestors: self.tip_ancestors(),
         }
+    }
+
+    /// The ancestors of the tip [`TIP_ANCESTOR_DEPTHS`] blocks below it that
+    /// are above the LIB.
+    fn tip_ancestors(&self) -> AdditionalBlocks {
+        let branches = self.consensus.branches();
+        let lib_length = self.lib_branch().length();
+        let mut ancestors = AdditionalBlocks::empty();
+        let mut branch = self.tip_branch();
+        let mut depth = 0;
+        for target in TIP_ANCESTOR_DEPTHS {
+            while depth < target {
+                let Some(parent) = branches.get(&branch.parent()) else {
+                    return ancestors;
+                };
+                branch = parent;
+                depth += 1;
+            }
+            if branch.length() <= lib_length {
+                break;
+            }
+            ancestors
+                .try_insert(branch.id())
+                .expect("one entry per depth fits in AdditionalBlocks");
+        }
+        ancestors
     }
 
     #[must_use]
