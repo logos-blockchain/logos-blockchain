@@ -19,25 +19,50 @@ pub use self::timing::EraTimingSettings;
 /// blend node holds the message for at most the maximal blending delay `∆max`:
 ///
 /// `T_M = ß · (η + ∆max) + η`
+///
+/// # Panics
+///
+/// If `T_M` does not fit a `u64` (see
+/// [`checked_max_data_message_delay_in_rounds`]).
 #[must_use]
 pub const fn max_data_message_delay_in_rounds(
     num_blend_layers: NonZeroUsize,
     max_blend_delay_in_rounds: RoundCount,
     network_absorption_in_rounds: RoundCount,
 ) -> RoundCount {
-    let blend_node_rounds = network_absorption_in_rounds
+    checked_max_data_message_delay_in_rounds(
+        num_blend_layers,
+        max_blend_delay_in_rounds,
+        network_absorption_in_rounds,
+    )
+    .expect("The message traversal time fits a `u64`.")
+}
+
+/// `T_M` (see [`max_data_message_delay_in_rounds`]), or `None` if it does not
+/// fit a `u64`.
+#[must_use]
+pub const fn checked_max_data_message_delay_in_rounds(
+    num_blend_layers: NonZeroUsize,
+    max_blend_delay_in_rounds: RoundCount,
+    network_absorption_in_rounds: RoundCount,
+) -> Option<RoundCount> {
+    let Some(rounds_per_blend_node) = network_absorption_in_rounds
         .get()
         .checked_add(max_blend_delay_in_rounds.get())
-        .expect("The rounds each blend node adds fit a `u64`.");
-    let traversal_rounds = (num_blend_layers.get() as u64)
-        .checked_mul(blend_node_rounds)
-        .expect("The rounds the blend nodes add fit a `u64`.")
-        .checked_add(network_absorption_in_rounds.get())
-        .expect("The message traversal time fits a `u64`.");
-    RoundCount::new(
-        NonZeroU64::new(traversal_rounds)
-            .expect("The network absorption makes the message traversal time non-zero."),
-    )
+    else {
+        return None;
+    };
+    let Some(blend_rounds) = (num_blend_layers.get() as u64).checked_mul(rounds_per_blend_node)
+    else {
+        return None;
+    };
+    let Some(traversal_rounds) = blend_rounds.checked_add(network_absorption_in_rounds.get())
+    else {
+        return None;
+    };
+    let traversal_rounds = NonZeroU64::new(traversal_rounds)
+        .expect("The network absorption makes the message traversal time non-zero.");
+    Some(RoundCount::new(traversal_rounds))
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use core::{
 
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend::primitives::time::RoundCount;
-use lb_blend_service::settings::{EraTimingSettings, max_data_message_delay_in_rounds};
+use lb_blend_service::settings::{EraTimingSettings, checked_max_data_message_delay_in_rounds};
 use lb_core::blend::{DataMessageQuotas, core_quota};
 use lb_ledger::mantle::sdp::rewards::blend::RewardsParameters;
 use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio};
@@ -87,8 +87,16 @@ impl Settings {
             })?;
         // Computed now rather than once the era runs.
         let rounds_per_observation_window = self.try_rounds_per_observation_window()?;
-        let epoch_transition_period =
-            self.try_epoch_transition_period(slots_per_block, slot_duration_in_seconds)?;
+        let transition_slots = self.try_epoch_transition_slots(slots_per_block)?;
+        // As `T` is longer than `T_M`, this bounds the duration the services
+        // give `T_M` too.
+        let epoch_transition_period = duration_of_slots(slot_duration_in_seconds, transition_slots)
+            .ok_or_else(|| {
+                InvalidDeployment::new(format!(
+                    "The epoch transition period, {transition_slots} slots of \
+                     {slot_duration_in_seconds} seconds, overflows a `u64` number of seconds."
+                ))
+            })?;
 
         let num_blend_layers = self.common.num_blend_layers;
         let data_replication_factor = self.common.data_replication_factor;
@@ -123,6 +131,7 @@ impl Settings {
             accepted_edge_connections_per_round,
             edge_node_connection_timeout,
             rounds_per_observation_window,
+            epoch_transition_slots: transition_slots,
             epoch_transition_period,
             data_message_quotas,
         })
@@ -183,44 +192,34 @@ impl Settings {
             })
     }
 
-    /// The epoch transition period, `T` slots of `slot_duration_in_seconds`
-    /// (see [`Self::epoch_transition_slots`]), or why the era cannot run with
-    /// it: refused if `T_M`, the rounds a message takes to cross the network,
-    /// does not fit a `u64` with a round to spare, or if `T` does not fit a
-    /// `u64` number of seconds. As `T` is longer than `T_M`, that bounds the
-    /// duration the services give `T_M` too.
-    fn try_epoch_transition_period(
-        &self,
-        slots_per_block: u64,
-        slot_duration_in_seconds: NonZeroU64,
-    ) -> Result<Duration, InvalidDeployment> {
-        // `T_M = β_C · (∆max + η)`, computed exactly here, where the services
-        // saturate it.
-        let num_blend_layers = self.common.num_blend_layers.get() as u64;
-        let maximum_release_delay = self
-            .core
-            .scheduler
-            .delayer
-            .maximum_release_delay_in_rounds
-            .get();
-        let network_absorption = self.common.network_absorption_in_rounds.get();
-        ensure!(
-            maximum_release_delay
-                .checked_add(network_absorption)
-                .and_then(|hop| num_blend_layers.checked_mul(hop))
-                .and_then(|message_traversal| message_traversal.checked_add(1))
-                .is_some(),
-            "`T_M = β_C · (∆max + η)`, the rounds a message takes to cross the network, must be \
-             below `u64::MAX`, not {num_blend_layers} · ({maximum_release_delay} + \
-             {network_absorption})."
-        );
-        let transition_slots = self.epoch_transition_slots(slots_per_block);
-        duration_of_slots(slot_duration_in_seconds, transition_slots).ok_or_else(|| {
+    /// `T = max(⌊1/f⌋, T_M + 1)`: the length of the epoch transition period,
+    /// in slots, a round lasting one slot, `⌊1/f⌋` being the `slots_per_block`
+    /// in which a block is expected.
+    ///
+    /// Roughly the time it takes to propose a new block, as the Blend spec
+    /// sets it, but at least a round longer than the `T_M` rounds a message
+    /// takes to cross the network: `T ≥ T_M + T_C`, honest clocks differing by
+    /// `T_C`, less than a round. A node whose clock runs ahead still processes
+    /// the past epoch's messages that are crossing the network. Refused if
+    /// `T_M` does not fit a `u64` with a round to spare.
+    fn try_epoch_transition_slots(&self, slots_per_block: u64) -> Result<u64, InvalidDeployment> {
+        let num_blend_layers = self.common.num_blend_layers;
+        let maximum_release_delay = self.core.scheduler.delayer.maximum_release_delay_in_rounds;
+        let network_absorption = self.common.network_absorption_in_rounds;
+        let shortest = checked_max_data_message_delay_in_rounds(
+            num_blend_layers,
+            maximum_release_delay,
+            network_absorption,
+        )
+        .and_then(|message_traversal| message_traversal.get().checked_add(1))
+        .ok_or_else(|| {
             InvalidDeployment::new(format!(
-                "The epoch transition period, {transition_slots} slots of \
-                 {slot_duration_in_seconds} seconds, overflows a `u64` number of seconds."
+                "`T_M = β_C · (η + ∆max) + η`, the rounds a message takes to cross the network, \
+                 must be below `u64::MAX`, not {num_blend_layers} · ({network_absorption} + \
+                 {maximum_release_delay}) + {network_absorption}."
             ))
-        })
+        })?;
+        Ok(slots_per_block.max(shortest))
     }
 
     /// The timing of Blend in an era of `time_deployment` slots and epochs of
@@ -241,30 +240,6 @@ impl Settings {
             network_absorption_in_rounds: self.common.network_absorption_in_rounds,
             core_handshake_deadline_in_rounds: self.core.core_handshake_deadline_in_rounds,
             rounds_per_epoch: self.rounds_per_epoch(slots_per_epoch),
-        }
-    }
-
-    /// `T`: the length of the epoch transition period, in slots, a round
-    /// lasting one slot.
-    ///
-    /// Roughly the time it takes to propose a new block, as the Blend spec
-    /// sets it, but at least a round longer than the `T_M` rounds a message
-    /// takes to cross the network: `T ≥ T_M + T_C`, honest clocks differing by
-    /// `T_C`, less than a round. A node whose clock runs ahead still processes
-    /// the past epoch's messages that are crossing the network.
-    #[must_use]
-    pub const fn epoch_transition_slots(&self, slots_per_block: u64) -> u64 {
-        let message_traversal = max_data_message_delay_in_rounds(
-            self.common.num_blend_layers,
-            self.core.scheduler.delayer.maximum_release_delay_in_rounds,
-            self.common.network_absorption_in_rounds,
-        )
-        .get();
-        let shortest = message_traversal.saturating_add(1);
-        if slots_per_block > shortest {
-            slots_per_block
-        } else {
-            shortest
         }
     }
 
@@ -306,6 +281,7 @@ pub struct DerivedSettings {
     accepted_edge_connections_per_round: NonZeroUsize,
     edge_node_connection_timeout: Duration,
     rounds_per_observation_window: RoundCount,
+    epoch_transition_slots: u64,
     epoch_transition_period: Duration,
     data_message_quotas: DataMessageQuotas,
 }
@@ -347,8 +323,15 @@ impl DerivedSettings {
         self.rounds_per_observation_window
     }
 
+    /// `T`: the slots of the epoch transition period (see
+    /// [`Settings::try_epoch_transition_slots`]).
+    #[must_use]
+    pub const fn epoch_transition_slots(&self) -> u64 {
+        self.epoch_transition_slots
+    }
+
     /// How long the epoch transition period lasts (see
-    /// [`Settings::epoch_transition_slots`]).
+    /// [`Self::epoch_transition_slots`]).
     #[must_use]
     pub const fn epoch_transition_period(&self) -> Duration {
         self.epoch_transition_period
@@ -671,8 +654,8 @@ mod tests {
             .delayer
             .maximum_release_delay_in_rounds = RoundCount::new(NonZeroU64::new(3).unwrap());
 
-        assert_eq!(settings.epoch_transition_slots(30), 30);
-        assert_eq!(settings.epoch_transition_slots(10), 18);
+        assert_eq!(settings.try_epoch_transition_slots(30).unwrap(), 30);
+        assert_eq!(settings.try_epoch_transition_slots(10).unwrap(), 18);
     }
 
     #[test]

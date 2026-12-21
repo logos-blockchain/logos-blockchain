@@ -47,7 +47,7 @@ fn era_settings(era: &EraDefinition) -> TimeServiceEraSettings {
             slot_duration: era.slot_duration(),
             epoch_length: era.epoch_length(),
         },
-        transition_slots: era.ruleset.era_transition_slots(),
+        transition_slots: era.derived.blend().epoch_transition_slots(),
     }
 }
 

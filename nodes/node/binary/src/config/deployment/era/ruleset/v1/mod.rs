@@ -541,6 +541,45 @@ mod tests {
     }
 
     #[test]
+    fn a_blend_message_traversal_of_2_to_the_64_rounds_is_refused() {
+        // `T_M = 1 · (2⁶² + 2⁶³) + 2⁶²`: the broadcast's `η` takes it to 2⁶⁴
+        // rounds.
+        let reason = rejection(|parameters| {
+            let blend = &mut parameters.blend;
+            blend.common.num_blend_layers = NonZero::new(1).unwrap();
+            blend.common.network_absorption_in_rounds =
+                RoundCount::new(NonZero::new(1 << 62).unwrap());
+            blend.core.scheduler.delayer.maximum_release_delay_in_rounds =
+                RoundCount::new(NonZero::new(1 << 63).unwrap());
+        });
+        assert!(
+            reason.contains("must be below `u64::MAX`")
+                && reason
+                    .contains("(4611686018427387904 + 9223372036854775808) + 4611686018427387904."),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_blend_epoch_transition_period_of_2_to_the_64_slots_is_refused() {
+        // `T_M = 1 · (1 + 2⁶⁴ − 3) + 1 = 2⁶⁴ − 1` rounds, so the transition
+        // period lasts at least 2⁶⁴ slots, of 1 second each.
+        let reason = rejection(|parameters| {
+            parameters.time.slot_duration_in_seconds = NonZero::new(1).unwrap();
+            let blend = &mut parameters.blend;
+            blend.common.num_blend_layers = NonZero::new(1).unwrap();
+            blend.common.network_absorption_in_rounds = RoundCount::new(NonZero::new(1).unwrap());
+            blend.core.scheduler.delayer.maximum_release_delay_in_rounds =
+                RoundCount::new(NonZero::new(u64::MAX - 2).unwrap());
+        });
+        assert!(
+            reason.contains("must be below `u64::MAX`")
+                && reason.contains("(1 + 18446744073709551613) + 1."),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn a_blend_epoch_transition_period_beyond_a_u64_number_of_seconds_is_refused() {
         // At least 2 slots of 2⁶³ seconds.
         let reason = rejection(|parameters| {
