@@ -133,6 +133,8 @@ impl<Parameters> StoredEntry<Parameters> {
 pub enum ErasError {
     #[error("era {} starts beyond the slots or the time this node can represent", .0.into_inner())]
     Overflow(Era),
+    #[error("the slots of era {} last no time", .0.into_inner())]
+    ZeroSlotDuration(Era),
 }
 
 /// A chain's eras, each resolved against the ones before it.
@@ -157,6 +159,9 @@ where
         genesis: Parameters,
         after_genesis: EraEntriesAfterGenesis<Parameters>,
     ) -> Result<Self, ErasError> {
+        if genesis.slot_duration().is_zero() {
+            return Err(ErasError::ZeroSlotDuration(Era::genesis()));
+        }
         let mut schedule = Self {
             genesis: StoredEntry {
                 first_slot: Slot::genesis(),
@@ -173,6 +178,9 @@ where
                 .next_back()
                 .expect("a schedule has at least its genesis era");
             let era = Era::new(previous_era.era.into_inner().checked_add(1).unwrap());
+            if parameters.slot_duration().is_zero() {
+                return Err(ErasError::ZeroSlotDuration(era));
+            }
             let (first_slot, start_time) =
                 Self::next_era_start(previous_era, epoch_of_key(first_epoch))
                     .ok_or(ErasError::Overflow(era))?;
@@ -697,6 +705,22 @@ mod tests {
                 [(1, timing(Duration::from_secs(1), 100))]
             ),
             Err(ErasError::Overflow(Era::new(1)))
+        );
+    }
+
+    #[test]
+    fn an_era_whose_slots_last_no_time_is_rejected() {
+        let second = Duration::from_secs(1);
+        assert_eq!(
+            era_schedule(timing(Duration::ZERO, 100), []),
+            Err(ErasError::ZeroSlotDuration(Era::genesis()))
+        );
+        assert_eq!(
+            era_schedule(
+                timing(second, 100),
+                [(1, timing(second, 100)), (2, timing(Duration::ZERO, 100))]
+            ),
+            Err(ErasError::ZeroSlotDuration(Era::new(2)))
         );
     }
 }

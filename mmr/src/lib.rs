@@ -63,6 +63,7 @@ impl<'de, T, Hash, const MAX_HEIGHT: u8> serde::Deserialize<'de>
 
         let MerkleMountainRangeSerde { roots } =
             <MerkleMountainRangeSerde as serde::Deserialize>::deserialize(deserializer)?;
+        validate_peak_heights(&roots, MAX_HEIGHT).map_err(serde::de::Error::custom)?;
 
         Ok(Self {
             roots,
@@ -86,6 +87,35 @@ fn validate_supported_max_height(max_height: u8) -> Result<(), UnsupportedMmrHei
         });
     }
 
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "MMR peak heights must rise from the newest peak and lie in 1..={maximum}, found {heights:?}"
+)]
+struct InvalidPeakHeights {
+    heights: Vec<u8>,
+    maximum: u8,
+}
+
+/// The peaks of a range pushed one leaf at a time, newest first: their heights
+/// rise strictly, as the binary digits of the number of leaves, from 1 for a
+/// single leaf up to `max_height`.
+fn validate_peak_heights(
+    roots: &StackSync<Root>,
+    max_height: u8,
+) -> Result<(), InvalidPeakHeights> {
+    let mut lower = 0;
+    for root in roots {
+        if root.height <= lower || root.height > max_height {
+            return Err(InvalidPeakHeights {
+                heights: roots.iter().map(|root| root.height).collect(),
+                maximum: max_height,
+            });
+        }
+        lower = root.height;
+    }
     Ok(())
 }
 
@@ -934,5 +964,44 @@ mod test {
 
         assert!(bincode::deserialize::<ZeroHeightMmr>(&encoded).is_err());
         assert!(bincode::deserialize::<OversizedMmr>(&encoded).is_err());
+    }
+
+    #[test]
+    fn test_deserialization_checks_peak_heights() {
+        type Mmr = MerkleMountainRange<TestFr, ZkHasher, 5>;
+        // Peaks listed from the bottom of the stack, the oldest, to its top.
+        fn with_peaks(heights: &[u8]) -> Vec<u8> {
+            let roots = heights
+                .iter()
+                .fold(StackSync::new_sync(), |roots, &height| {
+                    roots.push(Root {
+                        root: Fr::from(u64::from(height)),
+                        height,
+                    })
+                });
+            bincode::serialize(&Mmr {
+                roots,
+                _hash: std::marker::PhantomData,
+            })
+            .unwrap()
+        }
+
+        // 11 leaves: peaks of 8, 2 and 1 leaves.
+        let mut mmr = Mmr::new();
+        for i in 0..11u8 {
+            mmr = mmr.push([i].as_ref().into()).unwrap();
+        }
+        let decoded: Mmr = bincode::deserialize(&bincode::serialize(&mmr).unwrap()).unwrap();
+        assert!(decoded == mmr);
+        assert_eq!(decoded.len(), 11);
+        assert!(bincode::deserialize::<Mmr>(&with_peaks(&[5, 3, 1])).is_ok());
+        assert!(bincode::deserialize::<Mmr>(&with_peaks(&[])).is_ok());
+
+        for heights in [&[0][..], &[6], &[2, 0], &[1, 3], &[2, 2], &[255, 1]] {
+            assert!(
+                bincode::deserialize::<Mmr>(&with_peaks(heights)).is_err(),
+                "peaks of heights {heights:?} were accepted"
+            );
+        }
     }
 }

@@ -419,7 +419,13 @@ where
             return Ok(storage_path);
         }
 
-        let Some(remaining_limit) = NonZeroUsize::new(limit.get() - storage_path.len()) else {
+        let Some(remaining) = limit.get().checked_sub(storage_path.len()) else {
+            return Err(GetBlocksError::InvalidState(format!(
+                "The storage scan returned {} block IDs, above its limit of {limit}",
+                storage_path.len()
+            )));
+        };
+        let Some(remaining_limit) = NonZeroUsize::new(remaining) else {
             // If the limit is reached, return the storage path as is
             return Ok(storage_path);
         };
