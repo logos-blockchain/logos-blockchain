@@ -149,7 +149,7 @@ impl Settings {
         RoundCount::new(slots_per_epoch)
     }
 
-    /// `W = ⌈M_W / (F_C · (1 + R_C) · β_C)⌉`: the observation window, the
+    /// `W = ⌈M_W / (F_C · (1 + R_C) · β_max)⌉`: the observation window, the
     /// rounds in which a core connection carries `M_W` messages from cover
     /// traffic alone.
     ///
@@ -170,7 +170,7 @@ impl Settings {
             numerator,
             denominator,
         } = cover.message_frequency_per_round.get();
-        // `M_W` and the cover messages of a round, `F_C · (1 + R_C) · β_C`,
+        // `M_W` and the cover messages of a round, `F_C · (1 + R_C) · β_max`,
         // both times the denominator of `F_C`.
         let messages = self.core.expected_deliveries_per_observation_window.get() as u128
             * (peering_degree - 1)
@@ -214,7 +214,7 @@ impl Settings {
         .and_then(|message_traversal| message_traversal.get().checked_add(1))
         .ok_or_else(|| {
             InvalidDeployment::new(format!(
-                "`T_M = β_C · (η + ∆max) + η`, the rounds a message takes to cross the network, \
+                "`T_M = β_max · (η + ∆max) + η`, the rounds a message takes to cross the network, \
                  must be below `u64::MAX`, not {num_blend_layers} · ({network_absorption} + \
                  {maximum_release_delay}) + {network_absorption}."
             ))
@@ -545,7 +545,7 @@ mod tests {
     use crate::config::DeploymentSettings;
 
     /// The default deployment's Blend settings, with `λ`, `Φ_CC`, `F_C` and
-    /// `β_C` set to the values given, which are all the window depends on.
+    /// `β_max` set to the values given, which are all the window depends on.
     fn with_window_inputs(
         expected_deliveries_per_observation_window: usize,
         target_peering_degree: usize,
@@ -570,7 +570,7 @@ mod tests {
     }
 
     /// The spec's 60 deliveries at a peering degree of 4, `F_C = 1` and
-    /// `β_C = 3`: 90 messages, in the 30 rounds the window had when the spec
+    /// `β_max = 3`: 90 messages, in the 30 rounds the window had when the spec
     /// fixed it at 90 messages.
     #[test]
     fn the_window_is_30_rounds_at_the_reference_parameters() {
