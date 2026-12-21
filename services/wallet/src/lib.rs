@@ -78,7 +78,7 @@ use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
     services::{AsServiceId, ServiceCore, ServiceData, state::StateUpdater},
 };
-use rand::{Rng as _, rand_core::UnwrapErr, rngs::SysRng};
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Serialize, de::DeserializeOwned};
 use strum::AsRefStr;
 use tokio::{
@@ -2366,9 +2366,7 @@ fn log_lib_update(lib_update: &LibUpdate) {
 
 // A fresh nonce for a note the wallet creates.
 fn random_nonce() -> Fr {
-    let mut bytes = [0u8; 32];
-    UnwrapErr(SysRng).fill_bytes(&mut bytes);
-    lb_groth16::fr_from_mod_bytes(&bytes)
+    lb_groth16::fr_random(&mut UnwrapErr(SysRng))
 }
 
 // The proof of each Operation from its ZkTransfer and Ed25519 parts.

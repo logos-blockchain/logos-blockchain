@@ -16,7 +16,7 @@ use lb_core::{
         transactions::{MantleTxBuilder, builder::ZkTransferOpening},
     },
 };
-use lb_groth16::{Fr, fr_from_mod_bytes};
+use lb_groth16::{Fr, fr_random};
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_wallet::KnownNote;
 use lb_wallet_service::{
@@ -219,11 +219,7 @@ pub async fn prepare_deposit(
         funding,
         amount,
         async |wallet, commitment_merkle_root, exact| {
-            let holder_note = Note::new(
-                amount,
-                fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
-                holder_public_key,
-            );
+            let holder_note = Note::new(amount, fr_random(&mut rand::rng()), holder_public_key);
             // The wallet adopts the holder note when it owns the holder key.
             if wallet
                 .get_known_addresses()

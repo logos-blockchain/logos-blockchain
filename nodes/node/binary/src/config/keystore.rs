@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs::File, io::Write as _, path::Path};
 
 use anyhow::{Result, anyhow, bail};
-use lb_groth16::fr_to_bytes;
+use lb_groth16::{fr_random, fr_to_bytes};
 use lb_key_management_system_service::{
     backend::preload::KeyId,
     keys::{
@@ -9,7 +9,6 @@ use lb_key_management_system_service::{
     },
 };
 use lb_utils::yaml::merge;
-use num_bigint::BigUint;
 use rand::{rand_core::UnwrapErr, rngs::SysRng};
 use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
@@ -302,9 +301,7 @@ fn key_id(key: &Key) -> KeyId {
 }
 
 fn generate_zk_key_from_random_bytes() -> ZkKey {
-    let mut bytes = [0u8; 32];
-    rand::Rng::fill_bytes(&mut UnwrapErr(SysRng), &mut bytes);
-    ZkKey::from(BigUint::from_bytes_le(&bytes))
+    ZkKey::from(fr_random(&mut UnwrapErr(SysRng)))
 }
 
 #[cfg(test)]

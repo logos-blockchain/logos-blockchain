@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use lb_groth16::{AdditiveGroup as _, Field as _, Fr, fr_from_bytes_unchecked, fr_from_mod_bytes};
+use lb_groth16::{AdditiveGroup as _, Field as _, Fr, fr_from_bytes_unchecked, fr_random};
 use lb_poseidon2::{Digest, Poseidon2Bn254Hasher};
 use lb_zktransfer::{
     ZkTransferProof, ZkTransferSecretKeysError, ZkTransferWitnessInputsData,
@@ -106,9 +106,7 @@ impl SecretKey {
     where
         Rng: CryptoRng,
     {
-        let mut bytes = [0u8; 32];
-        rng.fill_bytes(&mut bytes);
-        Self(fr_from_mod_bytes(&bytes))
+        Self(fr_random(rng))
     }
 }
 

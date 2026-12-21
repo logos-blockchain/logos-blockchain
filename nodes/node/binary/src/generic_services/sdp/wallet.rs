@@ -10,7 +10,7 @@ use lb_core::{
     },
     sdp::{ActiveMessage, DeclarationMessage, WithdrawMessage},
 };
-use lb_groth16::{Fr, fr_from_mod_bytes};
+use lb_groth16::{Fr, fr_random};
 use lb_sdp_service::{
     DeclarationRequest, RuntimeDeclaration,
     wallet::{SdpWalletAdapter as SdpWalletAdapterTrait, SdpWalletConfig, SdpWalletError},
@@ -179,7 +179,7 @@ where
             .ok_or(SdpWalletError::ServiceNoteNotHeld(declaration.service_note))?;
         let output = Note::new(
             service_note.note.value,
-            fr_from_mod_bytes(&rand::random::<[u8; 32]>()),
+            fr_random(&mut rand::rng()),
             config.funding_pk,
         );
         // the wallet adopts the withdrawn stake once its commitment is appended

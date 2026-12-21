@@ -22,7 +22,7 @@ use lb_core::{
 };
 use lb_groth16::{
     CompressedGroth16Proof, Field as _, Fr, Groth16Input, Groth16Proof, Groth16VerificationKey,
-    fr_from_mod_bytes, groth16_batch_verify,
+    fr_random, groth16_batch_verify,
     test_utils::{three_input_prove, three_input_setup},
 };
 use lb_pol::PolVerifierInput;
@@ -134,7 +134,7 @@ fn compressed(proof: &Groth16Proof) -> CompressedGroth16Proof {
 }
 
 fn random_fr(rng: &mut StdRng) -> Fr {
-    fr_from_mod_bytes(&rng.random::<[u8; 32]>())
+    fr_random(rng)
 }
 
 fn random_input(rng: &mut StdRng) -> Groth16Input {
@@ -442,20 +442,19 @@ fn batch_cases(rng: &mut StdRng) -> Vec<Case> {
             move |()| lb_zktransfer::batch_verify(&transfers),
         ));
         let prepared = key.clone().into_prepared();
-        let proofs: Vec<Groth16Proof> = PROOFS
+        let proofs_and_inputs: Vec<(Groth16Proof, Vec<Fr>)> = PROOFS
             .iter()
             .take(usize::lossless_from(n))
             .copied()
+            .zip(std::iter::repeat_with(|| {
+                std::iter::repeat_with(|| random_fr(rng)).take(3).collect()
+            }))
             .collect();
-        let inputs: Vec<Vec<Fr>> =
-            std::iter::repeat_with(|| std::iter::repeat_with(|| random_fr(rng)).take(3).collect())
-                .take(usize::lossless_from(n))
-                .collect();
         cases.push(case(
             "micro/groth16_batch",
             vec![("N", 3), ("n", n)],
             || (),
-            move |()| groth16_batch_verify(&prepared, &proofs, &inputs),
+            move |()| groth16_batch_verify(&prepared, &proofs_and_inputs),
         ));
     }
     cases
