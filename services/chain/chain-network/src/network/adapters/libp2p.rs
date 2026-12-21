@@ -2,7 +2,7 @@ use std::{
     collections::HashSet, fmt::Debug, hash::Hash, iter, marker::PhantomData, mem, time::Instant,
 };
 
-use futures::{FutureExt as _, TryStreamExt as _, future::select_ok, stream};
+use futures::{FutureExt as _, TryStreamExt as _, stream};
 use lb_binary_codec::canonical::{BinaryDecode, DecodeError};
 use lb_core::{
     block::{Block, BlockLimits, Proposal},
@@ -25,19 +25,18 @@ use lb_network_service::{
     message::{BackendNetworkMsg, ChainSyncEvent, NetworkMsg},
 };
 use overwatch::{DynError, services::relay::OutboundRelay};
-use rand::seq::IteratorRandom as _;
+use rand::seq::{IteratorRandom as _, SliceRandom as _};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::oneshot;
 use tokio_stream::{StreamExt as _, wrappers::errors::BroadcastStreamRecvError};
 
 use crate::{
     metrics,
-    network::{BoxedStream, NetworkAdapter},
+    network::{BoxedStream, DownloadCandidates, NetworkAdapter},
 };
 
 type Relay<T, RuntimeServiceId> = OutboundRelay<BackendNetworkMsg<T, RuntimeServiceId>>;
 type BlockStreamItem<Tx> = Result<(HeaderId, Block<Tx>), DynError>;
-type FirstBlockResponse<Tx> = Result<Option<BlockStreamItem<Tx>>, DynError>;
 type BlockDownloadStream<Tx> = BoxedStream<BlockStreamItem<Tx>>;
 
 const LOG_TARGET: &str = chain::network::LIBP2P;
@@ -119,65 +118,6 @@ where
 }
 
 impl<Tx, RuntimeServiceId> LibP2pAdapter<Tx, RuntimeServiceId> {
-    // Requests a blocks stream from a single peer and validates the first item
-    // before this peer is considered a successful candidate by `select_ok`.
-    //
-    // Behavior:
-    // - If the first item is any error, returns `Err` so this peer is excluded
-    //   from winner selection.
-    // - Otherwise, returns a reconstructed stream where the first item is put
-    //   back (`iter([first_item]).chain(stream)`) so downstream consumers see
-    //   the full original stream.
-    // - If the stream is immediately exhausted (`None`), returns it unchanged.
-    fn check_first_block_response_ready(
-        first_item: Option<BlockStreamItem<Tx>>,
-    ) -> FirstBlockResponse<Tx> {
-        match first_item {
-            Some(Err(err)) => Err(err),
-            Some(first_item) => Ok(Some(first_item)),
-            None => Ok(None),
-        }
-    }
-
-    async fn request_available_blocks_stream_from_peer(
-        &self,
-        peer: PeerId,
-        target_block: HeaderId,
-        local_tip: HeaderId,
-        latest_immutable_block: HeaderId,
-        additional_blocks: AdditionalBlocks,
-    ) -> Result<BlockDownloadStream<Tx>, DynError>
-    where
-        Tx: SignedMantleTx<Preverified, StandardMode>
-            + BinaryDecode<Context = u32>
-            + StorageSize
-            + Serialize
-            + DeserializeOwned
-            + Clone
-            + Eq
-            + Send
-            + Sync
-            + 'static,
-    {
-        let mut stream = self
-            .request_blocks_from_peer(
-                peer,
-                target_block,
-                local_tip,
-                latest_immutable_block,
-                additional_blocks,
-            )
-            .await?;
-
-        match Self::check_first_block_response_ready(stream.next().await)? {
-            Some(first_item) => {
-                let rebuilt = tokio_stream::iter([first_item]).chain(stream);
-                Ok(Box::new(rebuilt))
-            }
-            None => Ok(stream),
-        }
-    }
-
     async fn subscribe(relay: &Relay<Libp2p, RuntimeServiceId>, topic: &str) {
         if let Err(error) = relay
             .send(NetworkMsg::Process(Command::PubSub(Subscribe(
@@ -269,6 +209,7 @@ where
         + Send
         + Sync
         + 'static,
+    RuntimeServiceId: Send + Sync + 'static,
 {
     type Backend = Libp2p;
     type Settings = LibP2pAdapterSettings;
@@ -504,49 +445,27 @@ where
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
     ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
-        let additional_blocks_len = additional_blocks.len();
-        tracing::debug!(
-            target: LOG_TARGET,
-            "Requesting blocks from peer {peer:?} for target block {target_block:?} from local tip {local_tip:?} with immutable block {latest_immutable_block:?} and {additional_blocks_len} additional blocks"
-        );
-        let (reply_sender, receiver) = oneshot::channel();
-        if let Err(error) = self
-            .network_relay
-            .send(NetworkMsg::Process(Command::ChainSync(
-                ChainSyncCommand::DownloadBlocks {
-                    peer,
-                    target_block,
-                    local_tip,
-                    latest_immutable_block,
-                    additional_blocks,
-                    reply_sender,
-                },
-            )))
-            .await
-        {
-            return Err(Box::new(error));
-        }
-
-        let era_schedule = self.settings.era_schedule.clone();
-        let stream = receiver.await?;
-        let stream = stream.map_err(DynError::from).map(move |result| {
-            let bytes = result?;
-            let block: Self::Block = decode_block(&bytes, &era_schedule)?;
-            Ok((block.header().id(), block))
-        });
-
-        Ok(Box::new(stream))
+        request_blocks::<Tx, RuntimeServiceId>(
+            self.network_relay.clone(),
+            self.settings.era_schedule.clone(),
+            peer,
+            target_block,
+            local_tip,
+            latest_immutable_block,
+            additional_blocks,
+        )
+        .await
     }
 
-    /// Attempts to open a stream of blocks from a locally known block to the
-    /// `target_block` block.
+    /// Sends a request for the blocks from a locally known block to the
+    /// `target_block` block to the selected peers two at a time.
     async fn request_blocks_from_peers(
         &self,
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
         additional_blocks: AdditionalBlocks,
-    ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+    ) -> Result<DownloadCandidates<Self::Block>, DynError> {
         let connected_peers = Self::get_connected_peers(&self.network_relay).await?;
 
         let chainsync_peers = Self::get_chainsync_eligible_peers(&self.network_relay).await?;
@@ -591,29 +510,67 @@ where
         let requests = peers_to_request
             .into_iter()
             .map(|peer| {
-                let additional_blocks = additional_blocks.clone();
-                async move {
-                    let stream = self
-                        .request_available_blocks_stream_from_peer(
-                            peer,
-                            target_block,
-                            local_tip,
-                            latest_immutable_block,
-                            additional_blocks,
-                        )
-                        .await?;
-
-                    tracing::debug!(target: LOG_TARGET, "received a stream of orphan parents from peer: {peer}");
-
-                    Ok(stream)
-                }
+                request_blocks::<Tx, RuntimeServiceId>(
+                    self.network_relay.clone(),
+                    self.settings.era_schedule.clone(),
+                    peer,
+                    target_block,
+                    local_tip,
+                    latest_immutable_block,
+                    additional_blocks.clone(),
+                )
                 .boxed()
             })
             .collect::<Vec<_>>();
 
-        // First peer with a validated first response wins
-        select_ok(requests).await.map(|(stream, _)| stream)
+        Ok(DownloadCandidates::new(requests))
     }
+}
+
+/// Sends a block download request to `peer`, and returns the blocks it
+/// streams, each decoded under the limits of the era of its slot.
+async fn request_blocks<Tx, RuntimeServiceId>(
+    network_relay: Relay<Libp2p, RuntimeServiceId>,
+    era_schedule: EraSchedule<LibP2pAdapterEraSettings>,
+    peer: PeerId,
+    target_block: HeaderId,
+    local_tip: HeaderId,
+    latest_immutable_block: HeaderId,
+    additional_blocks: AdditionalBlocks,
+) -> Result<BlockDownloadStream<Tx>, DynError>
+where
+    Tx: BinaryDecode<Context = u32> + Hashable<Hash = TxHash> + StorageSize + Send + 'static,
+{
+    let additional_blocks_len = additional_blocks.len();
+    tracing::debug!(
+        target: LOG_TARGET,
+        "Requesting blocks from peer {peer:?} for target block {target_block:?} from local tip {local_tip:?} with immutable block {latest_immutable_block:?} and {additional_blocks_len} additional blocks"
+    );
+    let (reply_sender, receiver) = oneshot::channel();
+    if let Err(error) = network_relay
+        .send(NetworkMsg::Process(Command::ChainSync(
+            ChainSyncCommand::DownloadBlocks {
+                peer,
+                target_block,
+                local_tip,
+                latest_immutable_block,
+                additional_blocks,
+                reply_sender,
+            },
+        )))
+        .await
+    {
+        return Err(Box::new(error));
+    }
+
+    let stream = receiver.await?;
+    let stream = stream.map_err(DynError::from).map(move |result| {
+        let bytes = result?;
+        let block: Block<Tx> = decode_block(&bytes, &era_schedule)?;
+        Ok((block.header().id(), block))
+    });
+
+    Ok(Box::new(stream))
 }
 
 /// Selects peers to request blocks from.
@@ -667,57 +624,21 @@ where
         .copied()
         .collect::<HashSet<_>>();
 
-    choose_peers_to_request_blocks(
+    let mut peers = choose_peers_to_request_blocks(
         &connected_peers,
         max_connected_peers,
         &discovered_peers,
         max_discovered_peers,
     )
-    .collect()
+    .collect::<Vec<_>>();
+    // One list of connected and discovered peers, in random order.
+    peers.shuffle(&mut rand::rng());
+    peers
 }
 
 #[cfg(test)]
 mod tests {
-    use lb_cryptarchia_sync::{BlocksUnavailableReason, ChainSyncError, ChainSyncErrorKind};
-
     use super::*;
-
-    #[test]
-    fn validate_first_block_response_rejects_block_not_found() {
-        let block_not_found = ChainSyncError::new(
-            PeerId::random(),
-            ChainSyncErrorKind::BlockProviderUnavailable(BlocksUnavailableReason::BlockNotFound(
-                HeaderId::from([9u8; 32]),
-            )),
-        );
-        let first_item: Result<(HeaderId, Block<()>), DynError> = Err(Box::new(block_not_found));
-
-        assert!(
-            LibP2pAdapter::<(), ()>::check_first_block_response_ready(Some(first_item)).is_err()
-        );
-    }
-
-    #[test]
-    fn validate_first_block_response_rejects_other_provider_errors() {
-        let unknown = ChainSyncError::new(
-            PeerId::random(),
-            ChainSyncErrorKind::BlockProviderUnavailable(BlocksUnavailableReason::Unknown),
-        );
-        let first_item: Result<(HeaderId, Block<()>), DynError> = Err(Box::new(unknown));
-
-        assert!(
-            LibP2pAdapter::<(), ()>::check_first_block_response_ready(Some(first_item)).is_err()
-        );
-    }
-
-    #[test]
-    fn validate_first_block_response_accepts_empty_stream() {
-        assert!(
-            LibP2pAdapter::<(), ()>::check_first_block_response_ready(None)
-                .unwrap()
-                .is_none()
-        );
-    }
 
     #[test]
     fn choose_peers() {
@@ -808,6 +729,24 @@ mod tests {
         let result =
             choose_eligible_peers_to_request_blocks(&connected, &discovered, &eligible, 1, 1);
 
-        assert_eq!(result, vec![[4; 32], [2; 32]]);
+        assert_eq!(
+            HashSet::<_>::from_iter(result),
+            HashSet::from([[4; 32], [2; 32]])
+        );
+    }
+
+    #[test]
+    fn eligible_peers_mix_connected_and_discovered_in_random_order() {
+        let connected: HashSet<[i32; 32]> = HashSet::from([[1; 32]]);
+        let discovered: HashSet<[i32; 32]> = HashSet::from([[2; 32]]);
+        let eligible = HashSet::from([[1; 32], [2; 32]]);
+
+        let firsts = iter::repeat_with(|| {
+            choose_eligible_peers_to_request_blocks(&connected, &discovered, &eligible, 1, 1)[0]
+        })
+        .take(200)
+        .collect::<HashSet<_>>();
+
+        assert_eq!(firsts, HashSet::from([[1; 32], [2; 32]]));
     }
 }

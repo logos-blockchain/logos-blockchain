@@ -88,10 +88,16 @@ enum Prepared<Tx> {
     /// A proposal whose header failed verification, which the orphan
     /// downloader hears of as of a block that failed to apply.
     Unverified { block_id: HeaderId, error: Error },
-    /// A block at or before the LIB, which the orphan downloader isn't to
-    /// fetch again.
+    /// A proposal at or before the LIB and not in the tree, which the orphan
+    /// downloader isn't to fetch again.
     OlderThanLib(HeaderId),
-    /// A block in the chain already, or a proposal that couldn't be rebuilt.
+    /// A downloaded block at or before the LIB and not in the tree, which is
+    /// invalid.
+    DownloadedOlderThanLib(HeaderId),
+    /// A downloaded block in the tree already, which adds nothing to the
+    /// download.
+    DownloadedKnown,
+    /// A proposal in the chain already, or one that couldn't be rebuilt.
     Skipped,
 }
 
@@ -428,8 +434,8 @@ where
 
             match should_process_block(&cryptarchia, header_id, block.header().slot()).await {
                 Ok(()) => Prepared::Orphan(block),
-                Err(DoNotProcessBlock::OlderThanLib) => Prepared::OlderThanLib(header_id),
-                Err(DoNotProcessBlock::AlreadyApplied) => Prepared::Skipped,
+                Err(DoNotProcessBlock::OlderThanLib) => Prepared::DownloadedOlderThanLib(header_id),
+                Err(DoNotProcessBlock::AlreadyApplied) => Prepared::DownloadedKnown,
             }
         }
         .boxed()
@@ -459,6 +465,11 @@ where
             Prepared::OlderThanLib(block_id) => {
                 self.orphan_downloader().insert_rejected_block(block_id);
             }
+            Prepared::DownloadedOlderThanLib(block_id) => {
+                self.orphan_downloader().insert_rejected_block(block_id);
+                self.orphan_downloader().reject_block();
+            }
+            Prepared::DownloadedKnown => self.orphan_downloader().mark_known_block(),
             Prepared::Skipped => {}
         }
     }
@@ -504,9 +515,12 @@ where
             // A proposal and a downloaded block are prepared side by side, so
             // the same block can come both ways, and the second to be applied
             // finds it in the chain. That says nothing against the rest of a
-            // download.
+            // download, but the block adds nothing to it.
             Err(Error::Cryptarchia(ApiError::AlreadyApplied(_))) => {
                 debug!(target: LOG_TARGET, ?block_id, "Block applied already");
+                if matches!(source, BlockSource::OrphanDownload) {
+                    self.orphan_downloader().mark_known_block();
+                }
             }
             result => self.finish_block(result, block_id, source),
         }
@@ -535,7 +549,7 @@ where
                 if !is_recoverable_apply_error(&e) {
                     self.orphan_downloader().insert_rejected_block(block_id);
                 }
-                self.orphan_downloader().cancel_active_download();
+                self.orphan_downloader().reject_block();
             }
         }
     }

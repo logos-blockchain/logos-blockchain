@@ -665,20 +665,22 @@ where
     Cryptarchia: CryptarchiaServiceData,
     Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
 {
-    if !is_after_lib(cryptarchia, block_id, block_slot).await {
-        return Err(DoNotProcessBlock::OlderThanLib);
-    }
-
+    // A block in the tree is skipped before the LIB check, so that only a
+    // block outside the tree counts as older than the LIB.
     match cryptarchia.has_block(block_id).await {
-        Ok(true) => Err(DoNotProcessBlock::AlreadyApplied),
-        Ok(false) => Ok(()),
+        Ok(true) => return Err(DoNotProcessBlock::AlreadyApplied),
+        Ok(false) => {}
         Err(err) => {
             error!(target: LOG_TARGET, err = ?err, "Failure when checking if block already processed");
             // block processing is idempotent, so we can safely re-process a
             // block
-            Ok(())
         }
     }
+
+    if !is_after_lib(cryptarchia, block_id, block_slot).await {
+        return Err(DoNotProcessBlock::OlderThanLib);
+    }
+    Ok(())
 }
 
 /// Errors that indicate why a block should not be processed.
@@ -1019,7 +1021,7 @@ mod tests {
     use overwatch::services::relay::OutboundRelay;
 
     use super::*;
-    use crate::network::BoxedStream;
+    use crate::network::{BoxedStream, DownloadCandidates};
 
     /// A transaction that is nothing but its hash, which is all
     /// [`resolve_references`] looks at.
@@ -1319,10 +1321,10 @@ mod tests {
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
             _additional_blocks: AdditionalBlocks,
-        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
-            Ok(Box::new(stream::iter(
+        ) -> Result<DownloadCandidates<Self::Block>, DynError> {
+            Ok(DownloadCandidates::from_stream(Box::new(stream::iter(
                 self.download.clone().into_iter().map(Ok),
-            )))
+            ))))
         }
     }
 

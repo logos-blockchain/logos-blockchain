@@ -222,10 +222,11 @@ where
                         lb_chain_service::api::ApiError::AlreadyApplied(header_id),
                     ))) => {
                         debug!(target: LOG_TARGET, ?header_id, "block already applied; continuing");
+                        downloader.mark_known_block();
                     }
                     Err(err) => {
-                        warn!(target: LOG_TARGET, ?err, "failed to process block; cancelling the download");
-                        downloader.cancel_active_download();
+                        warn!(target: LOG_TARGET, ?err, "failed to process block; rejecting it");
+                        downloader.reject_block();
                     }
                 },
                 Ok(None) => {
@@ -355,7 +356,7 @@ fn enqueue_tips<NetAdapter, RuntimeServiceId>(
     info: &CryptarchiaInfo,
 ) where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync,
+    RuntimeServiceId: Send + Sync + 'static,
 {
     for tip in tips {
         if let Err(e) = downloader.enqueue_orphan(tip, None, info.tip, info.lib) {
@@ -426,7 +427,7 @@ mod tests {
     use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
     use super::*;
-    use crate::network::BoxedStream;
+    use crate::network::{BoxedStream, DownloadCandidates};
 
     #[tokio::test]
     async fn no_peers_configured() {
@@ -552,7 +553,7 @@ mod tests {
 
     /// A peer that streams a block whose parent is unknown to the consensus
     /// triggers `process_block` to fail, which must in turn call
-    /// `cancel_active_download` on the orphan downloader. The IBD retries that
+    /// `reject_block` on the orphan downloader. The IBD retries that
     /// tip `tip_download_max_attempts` times, then gives up on it and, with no
     /// other tip, fails.
     #[tokio::test]
@@ -580,7 +581,10 @@ mod tests {
         .expect("IBD test timed out");
 
         assert!(matches!(result, Err(Error::AllTipsAbandoned)));
-        assert_eq!(failures.load(Ordering::SeqCst), 2);
+        // The first round rejects block 2 twice: as a later block of the
+        // first response, and as the first block of the next request, sent
+        // from block 1. The second round rejects it once.
+        assert_eq!(failures.load(Ordering::SeqCst), 3);
     }
 
     /// One peer is stuck on a tip that can't be downloaded while another's tip
@@ -962,7 +966,7 @@ mod tests {
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
             additional_blocks: AdditionalBlocks,
-        ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
+        ) -> Result<DownloadCandidates<Self::Block>, DynError> {
             let mut known_blocks: HashSet<HeaderId> = additional_blocks.iter().copied().collect();
             known_blocks.insert(local_tip);
             known_blocks.insert(latest_immutable_block);
@@ -977,7 +981,9 @@ mod tests {
                 .into_iter()
                 .map(|b| Ok((b.id, b)))
                 .collect::<Vec<_>>();
-            Ok(Box::new(tokio_stream::iter(items)))
+            Ok(DownloadCandidates::from_stream(Box::new(
+                tokio_stream::iter(items),
+            )))
         }
     }
 
