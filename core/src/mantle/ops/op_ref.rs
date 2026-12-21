@@ -10,6 +10,7 @@ use crate::mantle::{
             config::ChannelConfigOp, deposit::DepositOp, inscribe::InscriptionOp,
             withdraw::ChannelWithdrawOp,
         },
+        inscribe::InscribeOp,
         internal::OpSer,
         pow::ClaimPowRewardOp,
         sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
@@ -36,6 +37,7 @@ pub enum OpRef<'a> {
     ZkChannelInscribe(&'a ZkChannelInscribeOp),
     ZkChannelDeposit(&'a ZkChannelDepositOp),
     ZkChannelProve(&'a ZkChannelProveOp),
+    Inscribe(&'a InscribeOp),
 }
 
 const fn code_of<T>(_op: &T) -> u8
@@ -67,6 +69,7 @@ impl OpRef<'_> {
             Self::ZkChannelInscribe(op) => op.execution_gas(profile, context),
             Self::ZkChannelDeposit(op) => op.execution_gas(profile, context),
             Self::ZkChannelProve(op) => op.execution_gas(profile, context),
+            Self::Inscribe(op) => op.execution_gas(profile, context),
         }
     }
 
@@ -86,6 +89,7 @@ impl OpRef<'_> {
             Self::ZkChannelInscribe(_) => "ZkChannelInscribe",
             Self::ZkChannelDeposit(_) => "ZkChannelDeposit",
             Self::ZkChannelProve(_) => "ZkChannelProve",
+            Self::Inscribe(_) => "Inscribe",
         }
     }
 
@@ -104,6 +108,7 @@ impl OpRef<'_> {
             Self::ZkChannelInscribe(op) => code_of(*op),
             Self::ZkChannelDeposit(op) => code_of(*op),
             Self::ZkChannelProve(op) => code_of(*op),
+            Self::Inscribe(op) => code_of(*op),
         }
     }
 }
@@ -124,6 +129,7 @@ impl BinaryEncode for OpRef<'_> {
             Self::ZkChannelInscribe(op) => op.encoded_length(),
             Self::ZkChannelDeposit(op) => op.encoded_length(),
             Self::ZkChannelProve(op) => op.encoded_length(),
+            Self::Inscribe(op) => op.encoded_length(),
         };
         self.code().encoded_length().checked_add(payload).unwrap()
     }
@@ -144,6 +150,7 @@ impl BinaryEncode for OpRef<'_> {
             Self::ZkChannelInscribe(op) => op.encode_into(out),
             Self::ZkChannelDeposit(op) => op.encode_into(out),
             Self::ZkChannelProve(op) => op.encode_into(out),
+            Self::Inscribe(op) => op.encode_into(out),
         }
     }
 }
@@ -178,6 +185,7 @@ impl_owned_ref_conversions! {
         ZkChannelInscribeOp => ZkChannelInscribe,
         ZkChannelDepositOp => ZkChannelDeposit,
         ZkChannelProveOp => ZkChannelProve,
+        InscribeOp => Inscribe,
 }
 
 impl Serialize for OpRef<'_> {

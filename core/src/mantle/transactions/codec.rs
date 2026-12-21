@@ -60,7 +60,7 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
                 | OpRef::ChannelWithdraw(_)
                 | OpRef::ZkChannelDeposit(_) => COMPRESSED_PROOF_SIZE,
 
-                OpRef::ClaimPowReward(_) | OpRef::ZkChannelCreate(_) => 0, // no proof
+                OpRef::ClaimPowReward(_) | OpRef::ZkChannelCreate(_) | OpRef::Inscribe(_) => 0, /* no proof */
             };
             thresholds.apply(*op);
             (thresholds, total + proof_size)

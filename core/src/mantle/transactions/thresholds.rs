@@ -196,7 +196,7 @@ impl<C: ChannelSource> TxGasState<C> {
             OpRef::ZkChannelDeposit(operation) => {
                 self.extend_root_over_buffer(NoteSetKey::Ledger, operation.commitment_merkle_root);
             }
-            OpRef::SDPActive(_) | OpRef::ZkChannelInscribe(_) => {}
+            OpRef::SDPActive(_) | OpRef::ZkChannelInscribe(_) | OpRef::Inscribe(_) => {}
             OpRef::ZkChannelCreate(operation) => self.create_channel(operation.zk_channel),
         }
     }

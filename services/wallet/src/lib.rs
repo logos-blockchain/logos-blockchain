@@ -1498,7 +1498,8 @@ where
             | OpRef::ClaimPowReward(_)
             | OpRef::ZkChannelCreate(_)
             | OpRef::ZkChannelDeposit(_)
-            | OpRef::ZkChannelProve(_) => return Ok(None),
+            | OpRef::ZkChannelProve(_)
+            | OpRef::Inscribe(_) => return Ok(None),
         };
         Self::sign_ed25519(tx_hash, signer, kms).await.map(Some)
     }
@@ -2398,7 +2399,7 @@ const fn op_proof(
         (OpRef::SDPActive(_) | OpRef::ZkChannelInscribe(_), None, Some(signature)) => {
             Ok(OpProof::Ed25519Sig(signature))
         }
-        (OpRef::ClaimPowReward(_) | OpRef::ZkChannelCreate(_), None, None) => {
+        (OpRef::ClaimPowReward(_) | OpRef::ZkChannelCreate(_) | OpRef::Inscribe(_), None, None) => {
             Ok(OpProof::None(NoOpProof))
         }
         _ => Err(WalletServiceError::OpProofParts),

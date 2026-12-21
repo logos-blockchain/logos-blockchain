@@ -12,6 +12,7 @@ use crate::mantle::{
             },
             withdraw::{ChannelWithdrawOp, WithdrawValidationContext},
         },
+        inscribe::InscribeOp,
         pow::{ClaimPoWRewardVerificationContext, ClaimPowRewardOp},
         sdp::{
             SDPActiveOp, SDPActiveValidationContext, SDPDeclareOp, SDPDeclareVerificationContext,
@@ -50,6 +51,7 @@ pub enum SignedOp<State, Mode> {
     ZkChannelInscribe(SignedOperation<ZkChannelInscribeOp, State, Mode>),
     ZkChannelDeposit(SignedOperation<ZkChannelDepositOp, State, Mode>),
     ZkChannelProve(SignedOperation<ZkChannelProveOp, State, Mode>),
+    Inscribe(SignedOperation<InscribeOp, State, Mode>),
 }
 
 impl<State, Mode: VerificationMode> SignedOp<State, Mode> {
@@ -69,6 +71,7 @@ impl<State, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZkChannelInscribe(signed_operation) => signed_operation.operation().into(),
             Self::ZkChannelDeposit(signed_operation) => signed_operation.operation().into(),
             Self::ZkChannelProve(signed_operation) => signed_operation.operation().into(),
+            Self::Inscribe(signed_operation) => signed_operation.operation().into(),
         }
     }
 
@@ -88,6 +91,7 @@ impl<State, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZkChannelInscribe(signed_operation) => signed_operation.proof().into(),
             Self::ZkChannelDeposit(signed_operation) => signed_operation.proof().into(),
             Self::ZkChannelProve(signed_operation) => signed_operation.proof().into(),
+            Self::Inscribe(signed_operation) => signed_operation.proof().into(),
         }
     }
 
@@ -116,6 +120,7 @@ impl<State, Mode: VerificationMode> SignedOp<State, Mode> {
             Self::ZkChannelInscribe(signed_operation) => signed_operation.into_state().into(),
             Self::ZkChannelDeposit(signed_operation) => signed_operation.into_state().into(),
             Self::ZkChannelProve(signed_operation) => signed_operation.into_state().into(),
+            Self::Inscribe(signed_operation) => signed_operation.into_state().into(),
         }
     }
 }
@@ -186,6 +191,10 @@ impl SignedOp<Unverified, StandardMode> {
                     .map(SignedOp::from)
                     .map_err(VerificationError::ChannelVerificationError)
             }
+            Self::Inscribe(op) => op
+                .into_preverified(&())
+                .map(SignedOp::from)
+                .map_err(VerificationError::InscribeError),
         }
     }
 }
@@ -385,6 +394,10 @@ impl SignedOp<Preverified, StandardMode> {
                     .map(Into::into)
                     .map_err(map_verify_failure)
             }
+            Self::Inscribe(op) => op
+                .into_verified(&())
+                .map(Into::into)
+                .map_err(map_verify_failure),
         }
     }
 }
@@ -417,6 +430,7 @@ impl_from_signed_operation! {
     ZkChannelInscribeOp => ZkChannelInscribe,
     ZkChannelDepositOp => ZkChannelDeposit,
     ZkChannelProveOp => ZkChannelProve,
+    InscribeOp => Inscribe,
 }
 
 macro_rules! impl_try_from_op_and_proof {
@@ -457,6 +471,7 @@ impl_try_from_op_and_proof! {
     ZkChannelInscribe => ZkChannelInscribeOp,
     ZkChannelDeposit => ZkChannelDepositOp,
     ZkChannelProve => ZkChannelProveOp,
+    Inscribe => InscribeOp,
 }
 
 #[cfg(test)]

@@ -53,6 +53,7 @@ impl OpProof {
                 ZkChannelProveProof::decode(input, &ZkChannelProveProof::decode_context(op))
                     .map(|(rest, proof)| (rest, proof.into()))
             }
+            Op::Inscribe(op) => decode_proof_for(op, input),
         }
     }
 }
