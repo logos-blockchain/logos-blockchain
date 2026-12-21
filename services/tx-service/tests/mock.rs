@@ -1488,9 +1488,10 @@ async fn never_held_reorged_tx_is_dated_by_its_block_slot() {
     assert_eq!(readmitted, vec![recent]);
 }
 
-/// The view offers only mature txs, which have had time to reach every node.
+/// Block building is offered only mature txs, which have had time to reach
+/// every node, while the view lists every pending tx.
 #[tokio::test]
-async fn view_offers_only_mature_txs() {
+async fn block_building_is_offered_only_mature_txs() {
     let (mature, immature) = (tx("mature"), tx("immature"));
     let pool = pool_with_admission_times(
         MempoolSettings {
@@ -1502,19 +1503,19 @@ async fn view_offers_only_mature_txs() {
     )
     .await;
 
+    assert_eq!(block_building_view(&pool).await, vec![mature.clone()]);
     let view = pool
         .view([0; 32].into())
         .await
         .expect("view should load")
         .collect::<Vec<_>>()
         .await;
-
-    assert_eq!(view, vec![mature]);
+    assert_eq!(view, vec![mature, immature]);
 }
 
-/// The view offers a tx from the moment its age reaches maturity.
+/// Block building is offered a tx from the moment its age reaches maturity.
 #[tokio::test]
-async fn view_offers_a_tx_from_its_maturity() {
+async fn block_building_is_offered_a_tx_from_its_maturity() {
     let (mature, immature) = (tx("mature"), tx("immature"));
     let pool = pool_with_admission_times(
         MempoolSettings {
@@ -1524,12 +1525,15 @@ async fn view_offers_a_tx_from_its_maturity() {
         InMemoryStorageAdapter::default(),
         &[
             (&mature, ago(TEST_MATURITY)),
-            (&immature, ago(TEST_MATURITY - Duration::from_secs(1))),
+            (
+                &immature,
+                ago(TEST_MATURITY.saturating_sub(Duration::from_secs(1))),
+            ),
         ],
     )
     .await;
 
-    assert_eq!(view(&pool).await, vec![mature]);
+    assert_eq!(block_building_view(&pool).await, vec![mature]);
 }
 
 /// A retired tx admitted again is mature as soon as its first admission time
@@ -1552,10 +1556,10 @@ async fn readmitted_tx_keeps_its_maturity() {
         .await
         .expect("a retired tx should be admitted again");
 
-    assert_eq!(view(&pool).await, vec![tx]);
+    assert_eq!(block_building_view(&pool).await, vec![tx]);
 }
 
-/// The view applies the maturity of the era in force.
+/// Block building is offered the txs mature under the era in force.
 #[tokio::test]
 async fn maturity_follows_the_era_in_force() {
     let eras = EraSchedule::new(
@@ -1588,16 +1592,16 @@ async fn maturity_follows_the_era_in_force() {
         &[(&tx, ago(TEST_MATURITY / 2))],
     )
     .await;
-    assert_eq!(view(&pool).await, vec![tx]);
+    assert_eq!(block_building_view(&pool).await, vec![tx]);
 
     pool.rotate_era(Era::new(1)).await;
 
-    assert!(view(&pool).await.is_empty());
+    assert_eq!(block_building_view(&pool).await, Vec::<Ops>::new());
 }
 
-/// The txs the pool's view offers.
-async fn view(pool: &InMemoryPool) -> Vec<Ops> {
-    pool.view([0; 32].into())
+/// The txs the pool offers to block building.
+async fn block_building_view(pool: &InMemoryPool) -> Vec<Ops> {
+    pool.block_building_view([0; 32].into())
         .await
         .expect("view should load")
         .collect::<Vec<_>>()

@@ -37,7 +37,7 @@ where
         let (reply_channel, receiver) = oneshot::channel();
 
         self.mempool_relay
-            .send(MempoolMsg::View {
+            .send(MempoolMsg::BlockBuildingView {
                 ancestor_hint,
                 reply_channel,
             })

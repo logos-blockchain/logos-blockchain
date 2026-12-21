@@ -296,6 +296,14 @@ where
         &self,
         _ancestor_hint: BlockId,
     ) -> Result<Pin<Box<dyn Stream<Item = Self::Item> + Send>>, MempoolError> {
+        self.get_items_by_keys(self.pending_items.keys().copied())
+            .await
+    }
+
+    async fn block_building_view(
+        &self,
+        _ancestor_hint: BlockId,
+    ) -> Result<Pin<Box<dyn Stream<Item = Self::Item> + Send>>, MempoolError> {
         // Pending items are ordered by admission time, so the mature ones,
         // old enough to have reached every node, come first.
         let now = current_timestamp_millis();

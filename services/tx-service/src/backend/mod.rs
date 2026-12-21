@@ -58,12 +58,18 @@ pub trait MemPool {
         item: I,
     ) -> Result<(), MempoolError>;
 
-    /// Return a view over the mature pending items, in admission order: the
-    /// items block building may select.
+    /// Return a view over the pending items, in admission order.
     /// The hint on the ancestor *can* be used by the implementation to display
     /// additional items that were not included up to that point if
     /// available.
     async fn view(
+        &self,
+        ancestor_hint: Self::BlockId,
+    ) -> Result<Pin<Box<dyn Stream<Item = Self::Item> + Send>>, MempoolError>;
+
+    /// Return a view over the mature pending items, in admission order: the
+    /// items block building may select.
+    async fn block_building_view(
         &self,
         ancestor_hint: Self::BlockId,
     ) -> Result<Pin<Box<dyn Stream<Item = Self::Item> + Send>>, MempoolError>;

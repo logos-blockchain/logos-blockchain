@@ -29,7 +29,14 @@ where
         key: Key,
         reply_channel: Sender<Result<(), MempoolError>>,
     },
+    /// Get a stream of the pending transactions, in admission order.
     View {
+        ancestor_hint: BlockId,
+        reply_channel: Sender<Pin<Box<dyn Stream<Item = Item> + Send>>>,
+    },
+    /// Get a stream of the mature pending transactions, in admission order:
+    /// those block building may select.
+    BlockBuildingView {
         ancestor_hint: BlockId,
         reply_channel: Sender<Pin<Box<dyn Stream<Item = Item> + Send>>>,
     },
@@ -92,6 +99,12 @@ where
         match self {
             Self::View { ancestor_hint, .. } => {
                 write!(f, "MempoolMsg::View {{ ancestor_hint: {ancestor_hint:?} }}")
+            }
+            Self::BlockBuildingView { ancestor_hint, .. } => {
+                write!(
+                    f,
+                    "MempoolMsg::BlockBuildingView {{ ancestor_hint: {ancestor_hint:?} }}"
+                )
             }
             Self::GetTransactionsByPrefixes { prefixes, .. } => {
                 write!(
