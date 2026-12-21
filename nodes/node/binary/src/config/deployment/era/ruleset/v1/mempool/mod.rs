@@ -7,6 +7,10 @@ use crate::config::deployment::{InvalidDeployment, ensure};
 
 pub(crate) mod codec;
 
+/// The time a block proposal takes to reach every node once it leaves the
+/// Blend network.
+pub const BROADCAST_DELAY: Duration = Duration::from_secs(5);
+
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
 pub struct Settings {
     /// How long a pending transaction may stay in the mempool before it is

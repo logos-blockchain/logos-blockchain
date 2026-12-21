@@ -244,6 +244,16 @@ impl Settings {
         }
     }
 
+    /// `T_M`: the rounds a data message takes to cross the network.
+    #[must_use]
+    pub const fn message_traversal_in_rounds(&self) -> RoundCount {
+        max_data_message_delay_in_rounds(
+            self.common.num_blend_layers,
+            self.core.scheduler.delayer.maximum_release_delay_in_rounds,
+            self.common.network_absorption_in_rounds,
+        )
+    }
+
     /// `T`: the length of the epoch transition period, in slots, a round
     /// lasting one slot.
     ///
@@ -254,12 +264,7 @@ impl Settings {
     /// the past epoch's messages that are crossing the network.
     #[must_use]
     pub const fn epoch_transition_slots(&self, slots_per_block: u64) -> u64 {
-        let message_traversal = max_data_message_delay_in_rounds(
-            self.common.num_blend_layers,
-            self.core.scheduler.delayer.maximum_release_delay_in_rounds,
-            self.common.network_absorption_in_rounds,
-        )
-        .get();
+        let message_traversal = self.message_traversal_in_rounds().get();
         let shortest = message_traversal.saturating_add(1);
         if slots_per_block > shortest {
             slots_per_block

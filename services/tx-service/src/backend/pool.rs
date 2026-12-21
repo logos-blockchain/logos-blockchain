@@ -39,20 +39,16 @@ use crate::{
 
 const LOG_TARGET: &str = mempool::POOL;
 
-/// Default age at which a pending transaction is mature: the Blend message
-/// traversal time (15 rounds of one second) plus the time a block proposal
-/// takes to reach every node (5 seconds).
-pub const DEFAULT_TX_MATURITY: Duration = Duration::from_secs(20);
-
 /// Settings for the [`Mempool`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MempoolSettings {
     /// The TTL and the retirement grace of every era: expiry and release
     /// follow those of the era in force.
     pub ttl: EraSchedule<TtlSettings>,
-    /// The age at which a pending transaction is mature, and offered to block
-    /// building: by then it has had time to reach every node.
-    pub tx_maturity: Duration,
+    /// The transaction maturity of every era: a pending transaction is
+    /// offered to block building once its age reaches that of the era in
+    /// force.
+    pub maturity: EraSchedule<Duration>,
     /// Eviction of transactions carrying an expired `PoW` reward claim, with
     /// the settings of every era. `None` disables it.
     pub pow_claim: Option<EraSchedule<PowClaimEvictionSettings>>,
@@ -303,7 +299,13 @@ where
         // Pending items are ordered by admission time, so the mature ones,
         // old enough to have reached every node, come first.
         let now = current_timestamp_millis();
-        let maturity_millis = self.settings.tx_maturity.as_millis() as u64;
+        let maturity = self
+            .settings
+            .maturity
+            .get(self.era_in_force)
+            .expect("The pool is only ever in a scheduled era.")
+            .parameters;
+        let maturity_millis = u64::try_from(maturity.as_millis()).unwrap_or(u64::MAX);
         let mature_keys = self
             .pending_items
             .iter()

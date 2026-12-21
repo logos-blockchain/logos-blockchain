@@ -10,9 +10,7 @@ use lb_core::{block::TxInBlock, era::ForkDigest, mantle::transactions::hash::Pre
 use lb_cryptarchia_engine::Slot;
 use lb_time::Era;
 pub use policy::{EvictableTx, EvictionPolicy, PowClaimEvictionSettings, TtlSettings};
-pub use pool::{
-    AdmissionLimits, DEFAULT_TX_MATURITY, IncludedItem, Mempool, MempoolSettings, PoolRecoveryState,
-};
+pub use pool::{AdmissionLimits, IncludedItem, Mempool, MempoolSettings, PoolRecoveryState};
 use serde::{Deserialize, Serialize};
 
 /// Admission time of a transaction, as a Unix timestamp in milliseconds.

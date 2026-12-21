@@ -60,9 +60,8 @@ use lb_utils::noop_service::NoService;
 use logos_blockchain_tx_service::{
     MempoolMsg, TxMempoolSettings,
     backend::{
-        AdmissionLimits, AdmissionTime, DEFAULT_TX_MATURITY, MemPool as _, Mempool, MempoolError,
-        MempoolSettings, PoolRecoveryState, PowClaimEvictionSettings, RecoverableMempool as _,
-        Status, TtlSettings,
+        AdmissionLimits, AdmissionTime, MemPool as _, Mempool, MempoolError, MempoolSettings,
+        PoolRecoveryState, PowClaimEvictionSettings, RecoverableMempool as _, Status, TtlSettings,
     },
     network::adapters::mock::{MOCK_TX_CONTENT_TOPIC, MockAdapter, mock_message},
     storage::{BlockSlotLookup, MempoolStorageAdapter, adapters::rocksdb::RocksStorageAdapter},
@@ -460,6 +459,9 @@ const TEST_TX_TTL: Duration = Duration::from_hours(1);
 
 const TEST_RETIREMENT_GRACE: Duration = Duration::from_mins(10);
 
+/// The age at which the tests that check maturity mature a pending tx.
+const TEST_MATURITY: Duration = Duration::from_secs(22);
+
 /// A TTL longer than any test runs, for the tests no tx may expire in.
 const NO_EXPIRY: Duration = Duration::from_millis(u64::MAX / 4);
 
@@ -472,7 +474,7 @@ fn default_settings() -> MempoolSettings {
 fn ttl_settings(tx_ttl: Duration) -> MempoolSettings {
     MempoolSettings {
         ttl: ttl_schedule(tx_ttl),
-        tx_maturity: Duration::ZERO,
+        maturity: maturity_schedule(Duration::ZERO),
         pow_claim: None,
         accepted_fork_digests: accepted_fork_digests(),
         era_timing: None,
@@ -487,6 +489,11 @@ fn ttl_schedule(tx_ttl: Duration) -> EraSchedule<TtlSettings> {
         tx_ttl,
         retirement_grace: TEST_RETIREMENT_GRACE,
     })
+}
+
+/// Every era of the tests matures a pending tx at `maturity`.
+fn maturity_schedule(maturity: Duration) -> EraSchedule<Duration> {
+    era_schedule().map(|_| maturity)
 }
 
 /// Every era of the tests accepts the fork digest their transactions carry.
@@ -529,7 +536,7 @@ const TEST_SLOT_WINDOW: u64 = 10;
 fn pow_claim_settings() -> MempoolSettings {
     MempoolSettings {
         ttl: ttl_schedule(NO_EXPIRY),
-        tx_maturity: Duration::ZERO,
+        maturity: maturity_schedule(Duration::ZERO),
         pow_claim: Some(era_schedule().map(|_| PowClaimEvictionSettings {
             slot_window: NonZeroU64::new(TEST_SLOT_WINDOW).expect("non-zero"),
         })),
@@ -780,7 +787,7 @@ async fn the_pool_admits_under_the_era_it_is_in() {
             tx_ttl: TEST_TX_TTL,
             retirement_grace: TEST_RETIREMENT_GRACE,
         }),
-        tx_maturity: Duration::ZERO,
+        maturity: eras.map(|_| Duration::ZERO),
         pow_claim: None,
         accepted_fork_digests: eras.map(|_| AcceptedForkDigests::new(vec![FORK_DIGEST])),
         era_timing: None,
@@ -1487,7 +1494,7 @@ async fn view_offers_only_mature_txs() {
     let (mature, immature) = (tx("mature"), tx("immature"));
     let pool = pool_with_admission_times(
         MempoolSettings {
-            tx_maturity: DEFAULT_TX_MATURITY,
+            maturity: maturity_schedule(TEST_MATURITY),
             ..default_settings()
         },
         InMemoryStorageAdapter::default(),
@@ -1503,6 +1510,98 @@ async fn view_offers_only_mature_txs() {
         .await;
 
     assert_eq!(view, vec![mature]);
+}
+
+/// The view offers a tx from the moment its age reaches maturity.
+#[tokio::test]
+async fn view_offers_a_tx_from_its_maturity() {
+    let (mature, immature) = (tx("mature"), tx("immature"));
+    let pool = pool_with_admission_times(
+        MempoolSettings {
+            maturity: maturity_schedule(TEST_MATURITY),
+            ..default_settings()
+        },
+        InMemoryStorageAdapter::default(),
+        &[
+            (&mature, ago(TEST_MATURITY)),
+            (&immature, ago(TEST_MATURITY - Duration::from_secs(1))),
+        ],
+    )
+    .await;
+
+    assert_eq!(view(&pool).await, vec![mature]);
+}
+
+/// A retired tx admitted again is mature as soon as its first admission time
+/// makes it so.
+#[tokio::test]
+async fn readmitted_tx_keeps_its_maturity() {
+    let tx = tx("readmitted");
+    let mut pool = pool_with_admission_times(
+        MempoolSettings {
+            maturity: maturity_schedule(TEST_MATURITY),
+            ..no_eviction_settings()
+        },
+        InMemoryStorageAdapter::default(),
+        &[(&tx, minutes_ago(1))],
+    )
+    .await;
+    pool.remove(&[tx.hash()]).await;
+
+    pool.add_item(tx.hash(), tx.clone())
+        .await
+        .expect("a retired tx should be admitted again");
+
+    assert_eq!(view(&pool).await, vec![tx]);
+}
+
+/// The view applies the maturity of the era in force.
+#[tokio::test]
+async fn maturity_follows_the_era_in_force() {
+    let eras = EraSchedule::new(
+        OffsetDateTime::UNIX_EPOCH,
+        ERA_TIMING,
+        EraEntriesAfterGenesis::try_from_iter([(NonZero::new(1).unwrap(), ERA_TIMING)]).unwrap(),
+    )
+    .unwrap();
+    let settings = MempoolSettings {
+        ttl: eras.map(|_| TtlSettings {
+            tx_ttl: TEST_TX_TTL,
+            retirement_grace: TEST_RETIREMENT_GRACE,
+        }),
+        maturity: eras.map(|era| {
+            if era.era == Era::genesis() {
+                Duration::ZERO
+            } else {
+                TEST_MATURITY
+            }
+        }),
+        pow_claim: None,
+        accepted_fork_digests: eras.map(|_| AcceptedForkDigests::new(vec![FORK_DIGEST])),
+        era_timing: None,
+        admission: eras.map(|_| ADMISSION_LIMITS),
+    };
+    let tx = tx("young");
+    let mut pool = pool_with_admission_times(
+        settings,
+        InMemoryStorageAdapter::default(),
+        &[(&tx, ago(TEST_MATURITY / 2))],
+    )
+    .await;
+    assert_eq!(view(&pool).await, vec![tx]);
+
+    pool.rotate_era(Era::new(1)).await;
+
+    assert!(view(&pool).await.is_empty());
+}
+
+/// The txs the pool's view offers.
+async fn view(pool: &InMemoryPool) -> Vec<Ops> {
+    pool.view([0; 32].into())
+        .await
+        .expect("view should load")
+        .collect::<Vec<_>>()
+        .await
 }
 
 /// A retired tx admitted again keeps its first admission time, and so its
@@ -1654,12 +1753,17 @@ async fn retained_admission_time_survives_recovery() {
 
 /// The admission time `minutes` minutes before now.
 fn minutes_ago(minutes: u64) -> AdmissionTime {
+    ago(Duration::from_mins(minutes))
+}
+
+/// The admission time `age` before now.
+fn ago(age: Duration) -> AdmissionTime {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be after the unix epoch");
     AdmissionTime::try_from(
-        now.checked_sub(Duration::from_mins(minutes))
-            .expect("now should be later than the unix epoch plus `minutes`")
+        now.checked_sub(age)
+            .expect("now should be later than the unix epoch plus `age`")
             .as_millis(),
     )
     .expect("the admission time should fit its milliseconds")
@@ -1669,7 +1773,7 @@ fn minutes_ago(minutes: u64) -> AdmissionTime {
 fn no_eviction_settings() -> MempoolSettings {
     MempoolSettings {
         ttl: ttl_schedule(NO_EXPIRY),
-        tx_maturity: Duration::ZERO,
+        maturity: maturity_schedule(Duration::ZERO),
         pow_claim: None,
         accepted_fork_digests: accepted_fork_digests(),
         era_timing: None,

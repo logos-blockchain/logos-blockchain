@@ -55,6 +55,20 @@ impl Parameters {
         self.blend.round_duration(&self.time.slot_duration())
     }
 
+    /// The transaction maturity, `T_M + BROADCAST_DELAY`: the age at which the
+    /// mempool offers a pending transaction to block building.
+    #[must_use]
+    pub const fn transaction_maturity(&self) -> Duration {
+        // A round lasts a whole number of seconds (see
+        // [`Self::blend_round_duration`]).
+        let message_traversal = Duration::from_secs(
+            self.blend_round_duration()
+                .as_secs()
+                .saturating_mul(self.blend.message_traversal_in_rounds().get()),
+        );
+        message_traversal.saturating_add(mempool::BROADCAST_DELAY)
+    }
+
     /// The parameters Blend rewards are computed with in the era, by the
     /// values `derived` from these parameters.
     #[must_use]
@@ -88,7 +102,10 @@ impl DerivedParameters {
 
 #[cfg(test)]
 mod tests {
-    use core::num::{NonZero, NonZeroU32};
+    use core::{
+        num::{NonZero, NonZeroU32},
+        time::Duration,
+    };
 
     use lb_blend::primitives::time::RoundCount;
     use lb_core::mantle::gas::Gas;
@@ -122,6 +139,27 @@ mod tests {
     /// Why the default parameters with `change` are refused, as a genesis era.
     fn rejection(change: impl FnOnce(&mut Parameters)) -> String {
         validate(change).unwrap_err().to_string()
+    }
+
+    /// 3 blending layers holding a message 3 rounds each, and 4 sendings of 2
+    /// rounds each, take 17 rounds of one second: with the 5 seconds a block
+    /// proposal takes to reach every node, a transaction matures at 22 seconds.
+    #[test]
+    fn a_transaction_matures_at_the_message_traversal_time_and_the_broadcast_delay() {
+        let mut parameters = parameters();
+        parameters.time.slot_duration_in_seconds = NonZero::new(1).unwrap();
+        parameters.blend.common.num_blend_layers = NonZero::new(3).unwrap();
+        parameters.blend.common.network_absorption_in_rounds =
+            RoundCount::new(NonZero::new(2).unwrap());
+        parameters
+            .blend
+            .core
+            .scheduler
+            .delayer
+            .maximum_release_delay_in_rounds = RoundCount::new(NonZero::new(3).unwrap());
+
+        assert_eq!(parameters.blend.message_traversal_in_rounds().get(), 17);
+        assert_eq!(parameters.transaction_maturity(), Duration::from_secs(22));
     }
 
     fn ratio(numerator: u32, denominator: u32) -> NonNegativeU32Ratio {

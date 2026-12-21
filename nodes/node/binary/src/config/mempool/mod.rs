@@ -5,10 +5,7 @@ use lb_services_utils::overwatch::RecoveryData;
 use lb_time::era::{EpochLength as _, EraTiming, SlotDuration as _};
 use lb_tx_service::{
     TxMempoolSettings,
-    backend::{
-        AdmissionLimits, DEFAULT_TX_MATURITY, MempoolSettings, PowClaimEvictionSettings,
-        TtlSettings,
-    },
+    backend::{AdmissionLimits, MempoolSettings, PowClaimEvictionSettings, TtlSettings},
     network::adapters::libp2p::{
         EraSettings as Libp2pNetworkAdapterEraSettings, Settings as Libp2pNetworkAdapterSettings,
     },
@@ -30,7 +27,8 @@ pub struct ServiceConfig {
 
 impl ServiceConfig {
     /// The settings of the mempool: the user's, and in each era of `eras` the
-    /// era's transaction TTL and retirement grace, the era's acceptance window
+    /// era's transaction TTL and retirement grace, its transaction maturity,
+    /// the era's acceptance window
     /// for `PoW` reward claims, so the mempool and the ledger agree on when a
     /// claim expires, the fork digests it admits, the era's slot timing, the
     /// most bytes a transaction and the data of an Operation may take, and the
@@ -62,7 +60,10 @@ impl ServiceConfig {
                         retirement_grace: parameters.mempool.retirement_grace(),
                     }
                 }),
-                tx_maturity: DEFAULT_TX_MATURITY,
+                maturity: eras.map(|era| {
+                    let EraRuleset::V1(parameters) = &era.parameters.ruleset;
+                    parameters.transaction_maturity()
+                }),
                 pow_claim: Some(eras.map(|era| {
                     let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                     PowClaimEvictionSettings {
