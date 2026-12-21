@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use ark_ff::Field as _;
 use lb_kv_store::{Bytes, DynKvStore, ErasedKv, KvEntry, MemKv, RocksKv};
+use lb_utils::num::LosslessFrom as _;
 use proptest::prelude::*;
 
 use super::*;
@@ -66,7 +67,7 @@ struct Sim {
     pins: BTreeMap<u64, Pin>,
     lib: u64,
     // the length the garbage was last collected up to
-    floor: u64,
+    floor: usize,
     next_id: u64,
 }
 
@@ -106,7 +107,7 @@ impl Sim {
 
     fn pick(&self, seed: u64) -> u64 {
         let live = self.live();
-        live[seed as usize % live.len()]
+        live[usize::lossless_from(seed) % live.len()]
     }
 
     fn ancestors(&self, mut id: u64) -> Vec<u64> {
@@ -311,7 +312,7 @@ impl Sim {
     }
 
     fn check_state(name: &str, imt: &Tree, oracle: &Oracle, probes: &[Fr]) {
-        assert_eq!(imt.len(), oracle.len() as u64, "len of {name}");
+        assert_eq!(imt.len(), oracle.len(), "len of {name}");
         assert_eq!(imt.root().unwrap(), oracle.root(), "root of {name}");
         for probe in probes {
             assert_eq!(
@@ -330,7 +331,7 @@ impl Sim {
             );
         }
         let len = imt.len();
-        let mut indices: BTreeSet<u64> = [0, len - 1, len / 2].into();
+        let mut indices: BTreeSet<usize> = [0, len - 1, len / 2].into();
         indices.extend(
             probes
                 .iter()
@@ -443,7 +444,7 @@ impl Sim {
             "registered versions are the live ones"
         );
         assert_eq!(
-            keys_with_tag(&self.store, NullifierKey::TAG).len() as u64,
+            keys_with_tag(&self.store, NullifierKey::TAG).len(),
             self.blocks[&self.lib].imt.len(),
             "the base index holds the LIB nullifiers"
         );
@@ -942,7 +943,7 @@ fn test_import_and_leaves_round_trip() {
         .fold(Oracle::new(), |oracle, nullifier| {
             oracle.insert(nullifier).unwrap()
         });
-    let leaves: Vec<NullifierLeaf> = (0..oracle.len() as u64)
+    let leaves: Vec<NullifierLeaf> = (0..oracle.len())
         .map(|index| *oracle.leaf(index).unwrap())
         .collect();
     let store = mem_store();
@@ -962,7 +963,7 @@ fn test_import_and_leaves_round_trip() {
     // the leaves of a state with a pending block, rewritten low leaves included
     let pending = imported.insert(fr(5)).unwrap();
     let oracle = oracle.insert(fr(5)).unwrap();
-    let expected: Vec<NullifierLeaf> = (0..oracle.len() as u64)
+    let expected: Vec<NullifierLeaf> = (0..oracle.len())
         .map(|index| *oracle.leaf(index).unwrap())
         .collect();
     assert_eq!(pending.leaves().unwrap(), expected);
@@ -1074,7 +1075,7 @@ fn run_ops(mut sim: Sim, ops: Vec<Op>) {
             }
             Op::Unpin { pick } => {
                 let pinned: Vec<u64> = sim.pins.keys().copied().collect();
-                if let Some(id) = pinned.get(pick as usize % pinned.len().max(1)) {
+                if let Some(id) = pinned.get(usize::lossless_from(pick) % pinned.len().max(1)) {
                     sim.unpin(*id);
                 }
             }
@@ -1082,7 +1083,7 @@ fn run_ops(mut sim: Sim, ops: Vec<Op>) {
                 let candidates: Vec<u64> =
                     sim.live().into_iter().filter(|id| *id != sim.lib).collect();
                 let lost: BTreeSet<u64> = candidates
-                    .get(lose as usize % candidates.len().max(1))
+                    .get(usize::lossless_from(lose) % candidates.len().max(1))
                     .copied()
                     .filter(|_| lose % 2 == 0)
                     .into_iter()

@@ -59,7 +59,7 @@ mod test {
         let (current_slot_tick, stream) = backend.tick_stream();
         assert_eq!(current_slot_tick.slot, 0.into());
         let result: Vec<_> = stream
-            .take(SAMPLE_SIZE as usize)
+            .take(expected.len())
             .map(|slot_tick| slot_tick.slot)
             .collect()
             .await;

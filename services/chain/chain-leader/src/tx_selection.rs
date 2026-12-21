@@ -111,7 +111,7 @@ pub fn select_transactions(
     era_schedule: &EraScheduledConfig,
 ) -> TransactionSelection {
     let max_transactions_size =
-        config_for_slot(era_schedule, ledger_state.slot()).max_transactions_size as usize;
+        config_for_slot(era_schedule, ledger_state.slot()).max_transactions_size;
     let mut block_builder = BlockBuilder::new(ledger_state);
     let mut selected_txs = Vec::new();
     let mut invalid_tx_hashes = Vec::new();
@@ -348,8 +348,8 @@ mod tests {
             )
         };
 
-        let (_, transaction) = select(u32::MAX);
-        let size = transaction.storage_size() as u32;
+        let (_, transaction) = select(usize::MAX);
+        let size = transaction.storage_size();
         let (fitting, _) = select(size);
         assert_eq!(fitting.selected_txs.len(), 1);
         assert_eq!(fitting.invalid_tx_hashes, []);
@@ -407,7 +407,7 @@ mod tests {
                 .iter()
                 .map(StorageSize::storage_size)
                 .sum::<usize>()
-                <= config.max_transactions_size as usize
+                <= config.max_transactions_size
         );
         let all_candidates_result = ledger_state
             .clone()

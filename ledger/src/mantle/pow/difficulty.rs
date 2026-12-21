@@ -14,18 +14,17 @@ use crate::config::RewardPoWConfig;
 /// target (`p / 2^minimum_difficulty`), so the genesis difficulty is also the
 /// minimum difficulty.
 pub fn compute_new_reward_difficulty(
-    claims_accepted_in_block: u64,
+    claims_accepted_in_block: usize,
     current_block_reward_target: PowTarget,
     config: &RewardPoWConfig,
 ) -> PowTarget {
-    let smoothing_precision = config.ema_smoothing_precision.get();
-    let smoothing_factor = config.ema_smoothing_factor;
-    let target_claims_per_block = config.target_claims_per_block.get();
+    let ema_smoothing = config.ema_smoothing();
+    let smoothing_precision = ema_smoothing.precision().get();
+    let smoothing_factor = ema_smoothing.factor();
+    let target_claims_per_block = config.target_claims_per_block().get();
 
     // (P - F): the weight of the fresh observation, with q = F / P.
-    let observation_weight = smoothing_precision
-        .checked_sub(smoothing_factor)
-        .expect("EMA_SMOOTHING_FACTOR must be below EMA_SMOOTHING_PRECISION");
+    let observation_weight = ema_smoothing.observation_weight().get();
 
     // The arithmetic happens on plain integers: `PowTarget` is a field
     // element, whose division (multiplication by the modular inverse) does
@@ -60,7 +59,7 @@ pub fn compute_new_reward_difficulty(
     // ticket winning). Being at most p / 2, the cap also keeps the conversion
     // back into the field from reducing mod p and wrapping the target.
     let genesis_target =
-        BigUint::from_bytes_le(&fr_to_bytes(&PowTarget::from(config.minimum_difficulty)));
+        BigUint::from_bytes_le(&fr_to_bytes(&PowTarget::from(config.minimum_difficulty())));
     PowTarget::from(new_target.max(target_floor).min(genesis_target))
 }
 
@@ -71,7 +70,7 @@ mod tests {
     use lb_groth16::{AdditiveGroup as _, Field as _};
 
     use super::*;
-    use crate::config::ModulusShift;
+    use crate::config::{EmaSmoothing, ModulusShift, PowFeeShare};
 
     /// A [`RewardPoWConfig`] with the difficulty controller set to
     /// `F/P = factor/precision` and `T = target_claims_per_block`. The other
@@ -82,19 +81,16 @@ mod tests {
         precision: u64,
         target_claims_per_block: u64,
     ) -> RewardPoWConfig {
-        RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: factor,
-            ema_smoothing_precision: NonZeroU64::new(precision)
-                .expect("test precision is non-zero"),
-            target_claims_per_block: NonZeroU64::new(target_claims_per_block)
-                .expect("test target is non-zero"),
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).expect("100 is non-zero"),
-        }
+        RewardPoWConfig::new(
+            ModulusShift::new::<26>(),
+            EmaSmoothing::new(factor, NonZeroU64::new(precision).unwrap()).unwrap(),
+            NonZeroU64::new(target_claims_per_block).unwrap(),
+            0,
+            NonZeroU64::MIN,
+            PowFeeShare::new(0, NonZeroU64::MIN).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+        )
+        .unwrap()
     }
 
     /// `q = 9/10`, `T = 10`.
@@ -143,7 +139,7 @@ mod tests {
 
     /// The genesis target `p / 2^minimum_difficulty` of [`test_config`].
     fn genesis_target() -> PowTarget {
-        PowTarget::from(test_config().minimum_difficulty)
+        PowTarget::from(test_config().minimum_difficulty())
     }
 
     fn to_biguint(target: PowTarget) -> BigUint {
@@ -220,7 +216,7 @@ mod tests {
         // An enormous claim count would drive the target to zero.
         // The floor prevents it: ceil(9 / (10-9)) = 9
         assert_eq!(
-            compute_new_reward_difficulty(u64::MAX, PowTarget::from(1_000u64), &test_config()),
+            compute_new_reward_difficulty(usize::MAX, PowTarget::from(1_000u64), &test_config()),
             PowTarget::from(9u64)
         );
     }
@@ -268,30 +264,6 @@ mod tests {
                 &difficulty_config(0, 10, 10)
             ),
             PowTarget::from(100_000u64)
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "reward_target_floor must be computed successfully")]
-    fn smoothing_factor_equal_to_precision_is_rejected() {
-        // F == P leaves P - F at zero, so the floor is undefined. Config
-        // validation rejects it at load time; here it surfaces as a panic.
-        let _ = compute_new_reward_difficulty(
-            0,
-            PowTarget::from(1_000u64),
-            &difficulty_config(10, 10, 10),
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "EMA_SMOOTHING_FACTOR must be below")]
-    fn smoothing_factor_above_precision_is_rejected() {
-        // q > 1 would make the observation weight negative; the runtime
-        // check turns a silent underflow into an explicit panic.
-        let _ = compute_new_reward_difficulty(
-            10,
-            PowTarget::from(1_000u64),
-            &difficulty_config(11, 10, 10),
         );
     }
 }

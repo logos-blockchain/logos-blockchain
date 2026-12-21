@@ -24,7 +24,8 @@ use tokio::{sync::broadcast, time::sleep};
 use super::workload::{SubmissionPlan, limited_user_count, submission_plan};
 use crate::workloads::LbcRunContextExt as _;
 
-const MIN_INCLUSION_RATIO: f64 = 0.5;
+/// At least one in this many submitted transactions must be included: half.
+const MIN_INCLUSION_DIVISOR: u64 = 2;
 const CATCHUP_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_CATCHUP_WAIT: Duration = Duration::from_mins(1);
 
@@ -144,7 +145,7 @@ impl Expectation<AppHostEnv> for TxInclusionExpectation {
             .as_ref()
             .ok_or(TxExpectationError::NotCaptured)?;
 
-        let required = ((state.expected as f64) * MIN_INCLUSION_RATIO).ceil() as u64;
+        let required = state.expected.div_ceil(MIN_INCLUSION_DIVISOR);
         let observed = wait_for_required_inclusions(state, required, ctx).await;
         report_inclusion_result(observed, required, state.expected)
     }

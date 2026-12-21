@@ -69,7 +69,10 @@ pub fn compute_epoch_blend_difficulty(
     //        = (BASE^b * denominator^a // numerator^a)^(1/b)
     // Every quantity is an integer and only the final b-th root is floored, so
     // the result is at most one unit away from the exact value. The radicand
-    // reaches roughly 2^487, well past any fixed-width type.
+    // grows with `b`, up to 4, with `target_transactions_per_block`, a `u64`,
+    // and with the blocks of the epoch: at `b = 4`, `BASE^b` alone takes up to
+    // about 1,000 bits, so it is computed in unbounded integers, as the Proof
+    // of Work specification requires.
     let (a, b) = config.damping_exponent();
     let base = BigUint::from(PowTarget::from(config.base_difficulty));
     let radicand = (base.pow(b.get()) * denominator.pow(a)) / numerator.pow(a);

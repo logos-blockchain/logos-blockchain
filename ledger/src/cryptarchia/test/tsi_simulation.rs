@@ -36,7 +36,7 @@ use lb_core::{
 use lb_cryptarchia_engine::{Branch, Cryptarchia, Slot, State, UncleSlots};
 use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::ZkKey;
-use lb_utils::math::ProperFraction;
+use lb_utils::{math::PositiveU32Ratio, num::RoundingFrom as _};
 use num_bigint::BigUint;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
@@ -136,7 +136,8 @@ impl Outcome {
     /// How far the inferred stake sits from [`TOTAL_STAKE`], negative when it
     /// underestimates.
     fn error(&self) -> f64 {
-        (self.inferred_total_stake as f64 - TOTAL_STAKE as f64) / TOTAL_STAKE as f64
+        let total_stake = f64::rounding_from(TOTAL_STAKE);
+        (f64::rounding_from(self.inferred_total_stake) - total_stake) / total_stake
     }
 }
 
@@ -183,15 +184,16 @@ fn simulation_config() -> Config {
     let mut config = config();
     config.consensus_config = lb_cryptarchia_engine::Config::new(
         NonZero::new(SECURITY_PARAM).unwrap(),
-        ProperFraction::new(
+        lb_cryptarchia_engine::SlotActivationCoeff::new(
             SLOT_ACTIVATION_COEFF.0,
             NonZero::new(SLOT_ACTIVATION_COEFF.1).unwrap(),
         )
         .unwrap(),
-        1f64.try_into().expect("1 > 0"),
+        PositiveU32Ratio::ONE,
         UNCLE_REFERENCE_WINDOW_IN_BLOCK,
         4,
-    );
+    )
+    .unwrap();
     config
 }
 
@@ -283,8 +285,9 @@ fn current_estimated_total_stake(
 /// - S: the estimated total stake
 fn slot_won(config: &Config, total_stake_estimate: Value, rng: &mut StdRng) -> bool {
     let slot_activation_coeff = config.consensus_config.slot_activation_coeff().as_f64();
-    let winning_prob =
-        1.0 - (1.0 - slot_activation_coeff).powf(TOTAL_STAKE as f64 / total_stake_estimate as f64);
+    let winning_prob = 1.0
+        - (1.0 - slot_activation_coeff)
+            .powf(f64::rounding_from(TOTAL_STAKE) / f64::rounding_from(total_stake_estimate));
     rng.random_bool(winning_prob)
 }
 

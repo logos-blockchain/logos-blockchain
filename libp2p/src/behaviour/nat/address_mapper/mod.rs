@@ -4,6 +4,7 @@ pub mod protocols;
 use std::{
     convert::Infallible,
     net::IpAddr,
+    num::NonZeroU32,
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -100,7 +101,7 @@ struct MappingState {
     /// Whether this is the initial mapping (vs renewal).
     is_initial: bool,
     /// Number of retry attempts made.
-    retry_count: u32,
+    retry_count: usize,
 }
 
 /// NAT mapping is active and being monitored for renewal.
@@ -122,7 +123,7 @@ struct WaitRetry {
     /// Whether the mapping to retry is the initial one (vs renewal).
     is_initial: bool,
     /// Number of retry attempts made so far.
-    retry_count: u32,
+    retry_count: usize,
 }
 
 impl StateTrait for IdleState {
@@ -161,7 +162,7 @@ impl MappingState {
         let local_address = self.local_address.clone();
         let new_state = State::active(
             local_address.clone(),
-            settings.lease_duration,
+            settings.lease_duration_seconds,
             settings.renewal_delay_fraction,
         );
 
@@ -259,7 +260,7 @@ impl State {
         address: Multiaddr,
         settings: NatMappingSettings,
         is_initial: bool,
-        retry_count: u32,
+        retry_count: usize,
     ) -> Self {
         tracing::debug!(
             target: LOG_TARGET,
@@ -282,11 +283,12 @@ impl State {
 
     fn active(
         local_address: Multiaddr,
-        lease_duration: Duration,
+        lease_duration_seconds: NonZeroU32,
         renewal_delay_fraction: PositiveF64,
     ) -> Self {
-        let renewal_delay =
-            Duration::from_secs_f64(lease_duration.as_secs_f64() * renewal_delay_fraction.get());
+        let renewal_delay = Duration::from_secs_f64(
+            f64::from(lease_duration_seconds.get()) * renewal_delay_fraction.get(),
+        );
 
         Self::Active(ActiveState {
             local_address,
@@ -297,7 +299,7 @@ impl State {
     const fn wait_retry(
         local_address: Multiaddr,
         is_initial: bool,
-        retry_count: u32,
+        retry_count: usize,
         retry_timer: Pin<Box<Sleep>>,
     ) -> Self {
         Self::WaitRetry(WaitRetry {
@@ -583,7 +585,7 @@ mod tests {
         MockMapper::reset_mapping_attempts_count();
 
         let settings = NatMappingSettings {
-            lease_duration: Duration::from_secs(2),
+            lease_duration_seconds: NonZeroU32::new(2).unwrap(),
             ..Default::default()
         };
 

@@ -1,3 +1,5 @@
+use lb_utils::num::RoundingFrom as _;
+
 use super::{
     records::{DiskSnapshot, NodeProcessSummary, ProcessSnapshot, SystemEvent, SystemSample},
     state::MonitorSnapshot,
@@ -191,15 +193,24 @@ fn format_bytes(value: u64) -> String {
     const GIB: u64 = MIB * 1024;
 
     if value >= GIB {
-        return format!("{:.1}GiB", value as f64 / GIB as f64);
+        return format!(
+            "{:.1}GiB",
+            f64::rounding_from(value) / f64::rounding_from(GIB)
+        );
     }
 
     if value >= MIB {
-        return format!("{:.1}MiB", value as f64 / MIB as f64);
+        return format!(
+            "{:.1}MiB",
+            f64::rounding_from(value) / f64::rounding_from(MIB)
+        );
     }
 
     if value >= KIB {
-        return format!("{:.1}KiB", value as f64 / KIB as f64);
+        return format!(
+            "{:.1}KiB",
+            f64::rounding_from(value) / f64::rounding_from(KIB)
+        );
     }
 
     format!("{value}B")

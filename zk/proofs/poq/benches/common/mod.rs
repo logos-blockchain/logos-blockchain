@@ -6,7 +6,7 @@
 use std::str::FromStr as _;
 
 use lb_pol::LotteryConstants;
-use lb_utils::math::ProperFraction;
+use lb_utils::math::ProperU32Fraction;
 use logos_blockchain_poq::{
     KeyIndex, PoQBlendInputsData, PoQChainInputsData, PoQCommonInputsData, PoQSelector,
     PoQWitnessInputs, Quota, test_utils,
@@ -20,7 +20,8 @@ use num_bigint::BigUint;
 const QUOTA: Quota = Quota::new::<64>();
 
 fn lottery() -> (lb_groth16::Fr, lb_groth16::Fr) {
-    LotteryConstants::new(ProperFraction::new(1, 10.try_into().unwrap()).unwrap())
+    LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
+        .unwrap()
         .compute_lottery_values(5000)
 }
 

@@ -2,7 +2,7 @@ use core::{
     error,
     fmt::{self, Display, Formatter},
     mem,
-    num::{NonZeroU64, NonZeroU128, NonZeroUsize},
+    num::{NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 use std::{
@@ -76,10 +76,10 @@ pub struct Config {
     pub target_peering_degree: NonZeroUsize,
     /// `W`: the observation window, in rounds. A connection whose neighbour has
     /// delivered nothing within the trailing window is closed.
-    pub liveness_window_in_rounds: NonZeroU128,
+    pub liveness_window_in_rounds: RoundCount,
     /// `r₁`: the messages a core connection may carry in one round, in each
     /// direction.
-    pub connection_share_per_round: NonZeroU64,
+    pub connection_share_per_round: NonZeroUsize,
     /// `η`: how long a message may wait for a connection before that
     /// connection gives up on it.
     pub send_deadline_in_rounds: RoundCount,
@@ -102,15 +102,15 @@ struct PendingUpgrade {
 /// It's derived from `T_H` plus a few rounds on top to ensure our logic always
 /// fires first, and we don't let libp2p handle this instead, as we need to keep
 /// track of stale handshakes.
-fn get_handshake_upgrade_timeout(
+const fn get_handshake_upgrade_timeout(
     round_duration_in_seconds: NonZeroU64,
     handshake_deadline: RoundCount,
 ) -> Duration {
     const ROUNDS_BEYOND_THE_DEADLINE: u64 = 5;
 
-    let deadline_in_rounds = u64::try_from(handshake_deadline.get()).unwrap_or(u64::MAX);
     Duration::from_secs(
-        deadline_in_rounds
+        handshake_deadline
+            .get()
             .saturating_add(ROUNDS_BEYOND_THE_DEADLINE)
             .saturating_mul(round_duration_in_seconds.get()),
     )
@@ -219,7 +219,7 @@ pub struct Behaviour<ProofsVerifier> {
     /// of every poll.
     current_round: Round,
     /// `r₁`: what every connection of this node may carry in a round.
-    connection_share_per_round: NonZeroU64,
+    connection_share_per_round: NonZeroUsize,
     /// `η`: how long a message may wait for a connection.
     send_deadline: RoundCount,
     /// `T_H`: how long a handshake is given to complete.
@@ -407,15 +407,13 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
                 common_config.round_duration_in_seconds,
                 core_config.handshake_deadline_in_rounds,
             ),
-            liveness: PeerLivenessMap::new(RoundCount::new(core_config.liveness_window_in_rounds)),
+            liveness: PeerLivenessMap::new(core_config.liveness_window_in_rounds),
             below_target_degree_since: None,
             blacklist: PeerBlacklist::new(
                 blacklist_capacity(core_config.target_peering_degree),
-                RoundCount::new(core_config.liveness_window_in_rounds),
-            ),
-            not_live_refusals: NotLiveRefusals::new(RoundCount::new(
                 core_config.liveness_window_in_rounds,
-            )),
+            ),
+            not_live_refusals: NotLiveRefusals::new(core_config.liveness_window_in_rounds),
         }
     }
 
@@ -530,9 +528,7 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
             new_era_common_config.round_duration_in_seconds,
             new_era_core_config.handshake_deadline_in_rounds,
         );
-        *liveness = PeerLivenessMap::new(RoundCount::new(
-            new_era_core_config.liveness_window_in_rounds,
-        ));
+        *liveness = PeerLivenessMap::new(new_era_core_config.liveness_window_in_rounds);
 
         if let Some(new_round_clock) = new_era_round_clock {
             *round_clock = new_round_clock;
@@ -541,11 +537,9 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
 
         blacklist.update_parameters(
             blacklist_capacity(new_era_core_config.target_peering_degree),
-            RoundCount::new(new_era_core_config.liveness_window_in_rounds),
-        );
-        not_live_refusals.update_duration(RoundCount::new(
             new_era_core_config.liveness_window_in_rounds,
-        ));
+        );
+        not_live_refusals.update_duration(new_era_core_config.liveness_window_in_rounds);
     }
 
     pub(crate) fn finish_epoch_transition(&mut self) {

@@ -165,7 +165,10 @@ mod tests {
                 verification_helper::test_utils::TestOperationVerificationHelper,
             },
         },
-        sdp::{ActivityMetadata, Declaration, DeclarationMessage, Nonce, blend::ActivityProof},
+        sdp::{
+            ActivityMetadata, Declaration, DeclarationMessage, Nonce, NumberOfEpochs,
+            blend::ActivityProof,
+        },
     };
 
     // Accepts every reported activity.
@@ -303,7 +306,7 @@ mod tests {
                     declaration: declarations.get(&declaration_id).expect("declaration"),
                     tx_hash_view: &signed_view,
                     helper: &helper(),
-                    epoch: withdraw_at.strict_add(Epoch::from(1)),
+                    epoch: withdraw_at.strict_add(NumberOfEpochs::new(1)),
                 })
                 .unwrap_err(),
             SdpError::DeclarationWithdrawn {
@@ -507,7 +510,7 @@ mod tests {
     #[test]
     fn rejects_active_message_after_withdraw_at() {
         assert!(matches!(
-            verify_active_at(WITHDRAW_AT.strict_add(Epoch::new(1))),
+            verify_active_at(WITHDRAW_AT.strict_add(NumberOfEpochs::new(1))),
             Err(SdpError::DeclarationWithdrawn { .. })
         ));
     }

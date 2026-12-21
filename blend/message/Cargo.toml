@@ -24,7 +24,6 @@ lb-cryptarchia-engine         = { workspace = true }
 lb-groth16                    = { workspace = true }
 lb-key-management-system-keys = { workspace = true }
 lb-log-targets                = { workspace = true }
-lb-utils                      = { workspace = true }
 rand                          = { features = ["sys_rng"], workspace = true }
 rand_chacha                   = { workspace = true }
 serde                         = { workspace = true }
