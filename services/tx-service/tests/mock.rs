@@ -460,7 +460,7 @@ const TEST_TX_TTL: Duration = Duration::from_hours(1);
 const TEST_RETIREMENT_GRACE: Duration = Duration::from_mins(10);
 
 /// The age at which the tests that check maturity mature a pending tx.
-const TEST_MATURITY: Duration = Duration::from_secs(22);
+const TEST_MATURITY: Duration = Duration::from_secs(17);
 
 /// A TTL longer than any test runs, for the tests no tx may expire in.
 const NO_EXPIRY: Duration = Duration::from_millis(u64::MAX / 4);

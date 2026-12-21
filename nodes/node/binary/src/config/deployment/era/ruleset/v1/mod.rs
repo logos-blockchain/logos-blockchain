@@ -80,18 +80,17 @@ impl Parameters {
         self.blend.round_duration(&self.time.slot_duration())
     }
 
-    /// The transaction maturity, `T_M + BROADCAST_DELAY`: the age at which the
-    /// mempool offers a pending transaction to block building.
+    /// The transaction maturity: the age at which the mempool offers a pending
+    /// transaction to block building, Blend's message traversal time `T_M`.
     #[must_use]
     pub const fn transaction_maturity(&self) -> Duration {
         // A round lasts a whole number of seconds (see
         // [`Self::blend_round_duration`]).
-        let message_traversal = Duration::from_secs(
+        Duration::from_secs(
             self.blend_round_duration()
                 .as_secs()
                 .saturating_mul(self.blend.message_traversal_in_rounds().get()),
-        );
-        message_traversal.saturating_add(mempool::BROADCAST_DELAY)
+        )
     }
 
     /// The parameters Blend rewards are computed with in the era, by the
@@ -173,51 +172,43 @@ mod tests {
         validate(change).unwrap_err().to_string()
     }
 
-    /// The default era matures a transaction at 10 seconds, so a TTL of 10
+    /// The default era matures a transaction at 5 seconds, so a TTL of 5
     /// seconds retires it as it matures.
     #[test]
     fn a_transaction_maturity_as_long_as_the_ttl_is_refused() {
         let reason = rejection(|parameters| {
-            parameters.mempool.transaction_ttl_in_seconds = NonZero::new(10).unwrap();
+            parameters.mempool.transaction_ttl_in_seconds = NonZero::new(5).unwrap();
         });
 
         assert!(
-            reason.contains("must be shorter than the transaction TTL, 10 seconds"),
+            reason.contains("must be shorter than the transaction TTL, 5 seconds"),
             "{reason}"
         );
         validate(|parameters| {
-            parameters.mempool.transaction_ttl_in_seconds = NonZero::new(11).unwrap();
+            parameters.mempool.transaction_ttl_in_seconds = NonZero::new(6).unwrap();
         })
         .unwrap();
     }
 
-    /// One blending layer holding a message 1 round, and 2 sendings of 147
-    /// rounds each, take 295 rounds of one second: with the broadcast delay, a
-    /// transaction matures at 300 seconds, the default acceptance window of
-    /// 300 slots.
+    /// The default era matures a transaction at 5 seconds: an acceptance
+    /// window of 5 slots of one second closes as it matures, and one of 6 slots
+    /// outlasts it.
     #[test]
     fn a_transaction_maturity_as_long_as_the_claim_acceptance_window_is_refused() {
-        let reason = rejection(|parameters| {
-            parameters.blend.common.network_absorption_in_rounds =
-                RoundCount::new(NonZero::new(147).unwrap());
-        });
+        let reason = rejection(|parameters| set_slot_window(parameters, 5));
 
         assert!(
             reason.contains("must be shorter than the acceptance window of a `PoW` reward claim"),
             "{reason}"
         );
-        validate(|parameters| {
-            parameters.blend.common.network_absorption_in_rounds =
-                RoundCount::new(NonZero::new(146).unwrap());
-        })
-        .unwrap();
+        validate(|parameters| set_slot_window(parameters, 6)).unwrap();
     }
 
     /// 3 blending layers holding a message 3 rounds each, and 4 sendings of 2
-    /// rounds each, take 17 rounds of one second: with the 5 seconds a block
-    /// proposal takes to reach every node, a transaction matures at 22 seconds.
+    /// rounds each, take 17 rounds of one second: a transaction matures at 17
+    /// seconds.
     #[test]
-    fn a_transaction_matures_at_the_message_traversal_time_and_the_broadcast_delay() {
+    fn a_transaction_matures_at_the_message_traversal_time() {
         let mut parameters = parameters();
         parameters.time.slot_duration_in_seconds = NonZero::new(1).unwrap();
         parameters.blend.common.num_blend_layers = NonZero::new(3).unwrap();
@@ -231,7 +222,7 @@ mod tests {
             .maximum_release_delay_in_rounds = RoundCount::new(NonZero::new(3).unwrap());
 
         assert_eq!(parameters.blend.message_traversal_in_rounds().get(), 17);
-        assert_eq!(parameters.transaction_maturity(), Duration::from_secs(22));
+        assert_eq!(parameters.transaction_maturity(), Duration::from_secs(17));
     }
 
     fn ratio(numerator: u32, denominator: u32) -> NonNegativeU32Ratio {
@@ -346,10 +337,10 @@ mod tests {
         .unwrap();
         // 9,000 rounds shared by 2 nodes, 233 blending operations per message:
         // 1,048,500 of the 1,048,575 a `Quota` holds. Its message traversal
-        // matures a transaction at 706 seconds, within a window of 707 slots.
+        // matures a transaction at 701 seconds, within a window of 702 slots.
         validate(|parameters| {
             parameters.blend.common.num_blend_layers = NonZero::new(233).unwrap();
-            set_slot_window(parameters, 707);
+            set_slot_window(parameters, 702);
         })
         .unwrap();
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
