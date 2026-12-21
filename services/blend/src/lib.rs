@@ -459,6 +459,7 @@ mod tests {
     use std::fmt::{self, Formatter};
 
     use lb_groth16::Fr;
+    use lb_key_management_system_service::keys::Ed25519Key;
     use lb_wallet_service::{WalletMsg, WalletService};
     use overwatch::services::relay::OutboundRelay;
     use tokio::sync::mpsc;
@@ -494,7 +495,7 @@ mod tests {
         let tracked_key = ZkPublicKey::new(Fr::from(1u64));
         let untracked_key = ZkPublicKey::new(Fr::from(2u64));
         let zk_id = ZkPublicKey::new(Fr::from(3u64));
-        let provider_key = Ed25519PublicKey::from_bytes(&[10; 32]).unwrap();
+        let provider_key = Ed25519Key::from_bytes(&[10; _]).public_key();
         let locator: Locator = "/ip4/127.0.0.1/udp/3000".parse().unwrap();
 
         let (wallet_sender, mut wallet_receiver) = mpsc::channel(1);
