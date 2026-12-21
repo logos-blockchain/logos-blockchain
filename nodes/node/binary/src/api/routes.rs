@@ -68,6 +68,12 @@ macro_rules! api_routes {
             post lb_api_common::paths::wallet::SIGN_TX_ED25519 => crate::api::handlers::wallet::sign_tx_ed25519;
             post lb_api_common::paths::wallet::FUND => crate::api::handlers::wallet::fund;
             post lb_api_common::paths::wallet::IMPORT_NOTE => crate::api::handlers::wallet::import_note;
+            get lb_api_common::paths::wallet::ADDRESS => crate::api::handlers::wallet::get_address;
+            post lb_api_common::paths::wallet::TRANSACTIONS_TRANSFER_FUNDS_TO_ADDRESS => crate::api::handlers::wallet::post_transactions_transfer_funds_to_address;
+            post lb_api_common::paths::wallet::IMPORT_DELIVERY_MESSAGES => crate::api::handlers::wallet::import_delivery_messages;
+            post lb_api_common::paths::wallet::REDELIVER_NOTE => crate::api::handlers::wallet::redeliver_note;
+            post lb_api_common::paths::wallet::NAME_STAKING_KEY => crate::api::handlers::wallet::name_staking_key;
+            post lb_api_common::paths::wallet::RESCAN => crate::api::handlers::wallet::rescan;
             put lb_api_common::paths::admin::TRACING_FILTER => crate::api::handlers::node::reload_tracing_filter;
             get lb_api_common::paths::BLOCKS_STREAM => crate::api::handlers::blocks::blocks_stream;
             get lb_api_common::paths::BLOCKS_RANGE_STREAM => crate::api::handlers::blocks::blocks_range_stream;

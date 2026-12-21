@@ -5,8 +5,14 @@ use axum::{
 };
 use lb_api_common::{
     bodies::wallet::{
-        fund::WalletFundRequestBody, import::WalletImportNoteRequestBody,
-        sign::WalletSignTxEd25519RequestBody, transfer_funds::WalletTransferFundsRequestBody,
+        delivery::{
+            WalletImportDeliveryMessagesRequestBody, WalletNameStakingKeyRequestBody,
+            WalletRedeliverRequestBody, WalletTransferFundsToAddressRequestBody,
+        },
+        fund::WalletFundRequestBody,
+        import::WalletImportNoteRequestBody,
+        sign::WalletSignTxEd25519RequestBody,
+        transfer_funds::WalletTransferFundsRequestBody,
     },
     paths,
 };
@@ -74,6 +80,22 @@ pub async fn prepare_transfer_funds(
 
 #[utoipa::path(
     post,
+    path = paths::wallet::TRANSACTIONS_TRANSFER_FUNDS_TO_ADDRESS,
+    responses(
+        (status = 200, description = "Make transfer, with the delivery message of the note it pays"),
+        (status = 400, description = "The recipient address is not valid", body = ErrorBody),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn post_transactions_transfer_funds_to_address(
+    State(handle): State<Handle>,
+    Json(body): Json<WalletTransferFundsToAddressRequestBody>,
+) -> Response {
+    make_request_and_return_response!(wallet::transfer_funds_to_address(&handle, body))
+}
+
+#[utoipa::path(
+    post,
     path = paths::wallet::SIGN_TX_ED25519,
     responses(
         (status = 200, description = "Signed transaction"),
@@ -115,4 +137,79 @@ pub async fn import_note(
     Json(req): Json<WalletImportNoteRequestBody>,
 ) -> Response {
     make_request_and_return_response!(wallet::import_note(&handle, req.note, req.note_set))
+}
+
+#[utoipa::path(
+    get,
+    path = paths::wallet::ADDRESS,
+    responses(
+        (status = 200, description = "The address senders pay this key of the wallet at"),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn get_address(
+    State(handle): State<Handle>,
+    Path(public_key): Path<ZkPublicKey>,
+) -> Response {
+    make_request_and_return_response!(wallet::address(&handle, public_key))
+}
+
+#[utoipa::path(
+    post,
+    path = paths::wallet::IMPORT_DELIVERY_MESSAGES,
+    responses(
+        (status = 200, description = "Delivery messages kept, opened once a block appends their commitment"),
+        (status = 400, description = "A message is not a delivery message", body = ErrorBody),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn import_delivery_messages(
+    State(handle): State<Handle>,
+    Json(req): Json<WalletImportDeliveryMessagesRequestBody>,
+) -> Response {
+    make_request_and_return_response!(wallet::import_delivery_messages(&handle, req))
+}
+
+#[utoipa::path(
+    post,
+    path = paths::wallet::REDELIVER_NOTE,
+    responses(
+        (status = 200, description = "A note the wallet paid, delivered again"),
+        (status = 400, description = "The recipient address is not valid", body = ErrorBody),
+        (status = 404, description = "The wallet holds no such note for this address", body = ErrorBody),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn redeliver_note(
+    State(handle): State<Handle>,
+    Json(req): Json<WalletRedeliverRequestBody>,
+) -> Response {
+    make_request_and_return_response!(wallet::redeliver_note(&handle, req))
+}
+
+#[utoipa::path(
+    post,
+    path = paths::wallet::NAME_STAKING_KEY,
+    responses(
+        (status = 200, description = "Staking key named: the wallet owns the notes delivered under it"),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn name_staking_key(
+    State(handle): State<Handle>,
+    Json(req): Json<WalletNameStakingKeyRequestBody>,
+) -> Response {
+    make_request_and_return_response!(wallet::name_staking_key(&handle, req.staking_key))
+}
+
+#[utoipa::path(
+    post,
+    path = paths::wallet::RESCAN,
+    responses(
+        (status = 200, description = "Wallet rebuilt over the chain, from the genesis block"),
+        (status = 500, description = "Internal server error", body = ErrorBody),
+    )
+)]
+pub async fn rescan(State(handle): State<Handle>) -> Response {
+    make_request_and_return_response!(wallet::rescan(&handle))
 }
