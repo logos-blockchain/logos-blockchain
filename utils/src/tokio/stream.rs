@@ -234,7 +234,7 @@ mod tests {
     const BUFFER_SIZE: usize = 5;
 
     async fn async_id(n: usize) -> usize {
-        sleep(Duration::from_millis(n.try_into().unwrap())).await;
+        sleep(Duration::from_millis(n as u64)).await;
         n
     }
 

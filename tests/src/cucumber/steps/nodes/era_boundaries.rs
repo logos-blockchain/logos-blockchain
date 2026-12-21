@@ -153,10 +153,8 @@ fn era_proof(
             "Era {target_era} does not immediately follow era {previous_era}"
         )));
     }
-    let previous_index = usize::try_from(previous_era)
-        .map_err(|error| failure(format!("Invalid previous era {previous_era}: {error}")))?;
-    let target_index = usize::try_from(target_era)
-        .map_err(|error| failure(format!("Invalid target era {target_era}: {error}")))?;
+    let previous_index = previous_era as usize;
+    let target_index = target_era as usize;
     let expected_era_count = target_index
         .checked_add(1)
         .ok_or_else(|| failure("Expected era count overflows usize"))?;
@@ -661,9 +659,8 @@ async fn verify_target_era_fork_digest(world: &mut CucumberWorld, seconds: u64) 
 fn target_era_limits(
     deployment: &DeploymentSettings,
     schedule: EraBoundarySchedule,
-) -> Result<(u16, u32, u32), StepError> {
-    let target_index = usize::try_from(schedule.target_era())
-        .map_err(|error| failure(format!("Invalid target era: {error}")))?;
+) -> Result<(u16, usize, u32), StepError> {
+    let target_index = schedule.target_era() as usize;
     let target = deployment
         .era_schedule()
         .iter()
@@ -673,7 +670,7 @@ fn target_era_limits(
     let cryptarchia = &parameters.cryptarchia;
     Ok((
         cryptarchia.max_transactions.get(),
-        cryptarchia.max_transactions_size,
+        cryptarchia.max_transactions_size as usize,
         cryptarchia.max_op_data_size(),
     ))
 }

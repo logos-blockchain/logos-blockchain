@@ -1,6 +1,8 @@
-use core::num::{NonZeroU64, NonZeroU128};
+use core::num::{NonZeroU64, NonZeroUsize};
 
+use lb_blend_primitives::time::RoundCount;
 use lb_log_targets::blend;
+use lb_utils::num::LosslessFrom as _;
 use rand::RngExt as _;
 use tracing::{trace, warn};
 
@@ -12,7 +14,7 @@ const LOG_TARGET: &str = blend::scheduling::COVER;
 /// new cover message is due, as per the specification.
 pub struct EpochCoverTraffic<Rng> {
     /// The number of cover messages still to be emitted.
-    remaining_messages: u64,
+    remaining_messages: usize,
     /// The number of rounds remaining in this epoch (including the current
     /// one).
     remaining_rounds: Round,
@@ -41,16 +43,17 @@ where
     ) -> Self {
         trace!(target: LOG_TARGET, "Creating new cover message scheduler with {rounds_per_epoch} total rounds.");
 
-        let effective_message_count = if message_count <= rounds_per_epoch.get() {
+        let rounds = usize::lossless_from(rounds_per_epoch.get());
+        let effective_message_count = if message_count <= rounds {
             message_count
         } else {
             warn!(target: LOG_TARGET, "The number of messages to emit ({message_count}) is greater than the total number of rounds ({rounds_per_epoch}), so it will be capped to {rounds_per_epoch}.");
-            rounds_per_epoch.get()
+            rounds
         };
 
         Self {
             remaining_messages: effective_message_count,
-            remaining_rounds: NonZeroU128::from(rounds_per_epoch).get().into(),
+            remaining_rounds: rounds_per_epoch.get().into(),
             unprocessed_data_messages: 0,
             rng,
         }
@@ -66,7 +69,7 @@ where
         // We need to check this since we use it as a fraction denominator later
         // on.
         let Ok(non_zero_unconsumed_remaining_rounds) =
-            NonZeroU128::try_from(self.remaining_rounds.inner())
+            NonZeroU64::try_from(self.remaining_rounds.inner())
         else {
             assert!(
                 self.remaining_messages == 0,
@@ -80,16 +83,19 @@ where
         self.remaining_rounds = (non_zero_unconsumed_remaining_rounds.get() - 1).into();
 
         // Decide whether this round is a release round based on the ratio of
-        // messages still to emit over the rounds still available.
-        let is_release_round = self.rng.random_bool(
-            self.remaining_messages as f64 / non_zero_unconsumed_remaining_rounds.get() as f64,
-        );
+        // messages still to emit over the rounds still available: a round drawn
+        // uniformly among those is one of the first `remaining_messages` with
+        // exactly that probability.
+        let is_release_round = self
+            .rng
+            .random_range(0..non_zero_unconsumed_remaining_rounds.get())
+            < self.remaining_messages as u64;
 
         if !is_release_round {
             return false;
         }
 
-        let non_zero_unconsumed_remaining_messages = NonZeroU64::try_from(self.remaining_messages)
+        let non_zero_unconsumed_remaining_messages = NonZeroUsize::new(self.remaining_messages)
             .expect("There should be at least one remaining message if this is a release round.");
 
         // This is a release round, so no matter if we end up releasing a new
@@ -104,12 +110,11 @@ where
         // replace this cover message. The probability of skipping is
         // proportional to the number of unprocessed data messages relative to
         // the number of cover messages that were pending (before this one was
-        // consumed).
-        let should_skip = {
-            let threshold = self.unprocessed_data_messages as f64
-                / non_zero_unconsumed_remaining_messages.get() as f64;
-            self.rng.random_range(0f64..=1f64) <= threshold
-        };
+        // consumed), and certain once they are as many.
+        let should_skip = self
+            .rng
+            .random_range(0..non_zero_unconsumed_remaining_messages.get())
+            < self.unprocessed_data_messages;
         if should_skip {
             self.unprocessed_data_messages = self.unprocessed_data_messages.saturating_sub(1);
             trace!(target: LOG_TARGET, "Release skipped because of data message.");
@@ -131,7 +136,7 @@ where
 impl<Rng> EpochCoverTraffic<Rng> {
     #[cfg(test)]
     pub const fn with_test_values(
-        remaining_messages: u64,
+        remaining_messages: usize,
         remaining_rounds: Round,
         rng: Rng,
         unprocessed_data_messages: usize,
@@ -166,16 +171,17 @@ impl<Rng> EpochCoverTraffic<Rng> {
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
     /// The number of rounds per epoch.
-    pub rounds_per_epoch: NonZeroU64,
+    pub rounds_per_epoch: RoundCount,
     /// The maximum number of messages to generate in this epoch, before
     /// accounting for any generated data messages.
-    pub message_count: u64,
+    pub message_count: usize,
 }
 
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU64;
 
+    use lb_blend_primitives::time::RoundCount;
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use crate::cover_traffic::{EpochCoverTraffic, Settings};
@@ -247,7 +253,7 @@ mod tests {
             unprocessed_data_messages: 2,
             rng: UnwrapErr(SysRng),
         };
-        let cover_message_count = (0u128..=2)
+        let cover_message_count = (0u64..=2)
             .filter(|round| scheduler.on_new_round((*round).into()))
             .count();
 
@@ -265,7 +271,7 @@ mod tests {
         // messages to emit to the number of available rounds.
         let scheduler = EpochCoverTraffic::new(
             Settings {
-                rounds_per_epoch: NonZeroU64::new(3).expect("3 is non-zero"),
+                rounds_per_epoch: RoundCount::new(NonZeroU64::new(3).expect("3 is non-zero")),
                 message_count: 10,
             },
             UnwrapErr(SysRng),

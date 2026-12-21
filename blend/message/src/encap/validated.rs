@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use educe::Educe;
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend_crypto::random_sized_bytes;
@@ -37,7 +39,7 @@ impl EncapsulatedMessageWithVerifiedSignature {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        encapsulation_layers: usize,
+        encapsulation_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         Ok(EncapsulatedMessageWithVerifiedPublicHeader::try_new(
             inputs,
@@ -107,12 +109,11 @@ impl From<EncapsulatedMessageWithVerifiedSignature> for EncapsulatedMessage {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(test, derive(Default))]
 /// Required inputs to verify a `PoSel` proof, minus the key nullifier that is
 /// retrieved from the verified `PoQ` of the outer Blend layer.
 pub struct RequiredProofOfSelectionVerificationInputs {
-    pub expected_node_index: u64,
-    pub total_membership_size: u64,
+    pub expected_node_index: usize,
+    pub total_membership_size: NonZeroUsize,
 }
 
 /// An encapsulated message whose public header has been verified.
@@ -145,7 +146,7 @@ impl EncapsulatedMessageWithVerifiedPublicHeader {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        encapsulation_layers: usize,
+        encapsulation_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         // Create the encapsulated part.
         let (part, signing_key, proof_of_quota) = inputs.iter().enumerate().fold(

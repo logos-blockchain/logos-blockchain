@@ -1,10 +1,9 @@
 use std::time::Duration;
 
 /// Configuration for gateway monitoring
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub struct Settings {
     /// How often to check for gateway address changes
-    #[serde(default = "default_check_interval")]
     pub check_interval: Duration,
 }
 

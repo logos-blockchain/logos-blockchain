@@ -1,3 +1,5 @@
+use lb_utils::num::RoundingFrom as _;
+
 use super::{
     BTreeMap, BuildHasher, CucumberWorld, Duration, GasPrices, HashSet, Instant, ManualCommand,
     NoteNullifier, SignedUserWalletSubmission, StepError, TARGET, TransactionFeePolicy, TxHash,
@@ -113,7 +115,7 @@ async fn prepare_and_submit_round_robin_transactions(
     let transactions_per_second = if total_preparation_duration.is_zero() {
         0.0
     } else {
-        transaction_count as f64 / total_preparation_duration.as_secs_f64()
+        f64::rounding_from(transaction_count) / total_preparation_duration.as_secs_f64()
     };
     info!(
         target: TARGET,

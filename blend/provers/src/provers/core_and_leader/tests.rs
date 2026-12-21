@@ -28,7 +28,7 @@ async fn proof_generation() {
     let mut core_and_leader_proofs_generator = RealCoreAndLeaderProofsGenerator::new(
         ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs: core_public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),
@@ -57,7 +57,7 @@ async fn proof_generation() {
                 // Membership of 1 -> only a single index can be included
                 expected_node_index: 0,
                 key_nullifier: verified_proof_of_quota.key_nullifier(),
-                total_membership_size: 1,
+                total_membership_size: 1.try_into().unwrap(),
             })
             .unwrap();
     }
@@ -79,7 +79,7 @@ async fn proof_generation() {
     core_and_leader_proofs_generator.override_settings(CoreProofsGeneratorSettings {
         common: ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs: leadership_public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),
@@ -111,7 +111,7 @@ async fn proof_generation() {
             .verify(&VerifyInputs {
                 expected_node_index: 0,
                 key_nullifier: verified_proof_of_quota.key_nullifier(),
-                total_membership_size: 1,
+                total_membership_size: 1.try_into().unwrap(),
             })
             .unwrap();
     }
@@ -129,7 +129,7 @@ async fn epoch_private_info() {
     let mut core_and_leader_proofs_generator = RealCoreAndLeaderProofsGenerator::new(
         ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs: core_public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),
@@ -144,7 +144,7 @@ async fn epoch_private_info() {
     core_and_leader_proofs_generator.override_settings(CoreProofsGeneratorSettings {
         common: ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs: leadership_public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),
@@ -177,7 +177,7 @@ async fn epoch_private_info() {
         .verify(&VerifyInputs {
             expected_node_index: 0,
             key_nullifier: verified_proof_of_quota.key_nullifier(),
-            total_membership_size: 1,
+            total_membership_size: 1.try_into().unwrap(),
         })
         .unwrap();
 
@@ -203,7 +203,7 @@ async fn epoch_private_info() {
             // Membership of 1 -> only a single index can be included
             expected_node_index: 0,
             key_nullifier: verified_proof_of_quota.key_nullifier(),
-            total_membership_size: 1,
+            total_membership_size: 1.try_into().unwrap(),
         })
         .unwrap();
 
@@ -212,7 +212,7 @@ async fn epoch_private_info() {
     core_and_leader_proofs_generator.override_settings(CoreProofsGeneratorSettings {
         common: ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs: core_public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),
@@ -240,7 +240,7 @@ async fn epoch_private_info() {
             // Membership of 1 -> only a single index can be included
             expected_node_index: 0,
             key_nullifier: verified_proof_of_quota.key_nullifier(),
-            total_membership_size: 1,
+            total_membership_size: 1.try_into().unwrap(),
         })
         .unwrap();
 }

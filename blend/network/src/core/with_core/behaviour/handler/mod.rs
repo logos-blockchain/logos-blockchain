@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroUsize,
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -123,7 +123,7 @@ impl ConnectionHandler {
         protocol_name: StreamProtocol,
         connection_details: (PeerId, ConnectionId),
         round_clock: RoundClock,
-        share_per_round: NonZeroU64,
+        share_per_round: NonZeroUsize,
         send_deadline: RoundCount,
         message_size: NonZeroUsize,
         upgrade_timeout: Duration,

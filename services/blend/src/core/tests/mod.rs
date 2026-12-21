@@ -1,6 +1,6 @@
 use core::{
     iter::once,
-    num::{NonZeroU32, NonZeroU64},
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 use std::{collections::VecDeque, sync::Arc};
@@ -17,6 +17,7 @@ use lb_blend::{
         input::EncapsulationInput,
         reward::{ActivityProof, BlendingToken, EpochBlendingTokenCollector},
     },
+    primitives::time::RoundCount,
     proofs::{
         quota::{VerifiedProofOfQuota, inputs::prove::public::LeaderInputs},
         selection::VerifiedProofOfSelection,
@@ -31,7 +32,7 @@ use lb_cryptarchia_engine::Era;
 use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
 use lb_key_management_system_service::keys::{Ed25519Key, Ed25519PublicKey, UnsecuredEd25519Key};
 use lb_poq::{CORE_MERKLE_TREE_HEIGHT, Quota};
-use lb_utils::math::PositiveRatio;
+use lb_utils::math::PositiveU32Ratio;
 use rand_chacha::ChaCha20Rng;
 use rayon::ThreadPoolBuilder;
 use tokio::{
@@ -204,7 +205,7 @@ async fn test_handle_incoming_blend_message() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -442,7 +443,7 @@ async fn test_duplicate_decapsulated_replica_handled_gracefully() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         // data_replication_factor: the panic is independent of this value; the
         // realistic trigger is the >1 replicas the service emits per message.
         1,
@@ -535,7 +536,7 @@ async fn test_handle_incoming_blend_message_with_invalid_poq() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -619,12 +620,12 @@ async fn test_handle_epoch_transition_expired() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // Set a long rounds_per_epoch to make the core quota large enough,
     // since we want the activity threshold to be sufficiently high.
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
+    settings.time.rounds_per_epoch = RoundCount::new(648_000.try_into().unwrap());
 
     // Create backend.
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -703,7 +704,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key,
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership, &settings);
@@ -791,7 +792,7 @@ async fn test_handle_epoch_event() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -948,7 +949,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -1054,7 +1055,7 @@ async fn transition_to_new_epoch_with_secret(
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -1181,7 +1182,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -1258,7 +1259,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1331,7 +1332,7 @@ async fn complete_old_epoch_after_main_loop_done() {
     // Create settings.
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1486,7 +1487,7 @@ async fn stop_on_empty_epoch() {
     // Create settings.
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1630,7 +1631,7 @@ async fn stop_on_non_empty_epoch_without_local_core_path() {
     // Create settings.
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1773,7 +1774,7 @@ async fn test_proof_generator_epoch_binding() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1923,7 +1924,7 @@ async fn test_initialize_recovers_matching_saved_state() {
     let (settings, local_node) = {
         let (mut settings, local_node) = settings(
             local_private_key.clone(),
-            u64::from(minimal_network_size).try_into().unwrap(),
+            usize::from(minimal_network_size).try_into().unwrap(),
             0,
         );
         // More than one layer, so the emission slots the recovery state counts
@@ -2134,12 +2135,12 @@ async fn test_initialize_submits_activity_proof_for_the_previous_epoch() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // A long epoch makes the core quota, and with it the activity threshold,
     // high enough for a single token to clear it.
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
+    settings.time.rounds_per_epoch = RoundCount::new(648_000.try_into().unwrap());
 
     // Saved under epoch 0; the node comes back up in epoch 1.
     let saved_epoch = 0.into();
@@ -2238,10 +2239,10 @@ async fn test_initialize_drops_activity_proof_older_than_one_epoch() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
+    settings.time.rounds_per_epoch = RoundCount::new(648_000.try_into().unwrap());
 
     let membership_info = MembershipInfo {
         membership: membership.clone(),
@@ -2331,14 +2332,14 @@ async fn spawn_core_watching_the_broadcasting_channel() -> (
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key,
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the proposal.
     // See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     settings.time.round_duration_in_seconds = FALLBACK_TEST_ROUND_IN_SECONDS;
     let deadline = Duration::from_secs(
         FALLBACK_TEST_ROUND_IN_SECONDS.get() * settings.max_data_message_delay_in_rounds().get(),
@@ -2506,14 +2507,14 @@ async fn a_proposal_arriving_before_the_pol_info_is_still_sent() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the proposal.
     // See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
@@ -2653,14 +2654,14 @@ async fn the_previous_epoch_keeps_releasing_under_its_own_epoch() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the queued
     // transaction. See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
     let (membership_stream, membership_sender) = new_stream();
@@ -2801,14 +2802,14 @@ async fn a_message_that_can_never_be_sent_does_not_block_the_rest() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the one this
     // test expects. See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
@@ -2929,7 +2930,7 @@ async fn a_transaction_awaiting_a_pow_solution_does_not_stall_the_event_loop() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so every message the service sends is one this test put
@@ -2939,9 +2940,9 @@ async fn a_transaction_awaiting_a_pow_solution_does_not_stall_the_event_loop() {
     // the scheduler floors its cover count at `Q_c / num_blend_layers = 0`.
     // Anything in `(0, 0.1]` gives the same quota, so the halfway point keeps
     // float drift well clear of either rounding boundary.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
     settings.scheduler.cover.message_frequency_per_round =
-        PositiveRatio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
@@ -3116,7 +3117,7 @@ async fn processing_does_not_verify_the_decapsulated_public_header_again() {
         ],
         PayloadType::Cover,
         PaddedPayloadBody::try_new(b"", PAYLOAD_BODY_SIZE).unwrap(),
-        2,
+        2.try_into().unwrap(),
     )
     .unwrap();
 

@@ -788,7 +788,7 @@ mod tests {
     async fn every_arrived_era_event_comes_before_any_inbound() {
         // Era events must be read before any other inbound events.
         let num_era_events = 10usize;
-        let mut era_events = stream::iter((1..=num_era_events as u16).map(new_era));
+        let mut era_events = stream::iter((1u16..).take(num_era_events).map(new_era));
         let mut housekeeping_ticks = stream::pending::<()>();
         let mut inbound_relay = stream::iter(["relay"]);
         let mut network_items = stream::iter([(1u8, "network")]);

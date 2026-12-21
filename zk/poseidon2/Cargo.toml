@@ -15,5 +15,9 @@ ark-ff       = { workspace = true }
 jf-poseidon2 = { features = ["bn254"], workspace = true }
 num-bigint   = { workspace = true }
 
+# Fails the build on targets that are not 64-bit.
+[target.'cfg(not(target_pointer_width = "64"))'.dependencies]
+lb-target-guard = { workspace = true }
+
 [lints]
 workspace = true

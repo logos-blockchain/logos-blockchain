@@ -15,3 +15,7 @@ workspace = true
 [dependencies]
 serde  = { features = ["alloc", "derive"], workspace = true }
 utoipa = { features = ["macros"], workspace = true }
+
+# Fails the build on targets that are not 64-bit.
+[target.'cfg(not(target_pointer_width = "64"))'.dependencies]
+lb-target-guard = { workspace = true }

@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use lb_binary_codec::canonical::codec_fixtures;
 use lb_blend_proofs::{
     quota::{PROOF_OF_QUOTA_SIZE, VerifiedProofOfQuota},
@@ -46,7 +48,13 @@ const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
         size <= u16::MAX as usize,
         "The largest proposal must fit a Blend payload."
     );
-    size as u16
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "The assertion above bounds the size."
+    )]
+    {
+        size as u16
+    }
 };
 
 /// The layout of the fixture messages: three blending headers, and bodies of
@@ -56,7 +64,7 @@ const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
 /// Three fix every index a blending header takes.
 #[cfg(test)]
 pub const FIXTURE_LAYOUT: crate::encap::MessageLayout = crate::encap::MessageLayout {
-    num_blend_layers: core::num::NonZeroU64::new(3).unwrap(),
+    num_blend_layers: NonZeroUsize::new(3).unwrap(),
     payload_body_size: FIXTURE_PAYLOAD_BODY_SIZE,
 };
 
@@ -108,14 +116,14 @@ codec_fixtures!(
 
 codec_fixtures!(
     EncapsulatedPrivateHeader,
-    context = core::num::NonZeroU64::new(1).unwrap(),
+    context = NonZeroUsize::MIN,
     Self::try_initialize(
         &[EncapsulationInput::new(
             UnsecuredEd25519Key::from_bytes(&[1u8; 32]),
             &UnsecuredEd25519Key::from_bytes(&[2u8; 32]).public_key(),
             VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
             VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
-        )], 1
+        )], NonZeroUsize::MIN
     ).unwrap() => "4dae9924a82e556016ec8c8bdaed5c9a29f15a0416de425824af612aaca37d11dea380adda739239ab99e3e6f956a758bfb6a4ee0696fe1c51440e14eb187f18d83cb0ebec9110deb16dd5992b178558a2d3501e89114346ed0abb219bdcfd6c98d4930afa67d033bc1c88764fc821bd8ef23df822e34ac57bb6104c733d29ba4b06b93be7c9bbd3903fa67a3c082c1f1baf9e9601dd2508b5a0ea011abdff9dfccca8a9a3f9e5b7e39508e40e1c4672ce0f1911df0cfdcde1e40dc68a29dd62dda93d6eb0073cb1a5790697db3dfee897427383a047ae9dcd687efecc180ee172a390f0e098ea1e22f4a5adf7b77ccffcfade0b7907428e0c40aa29476b608e95688b8f24ea30631c099907359f978708ce5c7004cdd13ab3cc0c150178ebd1c7"
 );
 
@@ -208,7 +216,7 @@ fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
                 &inputs,
                 PayloadType::BlockProposal,
                 payload_body,
-                inputs.len(),
+                NonZeroUsize::new(inputs.len()).expect("inputs are non-empty"),
             )
             .expect("inputs are non-empty"),
             // Fixed stand-ins for `try_new`'s randomly-sampled outer-sender identity.

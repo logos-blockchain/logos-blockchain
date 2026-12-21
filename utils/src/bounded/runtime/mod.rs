@@ -62,8 +62,7 @@ impl RuntimeMax for u32 {
     const MAX: Self = Self::MAX;
 
     fn to_usize(self) -> usize {
-        self.try_into()
-            .expect("usize should be able to hold u32 on this platform")
+        self as usize
     }
 }
 

@@ -1,8 +1,10 @@
-use core::{
-    cell::RefCell,
-    num::{NonZeroU32, NonZeroU128},
+use core::{cell::RefCell, num::NonZeroU32};
+use std::{
+    num::{NonZeroU64, NonZeroUsize},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
 };
-use std::{num::NonZeroU64, pin::Pin, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures::{Stream, StreamExt as _, stream, stream::BoxStream};
@@ -12,6 +14,7 @@ use lb_blend::{
         encap::{ProofsVerifier, validated::EncapsulatedMessageWithVerifiedPublicHeader},
         reward,
     },
+    primitives::time::RoundCount,
     proofs::{
         quota::{
             ProofOfQuota, VerifiedProofOfQuota,
@@ -35,14 +38,14 @@ use lb_blend::{
     },
 };
 use lb_chain_service::Epoch;
-use lb_core::crypto::ZkHash;
+use lb_core::{blend::DataMessageQuotas, crypto::ZkHash};
 use lb_cryptarchia_engine::Era;
 use lb_groth16::{AdditiveGroup as _, Fr, fr_from_bytes_unchecked, fr_to_bytes};
 use lb_key_management_system_service::keys::{Ed25519PublicKey, UnsecuredEd25519Key};
 use lb_network_service::{backends::NetworkBackend, message::BackendNetworkMsg};
 use lb_poq::{CorePathAndSelectors, KeyIndex};
 use lb_sdp_service::SdpMessage;
-use lb_utils::math::PositiveRatio;
+use lb_utils::math::PositiveU32Ratio;
 use overwatch::{
     overwatch::{OverwatchHandle, commands::OverwatchCommand},
     services::{ServiceData, relay::OutboundRelay, state::StateUpdater},
@@ -97,25 +100,26 @@ pub const ZK_KEY_ID: &str = "test-key";
 /// `local_private_key`.
 pub fn settings(
     local_private_key: UnsecuredEd25519Key,
-    minimum_network_size: NonZeroU64,
-    data_replication_factor: u64,
+    minimum_network_size: NonZeroUsize,
+    data_replication_factor: usize,
 ) -> (BlendConfig, RuntimeComponents) {
     (
         BlendConfig {
             scheduler: EraSchedulerSettings {
                 cover: EraCoverTrafficSettings {
-                    message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
+                    message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
                     replication_factor: 0,
                 },
                 delayer: EraMessageDelayerSettings {
-                    maximum_release_delay_in_rounds: 1.try_into().unwrap(),
+                    maximum_release_delay_in_rounds: RoundCount::new(1.try_into().unwrap()),
                 },
             },
             time: timing_settings(),
-            num_blend_layers: NonZeroU64::try_from(1).unwrap(),
+            num_blend_layers: NonZeroUsize::MIN,
             payload_body_size: PAYLOAD_BODY_SIZE,
             minimum_network_size,
-            data_replication_factor,
+            data_message_quotas: DataMessageQuotas::new(NonZeroUsize::MIN, data_replication_factor)
+                .unwrap(),
             activity_threshold_sensitivity: 1,
         },
         RuntimeComponents {
@@ -143,21 +147,21 @@ pub fn seeded_release_delay_rng() -> ChaCha20Rng {
 
 pub fn timing_settings() -> EraTimingSettings {
     EraTimingSettings {
-        core_handshake_deadline_in_rounds: NonZeroU128::new(2).unwrap(),
-        network_absorption_in_rounds: NonZeroU64::new(2).unwrap(),
-        rounds_per_epoch: 10.try_into().unwrap(),
+        core_handshake_deadline_in_rounds: RoundCount::new(2.try_into().unwrap()),
+        network_absorption_in_rounds: RoundCount::new(2.try_into().unwrap()),
+        rounds_per_epoch: RoundCount::new(10.try_into().unwrap()),
         round_duration_in_seconds: 1.try_into().unwrap(),
-        rounds_per_observation_window: 5.try_into().unwrap(),
+        rounds_per_observation_window: RoundCount::new(5.try_into().unwrap()),
         epoch_transition_period: Duration::from_secs(1),
     }
 }
 
 pub fn scheduler_settings(
     timing_settings: &EraTimingSettings,
-    num_blend_layers: NonZeroU64,
+    num_blend_layers: NonZeroUsize,
 ) -> message_scheduler::Settings {
     message_scheduler::Settings {
-        maximum_release_delay_in_rounds: NonZeroU64::try_from(1).unwrap(),
+        maximum_release_delay_in_rounds: RoundCount::new(NonZeroU64::try_from(1).unwrap()),
         round_duration: Duration::from_secs(timing_settings.round_duration_in_seconds.get()),
         rounds_per_epoch: timing_settings.rounds_per_epoch,
         num_blend_layers,
@@ -462,7 +466,7 @@ pub fn new_epoch_info(
     membership: Membership<NodeId>,
     settings: &BlendConfig,
 ) -> CoreEpochPublicInfo<NodeId> {
-    let core_quota = settings.epoch_core_quota(membership.size());
+    let core_quota = settings.epoch_core_quota(NonZeroUsize::new(membership.size()).unwrap());
     CoreEpochPublicInfo {
         poq_pow_public_inputs: PowInputs::disabled(),
         epoch,
@@ -474,7 +478,7 @@ pub fn new_epoch_info(
         poq_leadership_public_inputs: LeaderInputs {
             pol_eligible_aged: ZkHash::ZERO,
             pol_epoch_nonce: fr_from_bytes_unchecked(&epoch.into_inner().to_le_bytes()),
-            message_quota: settings.epoch_leadership_quota(),
+            message_quota: settings.data_message_quotas.leadership(),
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
             pol_window_first_slot: 0,
@@ -519,7 +523,6 @@ pub fn reward_epoch_info(public_info: &CoreEpochPublicInfo<NodeId>) -> reward::E
         public_info.poq_core_public_inputs.quota,
         1,
     )
-    .expect("epoch info must be created successfully")
 }
 
 thread_local! {

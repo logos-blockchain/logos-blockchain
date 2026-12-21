@@ -307,14 +307,14 @@ impl NullifierStorage {
 /// created after its snapshot was taken, does not bound the floor of that set.
 pub fn retention_floors<'a>(
     kept: impl IntoIterator<Item = &'a CryptarchiaLedger>,
-) -> HashMap<NoteSetIndex, u64> {
+) -> HashMap<NoteSetIndex, usize> {
     let mut floors = HashMap::new();
     for state in kept {
         for note_sets in held_note_sets(state) {
             for (index, len) in note_sets.nullifier_lens() {
                 floors
                     .entry(index)
-                    .and_modify(|floor: &mut u64| *floor = (*floor).min(len))
+                    .and_modify(|floor: &mut usize| *floor = (*floor).min(len))
                     .or_insert(len);
             }
         }
@@ -588,7 +588,7 @@ mod tests {
     // The nullifier tree of `set` reads as `oracle` does.
     fn check_set(name: &str, set: &NoteSet, oracle: &Oracle, probes: &[u64]) {
         let tree = set.nullifiers();
-        assert_eq!(tree.len(), oracle.len() as u64, "len of {name}");
+        assert_eq!(tree.len(), oracle.len(), "len of {name}");
         assert_eq!(
             set.nullifier_root().unwrap(),
             oracle.root(),
@@ -602,7 +602,7 @@ mod tests {
             );
             let low = tree.low_leaf(&probe).unwrap();
             assert_eq!(
-                low.map(|low| (low.index.as_u64(), low.leaf)),
+                low.map(|low| (low.index.as_usize(), low.leaf)),
                 oracle.low_leaf(&probe).map(|(index, leaf)| (index, *leaf)),
                 "low leaf of {probe} in {name}"
             );
@@ -1064,7 +1064,7 @@ mod tests {
         );
         assert_eq!(
             retention_floors([chain.state(&tip)])[&LEDGER_SET],
-            snapshot_oracle.len() as u64
+            snapshot_oracle.len()
         );
 
         // The next snapshots replace it: once no kept state holds the old one,
