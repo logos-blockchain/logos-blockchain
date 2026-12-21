@@ -4,7 +4,7 @@ pub mod protocols;
 use std::{
     convert::Infallible,
     net::IpAddr,
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroU64},
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -286,9 +286,8 @@ impl State {
         lease_duration_seconds: NonZeroU32,
         renewal_delay_fraction: PositiveF64,
     ) -> Self {
-        let renewal_delay = Duration::from_secs_f64(
-            f64::from(lease_duration_seconds.get()) * renewal_delay_fraction.get(),
-        );
+        let renewal_delay = Duration::from_secs(NonZeroU64::from(lease_duration_seconds).get())
+            .mul_f64(renewal_delay_fraction.get());
 
         Self::Active(ActiveState {
             local_address,

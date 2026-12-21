@@ -309,10 +309,18 @@ fn propagation_budget(
     margin_factor: f64,
 ) -> Duration {
     let parameters = deployment.genesis_era_parameters();
+    // A slot holds a block with probability `f`, so blocks come every `1/f`
+    // slots.
+    let slot_activation_coeff = &parameters.cryptarchia.slot_activation_coeff;
     let proposal_interval = parameters
         .time
         .slot_duration()
-        .div_f64(parameters.cryptarchia.slot_activation_coeff.as_f64());
+        .checked_mul(slot_activation_coeff.denominator.get())
+        .and_then(|duration| duration.checked_div(slot_activation_coeff.numerator))
+        .expect(
+            "`f` is a proper fraction, so its numerator is not zero, and a slot times its \
+             denominator is far below the largest `Duration`.",
+        );
 
     let blend_latency =
         if blend_network_size < parameters.blend.common.minimum_network_size.inner().get() {

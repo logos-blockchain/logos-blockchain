@@ -128,35 +128,12 @@ impl NonNegativeU64Ratio {
     };
 
     #[must_use]
-    pub const fn new(numerator: u64, denominator: NonZeroU64) -> Option<Self> {
-        if fits_in_f64(numerator) {
-            Some(Self {
-                numerator,
-                denominator,
-            })
-        } else {
-            None
+    pub const fn new(numerator: u64, denominator: NonZeroU64) -> Self {
+        Self {
+            numerator,
+            denominator,
         }
     }
-
-    /// An approximation for display and statistics: protocol arithmetic uses
-    /// the numerator and the denominator.
-    #[must_use]
-    pub const fn as_f64(&self) -> f64 {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "Constructor checks if the numerator fits in f64."
-        )]
-        {
-            self.numerator as f64 / self.denominator.get() as f64
-        }
-    }
-}
-
-/// Whether `value` converts to an `f64` without rounding.
-#[must_use]
-const fn fits_in_f64(value: u64) -> bool {
-    value == 0 || (value >> value.trailing_zeros()) < (1 << f64::MANTISSA_DIGITS)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]
@@ -176,13 +153,6 @@ impl NonNegativeU32Ratio {
             denominator,
         }
     }
-
-    /// An approximation for display and statistics: protocol arithmetic uses
-    /// the numerator and the denominator.
-    #[must_use]
-    pub const fn as_f64(&self) -> f64 {
-        self.numerator as f64 / self.denominator.get() as f64
-    }
 }
 
 /// A fraction strictly between 0 and 1: a proper fraction other than zero.
@@ -197,11 +167,7 @@ impl ProperU64Fraction {
         if numerator == 0 || numerator >= denominator.get() {
             return None;
         }
-        if let Some(inner) = NonNegativeU64Ratio::new(numerator, denominator) {
-            Some(Self(inner))
-        } else {
-            None
-        }
+        Some(Self(NonNegativeU64Ratio::new(numerator, denominator)))
     }
 
     #[must_use]
@@ -297,11 +263,7 @@ impl PositiveU64Ratio {
         if numerator == 0 {
             return None;
         }
-        if let Some(inner) = NonNegativeU64Ratio::new(numerator, denominator) {
-            Some(Self(inner))
-        } else {
-            None
-        }
+        Some(Self(NonNegativeU64Ratio::new(numerator, denominator)))
     }
 
     #[must_use]

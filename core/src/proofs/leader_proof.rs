@@ -598,13 +598,15 @@ pub mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    use std::{num::NonZeroU64, str::FromStr as _};
+    use std::{
+        num::{NonZeroU32, NonZeroU64, NonZeroU128},
+        str::FromStr as _,
+    };
 
     use ark_ff::Field as _;
     use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
     use lb_pol::LotteryConstants;
-    use lb_utils::math::ProperU32Fraction;
-    use num_traits::ToPrimitive as _;
+    use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
     use rand::Rng as _;
 
     use super::*;
@@ -626,48 +628,77 @@ mod tests {
         ));
     }
 
-    /// Compute the Hoeffding sample size:
+    /// `ln 2 < 69_315 / 100_000`: `ln 2 = 0.693147...`.
+    const LN_2_UPPER_BOUND: (u128, u128) = (69_315, 100_000);
+
+    const PERCENT: NonZeroU32 = NonZeroU32::new(100).unwrap();
+
+    /// Compute the Hoeffding sample size for a tolerance `eps` and a failure
+    /// probability `alpha = 1 / alpha_inverse`:
     ///     n >= (1 / (2 * eps^2)) * ln(2/alpha)
     /// <https://en.wikipedia.org/wiki/Hoeffding's_inequality>
-    fn hoeffding_sample_size(eps: f64, alpha: f64) -> u32 {
-        assert!(eps > 0.0 && eps < 1.0, "eps must be in (0,1)");
-        assert!(alpha > 0.0 && alpha < 1.0, "alpha must be in (0,1)");
-        let n = (1.0 / (2.0 * eps * eps)) * (2.0 / alpha).ln();
-        n.ceil()
-            .to_u32()
+    /// It bounds `ln(2/alpha) = log2(2/alpha) * ln 2` from above by
+    /// `(⌊log2(2/alpha)⌋ + 1) * 0.69315`, so the sample is never smaller than
+    /// the inequality asks.
+    fn hoeffding_sample_size(eps: NonNegativeU32Ratio, alpha_inverse: u64) -> u32 {
+        assert!(
+            eps.numerator > 0 && eps.numerator < eps.denominator.get(),
+            "eps must be in (0,1)"
+        );
+        assert!(alpha_inverse > 1, "alpha must be in (0,1)");
+        let log2_upper_bound = u128::from(alpha_inverse.strict_mul(2).ilog2().strict_add(1));
+        let (ln_2_numerator, ln_2_denominator) = LN_2_UPPER_BOUND;
+        let eps_numerator = u128::from(eps.numerator);
+        let eps_denominator = NonZeroU128::from(eps.denominator).get();
+        // n >= ln(2/alpha) * eps_denominator^2 / (2 * eps_numerator^2)
+        log2_upper_bound
+            .strict_mul(ln_2_numerator)
+            .strict_mul(eps_denominator.strict_pow(2))
+            .div_ceil(
+                ln_2_denominator
+                    .strict_mul(2)
+                    .strict_mul(eps_numerator.strict_pow(2)),
+            )
+            .try_into()
             .expect("The sample size must fit in a `u32`.")
     }
 
-    /// Runs the generator `n` times and returns the observed success rate.
-    fn empirical_rate(n: u32, f: impl Fn() -> bool) -> f64 {
-        let mut k: u32 = 0;
-        for _ in 0..n {
-            if f() {
-                k += 1;
-            }
-        }
-        f64::from(k) / f64::from(n)
+    /// Runs the generator `n` times and returns how many runs succeeded.
+    fn successes(n: u32, f: impl Fn() -> bool) -> u32 {
+        u32::try_from((0..n).filter(|_| f()).count()).expect("At most `n` runs succeed.")
     }
 
-    fn check_prob(target: f64, f: impl Fn() -> bool) {
-        let eps = if target < 0.1 {
-            0.01 // tight tolerance for low target (±1%p)
+    fn check_prob(target: NonNegativeU32Ratio, f: impl Fn() -> bool) {
+        let target_numerator = u128::from(target.numerator);
+        let target_denominator = NonZeroU128::from(target.denominator).get();
+        let eps = if target_numerator.strict_mul(10) < target_denominator {
+            NonNegativeU32Ratio::new(1, PERCENT) // tight tolerance for low target (±1%p)
         } else {
-            0.08 // loose tolerance for high target (±8%p)
+            NonNegativeU32Ratio::new(8, PERCENT) // loose tolerance for high target (±8%p)
         };
 
         let n = hoeffding_sample_size(
             eps,
             // fails with probability at most 1e-6 if the observed rate is within EPS of target
-            1e-6,
+            1_000_000,
         );
         println!("Sampling n = {n}");
 
-        let observed = empirical_rate(n, f);
+        let k = successes(n, f);
 
+        // `|k/n - target| <= eps`, with both sides multiplied by
+        // `n * target_denominator * eps_denominator`.
+        let (eps_numerator, eps_denominator) = (eps.numerator, eps.denominator);
+        let samples = u128::from(n);
+        let deviation = u128::from(k)
+            .strict_mul(target_denominator)
+            .abs_diff(target_numerator.strict_mul(samples));
         assert!(
-            (observed - target).abs() <= eps,
-            "Rate out of tolerance: observed={observed:.6}, target={target:.6}, eps={eps:.6}, n={n}"
+            deviation.strict_mul(NonZeroU128::from(eps_denominator).get())
+                <= u128::from(eps_numerator)
+                    .strict_mul(samples)
+                    .strict_mul(target_denominator),
+            "Rate out of tolerance: observed={k}/{n}, target={target_numerator}/{target_denominator}, eps={eps_numerator}/{eps_denominator}, n={n}"
         );
     }
 
@@ -719,7 +750,7 @@ mod tests {
         let constants = LotteryConstants::new(slot_activation_coeff).unwrap();
 
         // winning rate of all the stake should be ~ active slot coeff
-        check_prob(slot_activation_coeff.as_f64(), || {
+        check_prob(slot_activation_coeff.get(), || {
             let (public, note_id, sk) = rand_inputs(&constants);
             public.check_winning(1, note_id, sk)
         });

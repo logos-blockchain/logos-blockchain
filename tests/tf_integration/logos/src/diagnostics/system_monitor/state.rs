@@ -107,7 +107,7 @@ impl SampleWindow {
         self.samples.len()
     }
 
-    pub(super) fn norm_load_history(&self) -> Option<String> {
+    pub(super) fn load1_history(&self) -> Option<String> {
         if self.samples.len() <= 1 {
             return None;
         }
@@ -115,7 +115,7 @@ impl SampleWindow {
         Some(
             self.samples
                 .iter()
-                .map(super::summary::format_sample_norm_load1)
+                .map(super::summary::format_sample_load1)
                 .collect::<Vec<_>>()
                 .join(", "),
         )

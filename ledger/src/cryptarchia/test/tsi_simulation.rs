@@ -37,9 +37,9 @@ use lb_core::{
     sdp::Declarations,
 };
 use lb_cryptarchia_engine::{Branch, Cryptarchia, Slot, State, UncleSlots};
-use lb_groth16::{AdditiveGroup as _, Fr};
+use lb_groth16::{AdditiveGroup as _, Fr, fr_random};
 use lb_key_management_system_keys::keys::ZkKey;
-use lb_utils::{math::PositiveU32Ratio, num::RoundingFrom as _};
+use lb_utils::math::PositiveU32Ratio;
 use num_bigint::BigUint;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
@@ -105,7 +105,7 @@ fn uncle_references_mitigate_the_stake_inference_gap() {
                 seed: SEED,
             });
             println!(
-                "{:>9.2} {:>14} {:>13} {:>16} {:>11} {:>13} {:>15} {:>+7.2}%",
+                "{:>9.2} {:>14} {:>13} {:>16} {:>11} {:>13} {:>15} {:>7}%",
                 fork_rate,
                 uncle_enabled,
                 outcome.total_blocks,
@@ -113,7 +113,7 @@ fn uncle_references_mitigate_the_stake_inference_gap() {
                 outcome.uncle_refs,
                 TOTAL_STAKE,
                 outcome.inferred_total_stake,
-                outcome.error() * 100.0
+                outcome.error_percentage()
             );
         }
     }
@@ -136,11 +136,22 @@ struct Outcome {
 }
 
 impl Outcome {
-    /// How far the inferred stake sits from [`TOTAL_STAKE`], negative when it
-    /// underestimates.
-    fn error(&self) -> f64 {
-        let total_stake = f64::rounding_from(TOTAL_STAKE);
-        (f64::rounding_from(self.inferred_total_stake) - total_stake) / total_stake
+    /// How far the inferred stake sits from [`TOTAL_STAKE`], in hundredths of
+    /// a percent of it rounded toward zero, negative when it underestimates.
+    fn error_in_basis_points(&self) -> i128 {
+        i128::from(self.inferred_total_stake)
+            .strict_sub(i128::from(TOTAL_STAKE))
+            .strict_mul(10_000)
+            .strict_div(i128::from(TOTAL_STAKE))
+    }
+
+    /// [`Self::error_in_basis_points`] as a signed percentage with two
+    /// decimals.
+    fn error_percentage(&self) -> String {
+        let error = self.error_in_basis_points();
+        let sign = if error < 0 { '-' } else { '+' };
+        let magnitude = error.unsigned_abs();
+        format!("{sign}{}.{:02}", magnitude / 100, magnitude % 100)
     }
 }
 
@@ -280,18 +291,21 @@ fn current_estimated_total_stake(
         .total_stake
 }
 
-/// Runs the lottery of the only leader, who holds [`TOTAL_STAKE`].
+/// Runs the lottery of the only leader, who holds [`TOTAL_STAKE`], as the
+/// Proof of Leadership does: the leader wins if its ticket is below the
+/// threshold `v·(t₀ + t₁·v)`, where
+/// - v: the stake of the leader
+/// - t₀, t₁: the lottery values of the estimated total stake
 ///
-/// The winning probability is `1 - (1-f)^(v/S)`, where
-/// - f: the slot activation coefficient
-/// - v: the stake of a leader
-/// - S: the estimated total stake
+/// The ticket, a hash in the protocol, is drawn uniformly from the field.
 fn slot_won(config: &Config, total_stake_estimate: NonZeroU64, rng: &mut StdRng) -> bool {
-    let slot_activation_coeff = config.consensus_config.slot_activation_coeff().as_f64();
-    let winning_prob = 1.0
-        - (1.0 - slot_activation_coeff)
-            .powf(f64::rounding_from(TOTAL_STAKE) / f64::rounding_from(total_stake_estimate.get()));
-    rng.random_bool(winning_prob)
+    let (t0, t1) = config
+        .consensus_config
+        .lottery_constants()
+        .compute_lottery_values(total_stake_estimate);
+    let stake = Fr::from(TOTAL_STAKE);
+    let threshold = stake * (t0 + t1 * stake);
+    BigUint::from(fr_random(rng)) < BigUint::from(threshold)
 }
 
 /// Picks the parent of a new block: the honest tip, or a diverging one with
