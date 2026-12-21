@@ -44,7 +44,7 @@ The version is pinned in `.pre-commit-config.yaml` and `.github/workflows/code-c
 
 PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), e.g.
 `fix(sdp): release the funding notes`. CI checks this.
-The type must be one of `feat`, `fix`, `docs`, `test`, `ci`, `refactor`, `perf`, `chore` or `revert`.
+The type must be one of `feat`, `fix`, `docs`, `test`, `ci`, `build`, `refactor`, `perf`, `style`, `chore` or `revert`.
 The scope is optional.
 
 ## Logging Guidelines

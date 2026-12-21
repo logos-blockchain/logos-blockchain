@@ -31,7 +31,7 @@ jobs:
       - name: Validate and Label
         uses: ytanikin/pr-conventional-commits@639145d78959c53c43112365837e3abd21ed67c1 # 1.5.2
         with:
-          task_types: '["feat","fix","docs","test","ci","refactor","perf","chore","revert"]'
-          custom_labels: '{"feat": "feature", "fix": "fix", "docs": "documentation", "test": "test", "ci": "CI/CD", "refactor": "refactor", "perf": "performance", "chore": "chore", "revert": "revert", "wip": "WIP"}'
+          task_types: '["feat","fix","docs","test","ci","build","refactor","perf","style","chore","revert"]'
+          custom_labels: '{"feat": "feature", "fix": "fix", "docs": "documentation", "test": "test", "ci": "CI/CD", "build": "build", "refactor": "refactor", "perf": "performance", "style": "style", "chore": "chore", "revert": "revert", "wip": "WIP"}'
           add_label: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           add_scope_label: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
