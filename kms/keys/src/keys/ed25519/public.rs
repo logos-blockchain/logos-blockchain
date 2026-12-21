@@ -448,6 +448,17 @@ mod tests {
         let _key = PublicKey::from_secret_key_unchecked(VerifyingKey::from_bytes(&bytes).unwrap());
     }
 
+    /// The neutral element is torsion-free and weak: the assertion refuses it
+    /// too.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the public key of a secret key is of prime order")]
+    fn the_unchecked_constructor_asserts_the_key_is_not_weak_in_debug_builds() {
+        let neutral = EIGHT_TORSION[0].compress().to_bytes();
+        let _key =
+            PublicKey::from_secret_key_unchecked(VerifyingKey::from_bytes(&neutral).unwrap());
+    }
+
     #[test]
     fn mixed_order_keys_are_rejected_on_every_route_in() {
         for bytes in mixed_order_keys() {
