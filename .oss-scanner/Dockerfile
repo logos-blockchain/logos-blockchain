@@ -34,7 +34,7 @@ ENV RAPIDSNARK_LIB_DIR=/opt/rapidsnark/lib
 # The circuits' -sys crates download into ~/.cache/logos/blockchain, which every configuration shares. Download it with
 # one of them first: unpacked while the others' build scripts already run, it would look changed to them, and the
 # first cargo command in a scan would rebuild most of the node.
-RUN cargo build --locked --release -p logos-blockchain-circuits-signature-sys
+RUN cargo build --locked --release -p logos-blockchain-circuits-transfer-sys
 
 # Everything cargo needs is fetched. From here on it must not try to reach a registry.
 ENV CARGO_NET_OFFLINE=true
