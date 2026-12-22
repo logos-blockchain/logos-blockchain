@@ -278,7 +278,9 @@ Feature: Transactions
       | 5             | 2           | 6000         |
       | 7             | 0           | 0            |
       | 8             | 0           | 0            |
-    And I have a cluster with capacity of 5 nodes
+    # Genesis leader notes are assigned in startup order. Include the burn
+    # pair so both active forks always start with two leaders.
+    And I have a cluster with capacity of 6 nodes
     And no nodes are declared as blend providers
     And we use IBD peers
     And all peers must be mode online after startup in 30 seconds
