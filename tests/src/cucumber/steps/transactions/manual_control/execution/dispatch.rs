@@ -80,22 +80,26 @@ pub async fn execute_coin_splits_all_user_wallets(
         .iter()
         .map(|w| w.wallet_name.clone())
         .collect();
+
     if wallet_names.len() < 2 {
         return Err(StepError::InvalidArgument {
             message: "coin split for all user wallets requires at least two wallets".to_owned(),
         });
     }
+
     wallet_names.sort();
-    let mut available_utxos = current_available_utxos_for_user_wallets(world, step).await?;
+    let value_per_split = outputs as u64 * value;
 
     for wallet_name in &wallet_names {
+        let mut available_utxos = WalletUtxos::new();
+
         let best_node_info = sync::wait_wallet_send_ready(
             world,
             step,
             wallet_name,
             180,
-            splits_per_wallet as u64 * outputs as u64 * value,
-            WalletSendReadiness::TotalValueOnly,
+            splits_per_wallet as u64 * value_per_split,
+            WalletSendReadiness::for_transactions(splits_per_wallet, value_per_split),
             &mut available_utxos,
             &HashSet::new(),
         )
