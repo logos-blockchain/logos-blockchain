@@ -460,7 +460,7 @@ mod tests {
 
     use lb_groth16::Fr;
     use lb_key_management_system_service::keys::Ed25519Key;
-    use lb_wallet_service::{WalletMsg, WalletService};
+    use lb_wallet_service::{KnownAddress, KnownAddressKind, WalletMsg, WalletService};
     use overwatch::services::relay::OutboundRelay;
     use tokio::sync::mpsc;
 
@@ -504,7 +504,12 @@ mod tests {
         let wallet_task = tokio::spawn(async move {
             while let Some(WalletMsg::GetKnownAddresses { resp_tx }) = wallet_receiver.recv().await
             {
-                resp_tx.send(Ok(vec![tracked_key])).unwrap();
+                resp_tx
+                    .send(Ok(vec![KnownAddress {
+                        public_key: tracked_key,
+                        kind: KnownAddressKind::Account,
+                    }]))
+                    .unwrap();
             }
         });
 

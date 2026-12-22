@@ -274,7 +274,7 @@ pub enum WalletMsg {
         resp_tx: Sender<Result<TipResponse<ChannelWithdrawal>, WalletServiceError>>,
     },
     GetKnownAddresses {
-        resp_tx: Sender<Result<Vec<ZkPublicKey>, WalletServiceError>>,
+        resp_tx: Sender<Result<Vec<KnownAddress>, WalletServiceError>>,
     },
     GetTxContext {
         block_id: Option<HeaderId>,
@@ -298,6 +298,21 @@ pub type ProvenFunding = (Ops, Option<OpProof>);
 pub struct TipResponse<R> {
     pub tip: HeaderId,
     pub response: R,
+}
+
+/// What a key of the wallet is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KnownAddressKind {
+    /// A key from the settings.
+    Account,
+    /// A key that proof-of-work rewards are paid to.
+    PowReward,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KnownAddress {
+    pub public_key: ZkPublicKey,
+    pub kind: KnownAddressKind,
 }
 
 // An owned note of the aged snapshot, with the key that spends it.
@@ -1171,7 +1186,9 @@ where
                 }
             }
             WalletMsg::GetKnownAddresses { resp_tx } => {
-                Self::get_known_addresses(state.wallet(), resp_tx);
+                if resp_tx.send(Ok(state.known_addresses())).is_err() {
+                    debug!(target: LOG_TARGET, "Failed to respond to GetKnownAddresses");
+                }
             }
             WalletMsg::GetTxContext { block_id, resp_tx } => {
                 Self::get_tx_context(block_id, resp_tx, cryptarchia, era_settings.gas_profile)
@@ -1628,7 +1645,7 @@ where
                 .await
                 .map_err(|_| WalletServiceError::KmsApi(error))?;
         }
-        state.add_known_key(pk, key_id);
+        state.add_reward_key(pk, key_id);
         Ok(pk)
     }
 
@@ -2300,16 +2317,6 @@ where
     ) {
         if let Err(msg) = tx.send(Err(err)) {
             debug!(target: LOG_TARGET, msg = ?msg, "Wallet failed to send error response");
-        }
-    }
-
-    fn get_known_addresses(
-        wallet: &Wallet,
-        tx: Sender<Result<Vec<ZkPublicKey>, WalletServiceError>>,
-    ) {
-        let response: Vec<_> = wallet.known_keys().keys().copied().collect();
-        if let Err(e) = tx.send(Ok(response)) {
-            debug!(target: LOG_TARGET, err = ?e, "Failed to send known addresses response");
         }
     }
 
