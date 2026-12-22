@@ -17,6 +17,7 @@ use crate::api::{
     path = paths::ZK_CHANNEL_PREPARE_DEPOSIT,
     responses(
         (status = 200, description = "Signed ZK channel deposit; not submitted"),
+        (status = 400, description = "Required fee exceeds max_tx_fee", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]

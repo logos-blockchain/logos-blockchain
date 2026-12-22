@@ -104,6 +104,7 @@ pub async fn sign_tx_ed25519(
     path = paths::wallet::FUND,
     responses(
         (status = 200, description = "Funded transaction with fee transfer proof"),
+        (status = 400, description = "Required fee exceeds max_tx_fee", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
