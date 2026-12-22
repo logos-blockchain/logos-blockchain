@@ -224,13 +224,64 @@ pub mod import {
     }
 }
 
+pub mod known_addresses {
+    use lb_key_management_system_keys::keys::ZkPublicKey;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum KnownAddressKind {
+        Account,
+        PowReward,
+    }
+
+    /// A key the wallet holds, with what it is for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct KnownAddressResponseBody {
+        pub public_key: ZkPublicKey,
+        pub kind: KnownAddressKind,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use lb_core::mantle::{Note, note_set::NoteSetIndex};
     use lb_groth16::Fr;
     use lb_key_management_system_keys::keys::ZkPublicKey;
 
-    use super::import::WalletImportNoteRequestBody;
+    use super::{
+        import::WalletImportNoteRequestBody,
+        known_addresses::{KnownAddressKind, KnownAddressResponseBody},
+    };
+
+    #[test]
+    fn known_address_kinds_serialize_in_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&KnownAddressKind::Account).unwrap(),
+            r#""account""#
+        );
+        assert_eq!(
+            serde_json::to_string(&KnownAddressKind::PowReward).unwrap(),
+            r#""pow_reward""#
+        );
+    }
+
+    #[test]
+    fn known_address_body_round_trips() {
+        let body = KnownAddressResponseBody {
+            public_key: ZkPublicKey::new(Fr::from(7u64)),
+            kind: KnownAddressKind::PowReward,
+        };
+        let decoded: KnownAddressResponseBody =
+            serde_json::from_str(&serde_json::to_string(&body).unwrap()).unwrap();
+        assert_eq!(
+            decoded,
+            KnownAddressResponseBody {
+                public_key: ZkPublicKey::new(Fr::from(7u64)),
+                kind: KnownAddressKind::PowReward,
+            }
+        );
+    }
 
     #[test]
     fn import_note_body_round_trips() {

@@ -30,8 +30,8 @@ use overwatch::{
 use tokio::sync::oneshot::{self, error::RecvError};
 
 use crate::{
-    AgedNote, ChannelStep, ChannelStepRequest, ChannelWithdrawal, LeaderAgedNotesInfo, TipResponse,
-    WalletMsg, WalletServiceError, WalletServiceSettings,
+    AgedNote, ChannelStep, ChannelStepRequest, ChannelWithdrawal, KnownAddress,
+    LeaderAgedNotesInfo, TipResponse, WalletMsg, WalletServiceError, WalletServiceSettings,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -115,6 +115,15 @@ where
     }
 
     pub async fn get_known_addresses(&self) -> Result<Vec<ZkPublicKey>, WalletApiError> {
+        Ok(self
+            .get_known_addresses_labeled()
+            .await?
+            .into_iter()
+            .map(|address| address.public_key)
+            .collect())
+    }
+
+    pub async fn get_known_addresses_labeled(&self) -> Result<Vec<KnownAddress>, WalletApiError> {
         let (resp_tx, rx) = oneshot::channel();
         self.relay
             .send(WalletMsg::GetKnownAddresses { resp_tx })
@@ -489,7 +498,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::tests::GAS_PROFILE;
+    use crate::{KnownAddressKind, tests::GAS_PROFILE};
 
     struct DummyWallet;
 
@@ -562,6 +571,69 @@ mod tests {
                 .gas_context
                 .configuration_threshold(&ChannelId::from([1u8; 32])),
             None
+        );
+    }
+
+    fn api_answering_known_addresses(
+        addresses: Vec<KnownAddress>,
+    ) -> WalletApi<DummyWallet, TestRuntimeServiceId> {
+        let (msg_sender, mut msg_receiver) = mpsc::channel(1);
+        tokio::spawn(async move {
+            while let Some(msg) = msg_receiver.recv().await {
+                if let WalletMsg::GetKnownAddresses { resp_tx } = msg {
+                    drop(resp_tx.send(Ok(addresses.clone())));
+                }
+            }
+        });
+        WalletApi::new(OutboundRelay::new(msg_sender))
+    }
+
+    fn account_and_pow_reward_addresses() -> Vec<KnownAddress> {
+        vec![
+            KnownAddress {
+                public_key: ZkPublicKey::new(Fr::from(1u64)),
+                kind: KnownAddressKind::Account,
+            },
+            KnownAddress {
+                public_key: ZkPublicKey::new(Fr::from(2u64)),
+                kind: KnownAddressKind::PowReward,
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn get_known_addresses_labeled_returns_each_key_with_its_kind() {
+        let api = api_answering_known_addresses(account_and_pow_reward_addresses());
+
+        let addresses = api.get_known_addresses_labeled().await.unwrap();
+
+        assert_eq!(
+            addresses,
+            vec![
+                KnownAddress {
+                    public_key: ZkPublicKey::new(Fr::from(1u64)),
+                    kind: KnownAddressKind::Account,
+                },
+                KnownAddress {
+                    public_key: ZkPublicKey::new(Fr::from(2u64)),
+                    kind: KnownAddressKind::PowReward,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn get_known_addresses_returns_every_key_of_any_kind() {
+        let api = api_answering_known_addresses(account_and_pow_reward_addresses());
+
+        let addresses = api.get_known_addresses().await.unwrap();
+
+        assert_eq!(
+            addresses,
+            vec![
+                ZkPublicKey::new(Fr::from(1u64)),
+                ZkPublicKey::new(Fr::from(2u64)),
+            ]
         );
     }
 

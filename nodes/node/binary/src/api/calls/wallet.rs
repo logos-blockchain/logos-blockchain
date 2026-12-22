@@ -2,6 +2,7 @@ use lb_api_common::bodies::wallet::{
     aged_notes::{LeaderAgedNoteResponseBody, LeaderAgedNotesResponseBody},
     balance::WalletBalanceResponseBody,
     fund::{WalletFundRequestBody, WalletFundResponseBody},
+    known_addresses::{KnownAddressKind as KnownAddressKindBody, KnownAddressResponseBody},
     sign::{WalletSignTxEd25519RequestBody, WalletSignTxEd25519ResponseBody},
     transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
 };
@@ -14,7 +15,7 @@ use lb_core::{
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_wallet_service::{
-    TipResponse,
+    KnownAddress, KnownAddressKind, TipResponse,
     api::{WalletApi, WalletApiError, added_nullifiers},
 };
 
@@ -68,6 +69,32 @@ pub(super) async fn check_funded_tx_fee(
 
 pub async fn known_addresses(handle: &Handle) -> Result<Vec<ZkPublicKey>, Error> {
     Ok(wallet_api(handle).await?.get_known_addresses().await?)
+}
+
+pub async fn known_addresses_labeled(
+    handle: &Handle,
+) -> Result<Vec<KnownAddressResponseBody>, Error> {
+    Ok(wallet_api(handle)
+        .await?
+        .get_known_addresses_labeled()
+        .await?
+        .into_iter()
+        .map(known_address_body)
+        .collect())
+}
+
+const fn known_address_body(address: KnownAddress) -> KnownAddressResponseBody {
+    KnownAddressResponseBody {
+        public_key: address.public_key,
+        kind: known_address_kind_body(address.kind),
+    }
+}
+
+const fn known_address_kind_body(kind: KnownAddressKind) -> KnownAddressKindBody {
+    match kind {
+        KnownAddressKind::Account => KnownAddressKindBody::Account,
+        KnownAddressKind::PowReward => KnownAddressKindBody::PowReward,
+    }
 }
 
 pub async fn balance(
@@ -198,7 +225,37 @@ pub async fn import_note(handle: &Handle, note: Note, note_set: NoteSetIndex) ->
 
 #[cfg(test)]
 mod tests {
+    use lb_groth16::Fr;
+
     use super::*;
+
+    #[test]
+    fn known_address_kind_body_maps_each_kind() {
+        assert_eq!(
+            known_address_kind_body(KnownAddressKind::Account),
+            KnownAddressKindBody::Account
+        );
+        assert_eq!(
+            known_address_kind_body(KnownAddressKind::PowReward),
+            KnownAddressKindBody::PowReward
+        );
+    }
+
+    #[test]
+    fn known_address_body_keeps_the_key_and_its_kind() {
+        let body = known_address_body(KnownAddress {
+            public_key: ZkPublicKey::new(Fr::from(4u64)),
+            kind: KnownAddressKind::PowReward,
+        });
+
+        assert_eq!(
+            body,
+            KnownAddressResponseBody {
+                public_key: ZkPublicKey::new(Fr::from(4u64)),
+                kind: KnownAddressKindBody::PowReward,
+            }
+        );
+    }
 
     #[test]
     fn max_tx_fee_rejects_only_a_mandatory_fee_above_it() {

@@ -458,6 +458,14 @@ async fn reward_keys_wait_for_the_saved_count_and_are_registered_again_on_startu
     .unwrap();
     assert_eq!(restored.reward_key_count(), 3);
     assert_eq!(restored.wallet().known_keys(), &expected_keys);
+    assert_eq!(
+        restored
+            .known_addresses()
+            .into_iter()
+            .filter(|address| address.kind == KnownAddressKind::PowReward)
+            .count(),
+        3
+    );
 }
 
 // Storage acknowledgements and recovery assertions.
@@ -1024,6 +1032,88 @@ async fn a_signing_in_flight_leaves_the_wallet_free() {
     )
     .await;
     assert!(known_addresses.await.unwrap().is_ok());
+}
+
+#[test]
+fn known_addresses_label_the_settings_keys_as_account() {
+    let updater = updater();
+    let state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
+
+    assert_eq!(
+        state.known_addresses(),
+        vec![KnownAddress {
+            public_key: ZkPublicKey::new(Fr::ONE),
+            kind: KnownAddressKind::Account,
+        }]
+    );
+}
+
+#[test]
+fn add_reward_key_adds_a_pow_reward_address() {
+    let updater = updater();
+    let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
+
+    state.add_reward_key(ZkPublicKey::new(Fr::from(2u64)), "reward".into());
+
+    assert_eq!(
+        state.known_addresses().into_iter().collect::<HashSet<_>>(),
+        HashSet::from([
+            KnownAddress {
+                public_key: ZkPublicKey::new(Fr::ONE),
+                kind: KnownAddressKind::Account,
+            },
+            KnownAddress {
+                public_key: ZkPublicKey::new(Fr::from(2u64)),
+                kind: KnownAddressKind::PowReward,
+            },
+        ])
+    );
+    assert_eq!(
+        state
+            .wallet()
+            .known_keys()
+            .get(&ZkPublicKey::new(Fr::from(2u64))),
+        Some(&"reward".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn get_known_addresses_message_answers_each_key_with_its_kind() {
+    let updater = updater();
+    let mut state = wallet_state(&wallet_settings(ZkPublicKey::new(Fr::ONE)), &[], &updater);
+    state.add_reward_key(ZkPublicKey::new(Fr::from(2u64)), "reward".into());
+    let chain = chain();
+    let (signer, _unserved_kms) = signer();
+    let signings = FuturesUnordered::new();
+
+    let (resp_tx, known_addresses) = oneshot::channel();
+    handle(
+        WalletMsg::GetKnownAddresses { resp_tx },
+        &mut state,
+        &chain,
+        &signer,
+        &signings,
+    )
+    .await;
+
+    assert_eq!(
+        known_addresses
+            .await
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .collect::<HashSet<_>>(),
+        HashSet::from([
+            KnownAddress {
+                public_key: ZkPublicKey::new(Fr::ONE),
+                kind: KnownAddressKind::Account,
+            },
+            KnownAddress {
+                public_key: ZkPublicKey::new(Fr::from(2u64)),
+                kind: KnownAddressKind::PowReward,
+            },
+        ])
+    );
 }
 
 #[tokio::test]
