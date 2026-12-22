@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZeroU64, NonZeroUsize},
+    num::{NonZeroU64, NonZeroU128, NonZeroUsize},
     ops::RangeInclusive,
     time::Duration,
 };
@@ -42,7 +42,9 @@ pub struct Settings {
 impl Settings {
     /// Checks the settings an era runs Blend with, in epochs of
     /// `slots_per_epoch` slots of `slot_duration_in_seconds` each, a block
-    /// expected every `slots_per_block` of them, refusing the first value
+    /// expected every `slots_per_block` of them, a slot holding a block with
+    /// probability `slot_activation_coeff`, and blocks targeting
+    /// `target_transactions_per_block` transactions, refusing the first value
     /// found invalid, and gives the values derived from them that only valid
     /// settings have.
     pub(super) fn validate(
@@ -50,6 +52,8 @@ impl Settings {
         slots_per_epoch: NonZeroU64,
         slots_per_block: u64,
         slot_duration_in_seconds: NonZeroU64,
+        slot_activation_coeff: NonNegativeU32Ratio,
+        target_transactions_per_block: NonZeroU64,
     ) -> Result<DerivedSettings, InvalidDeployment> {
         let rate = self.core.verification_rate_per_second.get();
         ensure!(
@@ -118,6 +122,11 @@ impl Settings {
                  circuit: {error}."
             ))
         })?;
+        self.ensure_connection_traffic_below(
+            connection_share_per_round,
+            slot_activation_coeff,
+            target_transactions_per_block,
+        )?;
         Ok(DerivedSettings {
             connection_share_per_round,
             accepted_edge_connections_per_round,
@@ -126,6 +135,64 @@ impl Settings {
             epoch_transition_period,
             data_message_quotas,
         })
+    }
+
+    /// Refuses the settings unless `F₁`, the messages a core connection
+    /// carries in a round, is below `connection_share_per_round`, `r₁`:
+    ///
+    /// `F₁ = (max(F_C·(1 + R_C), F_D·(1 + R_D)) + T·F_D)·β_max`
+    ///
+    /// `F_D` is `slot_activation_coeff`, as a round lasts a slot, and `T` is
+    /// `target_transactions_per_block`. At `r₁` or above, a backlog on a
+    /// connection never drains. Both sides are compared times the
+    /// denominators of `F_C` and `F_D` (see [`scaled_connection_traffic`]),
+    /// and a left side that overflows a `u128` is refused.
+    fn ensure_connection_traffic_below(
+        &self,
+        connection_share_per_round: NonZeroUsize,
+        slot_activation_coeff: NonNegativeU32Ratio,
+        target_transactions_per_block: NonZeroU64,
+    ) -> Result<(), InvalidDeployment> {
+        let NonNegativeU32Ratio {
+            numerator: cover_numerator,
+            denominator: cover_denominator,
+        } = self.core.scheduler.cover.message_frequency_per_round.get();
+        let NonNegativeU32Ratio {
+            numerator: data_numerator,
+            denominator: data_denominator,
+        } = slot_activation_coeff;
+        let cover_replication = self.core.scheduler.cover.replication_factor.get();
+        let data_replication = self.common.data_replication_factor;
+        let num_blend_layers = self.common.num_blend_layers;
+        let (b, q) = (
+            NonZeroU128::from(cover_denominator).get(),
+            NonZeroU128::from(data_denominator).get(),
+        );
+        let traffic = scaled_connection_traffic(
+            (u128::from(cover_numerator), b),
+            (u128::from(data_numerator), q),
+            cover_replication as u128,
+            data_replication as u128,
+            NonZeroU128::from(target_transactions_per_block).get(),
+            num_blend_layers.get() as u128,
+        );
+        // Refusing on overflow is exact. The right side is below `2¹²⁷`,
+        // as `r₁ < 2⁶³` and `b, q < 2³²`. Every factor on the left is at
+        // least 1, so every partial product is at most the left side, and an
+        // overflow means the left side exceeds the right.
+        let read_rate = connection_share_per_round.get() as u128 * b * q;
+        ensure!(
+            traffic.is_some_and(|traffic| traffic < read_rate),
+            "A core connection's traffic `F₁ = (max(F_C·(1 + R_C), F_D·(1 + R_D)) + T·F_D)·β_max`, \
+             with F_C = {cover_numerator}/{cover_denominator}, R_C = {cover_replication}, F_D = \
+             f = {data_numerator}/{data_denominator}, R_D = {data_replication}, T = \
+             {target_transactions_per_block} and β_max = {num_blend_layers}, must be below its \
+             read rate `r₁ = ⌊(2V/3) / (Φ_CC + 1)⌋ = {connection_share_per_round}`, with V = {} \
+             and Φ_CC = {}.",
+            self.core.verification_rate_per_second,
+            self.core.target_peering_degree.get(),
+        );
+        Ok(())
     }
 
     #[must_use]
@@ -549,6 +616,29 @@ impl From<CoverReplicationFactor> for usize {
 pub struct MessageDelayerSettings {
     /// ∆max: maximal delay time between two release rounds.
     pub maximum_release_delay_in_rounds: RoundCount,
+}
+
+/// `β_max · (max(a·(1 + R_C)·q, p·(1 + R_D)·b) + T·p·b)`: `F₁` times `b·q`,
+/// with `F_C = a/b` and `F_D = p/q`. `None` on overflow.
+fn scaled_connection_traffic(
+    (a, b): (u128, u128),
+    (p, q): (u128, u128),
+    cover_replication: u128,
+    data_replication: u128,
+    transactions: u128,
+    num_blend_layers: u128,
+) -> Option<u128> {
+    let cover = a
+        .checked_mul(cover_replication.checked_add(1)?)?
+        .checked_mul(q)?;
+    let data = p
+        .checked_mul(data_replication.checked_add(1)?)?
+        .checked_mul(b)?;
+    let transactions = transactions.checked_mul(p)?.checked_mul(b)?;
+    cover
+        .max(data)
+        .checked_add(transactions)?
+        .checked_mul(num_blend_layers)
 }
 
 #[cfg(test)]

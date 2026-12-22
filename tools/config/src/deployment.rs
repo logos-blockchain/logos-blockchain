@@ -74,7 +74,10 @@ const SDP_INACTIVITY_PERIOD: NumberOfEpochs = NumberOfEpochs::new(2);
 const MIN_STAKE_THRESHOLD: u64 = 1;
 const LEARNING_RATE: LearningRate = LearningRate::new(1, NonZeroU32::new(10).unwrap()).unwrap();
 const BLEND_POW_BASE_DIFFICULTY_EXPONENT: u32 = 19;
-const BLEND_POW_TARGET_TXS_PER_BLOCK: u64 = 512;
+// `F₁ < r₁` holds for every `f` below 1 at `β_max = 3`, `F_C = 1`,
+// `R_C = R_D = 0` and `r₁ = 20`:
+// `F₁ = 3·(1 + T·f) < 3·(1 + T) = 18`.
+const BLEND_POW_TARGET_TXS_PER_BLOCK: u64 = 5;
 const BLEND_POW_MAX_STEP: u64 = 2;
 const BLEND_POW_DAMPING_NUM: u32 = 1;
 const BLEND_POW_DAMPING_DEN_OFFSET: u32 = 1;
