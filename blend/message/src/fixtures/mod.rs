@@ -62,7 +62,7 @@ const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
 /// One blending header fixes only the key streams of indices `0` and `1`.
 /// Three fix every index a blending header takes.
 #[cfg(test)]
-pub const FIXTURE_LAYOUT: crate::encap::MessageLayout = crate::encap::MessageLayout {
+const FIXTURE_LAYOUT: crate::encap::MessageLayout = crate::encap::MessageLayout {
     num_blend_layers: NonZeroUsize::new(3).unwrap(),
     payload_body_size: FIXTURE_PAYLOAD_BODY_SIZE,
 };

@@ -26,7 +26,6 @@ use crate::{
             RequiredProofOfSelectionVerificationInputs,
         },
     },
-    fixtures::FIXTURE_LAYOUT,
     input::EncapsulationInput,
     message::{
         blending_header::BLENDING_HEADER_ENCODED_SIZE, public_header::PUBLIC_HEADER_ENCODED_SIZE,
@@ -1063,37 +1062,42 @@ fn the_dummy_proof_of_quota_is_drawn_afresh_with_its_key_nullifier_below_the_mod
 }
 
 #[test]
-fn the_reference_message_decapsulates_at_every_hop() {
-    // Layer `i` (from `0`) of the well-known message has the recipient key
-    // `[1 + 3i; 32]`, so the hops use them from the outermost layer in.
-    let recipient = |seed: u8| UnsecuredEd25519Key::from_bytes(&[seed; 32]).derive_x25519();
-    let mut message = deserialize_encapsulated_message(
-        &hex::decode(include_str!("../fixtures/encapsulated_message.hex").trim()).unwrap(),
-        &FIXTURE_LAYOUT,
-    )
-    .unwrap()
-    .verify_public_header(&NeverFailingProofsVerifier)
-    .unwrap();
-    for seed in [7, 4] {
+fn a_three_layer_message_decapsulates_at_every_hop() {
+    // Layer `i` (from `0`) has the recipient key `[1 + 3i; 32]` and the
+    // ephemeral key `[2 + 3i; 32]`. The hops use them from the outermost layer
+    // in, and each hop decodes the message from the wire.
+    let recipient = |i: u8| UnsecuredEd25519Key::from_bytes(&[1 + 3 * i; 32]);
+    let inputs = [0u8, 1, 2].map(|i| {
+        EncapsulationInput::new(
+            UnsecuredEd25519Key::from_bytes(&[2 + 3 * i; 32]),
+            &recipient(i).public_key(),
+            VerifiedProofOfQuota::from_bytes_unchecked([0; _]),
+            VerifiedProofOfSelection::from_bytes_unchecked([0; _]),
+        )
+    });
+    let mut bytes = wire(&inputs, 3);
+    for i in [2, 1] {
         let Ok(DecapsulationOutput::Incompleted {
             remaining_encapsulated_message,
             ..
-        }) = message.decapsulate(
-            &recipient(seed),
-            &PROOF_OF_SELECTION_INPUTS,
+        }) = decapsulate_wire(
+            &bytes,
+            3,
+            &recipient(i).derive_x25519(),
             &NeverFailingProofsVerifier,
         )
         else {
-            panic!("Expected the hop of key {seed} to release the message");
+            panic!("Expected the hop of layer {i} to release the message");
         };
-        message = *remaining_encapsulated_message;
+        bytes = remaining_encapsulated_message.encode().to_vec();
     }
     let Ok(DecapsulationOutput::Completed {
         fully_decapsulated_message,
         ..
-    }) = message.decapsulate(
-        &recipient(1),
-        &PROOF_OF_SELECTION_INPUTS,
+    }) = decapsulate_wire(
+        &bytes,
+        3,
+        &recipient(0).derive_x25519(),
         &NeverFailingProofsVerifier,
     )
     else {
@@ -1103,9 +1107,5 @@ fn the_reference_message_decapsulates_at_every_hop() {
         fully_decapsulated_message.payload_type(),
         PayloadType::BlockProposal
     );
-    let body = fully_decapsulated_message.payload_body();
-    let prefix = b"well-known blend message payload";
-    assert_eq!(body.len(), usize::from(FIXTURE_LAYOUT.payload_body_size));
-    assert!(body.starts_with(prefix));
-    assert!(body[prefix.len()..].iter().all(|&byte| byte == 0xAA));
+    assert_eq!(fully_decapsulated_message.payload_body(), b"hello");
 }
