@@ -193,15 +193,21 @@ codec_fixtures!(
 // fix the code: do not regenerate them from this crate's output, which accepts
 // whatever the key stream code does.
 
-/// Layer `i` (from `0`) has the recipient key `[1 + 3i; 32]` and the ephemeral
-/// key `[2 + 3i; 32]`, and the outer sender has the key `[3; 32]`.
+/// Layer `i` (from `0`) has the recipient key `[1 + 3i; 32]`, the ephemeral
+/// key `[2 + 3i; 32]`, the proof of quota `[0x11 + i; _]` and the proof of
+/// selection `[0x21 + i; _]`. The outer sender has the key `[3; 32]` and the
+/// proof of quota `[0x10; _]`.
+///
+/// Every proof has its own bytes, so moving one changes the encoding. Each
+/// byte is below `0x30`, which keeps the key nullifiers and the selection
+/// randomness below the BN254 modulus.
 fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
     let inputs = [0u8, 1, 2].map(|i| {
         EncapsulationInput::new(
             UnsecuredEd25519Key::from_bytes(&[2 + 3 * i; 32]),
             &UnsecuredEd25519Key::from_bytes(&[1 + 3 * i; 32]).public_key(),
-            VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
-            VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
+            VerifiedProofOfQuota::from_bytes_unchecked([0x11 + i; PROOF_OF_QUOTA_SIZE]),
+            VerifiedProofOfSelection::from_bytes_unchecked([0x21 + i; PROOF_OF_SELECTION_SIZE]),
         )
     });
 
@@ -218,7 +224,7 @@ fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
             .expect("inputs are non-empty"),
             // Fixed stand-ins for `try_new`'s randomly-sampled outer-sender identity.
             UnsecuredEd25519Key::from_bytes(&[3u8; 32]),
-            VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
+            VerifiedProofOfQuota::from_bytes_unchecked([0x10; PROOF_OF_QUOTA_SIZE]),
         ),
         |(part, signing_key, proof_of_quota), (i, input)| {
             (
