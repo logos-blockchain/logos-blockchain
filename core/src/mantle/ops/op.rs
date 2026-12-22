@@ -23,6 +23,7 @@ use crate::{
                 config::ChannelConfigOp, deposit::DepositOp, inscribe::InscriptionOp,
                 withdraw::ChannelWithdrawOp,
             },
+            inscribe::InscribeOp,
             internal::{OpDe, OpSer},
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
@@ -79,6 +80,7 @@ pub enum Op {
     ZkChannelInscribe(ZkChannelInscribeOp),
     ZkChannelDeposit(ZkChannelDepositOp),
     ZkChannelProve(ZkChannelProveOp),
+    Inscribe(InscribeOp),
 }
 
 /// Delegates serialization through the [`OpInternal`] representation.
@@ -171,6 +173,8 @@ impl BinaryDecode for Op {
                 .map(|(rest, op)| (rest, Self::ZkChannelDeposit(op))),
             ZkChannelProveOp::CODE => ZkChannelProveOp::decode(input, &())
                 .map(|(rest, op)| (rest, Self::ZkChannelProve(op))),
+            InscribeOp::CODE => InscribeOp::decode(input, max_op_data_size)
+                .map(|(rest, op)| (rest, Self::Inscribe(op))),
             other => Err(DecodeError::unknown_discriminant::<Self>(u64::from(other))),
         }
     }
@@ -216,6 +220,7 @@ impl Op {
                     .collect(),
                 stf_proof: StfProof::sample(),
             }),
+            Self::Inscribe(op) => sample_proof_for(op),
         }
     }
 }
@@ -246,6 +251,7 @@ impl_from_operation! {
     ZkChannelInscribe => ZkChannelInscribeOp,
     ZkChannelDeposit => ZkChannelDepositOp,
     ZkChannelProve => ZkChannelProveOp,
+    Inscribe => InscribeOp,
 }
 
 #[cfg(test)]
@@ -332,6 +338,7 @@ mod tests {
             Op::ZkChannelInscribe(_) => matches!(op_proof, OpProof::Ed25519Sig(_)),
             Op::ZkChannelDeposit(_) => matches!(op_proof, OpProof::ZkTransfer(_)),
             Op::ZkChannelProve(_) => matches!(op_proof, OpProof::ZkChannelProve(_)),
+            Op::Inscribe(_) => matches!(op_proof, OpProof::None(_)),
         }
     }
 
@@ -470,6 +477,7 @@ mod tests {
                 config::ChannelConfigOp, deposit::DepositOp, inscribe::InscriptionOp,
                 withdraw::ChannelWithdrawOp,
             },
+            inscribe::InscribeOp,
             pow::ClaimPowRewardOp,
             sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
             zk_channel::{
@@ -480,6 +488,7 @@ mod tests {
 
         let table = [
             TransferOp::CODE,
+            InscribeOp::CODE,
             ChannelConfigOp::CODE,
             InscriptionOp::CODE,
             DepositOp::CODE,
@@ -496,7 +505,7 @@ mod tests {
         assert_eq!(
             table,
             [
-                0x00, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41, 0x42, 0x43
+                0x00, 0x02, 0x10, 0x11, 0x12, 0x13, 0x20, 0x21, 0x22, 0x30, 0x40, 0x41, 0x42, 0x43
             ]
         );
         for opcode in 0..=u8::MAX {

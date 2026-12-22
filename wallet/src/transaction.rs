@@ -240,7 +240,8 @@ fn op_effects<'a>(
         | Op::ChannelConfig(_)
         | Op::SDPActive(_)
         | Op::ZkChannelCreate(_)
-        | Op::ZkChannelInscribe(_) => (None, Vec::new()),
+        | Op::ZkChannelInscribe(_)
+        | Op::Inscribe(_) => (None, Vec::new()),
     })
 }
 

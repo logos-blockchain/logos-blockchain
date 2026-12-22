@@ -1,6 +1,12 @@
 use lb_api_common::bodies::wallet::{
     aged_notes::{LeaderAgedNoteResponseBody, LeaderAgedNotesResponseBody},
     balance::WalletBalanceResponseBody,
+    delivery::{
+        WalletAddressResponseBody, WalletImportDeliveryMessagesRequestBody,
+        WalletImportDeliveryMessagesResponseBody, WalletRedeliverRequestBody,
+        WalletRedeliverResponseBody, WalletTransferFundsToAddressRequestBody,
+        WalletTransferFundsToAddressResponseBody,
+    },
     fund::{WalletFundRequestBody, WalletFundResponseBody},
     sign::{WalletSignTxEd25519RequestBody, WalletSignTxEd25519ResponseBody},
     transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
@@ -13,13 +19,19 @@ use lb_core::{
     },
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_note_encryption::DeliveryMessage;
+use lb_wallet::address::{Address, Network};
 use lb_wallet_service::{
     TipResponse,
-    api::{WalletApi, WalletApiError, added_nullifiers},
+    api::{TransferTo, WalletApi, WalletApiError, added_nullifiers},
 };
 
-use super::{Error, Handle};
+use super::{Error, Handle, mempool};
 use crate::{RuntimeServiceId, ValidatedTx, WalletService};
+
+// The network the addresses of this node are for. Nothing names the
+// network of a node yet, and none of them is mainnet.
+const ADDRESS_NETWORK: Network = Network::Other;
 
 impl From<WalletApiError> for Error {
     fn from(error: WalletApiError) -> Self {
@@ -193,6 +205,112 @@ pub async fn import_note(handle: &Handle, note: Note, note_set: NoteSetIndex) ->
         .await?
         .import_note(note, note_set)
         .await?;
+    Ok(())
+}
+
+fn decode_address(address: &str) -> Result<Address, Error> {
+    Address::decode(address, ADDRESS_NETWORK)
+        .map_err(|error| Error::InvalidInput(error.to_string()))
+}
+
+/// The address senders pay `public_key` at, a key of the wallet.
+pub async fn address(
+    handle: &Handle,
+    public_key: ZkPublicKey,
+) -> Result<WalletAddressResponseBody, Error> {
+    let address = wallet_api(handle).await?.address(public_key).await?;
+    Ok(WalletAddressResponseBody {
+        address: address.encode(ADDRESS_NETWORK),
+    })
+}
+
+/// Transfers funds to an address and submits the transfer to the mempool,
+/// giving the delivery message of the note it pays.
+pub async fn transfer_funds_to_address(
+    handle: &Handle,
+    request: WalletTransferFundsToAddressRequestBody,
+) -> Result<WalletTransferFundsToAddressResponseBody, Error> {
+    let recipient = decode_address(&request.recipient_address)?;
+    let TransferTo {
+        transaction,
+        note,
+        delivery,
+    } = wallet_api(handle)
+        .await?
+        .transfer_funds_to(
+            request.tip,
+            request.change_public_key,
+            request.funding_public_keys,
+            &recipient,
+            request.recipient_stake_public_key,
+            request.amount,
+        )
+        .await?
+        .response;
+
+    let hash = transaction.hash();
+    mempool::add_tx(handle, transaction).await?;
+
+    Ok(WalletTransferFundsToAddressResponseBody {
+        hash,
+        recipient_note: delivery.is_none().then_some(note),
+        delivery_message: delivery.map(|message| hex::encode(message.to_bytes())),
+    })
+}
+
+/// Hands the wallet the delivery messages of notes paid to it, which it opens
+/// once a block appends their commitment.
+pub async fn import_delivery_messages(
+    handle: &Handle,
+    request: WalletImportDeliveryMessagesRequestBody,
+) -> Result<WalletImportDeliveryMessagesResponseBody, Error> {
+    let messages = request
+        .messages
+        .iter()
+        .map(|message| DeliveryMessage::from_bytes(&hex::decode(message).ok()?))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            Error::InvalidInput("A delivery message is the hex of its 1208 bytes".to_owned())
+        })?;
+    let kept = wallet_api(handle)
+        .await?
+        .import_delivery_messages(messages)
+        .await?;
+    Ok(WalletImportDeliveryMessagesResponseBody { kept })
+}
+
+/// Delivers again a note the wallet paid, to the address of its recipient.
+pub async fn redeliver_note(
+    handle: &Handle,
+    request: WalletRedeliverRequestBody,
+) -> Result<WalletRedeliverResponseBody, Error> {
+    let recipient = decode_address(&request.recipient_address)?;
+    let redelivery = wallet_api(handle)
+        .await?
+        .redeliver(request.commitment, &recipient)
+        .await?
+        .ok_or_else(|| Error::NotFound("The wallet holds no such note for this address".into()))?;
+    Ok(WalletRedeliverResponseBody {
+        recipient_note: redelivery.delivery.is_none().then_some(redelivery.note),
+        delivery_message: redelivery
+            .delivery
+            .map(|message| hex::encode(message.to_bytes())),
+    })
+}
+
+/// Names a staking key the wallet asked a sender to use in place of its
+/// public key.
+pub async fn name_staking_key(handle: &Handle, staking_key: ZkPublicKey) -> Result<(), Error> {
+    wallet_api(handle)
+        .await?
+        .name_staking_key(staking_key)
+        .await?;
+    Ok(())
+}
+
+/// Rebuilds the wallet over the chain, from the genesis block.
+pub async fn rescan(handle: &Handle) -> Result<(), Error> {
+    wallet_api(handle).await?.rescan().await?;
     Ok(())
 }
 

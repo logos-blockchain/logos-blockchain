@@ -11,6 +11,7 @@ use crate::mantle::{
     ledger::ProvableOperation as _,
     ops::{
         channel::withdraw::ChannelWithdrawOp,
+        inscribe::InscribeOp,
         pow::ClaimPowRewardOp,
         zk_channel::{
             create::ZkChannelCreateOp, deposit::ZkChannelDepositOp, inscribe::ZkChannelInscribeOp,
@@ -36,6 +37,7 @@ pub enum OpSer<'a> {
     ZkChannelInscribe(OpWire<{ ZkChannelInscribeOp::CODE }, &'a ZkChannelInscribeOp>),
     ZkChannelDeposit(OpWire<{ ZkChannelDepositOp::CODE }, &'a ZkChannelDepositOp>),
     ZkChannelProve(OpWire<{ ZkChannelProveOp::CODE }, &'a ZkChannelProveOp>),
+    Inscribe(OpWire<{ InscribeOp::CODE }, &'a InscribeOp>),
 }
 
 impl<'a> From<&'a Op> for OpSer<'a> {
@@ -54,6 +56,7 @@ impl<'a> From<&'a Op> for OpSer<'a> {
             Op::ZkChannelInscribe(op) => Self::ZkChannelInscribe(OpWire::new(op)),
             Op::ZkChannelDeposit(op) => Self::ZkChannelDeposit(OpWire::new(op)),
             Op::ZkChannelProve(op) => Self::ZkChannelProve(OpWire::new(op)),
+            Op::Inscribe(op) => Self::Inscribe(OpWire::new(op)),
         }
     }
 }
@@ -74,6 +77,7 @@ impl<'a> From<OpRef<'a>> for OpSer<'a> {
             OpRef::ZkChannelInscribe(op) => Self::ZkChannelInscribe(OpWire::new(op)),
             OpRef::ZkChannelDeposit(op) => Self::ZkChannelDeposit(OpWire::new(op)),
             OpRef::ZkChannelProve(op) => Self::ZkChannelProve(OpWire::new(op)),
+            OpRef::Inscribe(op) => Self::Inscribe(OpWire::new(op)),
         }
     }
 }
@@ -95,6 +99,7 @@ pub enum OpDe {
     ZkChannelInscribe(OpWire<{ ZkChannelInscribeOp::CODE }, ZkChannelInscribeOp>),
     ZkChannelDeposit(OpWire<{ ZkChannelDepositOp::CODE }, ZkChannelDepositOp>),
     ZkChannelProve(OpWire<{ ZkChannelProveOp::CODE }, ZkChannelProveOp>),
+    Inscribe(OpWire<{ InscribeOp::CODE }, InscribeOp>),
 }
 
 impl From<OpDe> for Op {
@@ -113,6 +118,7 @@ impl From<OpDe> for Op {
             OpDe::ZkChannelInscribe(w) => Self::ZkChannelInscribe(w.into_op()),
             OpDe::ZkChannelDeposit(w) => Self::ZkChannelDeposit(w.into_op()),
             OpDe::ZkChannelProve(w) => Self::ZkChannelProve(w.into_op()),
+            OpDe::Inscribe(w) => Self::Inscribe(w.into_op()),
         }
     }
 }

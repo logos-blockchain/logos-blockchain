@@ -36,6 +36,8 @@ pub enum VerificationError {
     ChannelVerificationError(#[from] crate::mantle::channel::Error),
     #[error("Transfer verification error: {0}")]
     TransferVerificationError(#[from] crate::mantle::ops::transfer::TransferError),
+    #[error("Inscribe verification error: {0}")]
+    InscribeError(#[from] crate::mantle::ops::inscribe::InscribeError),
     #[error("SDP verification error: {0}")]
     SDPVerificationError(#[from] SdpError),
     #[error("ClaimPoWReward verification error: {0}")]
@@ -79,6 +81,7 @@ impl VerificationError {
             | Self::KeyNotFound { .. }
             | Self::ChannelMultiSigProofNotEnoughSignatures { .. }
             | Self::ChannelMultiSigProofInvalidSignature { .. }
+            | Self::InscribeError(_)
             | Self::BoundsError(_) => false,
         }
     }
