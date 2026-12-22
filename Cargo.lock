@@ -5113,6 +5113,7 @@ dependencies = [
  "logos-blockchain-core",
  "logos-blockchain-groth16",
  "logos-blockchain-key-management-system-keys",
+ "logos-blockchain-target-guard",
  "rand 0.10.4",
  "rand_core 0.10.1",
  "serde_json",
