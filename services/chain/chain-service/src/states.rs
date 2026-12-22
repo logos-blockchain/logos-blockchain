@@ -225,7 +225,7 @@ mod tests {
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             12,
             4,
         )
@@ -290,8 +290,9 @@ mod tests {
                     max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
                     min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
                     stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_target: PositiveU32Ratio::ONE,
+                    stake_deviation_weight: PositiveU32Ratio::new(1, 4.try_into().unwrap())
+                        .unwrap(),
                     pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
                     blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
@@ -304,7 +305,7 @@ mod tests {
             gas_profile: GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
-                    base_difficulty: ModulusShift::new::<19>(),
+                    base_difficulty: ModulusShift::new::<19>().try_into().unwrap(),
                     damping_den_offset: 0,
                     damping_num: 1.try_into().unwrap(),
                     max_step: 1.try_into().unwrap(),
@@ -462,7 +463,7 @@ mod tests {
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             12,
             4,
         )
@@ -527,8 +528,9 @@ mod tests {
                     max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
                     min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
                     stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_target: PositiveU32Ratio::ONE,
+                    stake_deviation_weight: PositiveU32Ratio::new(1, 4.try_into().unwrap())
+                        .unwrap(),
                     pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
                     blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
@@ -541,7 +543,7 @@ mod tests {
             gas_profile: GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
-                    base_difficulty: ModulusShift::new::<19>(),
+                    base_difficulty: ModulusShift::new::<19>().try_into().unwrap(),
                     damping_den_offset: 0,
                     damping_num: 1.try_into().unwrap(),
                     max_step: 1.try_into().unwrap(),

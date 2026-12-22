@@ -4170,7 +4170,6 @@ dependencies = [
  "logos-blockchain-pol",
  "logos-blockchain-poq",
  "logos-blockchain-poseidon2",
- "logos-blockchain-utils",
  "num-bigint",
  "rand 0.10.4",
  "serde",
@@ -4605,7 +4604,6 @@ dependencies = [
 name = "logos-blockchain-cryptarchia-engine"
 version = "0.0.0"
 dependencies = [
- "logos-blockchain-binary-codec",
  "logos-blockchain-log-targets",
  "logos-blockchain-pol",
  "logos-blockchain-time",
@@ -5024,6 +5022,7 @@ version = "0.0.0"
 dependencies = [
  "astro-float",
  "divan",
+ "logos-blockchain-binary-codec",
  "logos-blockchain-circuits-pol-sys",
  "logos-blockchain-circuits-prover",
  "logos-blockchain-circuits-types",
@@ -5051,7 +5050,6 @@ dependencies = [
  "logos-blockchain-log-targets",
  "logos-blockchain-pol",
  "logos-blockchain-proofs-error",
- "logos-blockchain-utils",
  "num-bigint",
  "serde",
  "serde_json",

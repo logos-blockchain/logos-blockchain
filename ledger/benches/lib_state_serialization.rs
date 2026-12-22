@@ -172,7 +172,7 @@ fn config() -> Config {
     let consensus_config = CryptarchiaConfig::new(
         NonZero::new(1).unwrap(),
         lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
-        PositiveU32Ratio::ONE,
+        ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
         12,
         4,
     )
@@ -228,8 +228,8 @@ fn config() -> Config {
                 max_emission_rate: ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap(),
                 min_emission_rate: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
                 stake_target: ProperU32Fraction::new(3, NonZero::new(10).unwrap()).unwrap(),
-                pooled_fees_target: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
-                stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZero::new(4).unwrap()),
+                pooled_fees_target: PositiveU32Ratio::ONE,
+                stake_deviation_weight: PositiveU32Ratio::new(1, NonZero::new(4).unwrap()).unwrap(),
                 pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
                 pooled_fees_window: NonZero::new(120).unwrap(),
                 blend_share: ProperU32Fraction::new(6, NonZero::new(10).unwrap()).unwrap(),
@@ -242,7 +242,7 @@ fn config() -> Config {
         gas_profile: GAS_PROFILE,
         pow_config: PoWConfig {
             blend: BlendPoWConfig {
-                base_difficulty: ModulusShift::new::<234>(),
+                base_difficulty: ModulusShift::new::<234>().try_into().unwrap(),
                 target_transactions_per_block: NonZero::new(10).unwrap(),
                 max_step: NonZero::new(4).unwrap(),
                 damping_num: NonZero::new(1).unwrap(),

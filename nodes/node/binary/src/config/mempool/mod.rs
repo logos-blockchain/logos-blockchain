@@ -46,7 +46,8 @@ impl ServiceConfig {
                     Libp2pNetworkAdapterEraSettings {
                         topic: ProtocolScope::Fork(era.parameters.fork_digest)
                             .to_string_with_name("mempool"),
-                        max_transaction_size: parameters.cryptarchia.max_transactions_size as usize,
+                        max_transaction_size: parameters.cryptarchia.max_transactions_size.get()
+                            as usize,
                         max_op_data_size: parameters.cryptarchia.max_op_data_size(),
                     }
                 }),
@@ -73,7 +74,8 @@ impl ServiceConfig {
                 admission: eras.map(|era| {
                     let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                     AdmissionLimits {
-                        max_transaction_size: parameters.cryptarchia.max_transactions_size as usize,
+                        max_transaction_size: parameters.cryptarchia.max_transactions_size.get()
+                            as usize,
                         max_op_data_size: parameters.cryptarchia.max_op_data_size() as usize,
                     }
                 }),

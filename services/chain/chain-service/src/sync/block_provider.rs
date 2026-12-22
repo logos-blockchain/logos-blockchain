@@ -572,7 +572,7 @@ mod tests {
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
-    use lb_utils::math::PositiveU32Ratio;
+    use lb_utils::math::ProperU32Fraction;
     use overwatch::{
         derive_services,
         overwatch::{OverwatchRunner, Shutdown},
@@ -1070,7 +1070,7 @@ mod tests {
                     Config::new(
                         NonZero::new(1).unwrap(),
                         slot_activation_coeff,
-                        PositiveU32Ratio::ONE,
+                        ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
                         12,
                         4,
                     )

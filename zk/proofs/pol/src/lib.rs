@@ -46,7 +46,7 @@ use tracing::error;
 pub use wallet_inputs::{NOTE_SET_TREE_DEPTH, PolWalletInputs, PolWalletInputsData};
 
 use crate::inputs::PolVerifierInputJson;
-pub use crate::lottery::{LotteryConstants, P};
+pub use crate::lottery::{LotteryConstants, P, SlotActivationCoeff};
 
 pub type PoLProof = CompressedGroth16Proof;
 pub type ProveError = lb_proofs_error::Error;

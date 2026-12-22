@@ -17,11 +17,12 @@ use lb_node::config::deployment::{
                 CommonSettings as BlendCommonSettings, CoreSettings as BlendCoreSettings,
                 CoverReplicationFactor, CoverTrafficSettings, MessageDelayerSettings,
                 MinimumNetworkSize, SchedulerSettings, Settings as BlendDeploymentSettings,
-                TargetPeeringDegree,
+                TargetPeeringDegree, VerificationRate,
             },
             cryptarchia::{
-                BlockRewardsParameters, EmaSmoothing, EpochConfig, LearningRate, MaxGasPerBlock,
-                PowFeeShare, ServiceParameters, Settings as CryptarchiaDeploymentSettings,
+                BlendBaseDifficulty, BlockRewardsParameters, EmaSmoothing, EpochConfig,
+                MaxGasPerBlock, MaxTransactionsSize, PowFeeShare, RootWindow, ServiceParameters,
+                Settings as CryptarchiaDeploymentSettings,
             },
             mempool::Settings as MempoolDeploymentSettings,
             time::Settings as TimeDeploymentSettings,
@@ -43,7 +44,7 @@ const BLEND_CORE_HANDSHAKE_DEADLINE_IN_ROUNDS: RoundCount =
 const BLEND_EXPECTED_DELIVERIES_PER_OBSERVATION_WINDOW: NonZeroUsize =
     NonZeroUsize::new(60).unwrap();
 /// `V`: the messages per second the slowest targeted node can verify.
-const BLEND_VERIFICATION_RATE_PER_SECOND: NonZeroUsize = NonZeroUsize::new(156).unwrap();
+const BLEND_VERIFICATION_RATE_PER_SECOND: VerificationRate = VerificationRate::new(156).unwrap();
 /// `η`: the rounds a message spends crossing the network at one hop.
 const BLEND_NETWORK_ABSORPTION_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(2).unwrap());
 const BLEND_PEERING_DEGREE: TargetPeeringDegree = TargetPeeringDegree::new(4).unwrap();
@@ -62,7 +63,7 @@ const UNCLE_REFERENCE_WINDOW_IN_BLOCK: u32 = 12;
 const MAX_UNCLES: u8 = 4;
 const MAX_TRANSACTIONS: NonZeroU16 = NonZeroU16::new(1024).unwrap();
 const MAX_TRANSACTIONS_SIZE: u32 = 2 * 1024 * 1024;
-const ROOT_WINDOW: u64 = 1024;
+const ROOT_WINDOW: RootWindow = RootWindow::new(1024).unwrap();
 const CHANNEL_WITHDRAW_DELAY: NonZeroU64 = NonZeroU64::new(86_400).unwrap();
 const SLOT_ACTIVATION_COEFF: SlotActivationCoeff =
     SlotActivationCoeff::new(1, NonZeroU32::new(10).unwrap()).unwrap();
@@ -72,8 +73,10 @@ const EPOCH_PERIOD_NONCE_STABILIZATION: u8 = 4;
 
 const SDP_INACTIVITY_PERIOD: NumberOfEpochs = NumberOfEpochs::new(2);
 const MIN_STAKE_THRESHOLD: u64 = 1;
-const LEARNING_RATE: LearningRate = LearningRate::new(1, NonZeroU32::new(10).unwrap()).unwrap();
-const BLEND_POW_BASE_DIFFICULTY_EXPONENT: u32 = 19;
+const LEARNING_RATE: ProperU32Fraction =
+    ProperU32Fraction::new(1, NonZeroU32::new(10).unwrap()).unwrap();
+const BLEND_POW_BASE_DIFFICULTY: BlendBaseDifficulty =
+    BlendBaseDifficulty::new(ModulusShift::new::<19>()).unwrap();
 const BLEND_POW_TARGET_TXS_PER_BLOCK: u64 = 512;
 const BLEND_POW_MAX_STEP: u64 = 2;
 const BLEND_POW_DAMPING_NUM: u32 = 1;
@@ -138,8 +141,8 @@ const BLOCK_REWARDS: BlockRewardsParameters = BlockRewardsParameters {
     max_emission_rate: ProperU32Fraction::new(1, NonZeroU32::new(100).unwrap()).unwrap(),
     min_emission_rate: NonNegativeU32Ratio::new(0, NonZeroU32::new(1).unwrap()),
     stake_target: ProperU32Fraction::new(3, NonZeroU32::new(10).unwrap()).unwrap(),
-    pooled_fees_target: NonNegativeU32Ratio::new(1, NonZeroU32::new(1).unwrap()),
-    stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZeroU32::new(4).unwrap()),
+    pooled_fees_target: PositiveU32Ratio::ONE,
+    stake_deviation_weight: PositiveU32Ratio::new(1, NonZeroU32::new(4).unwrap()).unwrap(),
     pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZeroU32::new(1).unwrap()),
     pooled_fees_window: NonZeroU16::new(120).unwrap(),
     blend_share: ProperU32Fraction::new(6, NonZeroU32::new(10).unwrap()).unwrap(),
@@ -192,7 +195,7 @@ pub fn e2e_deployment_settings_with_genesis_block(
                 uncle_reference_window_in_block: UNCLE_REFERENCE_WINDOW_IN_BLOCK,
                 max_uncles: MAX_UNCLES,
                 max_transactions: MAX_TRANSACTIONS,
-                max_transactions_size: MAX_TRANSACTIONS_SIZE,
+                max_transactions_size: MaxTransactionsSize::new(MAX_TRANSACTIONS_SIZE).unwrap(),
                 root_window: ROOT_WINDOW,
                 channel_withdraw_delay: CHANNEL_WITHDRAW_DELAY,
                 slot_activation_coeff: SLOT_ACTIVATION_COEFF,
@@ -218,7 +221,7 @@ pub fn e2e_deployment_settings_with_genesis_block(
                 learning_rate: LEARNING_RATE,
                 pow_config: v1::cryptarchia::PoWConfig {
                     blend: v1::cryptarchia::BlendPoWConfig {
-                        base_difficulty: ModulusShift::new::<BLEND_POW_BASE_DIFFICULTY_EXPONENT>(),
+                        base_difficulty: BLEND_POW_BASE_DIFFICULTY,
                         target_transactions_per_block: NonZero::new(BLEND_POW_TARGET_TXS_PER_BLOCK)
                             .unwrap(),
                         max_step: NonZero::new(BLEND_POW_MAX_STEP).unwrap(),

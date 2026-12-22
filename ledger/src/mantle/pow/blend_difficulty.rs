@@ -97,7 +97,7 @@ mod tests {
     /// small enough to reason about.
     fn config() -> BlendPoWConfig {
         BlendPoWConfig {
-            base_difficulty: ModulusShift::new::<234>(),
+            base_difficulty: ModulusShift::new::<234>().try_into().unwrap(),
             target_transactions_per_block: NonZeroU64::new(10).unwrap(),
             max_step: NonZeroU64::new(2).unwrap(),
             damping_num: NonZeroU32::new(1).unwrap(),
@@ -247,7 +247,7 @@ mod tests {
     fn the_deployed_baseline_is_the_field_over_two_to_the_nineteen() {
         // The value the spec gives: p / 2^19.
         let config = BlendPoWConfig {
-            base_difficulty: ModulusShift::new::<19>(),
+            base_difficulty: ModulusShift::new::<19>().try_into().unwrap(),
             ..config()
         };
         assert_eq!(

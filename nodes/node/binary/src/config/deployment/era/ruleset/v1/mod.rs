@@ -93,14 +93,12 @@ mod tests {
     use lb_blend::primitives::time::RoundCount;
     use lb_core::mantle::gas::Gas;
     use lb_cryptarchia_engine::SlotActivationCoeff;
-    use lb_groth16::ModulusShift;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::NonNegativeU32Ratio;
 
     use super::{
         DerivedParameters, Parameters,
-        blend::{MinimumNetworkSize, TargetPeeringDegree},
-        cryptarchia::LearningRate,
+        blend::{MinimumNetworkSize, TargetPeeringDegree, VerificationRate},
+        cryptarchia::{MaxTransactionsSize, RootWindow},
     };
     use crate::config::{DeploymentSettings, deployment::InvalidDeployment};
 
@@ -124,12 +122,8 @@ mod tests {
         validate(change).unwrap_err().to_string()
     }
 
-    fn ratio(numerator: u32, denominator: u32) -> NonNegativeU32Ratio {
-        NonNegativeU32Ratio::new(numerator, NonZero::new(denominator).unwrap())
-    }
-
     fn coeff(numerator: u32, denominator: u32) -> SlotActivationCoeff {
-        ratio(numerator, denominator).try_into().unwrap()
+        SlotActivationCoeff::new(numerator, NonZero::new(denominator).unwrap()).unwrap()
     }
 
     /// The default parameters with `k`, `f = 1/f_inverse` and `W` replaced.
@@ -156,50 +150,10 @@ mod tests {
     }
 
     #[test]
-    fn the_slot_activation_coeff_is_above_0_and_below_1() {
-        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2)] {
-            assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_err());
-        }
-        for (numerator, denominator) in [(1, 1001), (999, 1000)] {
-            assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_ok());
-        }
-    }
-
-    #[test]
-    fn the_learning_rate_is_above_0_and_at_most_2() {
-        for (numerator, denominator) in [(0, 1), (3, 1), (5, 2), (u32::MAX, u32::MAX / 2)] {
-            assert_eq!(
-                LearningRate::try_from(ratio(numerator, denominator)),
-                Err(format!(
-                    "The learning rate {numerator}/{denominator} must be above 0 and at most 2."
-                ))
-            );
-        }
-        // The last case holds the bound to a `u64`: `2 · 3_000_000_000` is past
-        // a `u32`, so comparing the parts as `u32`s refuses this valid rate.
-        for (numerator, denominator) in [
-            (1, 1_000_000),
-            (1, 2),
-            (2, 1),
-            (u32::MAX - 1, u32::MAX / 2),
-            (4_000_000_000, 3_000_000_000),
-        ] {
-            assert!(LearningRate::try_from(ratio(numerator, denominator)).is_ok());
-        }
-    }
-
-    #[test]
     fn values_at_the_bounds_are_accepted() {
         validate(|parameters| {
             parameters.cryptarchia.security_param = NonZero::new(30).unwrap();
             parameters.cryptarchia.uncle_reference_window_in_block = 18;
-        })
-        .unwrap();
-        // The largest `f` of a denominator of 1000 below `1 - 1/e`.
-        validate(|parameters| parameters.cryptarchia.slot_activation_coeff = coeff(632, 1000))
-            .unwrap();
-        validate(|parameters| {
-            parameters.cryptarchia.learning_rate = ratio(2, 1).try_into().unwrap();
         })
         .unwrap();
         for degree in [3, 5] {
@@ -225,13 +179,8 @@ mod tests {
         // framed by 1 more: 16 MiB.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_842;
-        })
-        .unwrap();
-        // A block may hold a PoW reward claim and nothing more.
-        validate(|parameters| {
             parameters.cryptarchia.max_transactions_size =
-                u32::try_from(single_claim_tx_size()).unwrap();
+                MaxTransactionsSize::new(16_775_842).unwrap();
         })
         .unwrap();
         // 9,000 rounds shared by 2 nodes, 233 blending operations per message:
@@ -243,7 +192,7 @@ mod tests {
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
         validate(|parameters| {
             parameters.blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
-            parameters.blend.core.verification_rate_per_second = NonZero::new(8).unwrap();
+            parameters.blend.core.verification_rate_per_second = VerificationRate::new(8).unwrap();
         })
         .unwrap();
         // k = 10 and f = 1/20: s = 600 slots, a fifth of which is 120 slots, 6
@@ -251,11 +200,6 @@ mod tests {
         parameters_with(30, 20, 6)
             .validate(Some(&parameters_with(10, 20, 6)))
             .unwrap();
-        // p/2^237 = 99,106, the smallest base difficulty of at least 2^16.
-        validate(|parameters| {
-            parameters.cryptarchia.pow_config.blend.base_difficulty = ModulusShift::new::<237>();
-        })
-        .unwrap();
         // Blend damping exponents of 1/4 and 4/4.
         for (damping_num, damping_den_offset) in [(1, 3), (4, 0)] {
             validate(|parameters| {
@@ -275,18 +219,6 @@ mod tests {
         });
         assert!(
             reason.contains("value 1053000 does not fit in 20 bits"),
-            "{reason}"
-        );
-    }
-
-    #[test]
-    fn a_slot_activation_coeff_of_1_minus_1_over_e_or_more_is_refused() {
-        // `1 - 1/e` is about 0.63212.
-        let reason = rejection(|parameters| {
-            parameters.cryptarchia.slot_activation_coeff = coeff(633, 1000);
-        });
-        assert!(
-            reason.contains("at f = 633/1000: f must be below 1 - 1/e"),
             "{reason}"
         );
     }
@@ -426,7 +358,8 @@ mod tests {
         // framed by 1 more: 16 MiB and a byte.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_843;
+            parameters.cryptarchia.max_transactions_size =
+                MaxTransactionsSize::new(16_775_843).unwrap();
         });
         assert!(
             reason.contains("16777216 bytes with 4 uncles and 16775843 bytes of transactions"),
@@ -436,12 +369,23 @@ mod tests {
 
     #[test]
     fn a_block_too_small_for_a_pow_reward_claim_is_refused() {
-        let reason = rejection(|parameters| {
-            parameters.cryptarchia.max_transactions_size =
-                u32::try_from(single_claim_tx_size()).unwrap() - 1;
-        });
+        let claim_size = u32::try_from(single_claim_tx_size()).unwrap();
+        assert!(MaxTransactionsSize::new(claim_size).is_some());
+
+        let reason = MaxTransactionsSize::try_from(claim_size - 1).unwrap_err();
         assert!(
             reason.contains("A block whose transactions take at most"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_root_window_that_wallets_spend_beyond_is_refused() {
+        assert!(RootWindow::new(5).is_some());
+
+        let reason = RootWindow::try_from(4).unwrap_err();
+        assert!(
+            reason.contains("does not reach the root 4 blocks below the tip"),
             "{reason}"
         );
     }
@@ -468,19 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn a_blend_base_difficulty_below_2_to_the_16_is_refused() {
-        let reason = rejection(|parameters| {
-            parameters.cryptarchia.pow_config.blend.base_difficulty = ModulusShift::new::<238>();
-        });
-        assert!(
-            reason.contains(
-                "`BLEND_DIFFICULTY_BASE`, p/2^238 = 49553, must be at least 2^16 and at most p - 1."
-            ),
-            "{reason}"
-        );
-    }
-
-    #[test]
     fn a_blend_peering_degree_outside_3_to_5_is_refused() {
         for degree in [2, 6] {
             let reason = TargetPeeringDegree::try_from(degree).unwrap_err();
@@ -496,12 +427,25 @@ mod tests {
         // At a peering degree of 4, `⌊2V/3⌋` is 4.
         let reason = rejection(|parameters| {
             parameters.blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
-            parameters.blend.core.verification_rate_per_second = NonZero::new(7).unwrap();
+            parameters.blend.core.verification_rate_per_second = VerificationRate::new(7).unwrap();
         });
         assert!(
             reason.contains("at least one message per connection per round"),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_blend_verification_rate_whose_double_is_beyond_a_usize_is_refused() {
+        assert!(VerificationRate::new(usize::MAX / 2).is_some());
+
+        for rate in [0, usize::MAX / 2 + 1] {
+            let reason = VerificationRate::try_from(rate).unwrap_err();
+            assert!(
+                reason.contains(&format!("verification rate, {rate}, must be at least 1")),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

@@ -107,7 +107,7 @@ impl ServiceConfig {
                         max_data_size_by_topic: max_data_size_by_topic(
                             &fork.to_string_with_name("mempool"),
                             &fork.to_string_with_name("cryptarchia"),
-                            parameters.cryptarchia.max_transactions_size as usize,
+                            parameters.cryptarchia.max_transactions_size.get() as usize,
                             parameters.cryptarchia.max_proposal_size(),
                         ),
                     }

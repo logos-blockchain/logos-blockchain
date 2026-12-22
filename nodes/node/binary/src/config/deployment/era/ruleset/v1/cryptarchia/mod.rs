@@ -3,20 +3,16 @@ use core::num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128};
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_core::{
     block::{Block, BlockLimits, BlockNumber, Proposal},
-    mantle::{
-        gas::{Gas, GasProfile},
-        ops::pow::PowTarget,
-    },
+    mantle::gas::{Gas, GasProfile},
     sdp::{InactivityPeriod, MinStake, ServiceType},
 };
 use lb_cryptarchia_engine::{
     Config as ConsensusConfig, SlotActivationCoeff, average_slots_for_blocks, base_period_length,
 };
-use lb_groth16::ModulusShift;
 use lb_libp2p::cryptarchia_sync::max_blocks_response_size;
 use lb_pow_service::single_claim_tx_size;
 use lb_utils::{
-    math::{NonNegativeU32Ratio, PositiveU32Ratio},
+    math::{NonNegativeU32Ratio, ProperU32Fraction},
     net::MAX_WIRE_MESSAGE_SIZE,
 };
 use lb_wallet_service::SPEND_ROOT_DEPTH;
@@ -34,7 +30,10 @@ pub struct Settings {
     pub epoch_config: EpochConfig,
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
-    pub learning_rate: LearningRate,
+    /// `β`, the learning rate of the total stake inference: the share of each
+    /// correction to the estimate that it applies. Below 1, so that an epoch
+    /// without blocks leaves a share of the estimate in place.
+    pub learning_rate: ProperU32Fraction,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: u32,
     /// The most uncles a block may reference.
@@ -44,10 +43,10 @@ pub struct Settings {
     pub max_transactions: NonZeroU16,
     /// The most bytes a block's transactions may take in their canonical
     /// encoding.
-    pub max_transactions_size: u32,
+    pub max_transactions_size: MaxTransactionsSize,
     /// `ROOT_WINDOW`: how many blocks a commitment root stays referenceable
     /// once a block supersedes it.
-    pub root_window: BlockNumber,
+    pub root_window: RootWindow,
     /// `WITHDRAW_DELAY`: the slots between a channel withdrawal and its
     /// release.
     pub channel_withdraw_delay: NonZeroU64,
@@ -90,7 +89,6 @@ impl Settings {
         }
 
         let blend_payload_body_size = self.validate_sizes()?;
-        self.validate_root_window()?;
 
         // A cost above what a block may consume could never be paid, by the
         // protocol's own Operations (reward claims, SDP activity) included.
@@ -145,7 +143,6 @@ impl Settings {
         }
 
         let BlendPoWConfig {
-            base_difficulty,
             damping_num,
             damping_den_offset,
             ..
@@ -156,12 +153,6 @@ impl Settings {
                 .is_some_and(|damping_den| damping_den.get() <= MAX_BLEND_DAMPING_DEN),
             "The Blend PoW damping denominator `BLEND_DAMPING_DEN`, {damping_num} + \
              {damping_den_offset}, must be at most {MAX_BLEND_DAMPING_DEN}."
-        );
-        let base = PowTarget::from(base_difficulty);
-        ensure!(
-            base >= PowTarget::from(MIN_BLEND_DIFFICULTY_BASE),
-            "The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, {base_difficulty} = {base}, \
-             must be at least 2^16 and at most p - 1."
         );
         Ok(blend_payload_body_size)
     }
@@ -193,21 +184,9 @@ impl Settings {
         )))
     }
 
-    /// Checks that a transaction of the next block can still reference the root
-    /// a wallet spends against, `SPEND_ROOT_DEPTH` blocks below its tip.
-    fn validate_root_window(&self) -> Result<(), InvalidDeployment> {
-        ensure!(
-            self.root_window > SPEND_ROOT_DEPTH as BlockNumber,
-            "The root window of {} blocks does not reach the root {SPEND_ROOT_DEPTH} blocks below \
-             the tip that a wallet spends against.",
-            self.root_window
-        );
-        Ok(())
-    }
-
     /// Checks that the era's largest proposal fits a Blend payload and its
-    /// largest block a chain sync message, and that a `PoW` reward claim fits
-    /// both a payload and a block, and gives the size of that payload's body.
+    /// largest block a chain sync message, and that a `PoW` reward claim fits a
+    /// payload, and gives the size of that payload's body.
     fn validate_sizes(&self) -> Result<u16, InvalidDeployment> {
         // Blend pads every message of the era to its largest proposal, in a
         // payload whose size is a `u16`, and publishes reward claims in it.
@@ -227,12 +206,6 @@ impl Settings {
             "A Blend payload of {payload_body_size} bytes, the era's largest proposal, cannot \
              carry a PoW reward claim of {claim_size} bytes."
         );
-        ensure!(
-            claim_size <= self.max_transactions_size as usize,
-            "A block whose transactions take at most {} bytes cannot carry a PoW reward claim of \
-             {claim_size} bytes.",
-            self.max_transactions_size
-        );
 
         // A node syncs the era's blocks one per chain sync message.
         let max_block_size = self.max_block_size();
@@ -242,7 +215,7 @@ impl Settings {
              transactions, does not fit a chain sync message of at most {MAX_WIRE_MESSAGE_SIZE} \
              bytes.",
             self.max_uncles,
-            self.max_transactions_size
+            self.max_transactions_size.get()
         );
         Ok(payload_body_size)
     }
@@ -280,7 +253,7 @@ impl Settings {
         BlockLimits {
             max_uncles: self.max_uncles,
             max_transactions: self.max_transactions.get(),
-            max_transactions_size: self.max_transactions_size as usize,
+            max_transactions_size: self.max_transactions_size.get() as usize,
         }
     }
 
@@ -290,8 +263,8 @@ impl Settings {
     #[must_use]
     pub const fn max_op_data_size(&self) -> u32 {
         // `⌊7x/8⌋`, without the product overflowing: `⌈x/8⌉` is at most `x`.
-        self.max_transactions_size
-            .strict_sub(self.max_transactions_size.div_ceil(8))
+        let max_transactions_size = self.max_transactions_size.get();
+        max_transactions_size.strict_sub(max_transactions_size.div_ceil(8))
     }
 
     /// The size of the largest block of the era: one that references as many
@@ -315,7 +288,7 @@ impl Settings {
         ConsensusConfig::new(
             self.security_param,
             self.slot_activation_coeff,
-            self.learning_rate.get(),
+            self.learning_rate,
             self.uncle_reference_window_in_block,
             self.max_uncles,
         )
@@ -323,53 +296,82 @@ impl Settings {
     }
 }
 
-/// `β`, the learning rate of the total stake inference: the share of each
-/// correction to the estimate that it applies.
-///
-/// Above 0, so that the inference can change the estimate, and at most 2, the
-/// largest learning rate the stability condition of its analysis holds for at
-/// every `f`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BinaryEncode)]
-#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
-pub struct LearningRate(PositiveU32Ratio);
+/// The most bytes a block's transactions may take in their canonical encoding:
+/// at least a `PoW` reward claim, or no block could carry one.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct MaxTransactionsSize(u32);
 
-impl LearningRate {
-    /// `numerator / denominator`, if it lies above 0 and at most 2.
+impl MaxTransactionsSize {
+    /// `size`, if a transaction claiming a single reward fits it.
     #[must_use]
-    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
-        // In a `u64`: twice a denominator near `u32::MAX` does not fit a `u32`.
-        if numerator as u64 > 2 * denominator.get() as u64 {
-            return None;
-        }
-        match PositiveU32Ratio::new(numerator, denominator) {
-            Some(rate) => Some(Self(rate)),
-            None => None,
-        }
+    pub fn new(size: u32) -> Option<Self> {
+        (single_claim_tx_size() <= size as usize).then_some(Self(size))
     }
 
     #[must_use]
-    pub const fn get(self) -> PositiveU32Ratio {
+    pub const fn get(self) -> u32 {
         self.0
     }
 }
 
-impl TryFrom<NonNegativeU32Ratio> for LearningRate {
+impl TryFrom<u32> for MaxTransactionsSize {
     type Error = String;
 
-    fn try_from(rate: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
-        let NonNegativeU32Ratio {
-            numerator,
-            denominator,
-        } = rate;
-        Self::new(numerator, denominator).ok_or_else(|| {
-            format!("The learning rate {numerator}/{denominator} must be above 0 and at most 2.")
+    fn try_from(size: u32) -> Result<Self, Self::Error> {
+        Self::new(size).ok_or_else(|| {
+            format!(
+                "A block whose transactions take at most {size} bytes cannot carry a PoW reward \
+                 claim of {} bytes.",
+                single_claim_tx_size()
+            )
         })
     }
 }
 
-impl From<LearningRate> for NonNegativeU32Ratio {
-    fn from(rate: LearningRate) -> Self {
-        rate.0.get()
+impl From<MaxTransactionsSize> for u32 {
+    fn from(size: MaxTransactionsSize) -> Self {
+        size.0
+    }
+}
+
+/// `ROOT_WINDOW`: how many blocks a commitment root stays referenceable once a
+/// block supersedes it.
+///
+/// Above [`SPEND_ROOT_DEPTH`], so that a transaction of the next block can
+/// still reference the root a wallet spends against.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "BlockNumber", into = "BlockNumber")]
+pub struct RootWindow(BlockNumber);
+
+impl RootWindow {
+    /// `blocks`, if it is above [`SPEND_ROOT_DEPTH`].
+    #[must_use]
+    pub const fn new(blocks: BlockNumber) -> Option<Self> {
+        if blocks > SPEND_ROOT_DEPTH as BlockNumber {
+            Some(Self(blocks))
+        } else {
+            None
+        }
+    }
+}
+
+impl TryFrom<BlockNumber> for RootWindow {
+    type Error = String;
+
+    fn try_from(blocks: BlockNumber) -> Result<Self, Self::Error> {
+        Self::new(blocks).ok_or_else(|| {
+            format!(
+                "The root window of {blocks} blocks does not reach the root {SPEND_ROOT_DEPTH} \
+                 blocks below the tip that a wallet spends against."
+            )
+        })
+    }
+}
+
+impl From<RootWindow> for BlockNumber {
+    fn from(window: RootWindow) -> Self {
+        window.0
     }
 }
 
@@ -438,7 +440,7 @@ pub struct PoWConfig {
 
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
 pub struct BlendPoWConfig {
-    pub base_difficulty: ModulusShift,
+    pub base_difficulty: BlendBaseDifficulty,
     pub target_transactions_per_block: NonZeroU64,
     pub max_step: NonZeroU64,
     pub damping_num: NonZeroU32,
@@ -453,24 +455,13 @@ pub struct BlendPoWConfig {
 /// `BLEND_DAMPING_DEN`, which no bound would let reach `2^32`.
 const MAX_BLEND_DAMPING_DEN: u32 = 4;
 
-/// The smallest `BLEND_DIFFICULTY_BASE`, which must be at least `2^16` and at
-/// most `p - 1`: a [`ModulusShift`] holds the upper bound.
-///
-/// A block holds fewer than `2^16` transactions, as
-/// [`Settings::max_transactions`] is a `u16`, and
-/// `target_transactions_per_block` is at least 1, so the load ratio is below
-/// `2^16`. With the damping exponent at most 1, the target before the clamp is
-/// then at least 1. With a smaller base and a damping exponent of 1, a load
-/// ratio above the base gives a target of 0 before the clamp, and a run of such
-/// epochs can drive the Blend difficulty to 0, where the clamp keeps it.
-const MIN_BLEND_DIFFICULTY_BASE: u64 = 1 << 16;
-
-// The reward and market parameters are used verbatim, so the ledger types are
-// reused directly: deserializing the deployment config runs their invariant
-// checks, rejecting an invalid config at load time. `RewardPoWConfig::new` and
-// the types of its fields check the reward parameters; the markets' field types
-// refuse a rate outside (0, 1) and a gas limit without a target.
+// The Blend base difficulty and the reward and market parameters are used
+// verbatim, so the ledger types are reused directly: deserializing the
+// deployment config runs their invariant checks, rejecting an invalid config at
+// load time. `RewardPoWConfig::new` and the types of its fields check the
+// reward parameters; the markets' field types refuse a rate outside (0, 1) and
+// a gas limit without a target.
 pub use lb_ledger::config::{
-    BlockRewardsParameters, EmaSmoothing, ExecutionMarketConfig, MaxGasPerBlock, PowFeeShare,
-    RewardPoWConfig, StorageMarketConfig,
+    BlendBaseDifficulty, BlockRewardsParameters, EmaSmoothing, ExecutionMarketConfig,
+    MaxGasPerBlock, PowFeeShare, RewardPoWConfig, StorageMarketConfig,
 };

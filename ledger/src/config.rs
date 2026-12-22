@@ -17,7 +17,7 @@ use lb_cryptarchia_engine::{Epoch, EraSchedule, Slot};
 pub use lb_groth16::ModulusShift;
 use lb_pol::LotteryConstants;
 use lb_time::era::EpochLength;
-use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
+use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
 use crate::block_rewards::fraction_of_supply;
 
@@ -566,7 +566,7 @@ codec_fixtures!(
 pub struct BlendPoWConfig {
     /// `BLEND_DIFFICULTY_BASE`: the threshold in effect at exactly the
     /// reference load, and the threshold the chain starts from.
-    pub base_difficulty: ModulusShift,
+    pub base_difficulty: BlendBaseDifficulty,
     pub target_transactions_per_block: NonZeroU64,
     pub max_step: NonZeroU64,
     pub damping_num: NonZeroU32,
@@ -594,6 +594,70 @@ impl BlendPoWConfig {
         (numerator, denominator)
     }
 }
+
+/// The largest `n` whose `p / 2^n` is at least `2^16`, which takes 17 bits:
+/// `p / 2^n` takes one at [`ModulusShift::MAX`], and one more with each step
+/// down.
+const MAX_BLEND_BASE_DIFFICULTY_SHIFT: u32 = ModulusShift::MAX - 16;
+
+/// `BLEND_DIFFICULTY_BASE`, which must be at least `2^16` and at most `p - 1`:
+/// a [`ModulusShift`] holds the upper bound.
+///
+/// A block holds fewer than `2^16` transactions, as
+/// [`Config::max_transactions`] is a `u16`, and
+/// [`BlendPoWConfig::target_transactions_per_block`] is at least 1, so the load
+/// ratio is below `2^16`. With the damping exponent at most 1, the target
+/// before the clamp is then at least 1. With a smaller base and a damping
+/// exponent of 1, a load ratio above the base gives a target of 0 before the
+/// clamp, and a run of such epochs can drive the Blend difficulty to 0, where
+/// the clamp keeps it.
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq, BinaryEncode)]
+#[serde(try_from = "ModulusShift", into = "ModulusShift")]
+pub struct BlendBaseDifficulty(ModulusShift);
+
+impl BlendBaseDifficulty {
+    /// `p / 2^n`, if it is at least `2^16`.
+    #[must_use]
+    pub const fn new(shift: ModulusShift) -> Option<Self> {
+        if shift.get() <= MAX_BLEND_BASE_DIFFICULTY_SHIFT {
+            Some(Self(shift))
+        } else {
+            None
+        }
+    }
+}
+
+impl TryFrom<ModulusShift> for BlendBaseDifficulty {
+    type Error = String;
+
+    fn try_from(shift: ModulusShift) -> Result<Self, Self::Error> {
+        Self::new(shift).ok_or_else(|| {
+            format!(
+                "The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, {shift} = {}, must be at \
+                 least 2^16 and at most p - 1.",
+                PowTarget::from(shift)
+            )
+        })
+    }
+}
+
+impl From<BlendBaseDifficulty> for ModulusShift {
+    fn from(base_difficulty: BlendBaseDifficulty) -> Self {
+        base_difficulty.0
+    }
+}
+
+impl From<BlendBaseDifficulty> for PowTarget {
+    fn from(base_difficulty: BlendBaseDifficulty) -> Self {
+        base_difficulty.0.into()
+    }
+}
+
+codec_fixtures!(
+    BlendBaseDifficulty,
+    encode_only,
+    BlendBaseDifficulty::new(ModulusShift::new::<25>()).unwrap() => "19000000"
+);
 
 /// `G_max`: the most execution gas a block may consume. At least 2, so that its
 /// half, `G_target`, the usage the base fee steers blocks towards, is never
@@ -780,10 +844,10 @@ pub struct BlockRewardsParameters {
     pub stake_target: ProperU32Fraction,
     /// `D_1,target / S_cap`: what the release measures the fees the window
     /// pooled against, as a share of the supply cap.
-    pub pooled_fees_target: NonNegativeU32Ratio,
+    pub pooled_fees_target: PositiveU32Ratio,
     /// `α_d`: how strongly the release responds to the shortfall of the stake
     /// from its target.
-    pub stake_deviation_weight: NonNegativeU32Ratio,
+    pub stake_deviation_weight: PositiveU32Ratio,
     /// `α_a`: how strongly the release responds to the fees the window pooled.
     pub pooled_fees_weight: NonNegativeU32Ratio,
     /// `T`: the blocks whose pooled fees the window averages. An era that
@@ -806,8 +870,8 @@ codec_fixtures!(
         max_emission_rate: ProperU32Fraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
         min_emission_rate: NonNegativeU32Ratio::new(55, NonZeroU32::new(56).unwrap()),
         stake_target: ProperU32Fraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
-        pooled_fees_target: NonNegativeU32Ratio::new(59, NonZeroU32::new(61).unwrap()),
-        stake_deviation_weight: NonNegativeU32Ratio::new(62, NonZeroU32::new(63).unwrap()),
+        pooled_fees_target: PositiveU32Ratio::new(59, NonZeroU32::new(61).unwrap()).unwrap(),
+        stake_deviation_weight: PositiveU32Ratio::new(62, NonZeroU32::new(63).unwrap()).unwrap(),
         pooled_fees_weight: NonNegativeU32Ratio::new(64, NonZeroU32::new(65).unwrap()),
         pooled_fees_window: NonZeroU16::new(60).unwrap(),
         blend_share: ProperU32Fraction::new(66, NonZeroU32::new(67).unwrap()).unwrap(),
@@ -994,7 +1058,7 @@ const fn emission_factor_scale(
     let (share, rate, deviation) = (
         parameters.stake_target.get(),
         parameters.max_emission_rate.get(),
-        parameters.stake_deviation_weight,
+        parameters.stake_deviation_weight.get(),
     );
     match to_u64(quotient_of_products(
         &[
@@ -1023,7 +1087,7 @@ const fn min_emission_offset(
     let (share, rate, deviation) = (
         parameters.stake_target.get(),
         parameters.min_emission_rate,
-        parameters.stake_deviation_weight,
+        parameters.stake_deviation_weight.get(),
     );
     to_u64(quotient_of_products(
         &[
@@ -1050,9 +1114,9 @@ const fn fee_average_numerator(
 ) -> Option<u64> {
     let (average, deviation, share, target) = (
         parameters.pooled_fees_weight,
-        parameters.stake_deviation_weight,
+        parameters.stake_deviation_weight.get(),
         parameters.stake_target.get(),
-        parameters.pooled_fees_target,
+        parameters.pooled_fees_target.get(),
     );
     to_u64(quotient_of_products(
         &[
@@ -1171,7 +1235,7 @@ mod tests {
     use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         era::AcceptedForkDigests,
-        mantle::Value,
+        mantle::{Value, ops::pow::PowTarget},
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::EpochConfig;
@@ -1180,8 +1244,8 @@ mod tests {
 
     use crate::{
         config::{
-            BlendPoWConfig, EmaSmoothing, PoWConfig, PowFeeShare, RewardPoWConfig,
-            RewardPoWConfigError, RewardPoWConfigFields, nonce_snapshot,
+            BlendBaseDifficulty, BlendPoWConfig, EmaSmoothing, PoWConfig, PowFeeShare,
+            RewardPoWConfig, RewardPoWConfigError, RewardPoWConfigFields, nonce_snapshot,
             stake_distribution_snapshot,
         },
         mantle::sdp::{ServiceRewardsParameters, rewards::blend::RewardsParameters},
@@ -1330,6 +1394,21 @@ mod tests {
         );
     }
 
+    /// `p/2^237` and `p/2^238` lie on either side of `2^16`, 65,536.
+    #[test]
+    fn the_blend_base_difficulty_is_at_least_2_to_the_16() {
+        let smallest = BlendBaseDifficulty::try_from(ModulusShift::new::<237>()).unwrap();
+        assert_eq!(PowTarget::from(smallest), PowTarget::from(99_106u64));
+
+        let reason = BlendBaseDifficulty::try_from(ModulusShift::new::<238>()).unwrap_err();
+        assert!(
+            reason.contains(
+                "`BLEND_DIFFICULTY_BASE`, p/2^238 = 49553, must be at least 2^16 and at most p - 1."
+            ),
+            "{reason}"
+        );
+    }
+
     #[test]
     fn deserialize_rejects_invalid_reward_config() {
         // The invariant check runs on deserialization, so an invalid config is
@@ -1371,7 +1450,7 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             12,
             4,
         )
@@ -1431,8 +1510,9 @@ mod tests {
                     max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
                     min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
                     stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_target: PositiveU32Ratio::ONE,
+                    stake_deviation_weight: PositiveU32Ratio::new(1, 4.try_into().unwrap())
+                        .unwrap(),
                     pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
                     blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
@@ -1445,7 +1525,7 @@ mod tests {
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
-                    base_difficulty: ModulusShift::new::<19>(),
+                    base_difficulty: ModulusShift::new::<19>().try_into().unwrap(),
                     damping_den_offset: 0,
                     damping_num: 1.try_into().unwrap(),
                     max_step: 1.try_into().unwrap(),
@@ -1480,7 +1560,7 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             12,
             4,
         )
@@ -1539,8 +1619,9 @@ mod tests {
                     max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
                     min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
                     stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_target: PositiveU32Ratio::ONE,
+                    stake_deviation_weight: PositiveU32Ratio::new(1, 4.try_into().unwrap())
+                        .unwrap(),
                     pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
                     blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
@@ -1553,7 +1634,7 @@ mod tests {
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
-                    base_difficulty: ModulusShift::new::<19>(),
+                    base_difficulty: ModulusShift::new::<19>().try_into().unwrap(),
                     damping_den_offset: 0,
                     damping_num: 1.try_into().unwrap(),
                     max_step: 1.try_into().unwrap(),
@@ -1607,7 +1688,7 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             12,
             4,
         )
@@ -1667,8 +1748,9 @@ mod tests {
                     max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
                     min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
                     stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_target: PositiveU32Ratio::ONE,
+                    stake_deviation_weight: PositiveU32Ratio::new(1, 4.try_into().unwrap())
+                        .unwrap(),
                     pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
                     blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
@@ -1681,7 +1763,7 @@ mod tests {
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
-                    base_difficulty: ModulusShift::new::<19>(),
+                    base_difficulty: ModulusShift::new::<19>().try_into().unwrap(),
                     damping_den_offset: 0,
                     damping_num: 1.try_into().unwrap(),
                     max_step: 1.try_into().unwrap(),

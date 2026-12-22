@@ -320,6 +320,8 @@ pub fn leader_share(block_reward: Value, config: &BlockRewardsConfig) -> Value {
 mod tests {
     use std::{iter, num::NonZero};
 
+    use lb_utils::math::PositiveU32Ratio;
+
     use super::*;
     use crate::config::BlockRewardsParameters;
 
@@ -345,8 +347,8 @@ mod tests {
         max_emission_rate: ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap(),
         min_emission_rate: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
         stake_target: ProperU32Fraction::new(3, NonZero::new(10).unwrap()).unwrap(),
-        pooled_fees_target: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
-        stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZero::new(4).unwrap()),
+        pooled_fees_target: PositiveU32Ratio::ONE,
+        stake_deviation_weight: PositiveU32Ratio::new(1, NonZero::new(4).unwrap()).unwrap(),
         pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
         pooled_fees_window: NonZero::new(120).unwrap(),
         blend_share: ProperU32Fraction::new(6, NonZero::new(10).unwrap()).unwrap(),
@@ -442,19 +444,6 @@ mod tests {
         // zero.
         assert_eq!(config_at(83), None);
         assert!(config_at(84).is_some());
-        // A weight of the stake's shortfall of zero leaves no scale.
-        assert_eq!(
-            BlockRewardsConfig::new(
-                BlockRewardsParameters {
-                    stake_deviation_weight: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
-                    ..PARAMETERS
-                },
-                MAX_SUPPLY,
-                SLOT_DURATION,
-                SLOT_ACTIVATION_COEFF,
-            ),
-            None
-        );
     }
 
     fn window_of(fees: impl IntoIterator<Item = Value>, blocks: u16) -> PooledFeesWindow {

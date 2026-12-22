@@ -24,8 +24,7 @@ serde_with         = { features = ["macros"], workspace = true }
 tracing            = { workspace = true }
 
 [dev-dependencies]
-divan    = { workspace = true }
-lb-utils = { workspace = true }
+divan = { workspace = true }
 
 [features]
 test-utils = []

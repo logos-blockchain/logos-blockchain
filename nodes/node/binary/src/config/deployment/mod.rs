@@ -581,8 +581,21 @@ mod tests {
             238u32,
         );
         assert!(
-            reason
-                .contains("Era 0: The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, p/2^238"),
+            reason.contains("The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, p/2^238"),
+            "{reason}"
+        );
+    }
+
+    /// At a learning rate of 1, one epoch without blocks takes the estimate of
+    /// the total stake to its minimum.
+    #[test]
+    fn a_deployment_with_a_learning_rate_of_1_fails_to_load() {
+        let reason = refusal_with_genesis_field(
+            &["cryptarchia", "learning_rate"],
+            serde_yaml::to_value(NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap())).unwrap(),
+        );
+        assert!(
+            reason.contains("1/1 must lie strictly between 0 and 1."),
             "{reason}"
         );
     }
