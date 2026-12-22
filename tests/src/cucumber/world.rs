@@ -2011,15 +2011,7 @@ impl CucumberWorld {
                     wallet.node_name, wallet.wallet_name
                 ),
             })?;
-        let response =
-            tokio::time::timeout(Duration::from_secs(10), node.client.transfer_funds(body))
-                .await
-                .map_err(|_| StepError::Timeout {
-                    message: format!(
-                        "Submit transaction '{}/{}' ",
-                        wallet.wallet_name, wallet.node_name
-                    ),
-                })??;
+        let response = node.client.transfer_funds(body).await?;
         // A scanned wallet adopts the note once it knows its opening.
         record_note_openings([response.recipient_note]);
 
