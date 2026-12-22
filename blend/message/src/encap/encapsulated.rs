@@ -419,11 +419,16 @@ impl EncapsulatedPrivateHeader {
         // Each layer's key stream is drawn from its own input, and applied to
         // the blending header it reconstructs and to those of every later
         // layer.
-        for (j, input) in inputs.iter().enumerate() {
+        for (input_index, input) in inputs.iter().enumerate() {
             let keystream = HeaderKeystream::new(input.ephemeral_encryption_key(), num_layers);
-            headers[j].encapsulate(&keystream, num_layers);
-            for (i, header) in headers.iter_mut().enumerate().skip(j + 1) {
-                header.encapsulate(&keystream, num_layers - i + j);
+            headers[input_index].encapsulate(&keystream, num_layers);
+            for (remaining_header_index, remaining_header) in
+                headers.iter_mut().enumerate().skip(input_index + 1)
+            {
+                remaining_header.encapsulate(
+                    &keystream,
+                    num_layers - remaining_header_index + input_index,
+                );
             }
         }
         let unused_layers = num_layers.saturating_sub(inputs.len());
