@@ -5,7 +5,7 @@ use lb_binary_codec::{
     canonical::{BinaryDecode as _, BinaryEncode as _},
 };
 use lb_blend_proofs::{
-    quota::{ProofOfQuota, VerifiedProofOfQuota},
+    quota::{PROOF_OF_QUOTA_SIZE, ProofOfQuota, VerifiedProofOfQuota},
     selection::{ProofOfSelection, VerifiedProofOfSelection, inputs::VerifyInputs},
 };
 use lb_key_management_system_keys::keys::{
@@ -550,6 +550,62 @@ fn blending_header_differences_change_at_every_hop() {
             );
         }
         received = (*remaining_encapsulated_message).into();
+    }
+}
+
+#[test]
+fn the_first_hop_does_not_reveal_the_first_blending_header() {
+    // If every blending header were encrypted with the same key stream, the
+    // exclusive-or of the two received blending headers and the first released
+    // one would be the first blending header in clear. Its key, proof of quota
+    // and signature are the released public header's, so an observer of both
+    // copies of the message would link them.
+    let verifier = NeverFailingProofsVerifier;
+    let blending_header = |message: &[u8], index: usize| {
+        let start = PUBLIC_HEADER_ENCODED_SIZE + index * BLENDING_HEADER_ENCODED_SIZE;
+        message[start..start + BLENDING_HEADER_ENCODED_SIZE].to_vec()
+    };
+
+    let (inputs, blend_node_enc_keys) = generate_inputs(2);
+    let received = EncapsulatedMessage::from(
+        try_new_fully_encapsulated(&inputs, PayloadType::BlockProposal, body(b"hello")).unwrap(),
+    );
+    let DecapsulationOutput::Incompleted {
+        remaining_encapsulated_message,
+        ..
+    } = received
+        .clone()
+        .verify_public_header(&verifier)
+        .unwrap()
+        .decapsulate(
+            &blend_node_enc_keys[1],
+            &PROOF_OF_SELECTION_INPUTS,
+            &verifier,
+        )
+        .unwrap()
+    else {
+        panic!("Expected the first hop to release the message");
+    };
+    let received = received.encode();
+    let released = remaining_encapsulated_message.encode();
+
+    let x: Vec<u8> = blending_header(&received, 0)
+        .iter()
+        .zip(blending_header(&received, 1))
+        .zip(blending_header(&released, 0))
+        .map(|((a, b), c)| a ^ b ^ c)
+        .collect();
+    let signature_start = ED25519_PUBLIC_KEY_SIZE + PROOF_OF_QUOTA_SIZE;
+    for (field, range) in [
+        ("key", 0..ED25519_PUBLIC_KEY_SIZE),
+        ("proof of quota", ED25519_PUBLIC_KEY_SIZE..signature_start),
+        ("signature", signature_start..PUBLIC_HEADER_ENCODED_SIZE),
+    ] {
+        assert_ne!(
+            x[range.clone()],
+            released[range],
+            "the released public header's {field} is revealed"
+        );
     }
 }
 
