@@ -3988,15 +3988,14 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "logos-blockchain-api-common"
 version = "0.0.0"
 dependencies = [
+ "logos-blockchain-api-types",
  "logos-blockchain-core",
  "logos-blockchain-groth16",
  "logos-blockchain-key-management-system-keys",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "serde_with",
  "time",
- "url",
  "utoipa",
 ]
 
@@ -4009,6 +4008,16 @@ dependencies = [
  "overwatch",
  "serde",
  "tracing",
+]
+
+[[package]]
+name = "logos-blockchain-api-types"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_urlencoded",
+ "url",
+ "utoipa",
 ]
 
 [[package]]
