@@ -5,7 +5,9 @@ use lb_services_utils::overwatch::RecoveryData;
 use lb_time::era::{EpochLength as _, EraTiming, SlotDuration as _};
 use lb_tx_service::{
     TxMempoolSettings,
-    backend::{AdmissionLimits, MempoolSettings, PowClaimEvictionSettings, TtlSettings},
+    backend::{
+        AdmissionLimits, LifetimeSettings, MempoolSettings, PowClaimEvictionSettings, TtlSettings,
+    },
     network::adapters::libp2p::{
         EraSettings as Libp2pNetworkAdapterEraSettings, Settings as Libp2pNetworkAdapterSettings,
     },
@@ -53,16 +55,15 @@ impl ServiceConfig {
                 }),
             },
             pool: MempoolSettings {
-                ttl: eras.map(|era| {
+                lifetime: eras.map(|era| {
                     let EraRuleset::V1(parameters) = &era.parameters.ruleset;
-                    TtlSettings {
-                        tx_ttl: parameters.mempool.transaction_ttl(),
-                        retirement_grace: parameters.mempool.retirement_grace(),
+                    LifetimeSettings {
+                        ttl: TtlSettings {
+                            tx_ttl: parameters.mempool.transaction_ttl(),
+                            retirement_grace: parameters.mempool.retirement_grace(),
+                        },
+                        maturity: parameters.transaction_maturity(),
                     }
-                }),
-                maturity: eras.map(|era| {
-                    let EraRuleset::V1(parameters) = &era.parameters.ruleset;
-                    parameters.transaction_maturity()
                 }),
                 pow_claim: Some(eras.map(|era| {
                     let EraRuleset::V1(parameters) = &era.parameters.ruleset;

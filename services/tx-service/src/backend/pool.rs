@@ -42,13 +42,10 @@ const LOG_TARGET: &str = mempool::POOL;
 /// Settings for the [`Mempool`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MempoolSettings {
-    /// The TTL and the retirement grace of every era: expiry and release
-    /// follow those of the era in force.
-    pub ttl: EraSchedule<TtlSettings>,
-    /// The transaction maturity of every era: a pending transaction is
-    /// offered to block building once its age reaches that of the era in
-    /// force.
-    pub maturity: EraSchedule<Duration>,
+    /// The TTL, the retirement grace and the transaction maturity of every
+    /// era: expiry, release and the offer to block building follow those of
+    /// the era in force.
+    pub lifetime: EraSchedule<LifetimeSettings>,
     /// Eviction of transactions carrying an expired `PoW` reward claim, with
     /// the settings of every era. `None` disables it.
     pub pow_claim: Option<EraSchedule<PowClaimEvictionSettings>>,
@@ -62,6 +59,16 @@ pub struct MempoolSettings {
     /// What a transaction must fit to be admitted, in every era: the pool
     /// admits each under the era it is in.
     pub admission: EraSchedule<AdmissionLimits>,
+}
+
+/// The ages at which the pool acts on a pending transaction, in an era.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LifetimeSettings {
+    /// When a pending transaction expires, and when a retired one is
+    /// released.
+    pub ttl: TtlSettings,
+    /// The age at which a pending transaction is offered to block building.
+    pub maturity: Duration,
 }
 
 /// What a transaction must fit, in an era, for the pool to admit it: what a
@@ -309,10 +316,11 @@ where
         let now = current_timestamp_millis();
         let maturity = self
             .settings
-            .maturity
+            .lifetime
             .get(self.era_in_force)
             .expect("The pool is only ever in a scheduled era.")
-            .parameters;
+            .parameters
+            .maturity;
         let maturity_millis = u64::try_from(maturity.as_millis()).unwrap_or(u64::MAX);
         let mature_keys = self
             .pending_items
@@ -858,7 +866,13 @@ where
     /// Whether an item admitted at `admitted_at` reached the TTL of the era in
     /// force at `now`.
     fn is_expired(&self, admitted_at: AdmissionTime, now: u64) -> bool {
-        TtlSettings::of_era(&self.settings.ttl, self.era_in_force).is_expired(admitted_at, now)
+        self.settings
+            .lifetime
+            .get(self.era_in_force)
+            .expect("The pool is only ever in a scheduled era.")
+            .parameters
+            .ttl
+            .is_expired(admitted_at, now)
     }
 
     /// Insert `key` into [`Self::pending_items`] at the position its
