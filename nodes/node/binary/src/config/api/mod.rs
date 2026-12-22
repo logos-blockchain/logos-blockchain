@@ -1,8 +1,7 @@
 use lb_api_service::ApiServiceSettings;
 use lb_core::{era::ForkDigest, mantle::transactions::genesis_tx::ChainId};
-use lb_http_api_common::settings::AxumBackendSettings;
 
-use crate::config::api::serde::Config;
+use crate::{api::settings::AxumBackendSettings, config::api::serde::Config};
 
 pub mod serde;
 
@@ -24,9 +23,10 @@ impl ServiceConfig {
                 fork_digests: self.fork_digests.clone(),
                 address: self.user.backend.listen_address,
                 cors_origins: self.user.backend.cors_origins.clone(),
+                allowed_hosts: self.user.backend.allowed_hosts.clone(),
                 timeout: self.user.backend.timeout,
-                max_body_size: self.user.backend.max_body_size as usize,
-                max_concurrent_requests: self.user.backend.max_concurrent_requests as usize,
+                max_body_size: self.user.backend.max_body_size,
+                max_concurrent_requests: self.user.backend.max_concurrent_requests,
             },
         }
     }

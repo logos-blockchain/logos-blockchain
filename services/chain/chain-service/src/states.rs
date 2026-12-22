@@ -1,9 +1,11 @@
-use std::{collections::HashSet, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::SystemTime,
+};
 
 use lb_binary_codec::bincode::DeserializeOp as _;
 use lb_core::{era::ForkDigest, header::HeaderId};
 use lb_cryptarchia_engine::{EraSchedule, Slot};
-use lb_ledger::LedgerState;
 use lb_services_utils::overwatch::{RecoveryData, recovery::StorageRecoverySettings as _};
 use lb_storage_service::recovery::recovery_key;
 use overwatch::{DynError, services::state::ServiceState};
@@ -49,12 +51,16 @@ pub fn saved_tip_era(recovery_data: &RecoveryData) -> Result<Option<TipEra>, Dyn
     Ok(Some(state.tip_era))
 }
 
+/// The state the chain service saves on a timer, to restart from.
+///
+/// It does not hold the ledger state of the LIB: that is the
+/// [`lb_ledger::LibState`] saved in the nullifier DB each time the LIB
+/// moves, which a restart starts from. The LIB saved here may be older.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CryptarchiaConsensusState {
     pub(crate) tip: HeaderId,
     pub(crate) tip_era: TipEra,
     pub(crate) lib: HeaderId,
-    pub(crate) lib_ledger_state: LedgerState,
     pub(crate) lib_block_length: u64,
     pub(crate) lib_block_slot: Slot,
     /// The uncle slots in the LIB header.
@@ -68,6 +74,11 @@ pub struct CryptarchiaConsensusState {
     /// been deleted from the persistence layer because of some unexpected
     /// error.
     pub(crate) storage_blocks_to_remove: HashSet<HeaderId>,
+    /// The immutable index entries of finalized blocks a write failed to store.
+    /// The anchor of the nullifier store may already be above them, so a
+    /// restart, which replays the chain above the anchor, doesn't index them
+    /// again: they are retried instead.
+    pub(crate) immutable_blocks_to_index: BTreeMap<Slot, HeaderId>,
     /// Last engine state and timestamp for offline grace period tracking
     pub(crate) last_engine_state: Option<LastEngineState>,
 }
@@ -83,18 +94,19 @@ impl CryptarchiaConsensusState {
     ///
     /// Furthermore, it allows to specify blocks deleted from the cryptarchia
     /// engine (hence not tracked anymore) but that should be deleted from the
-    /// persistence layer.
+    /// persistence layer, and the immutable index entries still to store.
     pub(crate) fn from_cryptarchia_and_unpruned_blocks(
         cryptarchia: &Cryptarchia,
         storage_blocks_to_remove: HashSet<HeaderId>,
+        immutable_blocks_to_index: BTreeMap<Slot, HeaderId>,
         fork_digests: &EraSchedule<ForkDigest>,
     ) -> Result<Self, DynError> {
         let lib = cryptarchia.consensus.lib_branch();
-        let Some(lib_ledger_state) = cryptarchia.ledger.state(&lib.id()).cloned() else {
+        if cryptarchia.ledger.state(&lib.id()).is_none() {
             return Err(DynError::from(
                 "Ledger state associated with LIB not found, something is corrupted",
             ));
-        };
+        }
         let lib_block_length = lib.length();
         let lib_block_slot = lib.slot();
         let lib_block_uncle_slots = lib.uncle_slots().clone();
@@ -105,11 +117,11 @@ impl CryptarchiaConsensusState {
             tip_era: TipEra::at(tip.slot(), fork_digests),
             lib: lib.id(),
             genesis_id: cryptarchia.genesis_id,
-            lib_ledger_state,
             lib_block_length,
             lib_block_slot,
             lib_block_uncle_slots,
             storage_blocks_to_remove,
+            immutable_blocks_to_index,
             last_engine_state: Some(LastEngineState {
                 timestamp: SystemTime::now(),
                 state: *cryptarchia.consensus.state(),
@@ -127,9 +139,7 @@ impl ServiceState for CryptarchiaConsensusState {
     ) -> Result<Self, <Self as ServiceState>::Error> {
         let StartingState::Genesis { genesis_block } = &settings.starting_state;
         let genesis_id = genesis_block.header().id();
-        let (genesis_config, genesis_fork_digest) = settings.era_schedule.genesis().parameters;
-        let (lib_ledger_state, _events) =
-            LedgerState::from_genesis_tx(genesis_block.genesis_tx().clone(), genesis_config)?;
+        let (_, genesis_fork_digest) = settings.era_schedule.genesis().parameters;
 
         Ok(Self {
             tip: genesis_id,
@@ -138,12 +148,12 @@ impl ServiceState for CryptarchiaConsensusState {
                 fork_digest: *genesis_fork_digest,
             },
             lib: genesis_id,
-            lib_ledger_state,
             lib_block_length: 0,
             lib_block_slot: Slot::default(),
             lib_block_uncle_slots: lb_cryptarchia_engine::UncleSlots::default(),
             genesis_id,
             storage_blocks_to_remove: HashSet::new(),
+            immutable_blocks_to_index: BTreeMap::new(),
             last_engine_state: None,
         })
     }
@@ -158,25 +168,31 @@ pub struct LastEngineState {
 #[cfg(test)]
 mod tests {
     use std::{
-        num::{NonZero, NonZeroU64},
+        num::{NonZero, NonZeroU32, NonZeroU64, NonZeroUsize},
         sync::Arc,
+        time::Duration,
     };
 
     use lb_binary_codec::bincode::SerializeOp as _;
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         era::AcceptedForkDigests,
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::{State::Bootstrapping, UncleSlots};
     use lb_ledger::{
-        ConsensusExcludedKeys,
-        config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+        config::{
+            BlendPoWConfig, EmaSmoothing, ModulusShift, PoWConfig, PowFeeShare, RewardPoWConfig,
+        },
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
-    use lb_utils::math::{NonNegativeRatio, PositiveF64};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
     use super::*;
-    use crate::tests::single_era;
+    use crate::{
+        BlockProviderConfig, BootstrapConfig, OfflineGracePeriodConfig, SyncConfig,
+        tests::{GAS_PROFILE, genesis_block_with, ledger_config, note, single_era},
+    };
 
     const FORK_DIGEST: [u8; 32] = [0x22; 32];
 
@@ -188,18 +204,16 @@ mod tests {
     /// A reward config with claiming disabled, standing in for a real
     /// deployment config in tests.
     fn disabled_reward_config() -> RewardPoWConfig {
-        RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: 9,
-            ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
-            target_claims_per_block: 100,
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            target_claim_per_block: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).unwrap(),
-        }
+        RewardPoWConfig::new(
+            ModulusShift::new::<26>(),
+            EmaSmoothing::new(9, NonZeroU64::new(10).unwrap()).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+            0,
+            NonZeroU64::MIN,
+            PowFeeShare::new(0, NonZeroU64::MIN).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -210,18 +224,21 @@ mod tests {
         let security_param: NonZero<u32> = 2.try_into().unwrap();
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
-            NonNegativeRatio::new(1, 10.try_into().unwrap()),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_config = lb_cryptarchia_engine::EpochConfig {
             epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
             epoch_period_nonce_buffer: 1.try_into().unwrap(),
             epoch_period_nonce_stabilization: 1.try_into().unwrap(),
         };
-        let epoch_length =
-            epoch_config.epoch_length(cryptarchia_engine_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            cryptarchia_engine_config.security_param(),
+            cryptarchia_engine_config.slot_activation_coeff(),
+        );
 
         let ledger_config = lb_ledger::Config {
             epoch_config,
@@ -232,26 +249,59 @@ mod tests {
                         ServiceType::BlendNetwork,
                         ServiceParameters {
                             inactivity_period: 20.try_into().unwrap(),
-                            epoch: 0.into(),
                         },
                     )]
                     .into(),
                 ),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: rewards::blend::RewardsParameters {
-                        rounds_per_epoch: epoch_length.try_into().unwrap(),
-                        message_frequency_per_round: PositiveF64::try_from(1.0).unwrap(),
-                        num_blend_layers: NonZeroU64::new(3).unwrap(),
-                        minimum_network_size: NonZeroU64::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        rounds_per_epoch: RoundCount::new(epoch_length),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
+                            .unwrap(),
+                        cover_replication_factor: 0,
+                        num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                        minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
-                min_stake: MinStake {
-                    threshold: 1,
-                    timestamp: 0,
-                },
+                min_stake: MinStake { threshold: 1 },
             },
+            max_transactions: 1024,
+            max_transactions_size: 2 * 1024 * 1024,
+            max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
+            execution_market: lb_ledger::config::ExecutionMarketConfig {
+                max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
+            },
+            storage_market: lb_ledger::config::StorageMarketConfig {
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
+            },
+            block_rewards: lb_ledger::config::BlockRewardsConfig::new(
+                lb_ledger::config::BlockRewardsParameters {
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    pooled_fees_window: 120.try_into().unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
+                },
+                10_000_000_000_000_000_000,
+                1.try_into().unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
+            )
+            .unwrap(),
+            gas_profile: GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),
@@ -266,8 +316,8 @@ mod tests {
         };
 
         let (cryptarchia_engine, pruned_blocks) = {
-            // Boostrapping mode since we are pursposefully adding old forks to test the
-            // recovery mechanism.
+            // Boostrapping mode since we are pursposefully adding old forks to
+            // test the recovery mechanism.
             let mut cryptarchia = lb_cryptarchia_engine::Cryptarchia::<_>::from_genesis(
                 genesis_header_id,
                 Arc::new(
@@ -283,8 +333,8 @@ mod tests {
             //    \    \    \
             //      b6   b7   b8
             //
-            // Add 3 more blocks to canonical chain. `b0`, `b1`, `b2`, and `b3` represent
-            // the canonical chain now.
+            // Add 3 more blocks to canonical chain. `b0`, `b1`, `b2`, and `b3`
+            // represent the canonical chain now.
             cryptarchia
                 .receive_block(
                     [1; 32].into(),
@@ -344,7 +394,8 @@ mod tests {
                     UncleSlots::default(),
                 )
                 .expect("Block 7 to be added successfully on top of block 1.");
-            // Add a single-block fork from the second block after genesis (block `2`)
+            // Add a single-block fork from the second block after genesis
+            // (block `2`)
             cryptarchia
                 .receive_block(
                     [8; 32].into(),
@@ -360,9 +411,14 @@ mod tests {
         // Empty ledger state.
         let ledger_state = lb_ledger::Ledger::new(
             cryptarchia_engine.lib(),
-            LedgerState::from_utxos([], &ledger_config, 0, &ConsensusExcludedKeys::empty()),
+            lb_ledger::LedgerState::from_notes(
+                [],
+                &ledger_config,
+                &crate::tests::genesis_parameters(),
+            ),
             single_era(ledger_config),
-        );
+        )
+        .unwrap();
 
         // Build [`CryptarchiaConsensusState`] with the pruned blocks.
         let pruned_stale_blocks = pruned_blocks
@@ -377,6 +433,7 @@ mod tests {
                 genesis_id: genesis_header_id,
             },
             pruned_stale_blocks.clone(),
+            BTreeMap::new(),
             &fork_digests,
         )
         .unwrap();
@@ -404,18 +461,21 @@ mod tests {
         let security_param: NonZero<u32> = 2.try_into().unwrap();
         let cryptarchia_engine_config = lb_cryptarchia_engine::Config::new(
             security_param,
-            NonNegativeRatio::new(1, 10.try_into().unwrap()),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
-        );
+        )
+        .unwrap();
         let epoch_config = lb_cryptarchia_engine::EpochConfig {
             epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
             epoch_period_nonce_buffer: 1.try_into().unwrap(),
             epoch_period_nonce_stabilization: 1.try_into().unwrap(),
         };
-        let epoch_length =
-            epoch_config.epoch_length(cryptarchia_engine_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            cryptarchia_engine_config.security_param(),
+            cryptarchia_engine_config.slot_activation_coeff(),
+        );
 
         let ledger_config = lb_ledger::Config {
             epoch_config,
@@ -426,26 +486,59 @@ mod tests {
                         ServiceType::BlendNetwork,
                         ServiceParameters {
                             inactivity_period: 20.try_into().unwrap(),
-                            epoch: 0.into(),
                         },
                     )]
                     .into(),
                 ),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: rewards::blend::RewardsParameters {
-                        rounds_per_epoch: epoch_length.try_into().unwrap(),
-                        message_frequency_per_round: PositiveF64::try_from(1.0).unwrap(),
-                        num_blend_layers: NonZeroU64::new(3).unwrap(),
-                        minimum_network_size: NonZeroU64::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        rounds_per_epoch: RoundCount::new(epoch_length),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
+                            .unwrap(),
+                        cover_replication_factor: 0,
+                        num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                        minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
-                min_stake: MinStake {
-                    threshold: 1,
-                    timestamp: 0,
-                },
+                min_stake: MinStake { threshold: 1 },
             },
+            max_transactions: 1024,
+            max_transactions_size: 2 * 1024 * 1024,
+            max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
+            execution_market: lb_ledger::config::ExecutionMarketConfig {
+                max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
+            },
+            storage_market: lb_ledger::config::StorageMarketConfig {
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
+            },
+            block_rewards: lb_ledger::config::BlockRewardsConfig::new(
+                lb_ledger::config::BlockRewardsParameters {
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    pooled_fees_window: 120.try_into().unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
+                },
+                10_000_000_000_000_000_000,
+                1.try_into().unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
+            )
+            .unwrap(),
+            gas_profile: GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),
@@ -488,14 +581,21 @@ mod tests {
             "LIB should have advanced past genesis"
         );
 
-        // Build the full Cryptarchia (with ledger) to get info() before save.
+        // Build the full Cryptarchia (with ledger) to get info() before save,
+        // its DB finalized at the LIB with the LIB state of the LIB.
         let original = Cryptarchia {
             consensus: engine.clone(),
-            ledger: lb_ledger::Ledger::new(
+            ledger: lb_ledger::Ledger::new_with_lib_state(
                 lib_id,
-                LedgerState::from_utxos([], &ledger_config, 0, &ConsensusExcludedKeys::empty()),
+                lb_ledger::LedgerState::from_notes(
+                    [],
+                    &ledger_config,
+                    &crate::tests::genesis_parameters(),
+                ),
                 single_era(ledger_config.clone()),
-            ),
+                &crate::LibInfo::of(engine.lib_branch()),
+            )
+            .unwrap(),
             genesis_id: genesis_header_id,
         };
         let info_before = original.info();
@@ -504,25 +604,24 @@ mod tests {
         let saved_state = CryptarchiaConsensusState::from_cryptarchia_and_unpruned_blocks(
             &original,
             HashSet::new(),
+            BTreeMap::new(),
             &fork_digests(original.ledger.era_schedule()),
         )
         .unwrap();
         let encoded_state = saved_state.to_bytes().unwrap();
         let saved_state = CryptarchiaConsensusState::from_bytes(&encoded_state).unwrap();
 
-        // Restore (simulates initialize_cryptarchia on restart):
-        // Create a new Cryptarchia from the saved LIB with its slot and length.
-        let mut restored = Cryptarchia::from_lib(
-            saved_state.lib,
-            engine.lib_branch().parent(),
-            saved_state.lib_ledger_state.clone(),
+        // Restore (simulates initialize_cryptarchia on restart): a new
+        // Cryptarchia from the LIB recorded in the LIB state of the DB.
+        let eras = single_era(ledger_config);
+        let mut restored = Cryptarchia::from_restored(
+            lb_ledger::Ledger::restore(original.ledger.store(), Arc::clone(&eras))
+                .unwrap()
+                .expect("the store has a LIB state"),
             saved_state.genesis_id,
-            single_era(ledger_config),
             *engine.state(),
-            saved_state.lib_block_slot,
-            saved_state.lib_block_length,
-            saved_state.lib_block_uncle_slots.clone(),
         );
+        assert_eq!(restored.lib(), saved_state.lib);
 
         // Check the restore LIB is the same as before.
         let restored_lib = restored.consensus.lib_branch();
@@ -567,5 +666,36 @@ mod tests {
             "Height must be preserved across restart: before={}, after={}",
             info_before.height, info_after.height
         );
+    }
+
+    #[test]
+    fn genesis_block_query_returns_the_starting_block() {
+        let (_, note) = note();
+        let genesis = genesis_block_with(&[note]);
+        let settings = CryptarchiaSettings {
+            era_schedule: Arc::new(
+                single_era(ledger_config(NonZero::new(1).unwrap()))
+                    .map(|era| (era.parameters.clone(), ForkDigest::from(FORK_DIGEST))),
+            ),
+            starting_state: genesis.clone().into(),
+            bootstrap: BootstrapConfig {
+                prolonged_bootstrap_period: Duration::ZERO,
+                force_bootstrap: false,
+                offline_grace_period: OfflineGracePeriodConfig::default(),
+            },
+            sync: SyncConfig {
+                block_provider: BlockProviderConfig {
+                    batch_size: NonZeroUsize::MIN,
+                },
+            },
+            recovery_data: RecoveryData::default(),
+            nullifier_store: lb_kv_store::KvStoreSettings {
+                path: std::path::PathBuf::from("unused"),
+                sync_writes: false,
+            },
+        };
+        let state = CryptarchiaConsensusState::from_settings(&settings).unwrap();
+        assert_eq!(state.genesis_id, genesis.header().id());
+        assert_eq!(state.tip(), genesis.header().id());
     }
 }

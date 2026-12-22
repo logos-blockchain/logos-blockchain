@@ -1,22 +1,26 @@
 mod current_epoch;
 mod target_epoch;
 
-use std::{fmt::Debug, num::NonZeroU64};
+use core::num::NonZeroUsize;
+use std::{fmt::Debug, ops::RangeInclusive};
 
 use lb_blend_message::{
     encap::ProofsVerifier as ProofsVerifierTrait, reward::BlendingTokenEvaluation,
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_blend_proofs::quota::{
     Quota,
     inputs::prove::public::{LeaderInputs, PowInputs},
 };
 use lb_core::{
-    blend::core_quota,
-    mantle::{Utxo, Value},
+    blend::{DataMessageQuotas, core_quota},
+    mantle::{Value, notes::Note},
     sdp::{ActivityMetadata, ProviderId, ServiceParameters},
 };
+use lb_cryptarchia_engine::Slot;
 use lb_log_targets::ledger;
-use lb_utils::math::PositiveF64;
+use lb_utils::math::PositiveU32Ratio;
+pub use target_epoch::{Network, RewardEstimate};
 use tracing::debug;
 
 use crate::{
@@ -115,10 +119,11 @@ where
         &self,
         last_epoch_state: &EpochState,
         next_epoch_state: &EpochState,
+        next_epoch_slots: &RangeInclusive<Slot>,
         _config: &ServiceParameters,
         last_params: &Self::Params,
         params: &Self::Params,
-    ) -> (Self, Vec<Utxo>) {
+    ) -> (Self, Vec<Note>) {
         match self {
             Self::WithoutTargetEpoch {
                 current_epoch_state,
@@ -129,6 +134,7 @@ where
                         current_epoch_state,
                         last_epoch_state,
                         next_epoch_state,
+                        next_epoch_slots,
                         last_params,
                         params,
                     ),
@@ -150,6 +156,7 @@ where
                         current_epoch_state,
                         last_epoch_state,
                         next_epoch_state,
+                        next_epoch_slots,
                         last_params,
                         params,
                     ),
@@ -183,26 +190,53 @@ where
             },
         }
     }
+
+    fn pending_income(&self) -> Value {
+        match self {
+            Self::WithoutTargetEpoch {
+                current_epoch_tracker,
+                ..
+            }
+            | Self::WithTargetEpoch {
+                current_epoch_tracker,
+                ..
+            } => current_epoch_tracker.epoch_income(),
+        }
+    }
 }
 
 impl<ProofsVerifier> Rewards<ProofsVerifier> {
+    /// The reward estimate for `provider_id` in the epoch being paid out, or
+    /// `None` while no epoch is being paid out, such as when the target epoch
+    /// had fewer providers than the minimum network size.
+    #[must_use]
+    pub fn estimate(&self, provider_id: &ProviderId) -> Option<RewardEstimate> {
+        match self {
+            Self::WithoutTargetEpoch { .. } => None,
+            Self::WithTargetEpoch {
+                target_epoch_state,
+                target_epoch_tracker,
+                ..
+            } => Some(target_epoch_tracker.estimate(target_epoch_state, provider_id)),
+        }
+    }
+
     /// Create a new uninitialized [`Rewards`] that doesn't accept activity
     /// messages until the first epoch update.
     #[must_use]
-    pub fn new(settings: &RewardsParameters, epoch_state: &EpochState) -> Self {
-        let current_epoch_state = CurrentEpochState::new(epoch_state, settings);
+    pub fn new(
+        settings: &RewardsParameters,
+        epoch_state: &EpochState,
+        epoch_slots: &RangeInclusive<Slot>,
+    ) -> Self {
+        let current_epoch_state = CurrentEpochState::new(epoch_state, epoch_slots, settings);
         let current_epoch_tracker = CurrentEpochTracker::new();
         Self::WithoutTargetEpoch {
             current_epoch_state,
             current_epoch_tracker,
         }
     }
-}
 
-impl<ProofsVerifier> Rewards<ProofsVerifier>
-where
-    ProofsVerifier: ProofsVerifierTrait + Clone + Debug + PartialEq + Send + Sync,
-{
     fn from_current_epoch_tracker_output(
         current_epoch_output: CurrentEpochTrackerOutput<ProofsVerifier>,
         target_epoch_tracker: TargetEpochTracker,
@@ -229,75 +263,69 @@ where
     }
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardsParameters {
-    pub rounds_per_epoch: NonZeroU64,
-    pub message_frequency_per_round: PositiveF64,
-    pub num_blend_layers: NonZeroU64,
-    pub data_replication_factor: u64,
-    pub minimum_network_size: NonZeroU64,
-    pub activity_threshold_sensitivity: u64,
+    pub rounds_per_epoch: RoundCount,
+    pub message_frequency_per_round: PositiveU32Ratio,
+    pub cover_replication_factor: usize,
+    pub num_blend_layers: NonZeroUsize,
+    pub data_message_quotas: DataMessageQuotas,
+    pub minimum_network_size: NonZeroUsize,
+    pub activity_threshold_sensitivity: usize,
 }
 
 impl RewardsParameters {
     fn core_quota_and_token_evaluation(
         &self,
-        num_core_nodes: u64,
-    ) -> Result<(Quota, BlendingTokenEvaluation), lb_blend_message::reward::Error> {
+        num_core_nodes: NonZeroUsize,
+    ) -> (Quota, BlendingTokenEvaluation) {
         let core_quota = core_quota(
             self.rounds_per_epoch,
             self.message_frequency_per_round,
             self.num_blend_layers,
-            num_core_nodes as usize,
-        );
-        Ok((
+            self.cover_replication_factor,
+            num_core_nodes,
+        )
+        .expect("The deployment checks that the Core Quota fits the `PoQ` circuit.");
+        (
             core_quota,
             BlendingTokenEvaluation::new(
                 core_quota,
                 num_core_nodes,
                 self.activity_threshold_sensitivity,
-            )?,
-        ))
+            ),
+        )
     }
 
-    fn encapsulations_per_message(&self) -> Quota {
-        let num_blend_layers = self.num_blend_layers.get();
-        Quota::try_new(num_blend_layers + (num_blend_layers * self.data_replication_factor))
-            .expect("Quota must fit within the width the `PoQ` circuit allows.")
-    }
-
-    fn leader_inputs(&self, epoch_state: &EpochState) -> LeaderInputs {
+    fn leader_inputs(
+        &self,
+        epoch_state: &EpochState,
+        epoch_slots: &RangeInclusive<Slot>,
+    ) -> LeaderInputs {
         LeaderInputs {
-            pol_ledger_aged: epoch_state.utxos.root(),
+            pol_eligible_aged: epoch_state.eligible_root(),
             pol_epoch_nonce: epoch_state.nonce,
-            message_quota: self.encapsulations_per_message(),
+            message_quota: self.data_message_quotas.leadership(),
             lottery_0: epoch_state.lottery_0,
             lottery_1: epoch_state.lottery_1,
+            pol_window_first_slot: epoch_slots.start().into_inner(),
+            pol_window_last_slot: epoch_slots.end().into_inner(),
         }
     }
 
     /// The epoch's proof of work public inputs: the threshold the chain fixed
     /// for this epoch, and `Q_W = ß_max`, so one solution buys one message.
-    ///
-    /// `Q_W` is `ß_max` alone, unlike the leadership quota, which the spec
-    /// defines as `ß_D + ß_D · R_D`. Every `PoQ` carries the `PoW` inputs as
-    /// public inputs whichever branch it proves, so a verifier that computed
-    /// this differently from the provers would reject every proof — including
-    /// core-branch activity proofs — wherever the replication factor is
-    /// non-zero.
-    fn pow_inputs(&self, epoch_state: &EpochState) -> PowInputs {
-        let pow_quota = Quota::try_new(self.num_blend_layers.get())
-            .expect("PoW Quota must fit within the width the `PoQ` circuit allows.");
+    const fn pow_inputs(&self, epoch_state: &EpochState) -> PowInputs {
         PowInputs {
             pow_blend_difficulty: epoch_state.blend_pow_difficulty,
-            pow_quota,
+            pow_quota: self.data_message_quotas.pow(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, convert::Infallible};
+    use std::{collections::HashMap, convert::Infallible, num::NonZeroU32};
 
     use lb_blend_message::crypto::proofs::PoQVerificationInputsMinusSigningKey;
     use lb_blend_proofs::{
@@ -312,24 +340,28 @@ mod tests {
     use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519PublicKey};
 
     use super::*;
-    use crate::mantle::sdp::rewards::{
-        Rewards as _,
-        test_utils::{
-            create_epoch_state, create_provider_id, create_service_parameters,
-            new_epoch_state_with_same_snapshot,
+    use crate::mantle::sdp::{
+        rewards::{
+            Rewards as _,
+            test_utils::{
+                create_epoch_state, create_provider_id, create_service_parameters,
+                new_epoch_state_with_same_snapshot,
+            },
         },
+        test_utils::epoch_slots,
     };
 
     fn create_blend_rewards_params(
         rounds_per_epoch: u64,
-        minimum_network_size: u64,
+        minimum_network_size: usize,
     ) -> RewardsParameters {
         RewardsParameters {
-            rounds_per_epoch: rounds_per_epoch.try_into().unwrap(),
-            message_frequency_per_round: PositiveF64::try_from(1.0).unwrap(),
-            num_blend_layers: NonZeroU64::new(3).unwrap(),
+            rounds_per_epoch: RoundCount::new(rounds_per_epoch.try_into().unwrap()),
+            message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
+            cover_replication_factor: 0,
+            num_blend_layers: NonZeroUsize::new(3).unwrap(),
             minimum_network_size: minimum_network_size.try_into().unwrap(),
-            data_replication_factor: 0,
+            data_message_quotas: DataMessageQuotas::new(NonZeroUsize::new(3).unwrap(), 0).unwrap(),
             activity_threshold_sensitivity: 1,
         }
     }
@@ -346,6 +378,15 @@ mod tests {
         VerifiedProofOfSelection::from_bytes_unchecked([byte; _]).into()
     }
 
+    fn new_activity_proof(epoch: u32, byte: u8) -> ActivityMetadata {
+        ActivityMetadata::Blend(Box::new(blend::ActivityProof {
+            epoch: epoch.into(),
+            proof_of_quota: new_proof_of_quota_unchecked(byte),
+            signing_key: new_signing_key(byte),
+            proof_of_selection: new_proof_of_selection_unchecked(byte),
+        }))
+    }
+
     /// No reward should be calculated after epoch 0, since it is the first
     /// epoch. The reward for epoch 0 is calculated at epoch transition 1->2.
     #[test]
@@ -360,7 +401,11 @@ mod tests {
         );
 
         // Create a reward tracker based on epoch0
-        let rewards_tracker = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0);
+        let rewards_tracker = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        );
         assert!(matches!(
             rewards_tracker,
             Rewards::WithoutTargetEpoch { .. } // No target epoch yet since epoch 0 is the 1st
@@ -371,6 +416,7 @@ mod tests {
         let (rewards_tracker, rewards) = rewards_tracker.update_epoch(
             &epoch0,
             &epoch1,
+            &epoch_slots(epoch1.epoch()),
             &create_service_parameters(),
             &params,
             &params,
@@ -396,14 +442,82 @@ mod tests {
             Fr::ZERO,
         );
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         // Update epoch from 1 to 2 without any activity proofs submitted.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (_, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (_, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert_eq!(rewards.len(), 0);
+    }
+
+    #[test]
+    fn estimate_is_none_while_no_epoch_is_being_paid_out() {
+        let params = create_blend_rewards_params(86_400, 1);
+        let epoch0 = create_epoch_state(
+            &[create_provider_id(1), create_provider_id(2)],
+            ServiceType::BlendNetwork,
+            0.into(),
+            Fr::ZERO,
+        );
+        let rewards_tracker = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        );
+
+        assert_eq!(rewards_tracker.estimate(&create_provider_id(1)), None);
+    }
+
+    #[test]
+    fn estimate_for_a_provider_outside_the_target_epoch_is_zero() {
+        let config = create_service_parameters();
+        let params = create_blend_rewards_params(86_400, 1);
+        let epoch0 = create_epoch_state(
+            &[create_provider_id(1), create_provider_id(2)],
+            ServiceType::BlendNetwork,
+            0.into(),
+            Fr::ZERO,
+        );
+        let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .add_income(1000)
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
+
+        let estimate = rewards_tracker
+            .estimate(&create_provider_id(3))
+            .expect("an epoch is being paid out");
+        assert!(!estimate.did_submit_proof);
+        assert_eq!(estimate.estimated_reward, 0);
     }
 
     // Rewards should be calculated correctly at epoch transition 1->2
@@ -428,57 +542,60 @@ mod tests {
             Fr::ZERO,
         );
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .add_income(1000)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .add_income(1000)
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         // provider1 submits an activity proof
         let rewards_tracker = rewards_tracker
-            .update_active(
-                provider1,
-                &ActivityMetadata::Blend(Box::new(blend::ActivityProof {
-                    epoch: 0.into(),
-                    proof_of_quota: new_proof_of_quota_unchecked(1),
-                    signing_key: new_signing_key(1),
-                    proof_of_selection: new_proof_of_selection_unchecked(1),
-                })),
-            )
+            .update_active(provider1, &new_activity_proof(0, 1))
             .unwrap();
 
         // provider2 submits an activity proof, which has the minimum
         // Hamming distance among all proofs.
         let rewards_tracker = rewards_tracker
-            .update_active(
-                provider2,
-                &ActivityMetadata::Blend(Box::new(blend::ActivityProof {
-                    epoch: 0.into(),
-                    proof_of_quota: new_proof_of_quota_unchecked(4),
-                    signing_key: new_signing_key(4),
-                    proof_of_selection: new_proof_of_selection_unchecked(4),
-                })),
-            )
+            .update_active(provider2, &new_activity_proof(0, 5))
             .unwrap();
 
-        // provider3 submits an activity proof
+        // provider3 submits an activity proof, the same one as provider1's.
         let rewards_tracker = rewards_tracker
-            .update_active(
-                provider3,
-                // Use the same proof as provider1 just for testing
-                &ActivityMetadata::Blend(Box::new(blend::ActivityProof {
-                    epoch: 0.into(),
-                    proof_of_quota: new_proof_of_quota_unchecked(1),
-                    signing_key: new_signing_key(1),
-                    proof_of_selection: new_proof_of_selection_unchecked(1),
-                })),
-            )
+            .update_active(provider3, &new_activity_proof(0, 1))
             .unwrap();
 
         // provider4 doesn't submit an activity proof.
 
+        let estimates: HashMap<ProviderId, RewardEstimate> =
+            [provider1, provider2, provider3, provider4]
+                .into_iter()
+                .map(|provider_id| {
+                    let estimate = rewards_tracker
+                        .estimate(&provider_id)
+                        .expect("an epoch is being paid out");
+                    (provider_id, estimate)
+                })
+                .collect();
+
         // Update epoch from 1 to 2.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (_, reward_utxos) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (_, reward_utxos) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         assert_eq!(reward_utxos.len(), 3); // except provider4
 
@@ -494,11 +611,11 @@ mod tests {
             .collect::<HashMap<_, _>>();
         let rewards: HashMap<ProviderId, u64> = reward_utxos
             .iter()
-            .map(|utxo| {
+            .map(|note| {
                 let provider_id = zk_id_to_provider_id
-                    .get(&utxo.note.pk)
+                    .get(&note.public_key)
                     .expect("provider should exist");
-                (*provider_id, utxo.note.value)
+                (*provider_id, note.value)
             })
             .collect();
 
@@ -513,6 +630,20 @@ mod tests {
         );
         // Provider4 should get no rewards.
         assert_eq!(rewards.get(&provider4), None);
+
+        for (provider_id, estimate) in &estimates {
+            assert_eq!(estimate.activity_epoch, 0);
+            assert_eq!(estimate.did_submit_proof, *provider_id != provider4);
+            assert_eq!(estimate.is_premium, *provider_id == provider2);
+            assert_eq!(
+                estimate.estimated_reward,
+                rewards.get(provider_id).copied().unwrap_or(0)
+            );
+
+            let network = &estimate.network;
+            assert_eq!(network.size, 4);
+            assert_eq!(network.proofs, 3);
+        }
     }
 
     // Any activity message with a duplicate epoch number must be rejected.
@@ -526,8 +657,19 @@ mod tests {
         let epoch0 =
             create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         // provider1 submits an activity proof.
         let rewards_tracker = rewards_tracker
@@ -576,8 +718,19 @@ mod tests {
         let epoch0 =
             create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         // provider1 submits an activity proof with invalid epoch.
         let err = rewards_tracker
@@ -601,8 +754,14 @@ mod tests {
 
         // No reward should be calculated after epoch 1.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (_, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (_, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert_eq!(rewards.len(), 0);
     }
 
@@ -619,8 +778,19 @@ mod tests {
         let epoch0 =
             create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         // `unknown` was never declared, so target_epoch_state.providers
         // does not contain it.
@@ -640,7 +810,8 @@ mod tests {
 
     // If the SDP snapshot of the target epoch has fewer providers than the
     // minimum network size, all activity messages for the epoch must be
-    // rejected, and no rewards should be calculated at the next epoch transition.
+    // rejected, and no rewards should be calculated at the next epoch
+    // transition.
     #[test]
     fn test_blend_network_too_small() {
         let provider1 = create_provider_id(1);
@@ -652,8 +823,19 @@ mod tests {
         let epoch0 =
             create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert!(matches!(
             rewards_tracker,
             Rewards::WithoutTargetEpoch { .. }
@@ -676,8 +858,14 @@ mod tests {
 
         // No reward should be calculated after epoch 1.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (_, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (_, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert_eq!(rewards.len(), 0);
     }
 
@@ -685,8 +873,10 @@ mod tests {
     /// E->E+1, the rewards state transitions from `WithTargetEpoch` to
     /// `WithoutTargetEpoch`.
     /// Rewards for epoch E-1 (proven during epoch E) are still
-    /// distributed, but income accumulated during epoch E is forfeited
-    /// because no eligible validator set can be formed for it.
+    /// distributed, but no note pays the income accumulated during epoch E
+    /// because no eligible validator set can be formed for it: it stays in
+    /// `blend_rewards_closed` until the next epoch returns it to
+    /// `rewards_reserve`.
     #[test]
     fn test_blend_network_shrinking() {
         let provider1 = create_provider_id(1);
@@ -706,8 +896,12 @@ mod tests {
 
         // Accumulate income during epoch 0 (funds future target epoch 0).
         let epoch0_income: Value = 1000;
-        let rewards_tracker =
-            Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0).add_income(epoch0_income);
+        let rewards_tracker = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .add_income(epoch0_income);
 
         // Transition 0 → 1 with shrunk snapshot:
         // - WithoutTargetEpoch → WithTargetEpoch (for epoch 0)
@@ -717,8 +911,14 @@ mod tests {
             1.into(),
             Fr::ONE,
         );
-        let (rewards_tracker, rewards) =
-            rewards_tracker.update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, rewards) = rewards_tracker.update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert!(
             rewards.is_empty(),
             "first transition should not produce rewards yet"
@@ -726,8 +926,8 @@ mod tests {
         assert!(matches!(rewards_tracker, Rewards::WithTargetEpoch { .. }));
 
         // During epoch 1: provider1 submits a proof for target epoch 0,
-        // and additional income accumulates (funds future target epoch 1,
-        // even though it will be forfeited because of minimum network size).
+        // and additional income accumulates (for future target epoch 1,
+        // which no note will pay because of minimum network size).
         let rewards_tracker = rewards_tracker
             .update_active(
                 provider1,
@@ -741,20 +941,28 @@ mod tests {
             .unwrap();
         let epoch1_income: Value = 500;
         let rewards_tracker = rewards_tracker.add_income(epoch1_income);
+        assert_eq!(rewards_tracker.pending_income(), epoch1_income);
 
         // Transition 1 → 2: WithTargetEpoch → WithoutTargetEpoch
         // because epoch 1 snapshot has only 1 provider.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (rewards_tracker, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (rewards_tracker, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert!(matches!(
             rewards_tracker,
             Rewards::WithoutTargetEpoch { .. }
         ));
+        assert_eq!(rewards_tracker.pending_income(), 0);
 
         // Rewards for epoch0 activities must be distributed.
         assert_eq!(rewards.len(), 1); // only for provider 1
-        let total_paid: Value = rewards.iter().map(|utxo| utxo.note.value).sum();
+        let total_paid: Value = rewards.iter().map(|note| note.value).sum();
         assert_eq!(total_paid, epoch0_income);
     }
 
@@ -776,7 +984,11 @@ mod tests {
             create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
 
         // Create rewards tracker
-        let rewards_tracker = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0);
+        let rewards_tracker = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        );
 
         // Transition 0 → 1 with grown snapshot:
         // - WithoutTargetEpoch → WithoutTargetEpoch (for epoch 0)
@@ -786,8 +998,14 @@ mod tests {
             1.into(),
             Fr::ONE,
         );
-        let (rewards_tracker, rewards) =
-            rewards_tracker.update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, rewards) = rewards_tracker.update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert!(
             rewards.is_empty(),
             "first transition should not produce rewards yet"
@@ -804,8 +1022,14 @@ mod tests {
         // Transition 1 -> 2:
         // - WithoutTargetEpoch -> WithTargetEpoch (for epoch 1)
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (rewards_tracker, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (rewards_tracker, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert!(matches!(rewards_tracker, Rewards::WithTargetEpoch { .. }));
         assert!(
             rewards.is_empty(),
@@ -827,10 +1051,16 @@ mod tests {
 
         // Transition 2 -> 3, and reward for provider1 is distributed
         let epoch3 = new_epoch_state_with_same_snapshot(3, 3, &epoch2);
-        let (_, rewards) =
-            rewards_tracker.update_epoch(&epoch2, &epoch3, &config, &params, &params);
+        let (_, rewards) = rewards_tracker.update_epoch(
+            &epoch2,
+            &epoch3,
+            &epoch_slots(epoch3.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert_eq!(rewards.len(), 1); // only for provider 1
-        let total_paid: Value = rewards.iter().map(|utxo| utxo.note.value).sum();
+        let total_paid: Value = rewards.iter().map(|note| note.value).sum();
         assert_eq!(total_paid, epoch1_income);
     }
 
@@ -849,8 +1079,19 @@ mod tests {
             Fr::ZERO,
         );
         drop(
-            Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-                .update_epoch(&epoch0, &epoch0, &config, &params, &params),
+            Rewards::<AlwaysSuccessProofsVerifier>::new(
+                &params,
+                &epoch0,
+                &epoch_slots(epoch0.epoch()),
+            )
+            .update_epoch(
+                &epoch0,
+                &epoch0,
+                &epoch_slots(epoch0.epoch()),
+                &config,
+                &params,
+                &params,
+            ),
         );
     }
 
@@ -869,10 +1110,28 @@ mod tests {
             Fr::ZERO,
         );
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         // Now try to "go back" from epoch 1 to epoch 0.
-        drop(rewards_tracker.update_epoch(&epoch1, &epoch0, &config, &params, &params));
+        drop(rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+            &config,
+            &params,
+            &params,
+        ));
     }
 
     /// On a multi-epoch jump, `update_epoch` must transition to
@@ -891,9 +1150,20 @@ mod tests {
         let epoch0 =
             create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .add_income(epoch0_income)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .add_income(epoch0_income)
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         // Submit activity message for epoch 0 during epoch 1.
         let rewards_tracker = rewards_tracker
@@ -910,12 +1180,19 @@ mod tests {
 
         // Jump from epoch 1 directly to epoch 3 (skipping epoch 2).
         let epoch3 = new_epoch_state_with_same_snapshot(3, 3, &epoch1);
-        let (new_state, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch3, &config, &params, &params);
+        let (new_state, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch3,
+            &epoch_slots(epoch3.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
-        // Rewards earned during epoch 1 must be distributed from epoch 0's income pool.
+        // Rewards earned during epoch 1 must be distributed from epoch 0's
+        // income pool.
         assert_eq!(rewards.len(), 1);
-        let total_paid: Value = rewards.iter().map(|utxo| utxo.note.value).sum();
+        let total_paid: Value = rewards.iter().map(|note| note.value).sum();
         assert_eq!(total_paid, epoch0_income);
 
         // No new target epoch is set up.
@@ -936,6 +1213,64 @@ mod tests {
         assert_eq!(err, Error::TargetEpochNotSet);
     }
 
+    #[test]
+    fn test_pending_income_holds_the_income_of_the_current_epoch() {
+        let provider1 = create_provider_id(1);
+        let config = create_service_parameters();
+        let params = create_blend_rewards_params(86_400, 1);
+        let epoch0 =
+            create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
+        let rewards_tracker = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .add_income(1001);
+        assert_eq!(rewards_tracker.pending_income(), 1001);
+
+        let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
+        let (rewards_tracker, rewards) = rewards_tracker.update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
+        assert_eq!(rewards, []);
+        assert_eq!(rewards_tracker.pending_income(), 0);
+        let rewards_tracker = rewards_tracker
+            .update_active(
+                provider1,
+                &ActivityMetadata::Blend(Box::new(blend::ActivityProof {
+                    epoch: 0.into(),
+                    proof_of_quota: new_proof_of_quota_unchecked(1),
+                    signing_key: new_signing_key(1),
+                    proof_of_selection: new_proof_of_selection_unchecked(1),
+                })),
+            )
+            .unwrap()
+            .add_income(7);
+        assert_eq!(rewards_tracker.pending_income(), 7);
+
+        let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
+        let (rewards_tracker, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
+        // One provider, base and premium: floor(1001 / 2) * 2 = 1000; the
+        // remainder 1 is not paid.
+        assert_eq!(
+            rewards.iter().map(|note| note.value).collect::<Vec<_>>(),
+            vec![1000]
+        );
+        assert_eq!(rewards_tracker.pending_income(), 0);
+    }
+
     /// Any activity message with a Hamming distance larger than the activity
     /// threshold must be rejected.
     #[test]
@@ -952,18 +1287,30 @@ mod tests {
             ZkHash::from(9999),
         );
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysSuccessProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
-        // provider1 submits an activity proof that is larger than activity threshold.
+        // provider1 submits an activity proof that is larger than activity
+        // threshold.
         let err = rewards_tracker
             .update_active(
                 provider1,
                 &ActivityMetadata::Blend(Box::new(blend::ActivityProof {
                     epoch: 0.into(),
-                    proof_of_quota: new_proof_of_quota_unchecked(4),
-                    signing_key: new_signing_key(4),
-                    proof_of_selection: new_proof_of_selection_unchecked(4),
+                    proof_of_quota: new_proof_of_quota_unchecked(6),
+                    signing_key: new_signing_key(6),
+                    proof_of_selection: new_proof_of_selection_unchecked(6),
                 })),
             )
             .unwrap_err();
@@ -971,8 +1318,14 @@ mod tests {
 
         // No reward should be calculated after epoch 1.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (_, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (_, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert_eq!(rewards.len(), 0);
     }
 
@@ -987,10 +1340,22 @@ mod tests {
         let epoch0 =
             create_epoch_state(&[provider1], ServiceType::BlendNetwork, 0.into(), Fr::ZERO);
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<AlwaysFailureProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<AlwaysFailureProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
-        // provider1 submits an activity proof, but PoQ/PoSel verification fails.
+        // provider1 submits an activity proof, but PoQ/PoSel verification
+        // fails.
         let err = rewards_tracker
             .update_active(
                 provider1,
@@ -1006,8 +1371,14 @@ mod tests {
 
         // No reward should be calculated after epoch 1.
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (_, rewards) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (_, rewards) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
         assert_eq!(rewards.len(), 0);
     }
 
@@ -1027,8 +1398,19 @@ mod tests {
             Fr::ZERO,
         );
         let epoch1 = new_epoch_state_with_same_snapshot(1, 1, &epoch0);
-        let (rewards_tracker, _) = Rewards::<ZeroNonceFailureProofsVerifier>::new(&params, &epoch0)
-            .update_epoch(&epoch0, &epoch1, &config, &params, &params);
+        let (rewards_tracker, _) = Rewards::<ZeroNonceFailureProofsVerifier>::new(
+            &params,
+            &epoch0,
+            &epoch_slots(epoch0.epoch()),
+        )
+        .update_epoch(
+            &epoch0,
+            &epoch1,
+            &epoch_slots(epoch1.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
         // provider submits an activity proof, but rejected due to
         // ZeroNonceFailureProofsVerifier
@@ -1047,11 +1429,18 @@ mod tests {
 
         // Update epoch from 1 to 2
         let epoch2 = new_epoch_state_with_same_snapshot(2, 2, &epoch1);
-        let (rewards_tracker, _) =
-            rewards_tracker.update_epoch(&epoch1, &epoch2, &config, &params, &params);
+        let (rewards_tracker, _) = rewards_tracker.update_epoch(
+            &epoch1,
+            &epoch2,
+            &epoch_slots(epoch2.epoch()),
+            &config,
+            &params,
+            &params,
+        );
 
-        // provider submits an activity proof again, and it should be accepted since the
-        // proof verifier should be updated after epoch update.
+        // provider submits an activity proof again, and it should be accepted
+        // since the proof verifier should be updated after epoch
+        // update.
         rewards_tracker
             .update_active(
                 provider,

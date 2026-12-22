@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 use std::{
     collections::VecDeque,
     fmt::{Debug, Display},
@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use backends::BlendBackend;
-use diagnostics::log_pol_state_handoff;
+use diagnostics::check_pol_state_handoff;
 use dispatcher::PayloadDispatcher;
 use futures::{
     FutureExt as _, Stream, StreamExt as _,
@@ -55,18 +55,14 @@ use lb_chain_service::{Epoch, api::CryptarchiaServiceData};
 use lb_core::sdp::ActivityMetadata;
 use lb_cryptarchia_engine::{Era, EraSchedule};
 use lb_key_management_system_service::{
-    api::KmsServiceApi,
-    keys::{KeyOperators, PublicKeyEncoding},
+    api::KmsServiceApi, keys::KeyOperators,
     operators::ed25519::exfiltrate_secret_key::LeakSecretKeyOperator,
 };
 use lb_log_targets::{blend, diagnostic::BLEND_REACHABILITY};
 use lb_network_service::NetworkService;
 use lb_poq::Quota;
 use lb_sdp_service::SdpMessage;
-use lb_services_utils::{
-    overwatch::{RecoveryOperator, recovery::operators::RecoveryBackend as RecoveryBackendTrait},
-    wait_until_services_are_ready,
-};
+use lb_services_utils::{overwatch::RecoveryOperator, wait_until_services_are_ready};
 use lb_time_service::{EraTransitionEnd, TimeService, api::TimeServiceApi};
 use overwatch::{
     OpaqueServiceResourcesHandle,
@@ -77,7 +73,7 @@ use overwatch::{
         state::StateUpdater,
     },
 };
-use rand::{RngCore, SeedableRng as _, seq::SliceRandom as _};
+use rand::{SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng, seq::SliceRandom as _};
 use rand_chacha::ChaCha20Rng;
 use tokio::sync::oneshot;
 use tracing::{debug, error, info};
@@ -111,7 +107,10 @@ use crate::{
         self,
         chain::{BlendEpoch, BlendEpochState},
     },
-    message::{DataPayload, DataPayloadType, ProcessedMessage, ServiceMessage},
+    message::{
+        CoreStatus, DataPayload, DataPayloadType, EpochPeers, ProcessedMessage, ServiceMessage,
+        proposal_diagnostic_digest_from_encoded, proposal_diagnostic_timestamp_unix_ms,
+    },
     mode::{CoreMembership, ModeMembership},
     pending::{
         EncapsulationResult, LocalEncapsulation, MessageKind, NextLocalMessage, PendingProposals,
@@ -136,10 +135,6 @@ mod state;
 #[cfg(test)]
 mod tests;
 pub use state::RecoveryServiceState as CoreServiceState;
-
-use crate::message::{
-    proposal_diagnostic_digest_from_encoded, proposal_diagnostic_timestamp_unix_ms,
-};
 
 const LOG_TARGET: &str = blend::service::CORE;
 
@@ -168,11 +163,6 @@ pub struct BlendService<
 > where
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId>,
     Dispatcher: PayloadDispatcher<RuntimeServiceId>,
-    StateStorage: RecoveryBackendTrait<
-            RuntimeServiceId,
-            State = RecoveryServiceState<Backend::Settings, Dispatcher::Settings>,
-        > + Send
-        + Sync,
 {
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
     last_saved_state: Option<ServiceState<Backend::Settings, Dispatcher::Settings>>,
@@ -216,11 +206,6 @@ impl<
 where
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId>,
     Dispatcher: PayloadDispatcher<RuntimeServiceId>,
-    StateStorage: RecoveryBackendTrait<
-            RuntimeServiceId,
-            State = RecoveryServiceState<Backend::Settings, Dispatcher::Settings>,
-        > + Send
-        + Sync,
 {
     type Settings = CoreServiceSettings<Backend::Settings, Dispatcher::Settings>;
     type State = RecoveryServiceState<Backend::Settings, Dispatcher::Settings>;
@@ -266,11 +251,7 @@ where
     TimeBackend: lb_time_service::backends::TimeBackend + Send,
     ChainService: CryptarchiaServiceData<Tx: Send>,
     PolInfoProvider: PolInfoProviderTrait<RuntimeServiceId, Stream: Send + Unpin + 'static> + Send,
-    StateStorage: RecoveryBackendTrait<
-            RuntimeServiceId,
-            State = RecoveryServiceState<Backend::Settings, Dispatcher::Settings>,
-        > + Send
-        + Sync,
+    StateStorage: Send,
     RuntimeServiceId: AsServiceId<NetworkService<Dispatcher::Backend, TimeBackend, RuntimeServiceId>>
         + AsServiceId<Dispatcher::MempoolService>
         + AsServiceId<Dispatcher::ChainNetworkService>
@@ -284,7 +265,6 @@ where
         + Display
         + Sync
         + Send
-        + Unpin
         + 'static,
 {
     fn init(
@@ -342,13 +322,18 @@ where
 
         wait_until_services_are_ready!(
             &overwatch_handle,
-            Some(Duration::from_mins(1)),
+            None,
             NetworkService<_, _, _>,
             TimeService<_, _>,
             SdpService,
             PreloadKmsService<_>
         )
         .await?;
+
+        // Chain-network takes requests once it's ready, which it is after the
+        // initial block download, however long that takes.
+        wait_until_services_are_ready!(&overwatch_handle, None, Dispatcher::ChainNetworkService)
+            .await?;
 
         let kms_api = async {
             let kms_outbound_relay = overwatch_handle
@@ -360,25 +345,19 @@ where
         }
         .await;
 
-        let PublicKeyEncoding::Zk(zk_public_key) = kms_api
-            .public_key(zk.secret_key_kms_id.clone())
-            .await
-            .expect("ZK public key for provided ID should be stored in KMS.")
-        else {
-            panic!("Key with specified ID is not a ZK key.");
-        };
+        // The node finds itself in the core membership by its zk_id.
+        let zk_public_key = crate::kms::zk_id(&kms_api, zk.secret_key_kms_id.clone()).await;
 
         // TODO: This will go once we do not need to pass the secret key
         // anymore, i.e., when we have libp2p integration with KMS.
         let non_ephemeral_signing_key = {
             let (sender, receiver) = oneshot::channel();
-            kms_api
-                .execute(
-                    non_ephemeral_signing_key_id,
-                    KeyOperators::Ed25519(Box::new(LeakSecretKeyOperator::new(sender))),
-                )
-                .await
-                .expect("Failed to interact with KMS to fetch non-ephemeral signing key.");
+            Box::pin(kms_api.execute(
+                non_ephemeral_signing_key_id,
+                KeyOperators::Ed25519(Box::new(LeakSecretKeyOperator::new(sender))),
+            ))
+            .await
+            .expect("Failed to interact with KMS to fetch non-ephemeral signing key.");
             receiver
                 .await
                 .expect("Failed to retrieve non-ephemeral signing key from KMS.")
@@ -431,7 +410,7 @@ where
             &sdp_relay,
             last_saved_state,
             state_updater,
-            ChaCha20Rng::from_entropy(),
+            ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)),
         )
         .await;
 
@@ -585,7 +564,7 @@ async fn initialize<
     ChaCha20Rng,
 )
 where
-    NodeId: Clone + Debug + Eq + Hash + Send + 'static,
+    NodeId: Clone + Debug,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId>,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<KmsAdapter::CorePoQGenerator>,
@@ -595,7 +574,6 @@ where
     KmsAdapter: KmsPoQAdapter<RuntimeServiceId, KeyId = String, CorePoQGenerator: Clone + Send + Sync>
         + Send
         + 'static,
-    RuntimeServiceId: Clone + Send + Sync + 'static,
 {
     // Initialize epoch stream for all public PoQ inputs, each epoch under the
     // settings of its era.
@@ -607,6 +585,8 @@ where
                 BlendEpochState {
                     aged,
                     epoch,
+                    first_slot,
+                    last_slot,
                     lottery_0,
                     lottery_1,
                     nonce,
@@ -615,7 +595,6 @@ where
                 membership_info,
             )| {
                 let config = configs.at_epoch(epoch).parameters;
-                let membership_size = membership_info.membership.size();
                 let zk_path = membership_info
                     .zk
                     .as_ref()
@@ -624,6 +603,7 @@ where
                 let ModeMembership::Core(CoreMembership {
                     membership,
                     zk_root,
+                    size: membership_size,
                 }) = ModeMembership::resolve(membership_info, config.minimum_network_size)
                 else {
                     return CoreEpochStateInfo::NotCore {
@@ -645,15 +625,17 @@ where
                         membership,
                         epoch,
                         poq_leadership_public_inputs: LeaderInputs {
-                            pol_ledger_aged: aged,
+                            pol_eligible_aged: aged,
                             pol_epoch_nonce: nonce,
-                            message_quota: config.epoch_leadership_quota(),
+                            message_quota: config.data_message_quotas.leadership(),
                             lottery_0,
                             lottery_1,
+                            pol_window_first_slot: first_slot.into_inner(),
+                            pol_window_last_slot: last_slot.into_inner(),
                         },
                         poq_pow_public_inputs: PowInputs {
                             pow_blend_difficulty: pow_difficulty,
-                            pow_quota: config.epoch_pow_quota(),
+                            pow_quota: config.data_message_quotas.pow(),
                         },
                     },
                     core_poq_generator,
@@ -715,11 +697,14 @@ where
 
             let current_epoch_reward_info = reward::EpochInfo::new(
                 current_epoch_public_info.epoch,
-                &current_epoch_public_info.poq_leadership_public_inputs.pol_epoch_nonce,
-                current_epoch_public_info.membership.size() as u64,
+                &current_epoch_public_info
+                    .poq_leadership_public_inputs
+                    .pol_epoch_nonce,
+                NonZeroUsize::new(current_epoch_public_info.membership.size())
+                    .expect("The membership of an epoch a node runs is never empty."),
                 current_epoch_public_info.poq_core_public_inputs.quota,
                 blend_config.activity_threshold_sensitivity,
-            ).expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
 
             // Everything else in a stale state belongs to the epoch it was
             // saved under, but a transaction still waiting for a `PoW` solution
@@ -772,8 +757,7 @@ where
     }
     let current_recovery_checkpoint = state_updater.commit_changes();
 
-    let epoch_core_quota =
-        blend_config.epoch_core_quota(current_epoch_public_info.membership.size());
+    let epoch_core_quota = current_epoch_public_info.poq_core_public_inputs.quota;
     let spent_core_quota = current_recovery_checkpoint.spent_quota();
 
     let crypto_processor = CurrentEpochCryptographicProcessor::<
@@ -826,12 +810,12 @@ where
             // relaying it, so it needs its own verifier for the epoch.
             proofs_verifier: ProofsVerifier::new(current_epoch_poq_verification_inputs),
         },
-        ChaCha20Rng::from_entropy(),
+        ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)),
         runtime_components.non_ephemeral_signing_key.clone(),
     );
 
     // Rng for releasing messages.
-    let rng = ChaCha20Rng::from_entropy();
+    let rng = ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng));
 
     // The transactions a previous run had queued, back in the shared queue that
     // also holds proposals.
@@ -918,10 +902,9 @@ where
     Rng: rand::Rng + Clone + Send + Unpin,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync + Send,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
-    ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator> + Send,
+    ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
     CorePoQGenerator: Send + Sync,
     ProofsVerifier: ProofsVerifierTrait + Send + Sync,
-    RuntimeServiceId: Sync + Send,
 {
     let mut latest_secret_pol_info: Option<PolEpochInfo> = None;
     let mut current_epoch_stage = current_epoch.into();
@@ -1101,14 +1084,12 @@ async fn run_current_epoch<
     Dispatcher::Settings,
 >
 where
-    NodeId: Clone + Eq + Hash + Send + Sync + 'static,
+    NodeId: Clone + Eq + Hash + Send + 'static,
     Rng: rand::Rng + Clone + Send + Unpin,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync + Send,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
-    ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator> + Send,
-    CorePoQGenerator: Send + Sync,
+    ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
     ProofsVerifier: ProofsVerifierTrait + Send + Sync,
-    RuntimeServiceId: Sync + Send,
 {
     let epoch_era = blend_configs.at_epoch(current_epoch.epoch_info().epoch);
     let blend_config = epoch_era.parameters;
@@ -1205,14 +1186,12 @@ async fn run_during_transition<
     Dispatcher::Settings,
 >
 where
-    NodeId: Clone + Eq + Hash + Send + Sync + 'static,
+    NodeId: Clone + Eq + Hash + Send + 'static,
     Rng: rand::Rng + Clone + Send + Unpin,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync + Send,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
-    ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator> + Send,
-    CorePoQGenerator: Send + Sync,
+    ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
     ProofsVerifier: ProofsVerifierTrait + Send + Sync,
-    RuntimeServiceId: Sync + Send,
 {
     let epoch_era = blend_configs.at_epoch(during_transition.current().epoch_info().epoch);
     let blend_config = epoch_era.parameters;
@@ -1291,7 +1270,6 @@ async fn handle_service_message<
 ) -> ServiceState<Backend::Settings, NetworkSettings>
 where
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
-    NetworkSettings: Clone,
 {
     match message {
         ServiceMessage::Blend(DataPayload::Transaction(transaction)) => {
@@ -1302,9 +1280,7 @@ where
             )
         }
         ServiceMessage::Blend(DataPayload::BlockProposal(proposal)) => {
-            let copies = NonZeroU64::new(blend_config.data_replication_factor.strict_add(1))
-                .expect("A block proposal is always sent at least once.");
-            pending_proposals.queue(proposal, copies);
+            pending_proposals.queue(proposal, blend_config.data_message_quotas.copies());
             recovery_checkpoint
         }
         ServiceMessage::GetNetworkInfo { reply } => {
@@ -1316,7 +1292,30 @@ where
             drop(reply.send(pending_transactions.iter().cloned().collect()));
             recovery_checkpoint
         }
+        ServiceMessage::GetCoreStatus { reply } => {
+            let status = core_status(backend, &recovery_checkpoint).await;
+            let _ = reply.send(status);
+            recovery_checkpoint
+        }
     }
+}
+
+/// This node's core status, or `None` without core network info.
+async fn core_status<NodeId, Backend, ProofsVerifier, NetworkSettings, RuntimeServiceId>(
+    backend: &Backend,
+    recovery_checkpoint: &ServiceState<Backend::Settings, NetworkSettings>,
+) -> Option<CoreStatus>
+where
+    Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
+{
+    let core_info = backend.network_info().await?.core_info?;
+    Some(CoreStatus {
+        epoch_peers: EpochPeers::from(&core_info),
+        tokens_collected_in_current_epoch: recovery_checkpoint
+            .current_epoch_token_collector()
+            .tokens()
+            .len(),
+    })
 }
 
 /// Acts on something the current epoch produced, which both stages do the same
@@ -1349,8 +1348,8 @@ async fn handle_current_epoch_event<
     recovery_checkpoint: ServiceState<Backend::Settings, Dispatcher::Settings>,
 ) -> ServiceState<Backend::Settings, Dispatcher::Settings>
 where
-    NodeId: Eq + Hash + Send + Sync + 'static,
-    Rng: rand::Rng + Clone + Send + Unpin,
+    NodeId: Eq + Hash + Send,
+    Rng: rand::Rng + Clone + Unpin,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
@@ -1445,15 +1444,16 @@ fn apply_or_hold_secret_pol_info<NodeId, CorePoQGenerator, ProofsGenerator, Proo
 {
     if current_epoch.epoch_info().epoch == pol_secret_info.epoch {
         // Apply now: move the winning-slot stream into the current processor.
-        log_pol_state_handoff(
+        if check_pol_state_handoff(
             &pol_secret_info,
             current_epoch.epoch_info().epoch,
             &current_epoch.epoch_info().poq_leadership_public_inputs,
-        );
-        current_epoch.crypto_processor_mut().set_epoch_private(
-            pol_secret_info.winning_pol_info_stream,
-            pol_secret_info.epoch,
-        );
+        ) {
+            current_epoch.crypto_processor_mut().set_epoch_private(
+                pol_secret_info.winning_pol_info_stream,
+                pol_secret_info.epoch,
+            );
+        }
         *latest_secret_pol_info = None;
     } else {
         // Belongs to an upcoming epoch: keep it to seed that epoch's processor
@@ -1496,7 +1496,7 @@ async fn rotate<
     Dispatcher::Settings,
 >
 where
-    NodeId: Clone + Eq + Hash + Send,
+    NodeId: Clone,
     Rng: rand::Rng + Clone + Unpin,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId>,
     Dispatcher: PayloadDispatcher<RuntimeServiceId>,
@@ -1549,10 +1549,7 @@ fn queue_transaction_for_encapsulation<BackendSettings, NetworkSettings>(
     transaction: Vec<u8>,
     pending_transactions: &mut PendingTransactions,
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
-) -> ServiceState<BackendSettings, NetworkSettings>
-where
-    BackendSettings: Clone,
-{
+) -> ServiceState<BackendSettings, NetworkSettings> {
     pending_transactions.queue(transaction.clone());
     let mut state_updater = current_recovery_checkpoint.start_updating();
     state_updater.queue_unencapsulated_transaction(transaction);
@@ -1585,7 +1582,7 @@ async fn encapsulate_next_local_message<NodeId, ProofsGenerator, ProofsVerifier,
     >,
 ) -> Option<EncapsulationResult>
 where
-    NodeId: Eq + Hash + 'static,
+    NodeId: Eq + Hash,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
 {
     let (kind, encapsulated) = match next_local_message(pending_proposals, pending_transactions)? {
@@ -1618,10 +1615,7 @@ where
 fn discard_unencapsulatable_transaction<BackendSettings, NetworkSettings>(
     pending_transactions: &mut PendingTransactions,
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
-) -> ServiceState<BackendSettings, NetworkSettings>
-where
-    BackendSettings: Clone,
-{
+) -> ServiceState<BackendSettings, NetworkSettings> {
     let Some(transaction) = pending_transactions.discard_head() else {
         return current_recovery_checkpoint;
     };
@@ -1658,9 +1652,8 @@ fn handle_local_transaction<
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
-    NodeId: Eq + Hash + Send + 'static,
-    Rng: RngCore + Clone + Send + Unpin,
-    BackendSettings: Clone + Send + Sync,
+    NodeId: Eq + Hash + Send,
+    Rng: rand::Rng + Clone + Unpin,
     ProofsVerifier: ProofsVerifierTrait,
 {
     let payload = DataPayload::Transaction(
@@ -1827,7 +1820,7 @@ async fn handle_epoch_event<
     CorePoQGenerator,
 >
 where
-    NodeId: Eq + Hash + Clone + Send,
+    NodeId: Clone,
     Rng: rand::Rng + Clone + Unpin,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
     ProofsVerifier: ProofsVerifierTrait,
@@ -1862,11 +1855,11 @@ where
             let new_reward_epoch_info = reward::EpochInfo::new(
                 new_epoch_info.epoch,
                 &new_epoch_info.poq_leadership_public_inputs.pol_epoch_nonce,
-                new_epoch_info.membership.size() as u64,
+                NonZeroUsize::new(new_epoch_info.membership.size())
+                    .expect("The membership of an epoch a node runs is never empty."),
                 new_epoch_info.poq_core_public_inputs.quota,
                 settings.activity_threshold_sensitivity,
-            )
-                .expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
             let (new_epoch_blending_token_collector, old_epoch_blending_token_collector) =
                 current_epoch_blending_token_collector.rotate_epoch(&new_reward_epoch_info);
 
@@ -1887,7 +1880,7 @@ where
                 .await;
 
             let new_scheduler_epoch_info = SchedulerEpochInfo {
-                core_quota: settings.epoch_core_quota(new_epoch_info.membership.size()),
+                core_quota: new_epoch_info.poq_core_public_inputs.quota,
                 epoch: new_epoch_info.epoch,
             };
 
@@ -1915,15 +1908,16 @@ where
                 let current_secret_info = current_secret_info
                     .take()
                     .expect("Secret PoL info presence checked above.");
-                log_pol_state_handoff(
+                if check_pol_state_handoff(
                     &current_secret_info,
                     new_epoch_info.epoch,
                     &new_epoch_info.poq_leadership_public_inputs,
-                );
-                new_processor.set_epoch_private(
-                    current_secret_info.winning_pol_info_stream,
-                    new_epoch_info.epoch,
-                );
+                ) {
+                    new_processor.set_epoch_private(
+                        current_secret_info.winning_pol_info_stream,
+                        new_epoch_info.epoch,
+                    );
+                }
             }
 
             let (new_scheduler, old_scheduler) = current_scheduler
@@ -1957,11 +1951,12 @@ where
             let new_reward_epoch_info = reward::EpochInfo::new(
                 epoch,
                 &epoch_nonce,
-                0,
+                // No token of the epoch is evaluated: the node leaves core
+                // mode with a zero quota.
+                NonZeroUsize::MIN,
                 Quota::ZERO,
                 settings.activity_threshold_sensitivity,
-            )
-                .expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
             let (_, old_epoch_blending_token_collector) =
                 current_epoch_blending_token_collector.rotate_epoch(&new_reward_epoch_info);
             HandleEpochEventOutput::Retiring {
@@ -1997,8 +1992,6 @@ async fn complete_transition_period<
 ) -> ServiceState<Backend::Settings, NetworkSettings>
 where
     Backend: BlendBackend<NodeId, Rng, ProofsVerifier, RuntimeServiceId>,
-    NodeId: Clone + Eq + Hash + Send,
-    NetworkSettings: Clone,
 {
     let mut state_updater = current_recovery_checkpoint.start_updating();
     if let Some(old_token_collector) = state_updater.clear_old_epoch_token_collector() {
@@ -2014,7 +2007,6 @@ async fn handle_epoch_transition_expired<Backend, NodeId, Rng, ProofsVerifier, R
     sdp_relay: &OutboundRelay<SdpMessage>,
 ) where
     Backend: BlendBackend<NodeId, Rng, ProofsVerifier, RuntimeServiceId>,
-    NodeId: Eq + Hash + Clone + Send,
 {
     compute_and_submit_activity_proof(blending_token_collector, sdp_relay).await;
     backend.complete_epoch_transition().await;
@@ -2091,9 +2083,7 @@ fn schedule_local_encapsulated_message<
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
-    NodeId: Eq + Hash + Send + 'static,
-    Rng: RngCore + Clone + Send + Unpin,
-    BackendSettings: Clone + Send + Sync,
+    Rng: rand::Rng + Clone + Unpin,
     ProofsVerifier: ProofsVerifierTrait,
 {
     let mut state_updater = current_recovery_checkpoint.start_updating();
@@ -2232,8 +2222,6 @@ fn handle_incoming_blend_message<Rng, BackendSettings, NetworkSettings, ProofsVe
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
-    Rng: RngCore + Clone + Send + Unpin,
-    BackendSettings: Clone,
     ProofsVerifier: ProofsVerifierTrait,
 {
     if epoch == cryptographic_processor.epoch() {
@@ -2338,7 +2326,6 @@ fn handle_decapsulated_incoming_message_from_current_epoch<
     cryptographic_processor: &ReceiverCryptographicProcessor<ProofsVerifier>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
-    BackendSettings: Clone,
     ProofsVerifier: ProofsVerifierTrait,
 {
     let mut state_updater = current_recovery_checkpoint.start_updating();
@@ -2384,7 +2371,6 @@ fn handle_decapsulated_incoming_message_from_old_epoch<
     old_cryptographic_processor: &OldEpochCryptographicProcessor<ProofsVerifier>,
 ) -> ServiceState<BackendSettings, NetworkSettings>
 where
-    BackendSettings: Clone,
     ProofsVerifier: ProofsVerifierTrait,
 {
     let (_, blending_tokens) = schedule_decapsulated_incoming_message(
@@ -2509,8 +2495,8 @@ async fn handle_release_round<
     current_recovery_checkpoint: ServiceState<Backend::Settings, Dispatcher::Settings>,
 ) -> ServiceState<Backend::Settings, Dispatcher::Settings>
 where
-    NodeId: Eq + Hash + 'static,
-    Rng: RngCore + Send,
+    NodeId: Eq + Hash,
+    Rng: rand::Rng,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
     ProofsVerifier: ProofsVerifierTrait,
@@ -2607,8 +2593,7 @@ async fn handle_release_round_for_old_epoch<
     epoch: Epoch,
     blend_configs: &EraSchedule<CoreServiceEraSettings>,
 ) where
-    NodeId: Eq + Hash + 'static,
-    Rng: RngCore + Send,
+    Rng: rand::Rng,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
 {
@@ -2702,7 +2687,6 @@ fn build_futures_to_release_processed_messages<
     blend_configs: &EraSchedule<CoreServiceEraSettings>,
 ) -> Vec<BoxFuture<'fut, ()>>
 where
-    NodeId: Eq + Hash + 'static,
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId> + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
 {
@@ -2775,8 +2759,7 @@ async fn generate_and_try_to_decapsulate_cover_message<
     state_updater: &mut state::StateUpdater<BackendSettings, NetworkSettings>,
 ) -> Option<EncapsulatedMessage>
 where
-    NodeId: Eq + Hash + 'static,
-    BackendSettings: Sync,
+    NodeId: Eq + Hash,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
     ProofsVerifier: ProofsVerifierTrait,
 {
@@ -2786,7 +2769,7 @@ where
         .expect("Should not fail to generate new cover message");
     // Each message consumes `num_blend_layers` indices.
     state_updater.consume_core_quota(
-        Quota::try_new(cryptographic_processor.num_blend_layers().get())
+        Quota::try_new(cryptographic_processor.num_blend_layers().get() as u64)
             .expect("Number of blend layers must fit within the `PoQ` quota width."),
     );
     let self_decapsulation_output = cryptographic_processor

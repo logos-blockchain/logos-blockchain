@@ -1,5 +1,5 @@
-use core::{num::NonZeroU32, pin::Pin, time::Duration};
-use std::num::NonZeroU64;
+use core::{pin::Pin, time::Duration};
+use std::num::NonZeroUsize;
 
 use futures::{Stream, StreamExt as _, stream::pending};
 use lb_blend::message::encap::MessageLayout;
@@ -14,7 +14,7 @@ use crate::settings::EraTimingSettings;
 #[derive(Clone, Debug)]
 pub struct Libp2pBlendBackendSettings {
     pub listening_address: Multiaddr,
-    pub max_dial_attempts_per_peer: NonZeroU64,
+    pub max_dial_attempts_per_peer: NonZeroUsize,
     pub peering_degree_check_interval: Option<Duration>,
     pub era_schedule: EraSchedule<Libp2pBlendBackendEraSettings>,
 }
@@ -23,17 +23,17 @@ pub struct Libp2pBlendBackendSettings {
 #[derive(Clone, Debug)]
 pub struct Libp2pBlendBackendEraSettings {
     /// `Φ_CC`: the peering degree this node maintains with other core nodes.
-    pub target_peering_degree: NonZeroU32,
+    pub target_peering_degree: NonZeroUsize,
     /// `r₁`: the messages a core connection may carry in one round, in each
     /// direction.
-    pub connection_share_per_round: NonZeroU64,
+    pub connection_share_per_round: NonZeroUsize,
     pub edge_node_connection_timeout: Duration,
     /// `Φ_CE^Max`: the edge connections this node holds at once.
-    pub max_edge_node_incoming_connections: NonZeroU64,
+    pub max_edge_node_incoming_connections: NonZeroUsize,
     /// `r_E`: the edge connections this node accepts in one round.
-    pub accepted_edge_connections_per_round: NonZeroU64,
+    pub accepted_edge_connections_per_round: NonZeroUsize,
     pub protocol_name: StreamProtocol,
-    pub minimum_network_size: NonZeroU64,
+    pub minimum_network_size: NonZeroUsize,
     /// The layout of the era's messages.
     pub message_layout: MessageLayout,
     pub time: EraTimingSettings,
@@ -42,7 +42,8 @@ pub struct Libp2pBlendBackendEraSettings {
 impl Libp2pBlendBackendSettings {
     pub fn peering_degree_check_clock(&self) -> Pin<Box<dyn Stream<Item = ()> + Send>> {
         let Some(interval_duration) = self.peering_degree_check_interval else {
-            // If no interval is configured, return a stream that never yields anything.
+            // If no interval is configured, return a stream that never yields
+            // anything.
             return Box::pin(pending());
         };
         let mut interval = interval_at(

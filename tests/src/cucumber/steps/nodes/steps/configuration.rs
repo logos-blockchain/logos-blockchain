@@ -1,22 +1,19 @@
 use super::{
     CucumberWorld, SdpFundingConfig, Step, StepError, StepResult,
     ensure_fee_sponsorship_and_fork_groups_are_not_mixed, given,
-    rebuild_pending_local_manual_cluster, set_blend_diagnostic_parameter_set,
+    rebuild_pending_local_manual_cluster, set_cucumber_parameter_set,
     set_deployment_config_override, set_user_config_override, when,
 };
+use crate::cucumber::utils::logos_to_lepta;
 
-#[given(expr = "the cluster uses diagnostic parameter set {string}")]
-#[when(expr = "the cluster uses diagnostic parameter set {string}")]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Cucumber step arguments must use owned types"
-)]
-fn step_set_blend_diagnostic_parameter_set(
+#[given(expr = "the cluster uses parameter set {string}")]
+#[when(expr = "the cluster uses parameter set {string}")]
+async fn step_set_cucumber_parameter_set(
     world: &mut CucumberWorld,
     step: &Step,
     parameter_set_name: String,
 ) -> StepResult {
-    set_blend_diagnostic_parameter_set(world, &step.value, &parameter_set_name)
+    set_cucumber_parameter_set(world, &step.value, &parameter_set_name).await
 }
 
 #[given(expr = "we use IBD peers")]
@@ -121,7 +118,7 @@ async fn step_set_sdp_funding(
     }
 
     world.set_sdp_funding_config(SdpFundingConfig::new(
-        total_value_per_node,
+        logos_to_lepta(total_value_per_node),
         target_notes_per_node,
     ));
     rebuild_pending_local_manual_cluster(world).await

@@ -1,7 +1,7 @@
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Field, FieldMutability, Fields, FieldsUnnamed, Type,
+    Attribute, Data, DeriveInput, Error, Field, FieldModifiers, Fields, FieldsUnnamed, Type,
     Variant, Visibility, parse_quote,
     punctuated::{Pair, Punctuated},
     token::{Comma, Paren},
@@ -16,9 +16,9 @@ pub fn derive_kms_enum_key(input: proc_macro::TokenStream) -> proc_macro::TokenS
             .into();
     };
 
-    // If there are no variants, do nothing. This won't implement `SecuredKey` or
-    // the encodings, but it will allow the crate to be compiled when no keys
-    // are enabled.
+    // If there are no variants, do nothing. This won't implement `SecuredKey`
+    // or the encodings, but it will allow the crate to be compiled when no
+    // keys are enabled.
     if key_enum.variants.is_empty() {
         return quote! {}.into();
     }
@@ -164,10 +164,11 @@ fn build_enum_variant_for_associated_type(
     let wrapped_type_field = Field {
         attrs: vec![],
         vis: Visibility::Inherited,
-        mutability: FieldMutability::None,
+        modifiers: FieldModifiers::default(),
         ident: None,
         colon_token: None,
         ty: wrapped_key_encoding_type,
+        default: None,
     };
     let unnamed = Punctuated::<Field, _>::from_iter(vec![Pair::End(wrapped_type_field)]);
     let field = Fields::Unnamed(FieldsUnnamed {

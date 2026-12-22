@@ -9,7 +9,7 @@
 //! - sequential path: every tx's proof is verified one by one.
 //! - batched path: all tx proofs are batched together and verified in one go.
 //!
-//! The benchmarks use only `Transfer` operations that include a ZK signature,
+//! The benchmarks use only `Transfer` operations that include a `ZkTransfer`,
 //! because the ZK cost of other operations is not so different from `Transfer`.
 //!
 //! Multi-block scenarios are also included. But, since the multi-block batching
@@ -19,36 +19,45 @@
 
 use std::{
     collections::HashMap,
-    num::NonZero,
+    num::{NonZero, NonZeroU32},
     sync::{Arc, LazyLock},
     time::Duration,
 };
 
+use lb_blend_primitives::time::RoundCount;
 use lb_core::{
     era::{AcceptedForkDigests, ForkDigest},
     header::HeaderId,
     mantle::{
-        Note, Op, OpProof, SignedOps, Utxo,
+        GenesisParameters, GenesisTime, Op, OpProof, SignedOps,
         batch::DeferredProofs,
-        gas::MainnetGasProfile,
-        ledger::{BoundedInputs, Outputs, verification_mode::StandardMode},
-        ops::transfer::TransferOp,
+        gas::{Gas, GasProfile},
+        ledger::verification_mode::StandardMode,
+        note_set::CommitmentMmr,
+        notes::{self, derive_note_nullifier},
+        ops::{
+            ZkTransferProof,
+            transfer::{TransferOp, test_utils::prove_transfer},
+        },
         traits::Hashable as _,
         transactions::{OpProofs, Ops, states::Preverified},
     },
     sdp::{MinStake, ServiceParameters, ServiceType},
 };
 use lb_cryptarchia_engine::EpochConfig;
+use lb_groth16::{AdditiveGroup as _, Fr};
 use lb_key_management_system_keys::keys::ZkKey;
+use lb_mmr::MerklePath;
 use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
-use lb_utils::math::{NonNegativeRatio, PositiveF64};
-use lb_zksign::verify;
+use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 use logos_blockchain_ledger::{
-    Config, ConsensusExcludedKeys, LedgerState,
-    config::{BlendPoWConfig, EraScheduledConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+    Config, LedgerState,
+    config::{
+        BlendPoWConfig, EmaSmoothing, EraScheduledConfig, ModulusShift, PoWConfig, PowFeeShare,
+        RewardPoWConfig,
+    },
     mantle::sdp::{ServiceRewardsParameters, rewards},
 };
-use num_bigint::BigUint;
 use time::OffsetDateTime;
 
 fn main() {
@@ -71,7 +80,7 @@ mod single_block {
 
     /// Processes a block with batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn batched_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn batched_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(txs_per_block))
@@ -81,7 +90,7 @@ mod single_block {
 
     /// Processes a block without batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn sequential_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn sequential_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(txs_per_block))
@@ -92,7 +101,7 @@ mod single_block {
     /// Verify/execute txs in a block, without verifying proofs.
     /// This is the baseline for the other two benchmarks in this module.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn no_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn no_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(txs_per_block))
@@ -118,7 +127,7 @@ mod multi_block_with_per_block_batching {
 
     /// Processes multiple blocks with per-block batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn batched_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn batched_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(N_BLOCKS))
@@ -140,7 +149,7 @@ mod multi_block_with_per_block_batching {
 
     /// Processes multiple blocks without batched proof verification.
     #[divan::bench(args = TXS_PER_BLOCK, sample_count = SAMPLE_COUNT)]
-    fn sequential_proofs(bencher: Bencher, txs_per_block: usize) {
+    fn sequential_proofs(bencher: Bencher<'_, '_>, txs_per_block: usize) {
         let pool = &*TX_POOL;
         bencher
             .counter(ItemsCount::new(N_BLOCKS))
@@ -180,27 +189,54 @@ static TX_POOL: LazyLock<TxPool> = LazyLock::new(|| {
     let n_txs = *single_block::TXS_PER_BLOCK.last().unwrap();
 
     let keys: Vec<ZkKey> = (0..n_txs)
-        .map(|i| ZkKey::from(BigUint::from(i as u64 + 1)))
+        .map(|i| ZkKey::new(Fr::from(i as u64 + 1)))
         .collect();
-    let utxos: Vec<Utxo> = keys
+    let notes: Vec<notes::Note> = keys
         .iter()
         .enumerate()
-        .map(|(i, key)| Utxo {
-            op_id: [i as u8; 32],
-            output_index: i,
-            // Assign a large value to withstand gas cost increases.
-            note: Note::new(1_000_000, key.to_public_key()),
+        // Assign a large value to withstand gas cost increases.
+        .map(|(i, key)| {
+            notes::Note::new(10_000_000_000_000, Fr::from(i as u64), key.to_public_key())
         })
         .collect();
 
-    let txs = utxos
+    // Each push updates the paths of the earlier notes in place.
+    let mut mmr = CommitmentMmr::new();
+    let mut paths: Vec<MerklePath> = Vec::with_capacity(n_txs);
+    for note in &notes {
+        let (pushed, path) = mmr
+            .push_with_paths(note.commitment(), &mut paths)
+            .expect("the commitment MMR has room");
+        mmr = pushed;
+        paths.push(path);
+    }
+    let root = mmr.frontier_root();
+
+    let genesis = LedgerState::from_notes(notes.iter().copied(), &config, &genesis_parameters());
+    assert_eq!(
+        genesis.latest_note_sets().ledger().commitment_root(),
+        root,
+        "the genesis ledger holds the commitments of the notes"
+    );
+
+    let txs = notes
         .iter()
         .zip(&keys)
-        .map(|(utxo, key)| build_tx(*utxo, key))
+        .zip(paths)
+        .enumerate()
+        .map(|(i, ((note, key), path))| {
+            build_tx(
+                *note,
+                *key.as_fr(),
+                path,
+                root,
+                Fr::from((i + n_txs) as u64),
+            )
+        })
         .collect();
 
     TxPool {
-        genesis: LedgerState::from_utxos(utxos, &config, 0, &ConsensusExcludedKeys::empty()),
+        genesis,
         eras: single_era(config),
         txs,
     }
@@ -220,9 +256,11 @@ fn apply_sequential(
     txs: impl Iterator<Item = SignedOps<Preverified, StandardMode>>,
 ) -> LedgerState {
     let (state, deferred) = apply(state, txs);
-    for deferred_proof in deferred.zk_sigs() {
+    for deferred_proof in deferred.zk_transfers() {
         assert!(
-            verify(deferred_proof.proof(), deferred_proof.inputs()).expect("proof should verify")
+            lb_zktransfer::verify(deferred_proof.proof(), deferred_proof.inputs())
+                .expect("proof should verify"),
+            "proof should be valid"
         );
     }
     state
@@ -232,24 +270,53 @@ fn apply(
     state: &LedgerState,
     txs: impl Iterator<Item = SignedOps<Preverified, StandardMode>>,
 ) -> (LedgerState, DeferredProofs) {
-    let (state, _, deferred) = state
+    let (state, gas_and_fees, _, deferred) = state
         .clone()
-        .try_apply_block_contents::<_, HeaderId, MainnetGasProfile>(&TX_POOL.eras, txs)
+        .try_apply_block_transactions::<_, HeaderId>(&TX_POOL.eras, txs)
+        .expect("block should apply");
+    let reward_value = state
+        .leader_reward::<HeaderId>(&gas_and_fees, &TX_POOL.eras)
+        .expect("block should apply");
+    let (state, _) = state
+        .try_finish_block::<HeaderId>(
+            &TX_POOL.eras,
+            &gas_and_fees,
+            notes::NoteCommitment(Fr::ZERO),
+            reward_value,
+        )
         .expect("block should apply");
     (state, deferred)
 }
 
-/// Builds a transaction with a `Transfer` operation that spends `utxo` and
-/// sends the very little amount to `key`.
-fn build_tx(utxo: Utxo, key: &ZkKey) -> SignedOps<Preverified, StandardMode> {
+/// Builds a transaction with a `Transfer` operation that spends `note` and
+/// sends the very little amount back to its public key.
+fn build_tx(
+    note: notes::Note,
+    secret_key: Fr,
+    path: MerklePath,
+    root: Fr,
+    output_nonce: Fr,
+) -> SignedOps<Preverified, StandardMode> {
+    let output = notes::Note::new(1, output_nonce, note.public_key);
     let transfer_op = TransferOp::new(
-        BoundedInputs::from(utxo.id()).into(),
+        [derive_note_nullifier(
+            &note.commitment(),
+            &ZkKey::new(secret_key).nullifier_key(),
+        )]
+        .into(),
+        [output.commitment()].into(),
+        root,
         // Most of the tx's value goes as a tip, to withstand gas cost increases.
-        Outputs::new([Note::new(1, key.to_public_key())]),
+        9_999_999_999_999,
     );
     let ops = Ops::new(ForkDigest::new([0x11; 32]), [Op::Transfer(transfer_op)]);
-    let signature = ZkKey::multi_sign(std::slice::from_ref(key), &ops.hash().to_fr()).unwrap();
-    let op_proofs = OpProofs::from([OpProof::ZkSig(signature)]);
+    let proof = prove_transfer(
+        &[(note, secret_key, path)],
+        &[output],
+        root,
+        ops.hash().to_fr(),
+    );
+    let op_proofs = OpProofs::from([OpProof::ZkTransfer(ZkTransferProof::new(proof))]);
 
     SignedOps::from_parts(ops, op_proofs)
         .expect("transaction should build")
@@ -271,6 +338,62 @@ fn single_era(config: Config) -> EraScheduledConfig {
     .map(move |_| config.clone())
 }
 
+/// The costs of the deployments' current gas profile.
+const GAS_PROFILE: GasProfile = GasProfile {
+    transfer: Gas::new(10),
+    channel_config: Gas::new(24),
+    channel_inscribe: Gas::new(26),
+    channel_deposit: Gas::new(26),
+    channel_withdraw: Gas::new(33),
+    sdp_declare: Gas::new(1693),
+    sdp_withdraw: Gas::new(0),
+    sdp_active: Gas::new(15117),
+    claim_pow_reward: Gas::new(1506),
+    kilobyte: Gas::new(30),
+    note_set: Gas::new(8961),
+    proof: Gas::new(4177),
+    root: Gas::new(2332),
+    buffered: Gas::new(60),
+    nullifier: Gas::new(1758),
+    commitment: Gas::new(58),
+    signature: Gas::new(557),
+    user_step: Gas::new(28),
+};
+/// The genesis parameters of the benchmark chain: the supply cap and the
+/// genesis gas prices of the deployments.
+fn genesis_parameters() -> GenesisParameters {
+    GenesisParameters {
+        chain_id: "bench".to_owned().try_into().unwrap(),
+        start_time: GenesisTime::new(0),
+        epoch_nonce: Fr::ZERO,
+        max_supply: 10_000_000_000_000_000_000,
+        pow_reward_pool: 0,
+        rewards_reserve: 1_000_000_000_000_000_000,
+        storage_gas_price: NonZero::new(1_000_000_000).unwrap(),
+        execution_gas_price: NonZero::new(1_000_000_000).unwrap(),
+    }
+}
+
+/// The block rewards of the specification, on the supply cap of the
+/// deployments and a block every 30 seconds.
+const BLOCK_REWARDS: logos_blockchain_ledger::config::BlockRewardsConfig =
+    logos_blockchain_ledger::config::BlockRewardsConfig::new(
+        logos_blockchain_ledger::config::BlockRewardsParameters {
+            max_emission_rate: ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+            min_emission_rate: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
+            stake_target: ProperU32Fraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+            pooled_fees_target: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
+            stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZero::new(4).unwrap()),
+            pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
+            pooled_fees_window: NonZero::new(120).unwrap(),
+            blend_share: ProperU32Fraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+        },
+        10_000_000_000_000_000_000,
+        NonZero::new(1).unwrap(),
+        ProperU32Fraction::new(1, NonZero::new(30).unwrap()).unwrap(),
+    )
+    .unwrap();
+
 fn config() -> Config {
     let epoch_config = EpochConfig {
         epoch_stake_distribution_stabilization: NonZero::new(3).unwrap(),
@@ -279,12 +402,16 @@ fn config() -> Config {
     };
     let consensus_config = lb_cryptarchia_engine::Config::new(
         NonZero::new(1).unwrap(),
-        NonNegativeRatio::new(1, 10.try_into().unwrap()),
-        1f64.try_into().expect("1 > 0"),
+        lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+        PositiveU32Ratio::ONE,
         12,
         4,
+    )
+    .unwrap();
+    let epoch_length = epoch_config.epoch_length(
+        consensus_config.security_param(),
+        consensus_config.slot_activation_coeff(),
     );
-    let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
     Config {
         epoch_config,
@@ -294,24 +421,42 @@ fn config() -> Config {
                 ServiceType::BlendNetwork,
                 ServiceParameters {
                     inactivity_period: 2.try_into().unwrap(),
-                    epoch: 0.into(),
                 },
             )])),
             service_rewards_params: ServiceRewardsParameters {
                 blend: rewards::blend::RewardsParameters {
-                    rounds_per_epoch: epoch_length.try_into().unwrap(),
-                    message_frequency_per_round: PositiveF64::try_from(1.0).unwrap(),
+                    rounds_per_epoch: RoundCount::new(epoch_length),
+                    message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
+                    cover_replication_factor: 0,
                     num_blend_layers: NonZero::new(3).unwrap(),
                     minimum_network_size: NonZero::new(1).unwrap(),
-                    data_replication_factor: 0,
+                    data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                        NonZero::new(3).unwrap(),
+                        0,
+                    )
+                    .unwrap(),
                     activity_threshold_sensitivity: 1,
                 },
             },
-            min_stake: MinStake {
-                threshold: 1,
-                timestamp: 0,
-            },
+            min_stake: MinStake { threshold: 1 },
         },
+        max_transactions: 1024,
+        max_transactions_size: 2 * 1024 * 1024,
+        max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+        root_window: 1024,
+        channel_withdraw_delay: 86_400.into(),
+        execution_market: logos_blockchain_ledger::config::ExecutionMarketConfig {
+            max_gas_per_block: logos_blockchain_ledger::config::MaxGasPerBlock::new(3_137_798)
+                .unwrap(),
+            fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+            ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
+        },
+        storage_market: logos_blockchain_ledger::config::StorageMarketConfig {
+            max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+            ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
+        },
+        block_rewards: BLOCK_REWARDS,
+        gas_profile: GAS_PROFILE,
         pow_config: PoWConfig {
             blend: BlendPoWConfig {
                 base_difficulty: ModulusShift::new::<234>(),
@@ -322,18 +467,16 @@ fn config() -> Config {
             },
             // `rate_num = 0` pays no reward, which keeps the benchmark measuring
             // transaction processing only.
-            reward: RewardPoWConfig {
-                minimum_difficulty: ModulusShift::new::<26>(),
-                ema_smoothing_factor: 9,
-                ema_smoothing_precision: NonZero::new(10).unwrap(),
-                target_claims_per_block: 100,
-                rate_num: 0,
-                rate_den: NonZero::<u64>::MIN,
-                target_claim_per_block: NonZero::<u64>::MIN,
-                pow_share: 0,
-                share_den: NonZero::<u64>::MIN,
-                slot_window: NonZero::new(100).unwrap(),
-            },
+            reward: RewardPoWConfig::new(
+                ModulusShift::new::<26>(),
+                EmaSmoothing::new(9, NonZero::new(10).unwrap()).unwrap(),
+                NonZero::<u64>::new(100).unwrap(),
+                0,
+                NonZero::<u64>::MIN,
+                PowFeeShare::new(0, NonZero::<u64>::MIN).unwrap(),
+                NonZero::new(100).unwrap(),
+            )
+            .unwrap(),
         },
         accepted_fork_digests: AcceptedForkDigests::new(vec![ForkDigest::new([0x11; 32])]),
     }

@@ -5,10 +5,10 @@ use std::sync::{
 
 use lb_core::mantle::ops::channel::{
     ChannelId, MsgId,
-    inscribe::{Inscription, InscriptionOp},
+    inscribe::{Inscription, InscriptionOp, MiniBlocks},
 };
 use lb_key_management_system_service::keys::Ed25519Key;
-use rand::{RngCore as _, SeedableRng as _, seq::SliceRandom as _};
+use rand::{Rng as _, SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng, seq::SliceRandom as _};
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
 use tracing::debug;
@@ -63,7 +63,7 @@ pub struct DependentTransactionLoadState {
 impl DependentTransactionLoadState {
     pub fn new() -> Self {
         let mut channel_id_bytes = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut channel_id_bytes);
+        UnwrapErr(SysRng).fill_bytes(&mut channel_id_bytes);
         Self {
             lineage: Arc::new(Mutex::new(InscriptionLineage::default())),
             next_shuffle_seed: Arc::new(AtomicU64::new(INITIAL_SHUFFLE_SEED)),
@@ -124,12 +124,12 @@ impl DependentTransactionLoadState {
         let parent_inscription_counter = lineage.current_counter;
         let operation = InscriptionOp {
             channel_id: self.channel_id,
-            inscription: Inscription::try_from(current_inscription_counter.to_le_bytes().to_vec())
-                .map_err(|error| StepError::LogicalError {
-                    message: format!("dependent inscription payload is invalid: {error}"),
-                })?,
+            inscription: Inscription::new_unchecked(
+                current_inscription_counter.to_le_bytes().to_vec(),
+            ),
             parent: parent_id,
             signer: self.signing_key.public_key().into_unverified(),
+            mini_blocks: MiniBlocks::default(),
         };
         let current_id = operation.id();
         lineage.current_id = current_id;

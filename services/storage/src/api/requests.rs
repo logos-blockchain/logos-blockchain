@@ -31,6 +31,18 @@ pub enum StorageMsg {
         key: Bytes,
         value: Bytes,
     },
+    /// A [`Self::Store`] answered once the value is written, with the result of
+    /// the write.
+    StoreConfirmed {
+        key: Bytes,
+        value: Bytes,
+        reply_channel: Sender<Result<(), String>>,
+    },
+    /// One atomic batch, answered once all entries have been written.
+    BulkStoreConfirmed {
+        items: HashMap<Bytes, Bytes>,
+        reply_channel: Sender<Result<(), String>>,
+    },
     Remove {
         key: Bytes,
         reply_channel: Sender<Option<Bytes>>,
@@ -52,9 +64,9 @@ pub enum StorageMsg {
         immutable_ids: BTreeMap<Slot, HeaderId>,
         response_tx: Sender<Result<(), String>>,
     },
-    RemoveBlock {
-        header_id: HeaderId,
-        response_tx: Sender<Option<Bytes>>,
+    RemoveBlocks {
+        header_ids: Vec<HeaderId>,
+        response_tx: Sender<Result<(), String>>,
     },
     GetBlockParent {
         header_id: HeaderId,
@@ -94,6 +106,33 @@ pub enum StorageMsg {
     },
 }
 
+impl StorageMsg {
+    /// Whether the request leaves the database as it found it.
+    pub(crate) const fn is_read(&self) -> bool {
+        match self {
+            Self::Load { .. }
+            | Self::LoadPrefix { .. }
+            | Self::GetBlock { .. }
+            | Self::GetBlockParent { .. }
+            | Self::GetBlockEvents { .. }
+            | Self::GetImmutableBlockId { .. }
+            | Self::ScanImmutableBlockIds { .. }
+            | Self::ScanImmutableBlockIdsReverse { .. }
+            | Self::GetTransactions { .. } => true,
+            Self::Store { .. }
+            | Self::StoreConfirmed { .. }
+            | Self::BulkStoreConfirmed { .. }
+            | Self::Remove { .. }
+            | Self::Execute { .. }
+            | Self::StoreBlockData { .. }
+            | Self::RemoveBlocks { .. }
+            | Self::StoreImmutableBlockIds { .. }
+            | Self::StoreTransactions { .. }
+            | Self::RemoveTransactions { .. } => false,
+        }
+    }
+}
+
 impl Debug for StorageMsg {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -115,13 +154,20 @@ impl Debug for StorageMsg {
             Self::Store { key, value } => {
                 write!(f, "Store {{ {key:?}, {value:?}}}")
             }
+            Self::StoreConfirmed { key, value, .. } => {
+                write!(f, "StoreConfirmed {{ {key:?}, {value:?}}}")
+            }
+            Self::BulkStoreConfirmed { items, .. } => f
+                .debug_struct("BulkStoreConfirmed")
+                .field("entries", &items.len())
+                .finish(),
             Self::Remove { key, .. } => {
                 write!(f, "Remove {{ {key:?} }}")
             }
             Self::Execute { .. } => write!(f, "Execute transaction"),
             Self::GetBlock { .. } => write!(f, "GetBlock {{ .. }}"),
             Self::StoreBlockData { .. } => write!(f, "StoreBlockData {{ .. }}"),
-            Self::RemoveBlock { .. } => write!(f, "RemoveBlock {{ .. }}"),
+            Self::RemoveBlocks { .. } => write!(f, "RemoveBlocks {{ .. }}"),
             Self::GetBlockParent { .. } => write!(f, "GetBlockParent {{ .. }}"),
             Self::GetBlockEvents { .. } => write!(f, "GetBlockEvents {{ .. }}"),
             Self::StoreImmutableBlockIds { .. } => write!(f, "StoreImmutableBlockIds {{ .. }}"),

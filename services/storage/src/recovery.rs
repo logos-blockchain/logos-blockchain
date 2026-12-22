@@ -73,13 +73,8 @@ impl<State, Settings, RuntimeServiceId> RecoveryBackend<RuntimeServiceId>
 where
     State: ServiceState<Settings = Settings> + Serialize + DeserializeOwned + Send,
     Settings: StorageRecoverySettings + Send,
-    RuntimeServiceId: Clone
-        + std::fmt::Debug
-        + Display
-        + Send
-        + Sync
-        + 'static
-        + AsServiceId<StorageService<RuntimeServiceId>>,
+    RuntimeServiceId:
+        std::fmt::Debug + Display + Send + Sync + AsServiceId<StorageService<RuntimeServiceId>>,
 {
     type State = State;
 
@@ -103,9 +98,11 @@ where
             return Ok(None);
         };
 
-        State::from_bytes(&bytes)
-            .map(Some)
-            .map_err(|error| RecoveryError::Backend(error.to_string()))
+        State::from_bytes(&bytes).map(Some).map_err(|error| {
+            RecoveryError::Backend(format!(
+                "the saved state could not be decoded ({error}); if the node was upgraded from a version saving it in another format, remove the chain data and sync from genesis"
+            ))
+        })
     }
 
     async fn save_state(&mut self, state: Self::State) -> RecoveryResult<()> {

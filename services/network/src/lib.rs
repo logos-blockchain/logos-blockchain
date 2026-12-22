@@ -1,7 +1,4 @@
-use std::{
-    fmt::{Debug, Display},
-    time::Duration,
-};
+use std::fmt::{Debug, Display};
 
 use async_trait::async_trait;
 use backends::NetworkBackend;
@@ -49,7 +46,7 @@ where
 impl<Backend, TimeBackend, RuntimeServiceId> ServiceCore<RuntimeServiceId>
     for NetworkService<Backend, TimeBackend, RuntimeServiceId>
 where
-    Backend: NetworkBackend<RuntimeServiceId> + Send + 'static,
+    Backend: NetworkBackend<RuntimeServiceId> + Send,
     TimeBackend: lb_time_service::backends::TimeBackend,
     RuntimeServiceId: AsServiceId<Self>
         + AsServiceId<TimeService<TimeBackend, RuntimeServiceId>>
@@ -76,7 +73,7 @@ where
         // the clock enters after it.
         wait_until_services_are_ready!(
             &overwatch_handle,
-            Some(Duration::from_mins(1)),
+            None,
             TimeService<TimeBackend, RuntimeServiceId>
         )
         .await?;
@@ -142,13 +139,14 @@ where
     ) {
         match msg {
             BackendNetworkMsg::<Backend, _>::Process(msg) => {
-                // split sending in two steps to help the compiler understand we do not
-                // need to hold an instance of &I (which is not send) across an await point
+                // split sending in two steps to help the compiler understand we
+                // do not need to hold an instance of &I (which
+                // is not send) across an await point
                 let send = backend.process(msg);
                 send.await;
             }
-            BackendNetworkMsg::<Backend, _>::SubscribeToPubSub { sender } => sender
-                .send(backend.subscribe_to_pubsub().await)
+            BackendNetworkMsg::<Backend, _>::SubscribeToPubSub { topics, sender } => sender
+                .send(backend.subscribe_to_pubsub(topics).await)
                 .unwrap_or_else(|_| {
                     tracing::warn!(
                         target: LOG_TARGET,

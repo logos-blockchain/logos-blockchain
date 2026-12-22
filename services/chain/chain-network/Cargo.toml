@@ -32,22 +32,21 @@ lb-tx-service         = { workspace = true }
 lb-utils              = { features = ["tokio"], workspace = true }
 lru                   = { workspace = true }
 overwatch             = { workspace = true }
-rand                  = { workspace = true }
+rand                  = { features = ["alloc", "thread_rng"], workspace = true }
 serde                 = { workspace = true }
-serde_with            = { workspace = true }
 thiserror             = { workspace = true }
 tokio                 = { workspace = true }
 tokio-stream          = { workspace = true }
 tracing               = { workspace = true }
-tracing-futures       = { workspace = true }
 
 [dev-dependencies]
-lb-core                       = { workspace = true }
-lb-key-management-system-keys = { workspace = true }
-lb-network-service            = { workspace = true }
-lb-time                       = { workspace = true }
-lb-utils                      = { workspace = true }
-time                          = { workspace = true }
+lb-blend-primitives = { workspace = true }
+lb-core             = { workspace = true }
+lb-groth16          = { workspace = true }
+lb-network-service  = { workspace = true }
+lb-time             = { workspace = true }
+lb-utils            = { workspace = true }
+time                = { workspace = true }
 
 [features]
 tokio-task-names = ["lb-utils/tokio-task-names"]

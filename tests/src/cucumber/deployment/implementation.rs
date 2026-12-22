@@ -146,12 +146,13 @@ mod tests {
             _options: NodeLaunchOptions,
         ) -> Result<StartedNodeAccess, DynError> {
             let mut configs = self.configs.lock().unwrap();
-            let index = u64::try_from(configs.len())?;
+            let index = configs.len() as u64;
             configs.insert(
                 name.to_owned(),
                 NodeRuntimeInfo {
                     peer_id: Keypair::generate_ed25519().public().to_peer_id(),
                     slots_per_epoch: NonZero::new(index + 1).unwrap(),
+                    cryptarchia_security_param: None,
                     wallets: Vec::new(),
                 },
             );

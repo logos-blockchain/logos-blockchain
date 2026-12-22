@@ -8,6 +8,9 @@ on:
 
 name: Cucumber integration tests
 
+permissions:
+  contents: read
+
 # Ensure only one workflow run per branch/workflow is active at a time.
 # Cancels any in-progress runs for the same group to avoid overlap.
 concurrency:
@@ -23,8 +26,8 @@ jobs:
 
     permissions:
       contents: read
-      actions: write
-      checks: write
+      # Reads the other lane's job status (`check-peer-success`).
+      actions: read
 
     strategy:
       # A failed OS must not cancel the other OS because only one OS needs to pass.
@@ -32,18 +35,22 @@ jobs:
       matrix:
         platform:
           # Using self-hosted runners because we were running out of memory on GitHub-hosted runners
-          - os: [ self-hosted, Linux ]
+          - os: bladerunner-linux
             label: self-hosted-linux
             peer_label: self-hosted-macos
-          - os: [ self-hosted, macOS ]
+            max_concurrent_scenarios: "2"
+          - os: bladerunner-macos
             label: self-hosted-macos
             peer_label: self-hosted-linux
+            max_concurrent_scenarios: "3"
     runs-on: ${{ matrix.platform.os }}
     env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       # Heavy Rust integration tests become less stable when oversubscribing the
       # self-hosted runners. Keep these lanes single-job to reduce retries.
       E2E_NEXTEST_JOBS: 1
-      LOGOS_BLOCKCHAIN_NODE_BIN: ${{ github.workspace }}/target/release/logos-blockchain-node
+      CARGO_INCREMENTAL: 0
+      LOGOS_BLOCKCHAIN_NODE_BIN: ${{ github.workspace }}/target/ci-release/logos-blockchain-node
       PEER_SUCCEEDED: "false"
 
     steps:
@@ -64,18 +71,19 @@ jobs:
       #   become master if this run passes. This is what we want to validate.
       # - Uses SHA (immutable) rather than branch name (which could move during execution).
       - name: Checkout repository
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2  # Version 4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           ref: ${{ github.sha }}
+          persist-credentials: false
 
       # Prune before any builds.
       - name: Prune disk space (cache-aware, self-hosted)
-        uses: ./.github/actions/prune-disk-space
+        uses: $/.github/actions/prune-disk-space
 
       # Ensure a local NTP server is running for deterministic time sync in cucumber tests
       - name: Verify Local NTP Server
         id: verify_local_ntp
-        uses: ./.github/actions/verify-local-ntp-server
+        uses: $/.github/actions/verify-local-ntp-server
 
       # This cooperative checkpoint is reused before each expensive phase.
       # It does not cancel the workflow. If the other OS has completed the
@@ -87,33 +95,45 @@ jobs:
         # Peer coordination is best-effort. If it is unavailable, this lane
         # must continue and establish its own test result.
         continue-on-error: true
-        uses: ./.github/actions/check-peer-success
+        uses: $/.github/actions/check-peer-success
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           current-label: ${{ matrix.platform.label }}
           peer-label: ${{ matrix.platform.peer_label }}
           job-name-prefix: Run cucumber integration tests
 
-      # Build release binaries for the cucumber tests.
-      - name: Build binaries for cucumber tests
+      # One build for the node, the external smoke runner and the Cucumber runner: with one profile and one feature
+      # resolution, the node crate compiles once.
+      - name: Build binaries and Cucumber runner
+        id: runners
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        uses: actions-rs/cargo@9e120dd99b0fbad1c065f686657e914e76bd7b72
-        with:
-          command: build
-          args: --locked --release --all
-        env:
-          CARGO_INCREMENTAL: 0  # Disable incremental compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cargo build --locked --profile ci-release --message-format=json-render-diagnostics \
+            -p logos-blockchain-node -p blockchain-test-interop -p logos-blockchain-tests \
+            --features logos-blockchain-tests/cucumber \
+            --bin logos-blockchain-node --bin cucumber-external-smoke --test cucumber \
+            > "$RUNNER_TEMP/cucumber-runners.json"
+
+          for runner in tests=tests; do
+            jq -r --arg name "${runner%%=*}" --arg manifest "$GITHUB_WORKSPACE/${runner#*=}/Cargo.toml" '
+              select(.reason == "compiler-artifact" and .target.name == "cucumber" and .manifest_path == $manifest)
+              | "\($name)=\(.executable)"
+            ' "$RUNNER_TEMP/cucumber-runners.json"
+          done >> "$GITHUB_OUTPUT"
 
       - *check_peer_success
 
       - name: Run external Cucumber runner smoke test
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 15
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         env:
           CUCUMBER_RETRIES: "0"
         with:
-          executable: ${{ github.workspace }}/target/release/cucumber_external_smoke
+          executable: ${{ github.workspace }}/target/ci-release/cucumber-external-smoke
           scenario_name: '^Two nodes connect at runtime$'
           suite_tag: "@smoke_ci"
           suite_name: external-runner
@@ -130,12 +150,13 @@ jobs:
       - name: Run cucumber suite - smoke
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@smoke_ci"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: smoke
           artifact_subdir: Smoke
-          max_concurrent_scenarios: "1"
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
 
       - *check_peer_success
 
@@ -143,11 +164,26 @@ jobs:
       - name: Run cucumber suite - cryptarchia
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@cryptarchia_ci"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: cryptarchia
           artifact_subdir: Cryptarchia
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
+
+      - *check_peer_success
+
+      # Feature: Happy-path era boundaries (@era_boundaries)
+      - name: Run cucumber suite - era boundaries
+        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        timeout-minutes: 60
+        uses: $/.github/actions/run-cucumber-suite
+        with:
+          suite_tag: "@era_boundaries"
+          executable: ${{ steps.runners.outputs.tests }}
+          suite_name: era-boundaries
+          artifact_subdir: "Happy-path era boundaries"
           max_concurrent_scenarios: "1"
 
       - *check_peer_success
@@ -156,12 +192,13 @@ jobs:
       - name: Run cucumber suite - blend
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@blend_ci"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: blend
           artifact_subdir: Blend
-          max_concurrent_scenarios: "1"
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
 
       - *check_peer_success
 
@@ -169,13 +206,14 @@ jobs:
       - name: Run cucumber suite - transactions
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 120
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@transactions_ci"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: transactions
           artifact_subdir: Transactions
           verbose_console: "true"
-          max_concurrent_scenarios: "1"
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
 
       - *check_peer_success
 
@@ -183,13 +221,14 @@ jobs:
       - name: Run cucumber suite - fees
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@fees_ci"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: fees
           artifact_subdir: Fees
           verbose_console: "true"
-          max_concurrent_scenarios: "1"
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
 
       - *check_peer_success
 
@@ -197,42 +236,14 @@ jobs:
       - name: Run cucumber suite - mempool
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@mempool_ci"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: mempool
           artifact_subdir: "Mempool lifecycle"
           verbose_console: "true"
-
-      - *check_peer_success
-
-      # Feature: Zone SDK (@zone_ci)
-      - name: Run cucumber suite - zone
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
-        with:
-          suite_tag: "@zone_ci"
-          package: logos-blockchain-zone-tests
-          suite_name: zone
-          artifacts_dir: tests/clients/zone-sdk/cucumber_tests/temp
-          artifact_subdir: "Zone SDK"
-          max_concurrent_scenarios: "1"
-
-      - *check_peer_success
-
-      # Feature: Logos SQL (@logos_sql_ci)
-      - name: Run cucumber suite - Logos SQL
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
-        timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
-        with:
-          suite_tag: "@logos_sql_ci"
-          package: logos-blockchain-sql-tests
-          suite_name: logos-sql
-          artifacts_dir: tests/clients/logos-sql/cucumber_tests/temp
-          artifact_subdir: "Logos SQL"
-          max_concurrent_scenarios: "1"
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
 
       - *check_peer_success
 
@@ -240,18 +251,19 @@ jobs:
       - name: Run cucumber suite - CLI utilities
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         timeout-minutes: 60
-        uses: ./.github/actions/run-cucumber-suite
+        uses: $/.github/actions/run-cucumber-suite
         with:
           suite_tag: "@cli_ci"
+          executable: ${{ steps.runners.outputs.tests }}
           suite_name: CLI
           artifact_subdir: CLI
-          max_concurrent_scenarios: "1"
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
 
       # Upload JUnit test results only for a lane that ran to completion.
       - name: Upload cucumber JUnit results
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         continue-on-error: true
-        uses: actions/upload-artifact@6027e3dd177782cd8ab9af838c04fd81a07f1d47 # Version 4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cucumber-junit-${{ runner.os }}
           path: ${{ github.workspace }}/tests/**/cucumber_tests/temp/cucumber-output-junit.xml
@@ -261,21 +273,27 @@ jobs:
       - name: Publish cucumber test report
         if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
         continue-on-error: true
-        uses: dorny/test-reporter@v1
+        uses: dorny/test-reporter@3eeb9fc888e82e8be2fb356bbeec2750231672bc # Tag v1: unreleased, after 1.9.1
         with:
           name: Cucumber-${{ runner.os }}
           path: ${{ github.workspace }}/tests/**/cucumber_tests/temp/cucumber-output-junit.xml
           reporter: java-junit
+          # Writes the report to the job summary. A check run would need `checks: write`.
+          use-actions-summary: true
+
+      # Shows how much of this job's compilation the runner's sccache served.
+      - name: Show sccache statistics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: sccache --show-stats
 
       - name: Clean up build artifacts
         if: success() || failure()
-        uses: actions-rs/cargo@9e120dd99b0fbad1c065f686657e914e76bd7b72  # Version 1.0.1
-        with:
-          command: clean
+        run: cargo clean
 
       - name: Clean up cucumber artifacts
         if: success() || failure()
-        run: rm -rf ${{ github.workspace }}/tests/cucumber_tests/temp/cucumber_artefacts ${{ github.workspace }}/tests/clients/zone-sdk/cucumber_tests/temp/cucumber_artefacts ${{ github.workspace }}/tests/clients/logos-sql/cucumber_tests/temp/cucumber_artefacts
+        run: rm -rf ${{ github.workspace }}/tests/cucumber_tests/temp/cucumber_artefacts
 
       # This step is the unambiguous signal consumed by the peer lane and the
       # required result job. A cooperatively stopped lane skips this step.
@@ -306,19 +324,9 @@ jobs:
         if: ${{ github.event_name != 'merge_group' }}
         run: echo "Cucumber integration tests run only in the merge queue"
 
-      # A local composite action must be checked out before it can be invoked.
-      # Only the required action directory is fetched.
-      - name: Checkout result action
-        if: ${{ github.event_name == 'merge_group' }}
-        uses: actions/checkout@85e6279cec87321a52edac9c87bce653a07cf6c2 # Version 4.2.2
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github/actions/check-any-lane-result
-          sparse-checkout-cone-mode: false
-
       - name: Check Cucumber result
         if: ${{ github.event_name == 'merge_group' }}
-        uses: ./.github/actions/check-any-lane-result
+        uses: $/.github/actions/check-any-lane-result
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           result-name: Cucumber

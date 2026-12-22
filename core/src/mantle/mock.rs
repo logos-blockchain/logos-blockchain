@@ -1,8 +1,8 @@
 use std::convert::Infallible;
 
 use blake2::{
-    Blake2bVar,
-    digest::{Update as _, VariableOutput as _},
+    Blake2b,
+    digest::{Digest as _, consts::U32},
 };
 use lb_binary_codec::bincode::SerializeOp as _;
 use serde::{Serialize, de::DeserializeOwned};
@@ -40,8 +40,8 @@ impl<M: Serialize + DeserializeOwned + Clone> MockTransaction<M> {
 }
 
 impl<M: Serialize + DeserializeOwned + Clone> Hashable for MockTransaction<M> {
-    //noinspection RsTypeCheck: The type is correct, but the linter is confused by
-    // the closure.
+    //noinspection RsTypeCheck: The type is correct, but the linter is confused
+    // by the closure.
     const HASHER: Hasher<Self> = Self::id;
     type Hash = MockTxId;
 
@@ -119,11 +119,9 @@ impl TryFrom<&[u8]> for MockTxId {
     type Error = Infallible;
 
     fn try_from(msg: &[u8]) -> Result<Self, Self::Error> {
-        let mut hasher = Blake2bVar::new(32).unwrap();
+        let mut hasher = Blake2b::<U32>::new();
         hasher.update(msg);
-        let mut id = [0u8; 32];
-        hasher.finalize_variable(&mut id).unwrap();
-        Ok(Self(id))
+        Ok(Self(hasher.finalize().into()))
     }
 }
 

@@ -104,7 +104,7 @@ where
             .filter(|(index, _)| self.local_node_index != Some(*index))
             // Discard index after it's used.
             .map(|(_, node)| node)
-            .choose_multiple(rng, amount)
+            .sample(rng, amount)
             .into_iter()
             .map(|id| {
                 self.core_nodes

@@ -1,10 +1,7 @@
 use std::pin::Pin;
 
 use futures::Stream;
-use lb_core::{
-    header::HeaderId,
-    mantle::{traits::Hashable, transactions::hash::TxHash},
-};
+use lb_core::{header::HeaderId, mantle::transactions::hash::TxHash};
 use lb_cryptarchia_engine::Era;
 use lb_tx_service::MempoolMsg;
 use overwatch::services::relay::OutboundRelay;
@@ -12,6 +9,7 @@ use tokio::sync::oneshot;
 
 use super::MempoolAdapter as MempoolAdapterTrait;
 
+#[derive(Clone)]
 pub struct MempoolAdapter<Tx> {
     mempool_relay: OutboundRelay<MempoolMsg<HeaderId, Tx, Tx, TxHash>>,
 }
@@ -26,7 +24,7 @@ impl<Tx> MempoolAdapter<Tx> {
 #[async_trait::async_trait]
 impl<Tx> MempoolAdapterTrait<Tx> for MempoolAdapter<Tx>
 where
-    Tx: Hashable<Hash = TxHash> + Send + 'static,
+    Tx: Send,
 {
     async fn rotate_era(&mut self, _: Era) {}
 
@@ -60,21 +58,5 @@ where
             .map_err(|error| format!("Could not remove transactions from mempool: {error}"))?;
 
         Ok(())
-    }
-
-    async fn post_tx(&self, tx: Tx) -> Result<(), overwatch::DynError> {
-        let (reply_channel, receiver) = oneshot::channel();
-        self.mempool_relay
-            .send(MempoolMsg::Add {
-                key: tx.hash(),
-                payload: tx,
-                reply_channel,
-            })
-            .await
-            .map_err(|error| format!("Failed to send MempoolMsg::Add: {error}"))?;
-
-        receiver
-            .await?
-            .map_err(|e| format!("Failed to post transaction to mempool: {e}").into())
     }
 }

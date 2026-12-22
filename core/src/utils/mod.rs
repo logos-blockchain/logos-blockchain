@@ -3,7 +3,7 @@ pub mod merkle;
 macro_rules! display_hex_bytes_newtype {
     ($newtype:ty) => {
         impl core::fmt::Display for $newtype {
-            fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(f, "0x")?;
                 for v in self.0 {
                     write!(f, "{:02x}", v)?;
@@ -131,7 +131,9 @@ mod schema_conformance_tests {
             .expect("0x-prefixed hex deserializes");
         assert_eq!(
             serde_json::to_value(&prefixed).expect("value serializes"),
-            emitted
+            emitted,
+            "0x-prefixed hex deserializes to a different value for {}",
+            std::any::type_name::<T>()
         );
     }
 

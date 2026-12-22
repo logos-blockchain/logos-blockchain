@@ -2,6 +2,7 @@ pub mod bounded;
 pub mod math;
 pub mod net;
 pub mod noop_service;
+pub mod num;
 pub mod ordered_map;
 pub mod ordered_set;
 pub mod types;
@@ -144,7 +145,7 @@ pub mod serde {
         impl<'de, const N: usize> serde::de::Visitor<'de> for ArrayVisitor<N> {
             type Value = [u8; N];
 
-            fn expecting(&self, formatter: &mut core::fmt::Formatter) -> core::fmt::Result {
+            fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(formatter, "an array of {N} bytes")
             }
 
@@ -183,8 +184,9 @@ pub mod serde {
         deserializer: D,
     ) -> Result<[u8; N], D::Error> {
         if deserializer.is_human_readable() {
-            // This path intentionally accepts both the hex string and byte-array
-            // representations, so it must dispatch through `deserialize_any`.
+            // This path intentionally accepts both the hex string and
+            // byte-array representations, so it must dispatch
+            // through `deserialize_any`.
             deserializer.deserialize_any(FixedBytesVisitor::<N>)
         } else {
             deserialize_human_unreadable_bytes_array(deserializer)
@@ -233,7 +235,10 @@ pub mod serde {
 
         #[test]
         fn bincode_roundtrips() {
-            let original: [u8; 64] = core::array::from_fn(|i| i as u8);
+            let mut original = [0u8; 64];
+            for (byte, value) in original.iter_mut().zip(0..) {
+                *byte = value;
+            }
             let bytes = bincode::serialize(&Bytes64(original)).unwrap();
             let decoded: Bytes64 = bincode::deserialize(&bytes).unwrap();
             assert_eq!(decoded.0, original);

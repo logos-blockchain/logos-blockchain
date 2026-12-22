@@ -1,15 +1,12 @@
 use std::fmt::{Debug, Display};
 
-use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_chain_broadcast_service::{BlockBroadcastMsg, BlockBroadcastService};
-use lb_core::mantle::traits::{PreverifiedMantleTransaction, StorageSize};
 use lb_storage_service::{StorageService, api::StorageApi};
 use lb_time_service::{TimeService, TimeServiceMessage};
 use overwatch::{
     OpaqueServiceResourcesHandle,
     services::{AsServiceId, relay::OutboundRelay},
 };
-use serde::{Serialize, de::DeserializeOwned};
 
 use crate::CryptarchiaConsensus;
 
@@ -37,33 +34,17 @@ impl<Tx> CryptarchiaConsensusRelays<Tx> {
     }
 
     #[expect(clippy::allow_attributes_without_reason)]
-    pub async fn from_service_resources_handle<TimeBackend, RuntimeServiceId>(
+    pub async fn from_service_resources_handle<TimeBackend, NullifierStore, RuntimeServiceId>(
         service_resources_handle: &OpaqueServiceResourcesHandle<
-            CryptarchiaConsensus<Tx, TimeBackend, RuntimeServiceId>,
+            CryptarchiaConsensus<Tx, TimeBackend, NullifierStore, RuntimeServiceId>,
             RuntimeServiceId,
         >,
     ) -> Self
     where
-        Tx: PreverifiedMantleTransaction
-            + Debug
-            + Clone
-            + Eq
-            + Serialize
-            + DeserializeOwned
-            + BinaryEncode
-            + BinaryDecode<Context = ()>
-            + Send
-            + Sync
-            + Unpin
-            + 'static
-            + StorageSize,
         TimeBackend: lb_time_service::backends::TimeBackend,
-        TimeBackend::Settings: Clone + Send + Sync + 'static,
         RuntimeServiceId: Debug
             + Sync
-            + Send
             + Display
-            + 'static
             + AsServiceId<BlockBroadcastService<RuntimeServiceId>>
             + AsServiceId<StorageService<RuntimeServiceId>>
             + AsServiceId<TimeService<TimeBackend, RuntimeServiceId>>,

@@ -4,7 +4,10 @@ use lb_c_macros::panic_to_error;
 use lb_node::{
     UserConfig,
     cli::build_run_config_from_env,
-    config::{RunConfig, deployment::DeploymentSettings},
+    config::{
+        RunConfig, check_leader_funding_key, check_pow_claim_targets,
+        deployment::DeploymentSettings,
+    },
     get_services_to_start, run_node_from_config,
 };
 use lb_utils::yaml::{OnUnknownKeys, deserialize_value_at_path};
@@ -97,16 +100,19 @@ unsafe fn initialize_lb_node(
     custom_deployment_path: *const c_char,
 ) -> StatusResult<LogosBlockchainNode> {
     let run_config = unsafe { resolve_run_config(config_path, custom_deployment_path) }?;
+    check_leader_funding_key(&run_config.user)
+        .and_then(|()| check_pow_claim_targets(&run_config.user))
+        .map_err(|e| {
+            OperationStatus::error(
+                OperationStatusCode::InitializationError,
+                format!("Could not start the node: {e}"),
+            )
+        })?;
 
     // Captured before the run config is consumed, so the node handle can answer
-    // for its chain without querying a service for a value that cannot change.
-    let chain_id = run_config.deployment.chain_id();
-    let fork_digests = run_config
-        .deployment
-        .era_schedule()
-        .iter()
-        .map(|era| era.parameters.fork_digest)
-        .collect();
+    // for its deployment without querying a service for values that cannot
+    // change.
+    let deployment = run_config.deployment.clone();
 
     let runtime = Runtime::new().expect("Failed to create Tokio runtime");
     let app = run_node_from_config(run_config, Some(runtime.handle().clone())).map_err(|e| {
@@ -134,15 +140,11 @@ unsafe fn initialize_lb_node(
                     format!("Could not start services: {e}"),
                 )
             })?;
-        Ok(())
+
+        Ok::<(), OperationStatus>(())
     })?;
 
-    Ok(LogosBlockchainNode::new(
-        app,
-        runtime,
-        &chain_id,
-        fork_digests,
-    ))
+    Ok(LogosBlockchainNode::new(app, runtime, deployment))
 }
 
 /// Builds the run configuration a node started with these paths would use.
@@ -332,6 +334,9 @@ mod test {
             )
             .expect("Standalone user config should deserialize");
             node_config.state.base_folder = state_dir_path;
+            if let Some(file) = node_config.tracing.logger.file.as_mut() {
+                file.directory = log_dir;
+            }
             node_config.api.backend.listen_address = "127.0.0.1:0"
                 .parse()
                 .expect("Local address should be correct");

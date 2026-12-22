@@ -26,8 +26,7 @@ lb-time-service     = { workspace = true }
 lb-tracing          = { workspace = true }
 lb-utils            = { features = ["tokio"], workspace = true }
 overwatch           = { workspace = true }
-rand                = { features = ["std"], workspace = true }
-rand_chacha         = { workspace = true }
+rand                = { features = ["alloc", "chacha", "std_rng", "sys_rng"], workspace = true }
 serde               = { features = ["derive"], workspace = true }
 tokio               = { features = ["macros", "sync"], workspace = true }
 tokio-stream        = { workspace = true }
@@ -35,7 +34,7 @@ tracing             = { workspace = true }
 utoipa              = { features = ["macros"], optional = true, workspace = true }
 
 [dev-dependencies]
-chrono                  = { features = ["now"], workspace = true }
+jiff                    = { features = ["std"], workspace = true }
 lb-utils                = { workspace = true }
 testing-framework-tools = { workspace = true }
 time                    = { workspace = true }

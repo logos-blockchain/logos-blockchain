@@ -1,33 +1,34 @@
 use std::{collections::HashMap, ops::Deref};
 
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
-use lb_utils::bounded::{BoundedError, UpperBoundedVec};
+use lb_utils::{
+    bounded::{BoundedError, UpperBoundedVec},
+    net::MAX_WIRE_MESSAGE_SIZE,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[cfg(any(test, feature = "test-utils"))]
 use crate::mantle::ops::{
     channel::{
-        channel_transfer::ChannelTransferOp, config::ChannelConfigOp, deposit::DepositOp,
-        inscribe::InscriptionOp, withdraw::ChannelWithdrawOp,
+        config::ChannelConfigOp, deposit::DepositOp, inscribe::InscriptionOp,
+        withdraw::ChannelWithdrawOp,
     },
-    leader_claim::LeaderClaimOp,
     pow::ClaimPowRewardOp,
     sdp::{SDPActiveOp, SDPDeclareOp, SDPWithdrawOp},
     transfer::TransferOp,
 };
 use crate::{
-    block::MAX_BLOCK_TRANSACTIONS_SIZE,
     era::ForkDigest,
     mantle::{
-        GasProfile, Op, OpRef, TxHash, Value,
+        Op, OpRef, TxHash,
         channel::Channels,
-        gas::{Gas, GasCost, GasOverflow, TxGasCalculator},
+        gas::{Gas, GasCost, GasOverflow, GasProfile, TxGasCalculator},
         ops::channel::{ChannelId, ChannelKeyIndex},
         traits::{Hashable, MantleTx, StorageSize, hashable},
         transactions::{
             GasPrices,
             codec::minimum_signed_transaction_size,
-            thresholds::RunningThresholds,
+            thresholds::TxGasState,
             tx_list::{
                 OpRefs,
                 common::{TxBoundedVec, TxList},
@@ -37,30 +38,28 @@ use crate::{
     },
 };
 
-#[derive(Debug, Clone, Default)]
+/// What a transaction is priced against: the thresholds of the channels its
+/// Operations act on, the gas prices, and the schedule of the era it is priced
+/// under.
+#[derive(Debug, Clone)]
 pub struct OpsGasContext {
-    transfer_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
     configuration_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
     gas_prices: GasPrices,
+    gas_profile: GasProfile,
 }
 
 impl OpsGasContext {
     #[must_use]
     pub const fn new(
-        transfer_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
         configuration_thresholds: HashMap<ChannelId, ChannelKeyIndex>,
         gas_prices: GasPrices,
+        gas_profile: GasProfile,
     ) -> Self {
         Self {
-            transfer_thresholds,
             configuration_thresholds,
             gas_prices,
+            gas_profile,
         }
-    }
-
-    #[must_use]
-    pub fn transfer_threshold(&self, channel_id: &ChannelId) -> Option<ChannelKeyIndex> {
-        self.transfer_thresholds.get(channel_id).copied()
     }
 
     #[must_use]
@@ -69,18 +68,17 @@ impl OpsGasContext {
     }
 
     #[must_use]
-    pub fn from_channels(value: &Channels, base_prices: GasPrices) -> Self {
-        let transfer_thresholds = value
-            .channels
-            .iter()
-            .map(|(channel_id, channel)| (*channel_id, channel.transfer_threshold))
-            .collect();
+    pub fn from_channels(
+        value: &Channels,
+        base_prices: GasPrices,
+        gas_profile: GasProfile,
+    ) -> Self {
         let configuration_thresholds = value
             .channels
             .iter()
-            .map(|(channel_id, channel)| (*channel_id, channel.configuration_threshold))
+            .map(|(channel_id, state)| (*channel_id, state.data().configuration_threshold))
             .collect();
-        Self::new(transfer_thresholds, configuration_thresholds, base_prices)
+        Self::new(configuration_thresholds, base_prices, gas_profile)
     }
 
     #[must_use]
@@ -89,10 +87,9 @@ impl OpsGasContext {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct OpsContext {
     pub gas_context: OpsGasContext,
-    pub leader_reward_amount: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,17 +122,15 @@ impl Ops {
         Self::new(
             ForkDigest::new([0x11; 32]),
             [
-                Op::Transfer(TransferOp::sample()),               // 0x00
-                Op::ChannelConfig(ChannelConfigOp::sample()),     // 0x10
-                Op::ChannelInscribe(InscriptionOp::sample()),     // 0x11
-                Op::ChannelDeposit(DepositOp::sample()),          // 0x12
-                Op::ChannelWithdraw(ChannelWithdrawOp::sample()), // 0x13
-                Op::ChannelTransfer(ChannelTransferOp::sample()), // 0x14
-                Op::SDPDeclare(SDPDeclareOp::sample()),           // 0x20
-                Op::SDPWithdraw(SDPWithdrawOp::sample()),         // 0x21
-                Op::SDPActive(SDPActiveOp::sample()),             // 0x22
-                Op::LeaderClaim(LeaderClaimOp::sample()),         // 0x30
-                Op::ClaimPowReward(ClaimPowRewardOp::sample()),   // 0x40
+                Op::Transfer(TransferOp::sample()),                     // 0x00
+                Op::ChannelConfig(ChannelConfigOp::sample()),           // 0x10
+                Op::ChannelInscribe(InscriptionOp::sample_with_step()), // 0x11
+                Op::ChannelDeposit(DepositOp::sample()),                // 0x12
+                Op::ChannelWithdraw(ChannelWithdrawOp::sample()),       // 0x13
+                Op::SDPDeclare(SDPDeclareOp::sample()),                 // 0x20
+                Op::SDPWithdraw(SDPWithdrawOp::sample()),               // 0x21
+                Op::SDPActive(SDPActiveOp::sample()),                   // 0x22
+                Op::ClaimPowReward(ClaimPowRewardOp::sample()),         // 0x30
             ],
         )
     }
@@ -170,11 +165,8 @@ impl<'a> IntoIterator for &'a Ops {
 impl TxGasCalculator for OpRefs<'_> {
     type Context = OpsGasContext;
 
-    fn total_gas_cost<Profile: GasProfile>(
-        &self,
-        context: &Self::Context,
-    ) -> Result<GasCost, GasOverflow> {
-        let execution_gas = self.execution_gas_consumption::<Profile>(context)?;
+    fn total_gas_cost(&self, context: &Self::Context) -> Result<GasCost, GasOverflow> {
+        let execution_gas = self.execution_gas_consumption(context)?;
         let execution_gas_cost =
             GasCost::calculate(execution_gas, context.gas_prices.execution_base_gas_price)?;
         let storage_gas_cost = self.storage_gas_cost(context)?;
@@ -189,22 +181,25 @@ impl TxGasCalculator for OpRefs<'_> {
         )
     }
 
-    fn execution_gas_consumption<Profile: GasProfile>(
-        &self,
-        context: &Self::Context,
-    ) -> Result<Gas, GasOverflow> {
+    fn execution_gas_consumption(&self, context: &Self::Context) -> Result<Gas, GasOverflow> {
         // The thresholds carry across the fold: an Operation is priced against
         // the ones in force before it, then moves them for the ones after.
-        self.iter()
-            .try_fold(
-                (RunningThresholds::new(context), Gas::new(0)),
-                |(mut thresholds, total), op| {
-                    let total = total.checked_add(op.execution_gas::<Profile>(&thresholds)?)?;
-                    thresholds.apply(*op);
-                    Ok((thresholds, total))
-                },
-            )
-            .map(|(_, total)| total)
+        let (state, operations_gas) = self.iter().try_fold(
+            (TxGasState::new(context), Gas::new(0)),
+            |(mut state, total), op| {
+                let total = total.checked_add(op.execution_gas(&context.gas_profile, &state)?)?;
+                state.apply(*op);
+                Ok((state, total))
+            },
+        )?;
+        // The transaction itself, once: its bytes, the note sets it changed and
+        // the root extensions its proofs share.
+        operations_gas
+            .checked_add(context.gas_profile.tx_terms_gas(
+                minimum_signed_transaction_size(self, context),
+                state.changed_note_sets(),
+            )?)?
+            .checked_add(state.root_extensions_gas(&context.gas_profile)?)
     }
 
     fn storage_gas_consumption(&self, context: &Self::Context) -> Result<Gas, GasOverflow> {
@@ -244,8 +239,8 @@ impl BinaryDecode for Ops {
 }
 
 impl Hashable for Ops {
-    //noinspection RsTypeCheck: The type is correct, but the linter is confused by
-    // the closure.
+    //noinspection RsTypeCheck: The type is correct, but the linter is confused
+    // by the closure.
     const HASHER: hashable::Hasher<Self> = tx_hasher;
     type Hash = TxHash;
 
@@ -313,8 +308,9 @@ impl<'de> Deserialize<'de> for Ops {
             MantleTxSerde::<TxList<Op>>::deserialize(deserializer)
                 .map(|MantleTxSerde { fork_digest, ops }| Self { fork_digest, ops })
         } else {
-            let bytes = deserialize_bounded_bytes::<MAX_BLOCK_TRANSACTIONS_SIZE, D>(deserializer)?;
-            let (remaining, tx) = Self::decode(&bytes, &()).map_err(serde::de::Error::custom)?;
+            let bytes = deserialize_bounded_bytes::<MAX_WIRE_MESSAGE_SIZE, D>(deserializer)?;
+            let (remaining, tx) =
+                Self::decode(&bytes, &u32::MAX).map_err(serde::de::Error::custom)?;
             if remaining.is_empty() {
                 Ok(tx)
             } else {
@@ -350,9 +346,9 @@ impl<'de> Deserialize<'de> for TxList<Op> {
         if deserializer.is_human_readable() {
             TxBoundedVec::deserialize(deserializer).map(Self)
         } else {
-            let bytes = deserialize_bounded_bytes::<MAX_BLOCK_TRANSACTIONS_SIZE, D>(deserializer)?;
+            let bytes = deserialize_bounded_bytes::<MAX_WIRE_MESSAGE_SIZE, D>(deserializer)?;
             let (remaining, ops) =
-                TxBoundedVec::decode(&bytes, &()).map_err(serde::de::Error::custom)?;
+                TxBoundedVec::decode(&bytes, &u32::MAX).map_err(serde::de::Error::custom)?;
             if remaining.is_empty() {
                 Ok(Self(ops))
             } else {
@@ -447,19 +443,24 @@ mod tests {
     use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 
     use super::*;
-    use crate::mantle::{fixtures::ops::op_values::FORK_DIGEST, gas::MainnetGasProfile};
+    use crate::mantle::{fixtures::ops::op_values::FORK_DIGEST, gas::test_utils::GAS_PROFILE};
 
     const CONFIGURATION_THRESHOLD: ChannelKeyIndex = 3;
-    const TRANSFER_THRESHOLD: ChannelKeyIndex = 2;
 
     #[test]
     fn total_gas_cost_sums_execution_and_storage() {
         let ops = Ops::new(FORK_DIGEST, [Op::ChannelInscribe(InscriptionOp::sample())]);
-        let context = OpsGasContext::new(HashMap::new(), HashMap::new(), GasPrices::new(2, 3));
+        let context = OpsGasContext::new(HashMap::new(), GasPrices::new(2, 3), GAS_PROFILE);
+        let size = minimum_signed_transaction_size(&ops.by_ref(), &context);
+        let terms = GAS_PROFILE.tx_terms_gas(size, 0).unwrap();
 
         assert_eq!(
-            ops.by_ref().total_gas_cost::<MainnetGasProfile>(&context),
-            Ok(GasCost::new(739))
+            ops.by_ref().total_gas_cost(&context),
+            // The inscription costs 26 + 557 execution gas at price 2, plus the bytes
+            // of the transaction. It creates no channel, so changes no note set.
+            Ok(GasCost::new(
+                2 * (583 + terms.into_inner()) + 3 * size as u64
+            ))
         );
     }
 
@@ -474,55 +475,75 @@ mod tests {
             ],
         );
         let context = OpsGasContext::new(
-            [(ChannelWithdrawOp::sample().channel_id, TRANSFER_THRESHOLD)].into(),
             [(ChannelConfigOp::sample().channel(), CONFIGURATION_THRESHOLD)].into(),
             GasPrices::new(1, 0),
+            GAS_PROFILE,
         );
+        let terms = GAS_PROFILE
+            .tx_terms_gas(minimum_signed_transaction_size(&ops.by_ref(), &context), 1)
+            .unwrap();
 
         assert_eq!(
-            ops.by_ref()
-                .execution_gas_consumption::<MainnetGasProfile>(&context),
-            Ok(Gas::from(168 + 590 + 112))
+            ops.by_ref().execution_gas_consumption(&context),
+            // The config: 24 + 3 * 557. The deposit and the withdrawal of the samples
+            // spend 1 input and 1 output with nothing buffered:
+            // 26 + 4177 + 1758 + 58 and 33 + 8961 + 4177 + 1758 + 58, the
+            // withdrawal paying the update of its channel set on release. The
+            // transaction adds its bytes and the note set of the deposit channel.
+            Ok(Gas::from(1_695 + 6_019 + 14_987)
+                .checked_add(terms)
+                .unwrap())
         );
     }
 
     #[test]
-    fn execution_gas_consumption_charges_nothing_for_a_channel_the_context_does_not_hold() {
-        let ops = Ops::new(
-            FORK_DIGEST,
-            [
-                Op::ChannelConfig(ChannelConfigOp::sample()),
-                Op::ChannelWithdraw(ChannelWithdrawOp::sample()),
-                Op::ChannelTransfer(ChannelTransferOp::sample()),
-            ],
+    fn execution_gas_consumption_charges_only_the_base_cost_for_a_channel_the_context_does_not_hold()
+     {
+        let ops = Ops::new(FORK_DIGEST, [Op::ChannelConfig(ChannelConfigOp::sample())]);
+        let context = OpsGasContext::new(
+            HashMap::new(),
+            GasPrices::new(1_000_000_000, 1_000_000_000),
+            GAS_PROFILE,
         );
+        // The config creates the channel, so the transaction changes its note
+        // set.
+        let terms = GAS_PROFILE
+            .tx_terms_gas(minimum_signed_transaction_size(&ops.by_ref(), &context), 1)
+            .unwrap();
 
         assert_eq!(
-            ops.by_ref()
-                .execution_gas_consumption::<MainnetGasProfile>(&OpsGasContext::default()),
-            Ok(Gas::from(0))
+            ops.by_ref().execution_gas_consumption(&context),
+            Ok(Gas::from(24).checked_add(terms).unwrap())
         );
     }
 
     #[test]
-    fn execution_gas_consumption_charges_the_flat_cost_of_an_op_without_a_channel() {
+    fn execution_gas_consumption_charges_the_spend_of_an_op_without_a_channel() {
         let ops = Ops::new(FORK_DIGEST, [Op::ChannelDeposit(DepositOp::sample())]);
+        let context = OpsGasContext::new(
+            HashMap::new(),
+            GasPrices::new(1_000_000_000, 1_000_000_000),
+            GAS_PROFILE,
+        );
+        let terms = GAS_PROFILE
+            .tx_terms_gas(minimum_signed_transaction_size(&ops.by_ref(), &context), 1)
+            .unwrap();
 
         assert_eq!(
-            ops.by_ref()
-                .execution_gas_consumption::<MainnetGasProfile>(&OpsGasContext::default()),
-            Ok(Gas::from(590))
+            ops.by_ref().execution_gas_consumption(&context),
+            // 26 + 4177 + 1758 + 58, and the note set of the channel it changes
+            Ok(Gas::from(6_019).checked_add(terms).unwrap())
         );
     }
 
     #[test]
     fn storage_gas_cost_prices_the_signed_size() {
         let ops = Ops::new(FORK_DIGEST, [Op::ChannelInscribe(InscriptionOp::sample())]);
-        let context = OpsGasContext::new(HashMap::new(), HashMap::new(), GasPrices::new(2, 3));
+        let context = OpsGasContext::new(HashMap::new(), GasPrices::new(2, 3), GAS_PROFILE);
 
         assert_eq!(
             ops.by_ref().storage_gas_cost(&context),
-            Ok(GasCost::new(627))
+            Ok(GasCost::new(633))
         );
     }
 
@@ -531,7 +552,11 @@ mod tests {
         assert_eq!(
             Ops::new(FORK_DIGEST, TxList::empty())
                 .by_ref()
-                .storage_gas_consumption(&OpsGasContext::default()),
+                .storage_gas_consumption(&OpsGasContext::new(
+                    HashMap::new(),
+                    GasPrices::new(1_000_000_000, 1_000_000_000),
+                    GAS_PROFILE
+                )),
             Ok(Gas::new(33))
         );
     }
@@ -541,9 +566,12 @@ mod tests {
         let ops = Ops::new(FORK_DIGEST, [Op::ChannelInscribe(InscriptionOp::sample())]);
 
         assert_eq!(
-            ops.by_ref()
-                .storage_gas_consumption(&OpsGasContext::default()),
-            Ok(Gas::new(209))
+            ops.by_ref().storage_gas_consumption(&OpsGasContext::new(
+                HashMap::new(),
+                GasPrices::new(1_000_000_000, 1_000_000_000),
+                GAS_PROFILE
+            )),
+            Ok(Gas::new(211))
         );
     }
 
@@ -613,7 +641,7 @@ mod tests {
 
     #[test]
     fn deserialize_from_binary_rejects_an_oversized_envelope() {
-        let oversized = vec![0u8; MAX_BLOCK_TRANSACTIONS_SIZE + 1];
+        let oversized = vec![0u8; MAX_WIRE_MESSAGE_SIZE + 1];
         let envelope = bincode::serialize(&oversized).expect("the envelope serializes");
 
         assert!(bincode::deserialize::<Ops>(&envelope).is_err());

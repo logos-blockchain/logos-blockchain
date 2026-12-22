@@ -232,7 +232,7 @@ const fn is_unexpired(entry: &Entry, now: Round) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use core::num::{NonZeroU128, NonZeroUsize};
+    use core::num::{NonZeroU64, NonZeroUsize};
     use std::iter::repeat_with;
 
     use lb_blend_primitives::time::{Round, RoundCount};
@@ -241,10 +241,10 @@ mod tests {
     use crate::core::with_core::behaviour::blacklist::{BlacklistReason, PeerBlacklist};
 
     const CAPACITY: NonZeroUsize = NonZeroUsize::new(8).unwrap();
-    const EXPIRY_ROUNDS: NonZeroU128 = NonZeroU128::new(30).unwrap();
+    const EXPIRY_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(30).unwrap());
 
     fn blacklist() -> PeerBlacklist {
-        PeerBlacklist::new(CAPACITY, RoundCount::new(EXPIRY_ROUNDS))
+        PeerBlacklist::new(CAPACITY, EXPIRY_ROUNDS)
     }
 
     #[test]
@@ -270,7 +270,7 @@ mod tests {
         blacklist.insert_or_extend(early, BlacklistReason::InvalidProofOfQuota, Round::from(0));
 
         // The new era shortens the window.
-        blacklist.update_parameters(CAPACITY, RoundCount::new(NonZeroU128::new(5).unwrap()));
+        blacklist.update_parameters(CAPACITY, RoundCount::new(NonZeroU64::new(5).unwrap()));
         blacklist.insert_or_extend(late, BlacklistReason::InvalidProofOfQuota, Round::from(0));
 
         assert!(!blacklist.contains(&late, Round::from(5)));
@@ -286,7 +286,7 @@ mod tests {
     fn pruning_finds_the_entries_that_expire_out_of_order() {
         let (mut blacklist, early, late) = (blacklist(), PeerId::random(), PeerId::random());
         blacklist.insert_or_extend(early, BlacklistReason::InvalidProofOfQuota, Round::from(0));
-        blacklist.update_parameters(CAPACITY, RoundCount::new(NonZeroU128::new(5).unwrap()));
+        blacklist.update_parameters(CAPACITY, RoundCount::new(NonZeroU64::new(5).unwrap()));
         blacklist.insert_or_extend(late, BlacklistReason::InvalidProofOfQuota, Round::from(1));
 
         let expired: Vec<_> = blacklist
@@ -316,9 +316,9 @@ mod tests {
         }
 
         let capacity = NonZeroUsize::new(2).unwrap();
-        blacklist.update_parameters(capacity, RoundCount::new(EXPIRY_ROUNDS));
+        blacklist.update_parameters(capacity, EXPIRY_ROUNDS);
 
-        let now = Round::from(CAPACITY.get() as u128);
+        let now = Round::from(CAPACITY.get() as u64);
         let kept: Vec<_> = peers
             .iter()
             .filter(|peer| blacklist.contains(peer, now))
@@ -375,7 +375,7 @@ mod tests {
             blacklist.insert_or_extend(
                 *peer,
                 BlacklistReason::InvalidProofOfQuota,
-                Round::from(offset as u128),
+                Round::from(offset as u64),
             );
         }
         assert_eq!(blacklist.len(), CAPACITY.get());

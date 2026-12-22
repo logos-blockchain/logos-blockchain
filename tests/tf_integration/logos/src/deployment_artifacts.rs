@@ -13,7 +13,9 @@ use crate::{
     NodePlan,
     config::{
         deployment_settings_for_topology,
-        node_configs::consensus::{ProviderInfo, create_genesis_block_with_declarations},
+        node_configs::consensus::{
+            BLEND_DECLARATION_AMOUNT, ProviderInfo, create_genesis_block_with_declarations,
+        },
     },
     internal::DeploymentPlan,
 };
@@ -85,10 +87,10 @@ fn deployment_settings(
         hostnames,
         topology.config().blend_core_nodes,
     )?;
-    let transfer_op = genesis_block.genesis_tx().transfer().operation().clone();
+    let transfer_op = genesis_block.genesis_tx().distribution().clone();
     let genesis_block = create_genesis_block_with_declarations(
         transfer_op,
-        providers,
+        &providers,
         topology.config.test_context.as_deref(),
         topology.config().genesis_time(),
     );
@@ -129,7 +131,7 @@ fn collect_runtime_blend_providers(
             provider_sk: provider_sk.clone(),
             zk_sk: zk_sk.clone(),
             locator,
-            note: node.general.consensus_config.blend_note.clone(),
+            amount: BLEND_DECLARATION_AMOUNT,
         });
     }
 
@@ -164,7 +166,7 @@ fn runtime_blend_locator(hostname: &str, port: u16) -> Locator {
 mod tests {
     use std::num::NonZeroU32;
 
-    use lb_utils::math::NonNegativeRatio;
+    use lb_utils::math::ProperU32Fraction;
 
     use super::*;
     use crate::{
@@ -203,7 +205,8 @@ mod tests {
             5
         );
         let expected_coefficient =
-            NonNegativeRatio::new(1, NonZeroU32::new(2).expect("two is non-zero"));
+            ProperU32Fraction::new(1, NonZeroU32::new(2).expect("two is non-zero"))
+                .expect("a half is a proper fraction");
         assert_eq!(
             local
                 .deployment

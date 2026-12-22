@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    num::NonZeroUsize,
+    num::{NonZero, NonZeroUsize},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -12,18 +12,20 @@ use lb_core::{
         SignedOps,
         ledger::verification_mode::StandardMode,
         ops::{
-            Op, OpProof,
+            ChannelInscribeProof, Op, OpProof,
             channel::{
                 ChannelId, MsgId,
-                inscribe::{Inscription, InscriptionOp},
+                config::ChannelConfigOp,
+                inscribe::{Inscription, InscriptionOp, MiniBlocks},
             },
         },
         traits::Hashable as _,
-        transactions::{OpProofs, Ops, hash::TxHash, states::Preverified},
+        transactions::{OpProofs, Ops, TxList, hash::TxHash, states::Preverified},
     },
+    proofs::channel_multi_sig_proof::ChannelMultiSigProof,
 };
 use lb_key_management_system_service::keys::Ed25519Key;
-use rand::{seq::SliceRandom as _, thread_rng};
+use rand::seq::SliceRandom as _;
 use testing_framework_app::AppHostEnv;
 use testing_framework_core::scenario::{DynError, RunContext, Workload as ScenarioWorkload};
 use thiserror::Error;
@@ -373,15 +375,47 @@ fn build_inscription_transaction(
         inscription: build_payload(channel, payload_bytes),
         parent: channel.parent,
         signer: channel.signing_key.public_key().into_unverified(),
+        mini_blocks: MiniBlocks::default(),
     };
     let msg_id = op.id();
 
-    let mantle_tx = Ops::new(fork_digest, [Op::ChannelInscribe(op)]);
+    // The first inscription of the channel comes after the configuration
+    // creating it, which accredits the signing key alone and takes no
+    // signature.
+    let creation = (channel.parent == MsgId::root()).then(|| {
+        ChannelConfigOp::new(
+            channel.channel_id,
+            MsgId::root(),
+            channel.signing_key.public_key().into(),
+            0.into(),
+            0.into(),
+            NonZero::<u16>::MIN,
+        )
+        .expect("one key reaches a threshold of one")
+    });
+    let mantle_tx = Ops::new(
+        fork_digest,
+        TxList::new_unchecked(
+            creation
+                .map(Op::ChannelConfig)
+                .into_iter()
+                .chain([Op::ChannelInscribe(op)])
+                .collect(),
+        ),
+    );
     let tx_hash = mantle_tx.hash();
 
     let ed25519_signature = channel.signing_key.sign_payload(tx_hash.as_signing_bytes());
 
-    let op_proofs_wrapper = OpProofs::from([OpProof::Ed25519Sig(ed25519_signature)]);
+    let op_proofs_wrapper = OpProofs::new_unchecked(
+        (channel.parent == MsgId::root())
+            .then(|| OpProof::ChannelMultiSigProof(ChannelMultiSigProof::empty()))
+            .into_iter()
+            .chain([OpProof::ChannelInscribe(
+                ChannelInscribeProof::without_steps(ed25519_signature),
+            )])
+            .collect(),
+    );
     let signed_tx = SignedOps::from_parts(mantle_tx, op_proofs_wrapper)
         .map_err(|error| InscriptionWorkloadError::SignedTransactionBuild(error.to_string()))?
         .preverify()
@@ -417,7 +451,7 @@ async fn submit_transaction_via_cluster(
         return Err(cluster_client_exhausted_error());
     }
 
-    clients.shuffle(&mut thread_rng());
+    clients.shuffle(&mut rand::rng());
 
     for attempt in 0..SUBMIT_RETRIES {
         match submit_to_clients(&mut clients, tx.as_ref(), attempt).await {
@@ -436,7 +470,7 @@ async fn submit_to_clients(
     attempt: usize,
 ) -> Result<(), DynError> {
     let tx_hash = tx.hash();
-    clients.shuffle(&mut thread_rng());
+    clients.shuffle(&mut rand::rng());
 
     let mut last_error = None;
     for client in clients {

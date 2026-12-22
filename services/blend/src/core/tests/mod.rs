@@ -1,4 +1,8 @@
-use core::{iter::once, num::NonZeroU64, time::Duration};
+use core::{
+    iter::once,
+    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    time::Duration,
+};
 use std::{collections::VecDeque, sync::Arc};
 
 use futures::{
@@ -7,6 +11,7 @@ use futures::{
 };
 use lb_blend::{
     message::reward::{ActivityProof, BlendingToken, EpochBlendingTokenCollector},
+    primitives::time::RoundCount,
     proofs::{
         quota::{VerifiedProofOfQuota, inputs::prove::public::LeaderInputs},
         selection::VerifiedProofOfSelection,
@@ -18,10 +23,10 @@ use lb_blend::{
 use lb_chain_service::{Epoch, Slot};
 use lb_core::{crypto::ZkHash, header::HeaderId, sdp::ActivityMetadata};
 use lb_cryptarchia_engine::Era;
-use lb_groth16::{AdditiveGroup as _, Fr};
+use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
 use lb_key_management_system_service::keys::Ed25519Key;
 use lb_poq::{CORE_MERKLE_TREE_HEIGHT, Quota};
-use rand::SeedableRng as _;
+use lb_utils::math::PositiveU32Ratio;
 use rand_chacha::ChaCha20Rng;
 use rayon::ThreadPoolBuilder;
 use tokio::{
@@ -80,17 +85,19 @@ type RuntimeServiceId = ();
 #[test]
 fn pol_state_match_detects_fingerprint_mismatch() {
     let public = LeaderInputs {
-        pol_ledger_aged: ZkHash::ZERO,
+        pol_eligible_aged: ZkHash::ZERO,
         pol_epoch_nonce: ZkHash::ZERO,
         message_quota: Quota::ZERO,
         lottery_0: Fr::ZERO,
         lottery_1: Fr::ZERO,
+        pol_window_first_slot: 0,
+        pol_window_last_slot: 0,
     };
     let mut private = PolEpochInfo {
         epoch: Epoch::new(7),
         state: PolEpochState {
             nonce: public.pol_epoch_nonce,
-            aged_utxo_root: public.pol_ledger_aged,
+            eligible_aged: public.pol_eligible_aged,
             lottery_0: public.lottery_0,
             lottery_1: public.lottery_1,
             source: PolEpochStateSource {
@@ -117,6 +124,47 @@ fn pol_state_match_detects_fingerprint_mismatch() {
     ));
 }
 
+#[test]
+fn pol_info_matches_the_blend_leader_inputs_on_the_eligible_root() {
+    let state = PolEpochState {
+        nonce: ZkHash::ONE,
+        eligible_aged: ZkHash::from(7u64),
+        lottery_0: ZkHash::ZERO,
+        lottery_1: ZkHash::ZERO,
+        source: PolEpochStateSource {
+            tip_id: HeaderId::from([0; 32]),
+            tip_slot: Slot::from(0),
+            lib_id: HeaderId::from([0; 32]),
+            lib_slot: Slot::from(0),
+        },
+    };
+    let leader = LeaderInputs {
+        pol_epoch_nonce: ZkHash::ONE,
+        pol_eligible_aged: ZkHash::from(7u64),
+        message_quota: Quota::try_new(1).unwrap(),
+        lottery_0: ZkHash::ZERO,
+        lottery_1: ZkHash::ZERO,
+        pol_window_first_slot: 0,
+        pol_window_last_slot: 0,
+    };
+    let mut info = PolEpochInfo {
+        epoch: Epoch::new(7),
+        state,
+        winning_pol_info_stream: Box::pin(empty()),
+    };
+    assert!(super::diagnostics::pol_state_matches(
+        &info,
+        Epoch::new(7),
+        &leader
+    ));
+    info.state.eligible_aged = ZkHash::from(8u64);
+    assert!(!super::diagnostics::pol_state_matches(
+        &info,
+        Epoch::new(7),
+        &leader
+    ));
+}
+
 fn test_blend_epoch_state(
     epoch: u32,
     membership_info: MembershipInfo<NodeId>,
@@ -125,6 +173,8 @@ fn test_blend_epoch_state(
         BlendEpochState {
             pow_difficulty: ZkHash::ZERO,
             epoch: epoch.into(),
+            first_slot: Slot::from(0),
+            last_slot: Slot::from(0),
             nonce: ZkHash::ZERO,
             aged: ZkHash::ZERO,
             lottery_0: ZkHash::ZERO,
@@ -148,7 +198,7 @@ async fn test_handle_incoming_blend_message() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -172,7 +222,7 @@ async fn test_handle_incoming_blend_message() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -386,7 +436,7 @@ async fn test_duplicate_decapsulated_replica_handled_gracefully() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         // data_replication_factor: the panic is independent of this value; the
         // realistic trigger is the >1 replicas the service emits per message.
         1,
@@ -425,7 +475,7 @@ async fn test_duplicate_decapsulated_replica_handled_gracefully() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -479,7 +529,7 @@ async fn test_handle_incoming_blend_message_with_invalid_poq() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -521,7 +571,7 @@ async fn test_handle_incoming_blend_message_with_invalid_poq() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_1),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -563,12 +613,12 @@ async fn test_handle_epoch_transition_expired() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // Set a long rounds_per_epoch to make the core quota large enough,
     // since we want the activity threshold to be sufficiently high.
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
+    settings.time.rounds_per_epoch = RoundCount::new(648_000.try_into().unwrap());
 
     // Create backend.
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -577,7 +627,7 @@ async fn test_handle_epoch_transition_expired() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -647,7 +697,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key,
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership, &settings);
@@ -663,7 +713,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -672,7 +722,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
         Era::genesis(),
         overwatch_handle,
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     drop(backend);
@@ -690,7 +740,7 @@ async fn test_handle_epoch_event_discards_queued_proposals() {
         .rotate_epoch(),
         EpochMessageScheduler::new(
             scheduler_epoch_info(&public_info),
-            ChaCha20Rng::from_entropy(),
+            rand::make_rng::<ChaCha20Rng>(),
             scheduler_settings(&settings.time, settings.num_blend_layers),
         )
         .rotate_epoch(
@@ -735,7 +785,7 @@ async fn test_handle_epoch_event() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -751,7 +801,7 @@ async fn test_handle_epoch_event() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -760,7 +810,7 @@ async fn test_handle_epoch_event() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -892,7 +942,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -908,7 +958,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -917,7 +967,7 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let mut backend_event_receiver = backend.subscribe_to_events();
@@ -987,7 +1037,10 @@ async fn test_handle_epoch_event_membership_change_rewires_backend_and_generator
     .await;
 }
 
-async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> {
+async fn transition_to_new_epoch_with_secret(
+    secret_epoch: Epoch,
+    secret_nonce: ZkHash,
+) -> Vec<Epoch> {
     let (overwatch_handle, _overwatch_cmd_receiver, state_updater, _state_receiver) =
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let epoch = 0.into();
@@ -995,7 +1048,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -1011,7 +1064,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1020,7 +1073,7 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1028,8 +1081,8 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
     let secret_info = PolEpochInfo {
         epoch: secret_epoch,
         state: PolEpochState {
-            nonce: ZkHash::ZERO,
-            aged_utxo_root: ZkHash::ZERO,
+            nonce: secret_nonce,
+            eligible_aged: ZkHash::ZERO,
             lottery_0: ZkHash::ZERO,
             lottery_1: ZkHash::ZERO,
             source: PolEpochStateSource {
@@ -1082,17 +1135,30 @@ async fn transition_to_new_epoch_with_secret(secret_epoch: Epoch) -> Vec<Epoch> 
 async fn test_handle_epoch_event_applies_matching_secret_to_new_generator() {
     // Secret for the new epoch (1) is applied to the new generator.
     assert_eq!(
-        transition_to_new_epoch_with_secret(1.into()).await,
+        transition_to_new_epoch_with_secret(1.into(), ZkHash::ZERO).await,
         vec![Epoch::new(1)],
         "secret matching the new epoch must be applied to the new generator"
     );
 
     // Secret for a non-matching epoch (5) must not be applied.
     assert!(
-        transition_to_new_epoch_with_secret(5.into())
+        transition_to_new_epoch_with_secret(5.into(), ZkHash::ZERO)
             .await
             .is_empty(),
         "secret for a non-matching epoch must not be applied to the new generator"
+    );
+}
+
+/// Secret `PoL` info for the new epoch whose state differs from the epoch's
+/// public leadership inputs, as when the chain moved between the two being
+/// read, must not be applied: its winning slots cannot prove leadership quota.
+#[test_log::test(tokio::test)]
+async fn test_handle_epoch_event_skips_secret_of_another_state() {
+    assert!(
+        transition_to_new_epoch_with_secret(1.into(), ZkHash::ONE)
+            .await
+            .is_empty(),
+        "secret whose state differs from the public inputs must not be applied"
     );
 }
 
@@ -1109,7 +1175,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     let public_info = new_epoch_info(epoch, membership.clone(), &settings);
@@ -1125,7 +1191,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1134,7 +1200,7 @@ async fn test_handle_epoch_event_empty_epoch_retires() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1186,7 +1252,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1203,7 +1269,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
     );
     let scheduler = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings(&settings.time, settings.num_blend_layers),
     );
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
@@ -1212,7 +1278,7 @@ async fn test_handle_epoch_event_non_empty_without_local_core_path_retires() {
         Era::genesis(),
         overwatch_handle.clone(),
         backend_epoch_info(&public_info),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         local_node.non_ephemeral_signing_key.clone(),
     );
     let (_sdp_relay, _sdp_relay_receiver) = sdp_relay();
@@ -1259,7 +1325,7 @@ async fn complete_old_epoch_after_main_loop_done() {
     // Create settings.
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1414,7 +1480,7 @@ async fn stop_on_empty_epoch() {
     // Create settings.
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1558,7 +1624,7 @@ async fn stop_on_non_empty_epoch_without_local_core_path() {
     // Create settings.
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1701,7 +1767,7 @@ async fn test_proof_generator_epoch_binding() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
 
@@ -1750,7 +1816,7 @@ async fn test_proof_generator_epoch_binding() {
     let scheduler_settings = scheduler_settings(&timing_settings(), settings.num_blend_layers);
     let mut scheduler_0 = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_0),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -1781,7 +1847,7 @@ async fn test_proof_generator_epoch_binding() {
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let mut scheduler_0_only = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_0),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -1814,7 +1880,7 @@ async fn test_proof_generator_epoch_binding() {
         dummy_overwatch_resources::<(), (), RuntimeServiceId>();
     let mut scheduler_1 = EpochMessageScheduler::new(
         scheduler_epoch_info(&public_info_1),
-        ChaCha20Rng::from_entropy(),
+        rand::make_rng::<ChaCha20Rng>(),
         scheduler_settings,
     );
     let recovery_checkpoint = ServiceState::with_epoch(
@@ -1851,11 +1917,12 @@ async fn test_initialize_recovers_matching_saved_state() {
     let (settings, local_node) = {
         let (mut settings, local_node) = settings(
             local_private_key.clone(),
-            u64::from(minimal_network_size).try_into().unwrap(),
+            usize::from(minimal_network_size).try_into().unwrap(),
             0,
         );
-        // More than one layer, so the emission slots the recovery state counts and the
-        // key indices the generator resumes from cannot be confused for each other.
+        // More than one layer, so the emission slots the recovery state counts
+        // and the key indices the generator resumes from cannot be
+        // confused for each other.
         settings.num_blend_layers = 3.try_into().unwrap();
         (settings, local_node)
     };
@@ -1883,7 +1950,8 @@ async fn test_initialize_recovers_matching_saved_state() {
         dummy_overwatch_resources();
     let (sdp_relay_1, _sdp_relay_receiver) = sdp_relay();
 
-    // Build a pre-populated saved state with matching epoch and some spent quota.
+    // Build a pre-populated saved state with matching epoch and some spent
+    // quota.
     let public_info = new_epoch_info(initial_epoch, membership.clone(), &settings);
     let token_collector = EpochBlendingTokenCollector::new(&reward_epoch_info(&public_info));
     let saved_state = ServiceState::with_epoch(
@@ -1940,17 +2008,17 @@ async fn test_initialize_recovers_matching_saved_state() {
         "Matching epoch: spent_quota should be restored from saved state"
     );
     assert_eq!(recovered_checkpoint.last_seen_epoch(), initial_epoch);
-    // A transaction still waiting for a `PoW` solution has not been encapsulated
-    // and so belongs to no epoch: a restart must not lose it.
+    // A transaction still waiting for a `PoW` solution has not been
+    // encapsulated and so belongs to no epoch: a restart must not lose it.
     assert_eq!(
         recovered_checkpoint.pending_transactions().front(),
         Some(&b"transaction".to_vec()),
         "Matching epoch: a queued transaction should be restored from saved state"
     );
-    // The restored quota is also what tells the core proof generator where to pick
-    // up — it is counted in proofs, and the generator hands out one per key index.
-    // Re-proving an index re-derives a key nullifier this node already put on the
-    // wire, and peers drop that as a duplicate.
+    // The restored quota is also what tells the core proof generator where to
+    // pick up — it is counted in proofs, and the generator hands out one
+    // per key index. Re-proving an index re-derives a key nullifier this
+    // node already put on the wire, and peers drop that as a duplicate.
     assert_eq!(
         recorded_starting_core_key_indices(),
         vec![Quota::new::<15>()],
@@ -2060,12 +2128,12 @@ async fn test_initialize_submits_activity_proof_for_the_previous_epoch() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
-    // A long epoch makes the core quota, and with it the activity threshold, high
-    // enough for a single token to clear it.
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
+    // A long epoch makes the core quota, and with it the activity threshold,
+    // high enough for a single token to clear it.
+    settings.time.rounds_per_epoch = RoundCount::new(648_000.try_into().unwrap());
 
     // Saved under epoch 0; the node comes back up in epoch 1.
     let saved_epoch = 0.into();
@@ -2164,10 +2232,10 @@ async fn test_initialize_drops_activity_proof_older_than_one_epoch() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
-    settings.time.rounds_per_epoch = 648_000.try_into().unwrap();
+    settings.time.rounds_per_epoch = RoundCount::new(648_000.try_into().unwrap());
 
     let membership_info = MembershipInfo {
         membership: membership.clone(),
@@ -2257,13 +2325,14 @@ async fn spawn_core_watching_the_broadcasting_channel() -> (
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key,
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the proposal.
     // See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
-    settings.scheduler.cover.message_frequency_per_round = 0.05.try_into().unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
+    settings.scheduler.cover.message_frequency_per_round =
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     settings.time.round_duration_in_seconds = FALLBACK_TEST_ROUND_IN_SECONDS;
     let deadline = Duration::from_secs(
         FALLBACK_TEST_ROUND_IN_SECONDS.get() * settings.max_data_message_delay_in_rounds().get(),
@@ -2431,13 +2500,14 @@ async fn a_proposal_arriving_before_the_pol_info_is_still_sent() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the proposal.
     // See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
-    settings.scheduler.cover.message_frequency_per_round = 0.05.try_into().unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
+    settings.scheduler.cover.message_frequency_per_round =
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
@@ -2522,8 +2592,8 @@ async fn a_proposal_arriving_before_the_pol_info_is_still_sent() {
         .await;
     });
 
-    // The gate is shut, so the leadership branch has nothing to give: this is the
-    // window the proposal used to die in.
+    // The gate is shut, so the leadership branch has nothing to give: this is
+    // the window the proposal used to die in.
     inbound_message_sender
         .send(ServiceMessage::Blend(DataPayload::BlockProposal(
             b"proposal".to_vec(),
@@ -2577,13 +2647,14 @@ async fn the_previous_epoch_keeps_releasing_under_its_own_epoch() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the queued
     // transaction. See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
-    settings.scheduler.cover.message_frequency_per_round = 0.05.try_into().unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
+    settings.scheduler.cover.message_frequency_per_round =
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
     let (membership_stream, membership_sender) = new_stream();
@@ -2724,13 +2795,14 @@ async fn a_message_that_can_never_be_sent_does_not_block_the_rest() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so the only message that can come out is the one this
     // test expects. See the `PoW` liveness test for why this quota silences it.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
-    settings.scheduler.cover.message_frequency_per_round = 0.05.try_into().unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
+    settings.scheduler.cover.message_frequency_per_round =
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();
@@ -2851,7 +2923,7 @@ async fn a_transaction_awaiting_a_pow_solution_does_not_stall_the_event_loop() {
     let (membership, local_private_key) = new_membership(minimal_network_size);
     let (mut settings, local_node) = settings(
         local_private_key.clone(),
-        u64::from(minimal_network_size).try_into().unwrap(),
+        usize::from(minimal_network_size).try_into().unwrap(),
         0,
     );
     // No cover traffic, so every message the service sends is one this test put
@@ -2861,8 +2933,9 @@ async fn a_transaction_awaiting_a_pow_solution_does_not_stall_the_event_loop() {
     // the scheduler floors its cover count at `Q_c / num_blend_layers = 0`.
     // Anything in `(0, 0.1]` gives the same quota, so the halfway point keeps
     // float drift well clear of either rounding boundary.
-    settings.num_blend_layers = NonZeroU64::try_from(2).unwrap();
-    settings.scheduler.cover.message_frequency_per_round = 0.05.try_into().unwrap();
+    settings.num_blend_layers = NonZeroUsize::try_from(2).unwrap();
+    settings.scheduler.cover.message_frequency_per_round =
+        PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
 
     let (inbound_relay, inbound_message_sender) = new_stream();
     let (mut blend_message_stream, _blend_message_sender) = new_stream();

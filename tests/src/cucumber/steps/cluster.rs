@@ -1,5 +1,6 @@
-use std::{collections::HashMap, hash::BuildHasher, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
+use lb_core::sdp::ServiceType;
 use lb_libp2p::{Multiaddr, PeerId, Protocol};
 use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, NodeHttpClient, TopologyConfig,
@@ -67,17 +68,31 @@ fn prepare_manual_cluster_deployment(
         .with_allow_zero_value_genesis_tokens(true)
         .with_test_context(world.lifecycle.test_context.clone())
         .with_sdp_funding_config(world.cluster.sdp_funding_config)
-        .with_node_binary_profile(if world.tokio_console_profile_enabled() {
-            NodeBinaryProfile::TokioConsole
-        } else {
-            NodeBinaryProfile::Normal
-        });
+        .with_resolved_node_binary_profile(
+            world
+                .lifecycle
+                .node_binary_profile
+                .clone()
+                .unwrap_or_else(|| {
+                    NodeBinaryProfile::from_env_or(if world.tokio_console_profile_enabled() {
+                        NodeBinaryProfile::TokioConsole
+                    } else {
+                        NodeBinaryProfile::Normal
+                    })
+                }),
+        );
     let mut config = apply_blend_core_nodes(world, config, nodes_count)?;
+    if let Some(parameter_set) = world.cluster.cucumber_parameter_set {
+        config = config.with_parameter_set(parameter_set);
+    }
+    if let Some(schedule) = world.startup.era_boundary_schedule {
+        config = config.with_era_boundary_schedule(schedule);
+    }
     config = config.with_genesis_time(genesis_time);
 
     for genesis_token in &world.chain.genesis_tokens {
         let wallet_account = WalletAccount::deterministic(
-            genesis_token.account_index as u64,
+            genesis_token.account_index,
             genesis_token.token_amount,
             true,
         )?;
@@ -123,6 +138,23 @@ fn prepare_manual_cluster_deployment(
             message: format!("failed to build manual cluster: {e}"),
         })?;
 
+    let declared_blend_providers = deployment.network().map_or(0, |network| {
+        network
+            .genesis
+            .genesis_tx()
+            .sdp_declarations()
+            .filter(|declaration| declaration.operation().service_type == ServiceType::BlendNetwork)
+            .count()
+    });
+    let expected_blend_providers = world.cluster.blend_core_nodes.unwrap_or(nodes_count);
+    if declared_blend_providers != expected_blend_providers {
+        return Err(StepError::LogicalError {
+            message: format!(
+                "generated deployment declares {declared_blend_providers} Blend providers, expected {expected_blend_providers}"
+            ),
+        });
+    }
+
     if let Some(genesis_block) = deployment.config().genesis_block.clone() {
         world.chain.genesis_block_utxos =
             crate::cucumber::steps::nodes::genesis_block_utxos(genesis_block.genesis_tx());
@@ -157,7 +189,7 @@ fn prepare_devnet_manual_cluster_deployment(
     // Wallet keys are derived later, and node startup may switch deployment
     // settings, so locally generated genesis outputs are not meaningful for
     // wallet tracking.
-    world.chain.genesis_block_utxos.clear();
+    world.chain.genesis_block_utxos = crate::common::wallet::GenesisNotes::default();
     world.chain.genesis_block_id = None;
     world.wallet_registry.wallet_accounts.clear();
     world.wallet_registry.node_provisioned_wallet_pks.clear();
@@ -167,11 +199,19 @@ fn prepare_devnet_manual_cluster_deployment(
         .with_allow_zero_value_genesis_tokens(true)
         .with_test_context(world.lifecycle.test_context.clone())
         .with_sdp_funding_config(world.cluster.sdp_funding_config)
-        .with_node_binary_profile(if world.tokio_console_profile_enabled() {
-            NodeBinaryProfile::TokioConsole
-        } else {
-            NodeBinaryProfile::Normal
-        });
+        .with_resolved_node_binary_profile(
+            world
+                .lifecycle
+                .node_binary_profile
+                .clone()
+                .unwrap_or_else(|| {
+                    NodeBinaryProfile::from_env_or(if world.tokio_console_profile_enabled() {
+                        NodeBinaryProfile::TokioConsole
+                    } else {
+                        NodeBinaryProfile::Normal
+                    })
+                }),
+        );
     let config = apply_blend_core_nodes(world, config, nodes_count)?;
 
     let config = config.with_genesis_time(genesis_time);
@@ -388,21 +428,22 @@ pub fn build_user_wallets(
 ) -> Result<HashMap<String, WalletInfo>, StepError> {
     let mut wallet_info = HashMap::new();
     for wallet in wallet_start_info {
-        let wallet_account = match world
-            .wallet_registry
-            .wallet_accounts
-            .get(&wallet.account_index)
-        {
-            Some(wallet_account) => wallet_account.clone(),
-            None => WalletAccount::deterministic(wallet.account_index as u64, 0, true).map_err(
-                |source| StepError::LogicalError {
-                    message: format!(
-                        "failed to derive deterministic wallet account for index {}: {source}",
-                        wallet.account_index,
-                    ),
-                },
-            )?,
-        };
+        let wallet_account =
+            match world
+                .wallet_registry
+                .wallet_accounts
+                .get(&wallet.account_index)
+            {
+                Some(wallet_account) => wallet_account.clone(),
+                None => WalletAccount::deterministic(wallet.account_index, 0, true).map_err(
+                    |source| StepError::LogicalError {
+                        message: format!(
+                            "failed to derive deterministic wallet account for index {}: {source}",
+                            wallet.account_index,
+                        ),
+                    },
+                )?,
+            };
 
         wallet_info.insert(
             wallet.wallet_name.clone(),
@@ -417,7 +458,7 @@ pub fn build_user_wallets(
     Ok(wallet_info)
 }
 
-pub async fn insert_started_node_info<S: BuildHasher>(
+pub fn insert_started_node_info<S>(
     world: &mut CucumberWorld,
     logical_node_name: &str,
     started_node: StartedNode<LbcEnv>,
@@ -436,6 +477,7 @@ pub async fn insert_started_node_info<S: BuildHasher>(
             name: logical_node_name.to_owned(),
             runtime_name: started_node.name,
             client: started_node.client,
+            cryptarchia_security_param: None,
             chain_info: HashMap::new(),
             wallet_info,
             runtime_dir: std::path::PathBuf::new(),

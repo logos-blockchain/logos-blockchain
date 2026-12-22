@@ -6,13 +6,11 @@ use core::hash::Hash;
 use std::{collections::HashMap, pin::Pin};
 
 use futures::Stream;
-use lb_core::{era::ForkDigest, mantle::transactions::hash::PrefixedKey};
+use lb_core::{block::TxInBlock, era::ForkDigest, mantle::transactions::hash::PrefixedKey};
 use lb_cryptarchia_engine::Slot;
 use lb_time::Era;
-pub use policy::{EvictableTx, EvictionPolicy, PowClaimEvictionSettings};
-pub use pool::{
-    DEFAULT_TX_TTL, IncludedItem, Mempool, MempoolSettings, PoolRecoveryState, RemovedItem,
-};
+pub use policy::{EvictableTx, EvictionPolicy, PowClaimEvictionSettings, TtlSettings};
+pub use pool::{AdmissionLimits, IncludedItem, Mempool, MempoolSettings, PoolRecoveryState};
 use serde::{Deserialize, Serialize};
 
 /// Admission time of a transaction, as a Unix timestamp in milliseconds.
@@ -24,6 +22,10 @@ pub enum MempoolError {
     ExistingItem,
     #[error("Item is too large: {size} bytes exceeds maximum {max} bytes")]
     ItemTooLarge { size: usize, max: usize },
+    #[error("Item inscribes {size} bytes, more than the maximum {max} bytes")]
+    InscriptionTooLarge { size: usize, max: usize },
+    #[error("Item deposits {size} bytes of metadata, more than the maximum {max} bytes")]
+    MetadataTooLarge { size: usize, max: usize },
     #[error("Item can no longer be included in a block")]
     Expired,
     #[error("The era in force does not accept the fork digest {0}")]
@@ -84,6 +86,10 @@ pub trait MemPool {
     /// Retire the items that block building found inapplicable.
     async fn remove(&mut self, items: &[Self::Key]);
 
+    /// Release the retired items that are due for it, which takes their bodies
+    /// out of storage. Returns whether any was released.
+    async fn release_retained(&mut self) -> bool;
+
     /// The canonical chain was updated, either by growing with a new block or
     /// by a reorg.
     ///
@@ -92,14 +98,16 @@ pub trait MemPool {
     ///   retired, and remain available for reference resolution until that
     ///   block becomes immutable.
     /// - `reorged`: items carried by the blocks that left the canonical chain
-    ///   and not by the blocks now in it. They are no longer retained as
-    ///   included, and are admitted again. Empty when the chain only grows.
+    ///   and not by the blocks now in it, each with the slot of the block
+    ///   carrying it. They are no longer retained as included, and are admitted
+    ///   again unless they are older than the TTL. Empty when the chain only
+    ///   grows.
     ///
-    /// Returns the reorged items admitted again, for the caller to broadcast.
+    /// Returns the reorged items admitted again.
     async fn on_canonical_chain_updated(
         &mut self,
         entered: HashMap<Self::Key, Slot>,
-        reorged: Vec<Self::Item>,
+        reorged: Vec<TxInBlock<Self::Item>>,
     ) -> Vec<Self::Item>;
 
     /// The chain processed block `block_id` at `slot`, and its latest
@@ -124,9 +132,12 @@ pub enum Status {
     Unknown,
     /// Pending status
     Pending,
+    /// Retired, but still held and resolvable until it is released.
+    Retained,
 }
 
 /// Trait for mempools that can be recovered from saved state
+#[async_trait::async_trait]
 pub trait RecoverableMempool: MemPool {
     type RecoveryState: Send + Sync + Serialize + for<'de> Deserialize<'de>;
 
@@ -134,7 +145,7 @@ pub trait RecoverableMempool: MemPool {
     fn save(&self) -> Self::RecoveryState;
 
     /// Recover from saved state with storage
-    fn recover(
+    async fn recover(
         settings: <Self as MemPool>::Settings,
         current_era: Era,
         state: Self::RecoveryState,

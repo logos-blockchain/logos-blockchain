@@ -6,12 +6,10 @@ pub mod settings;
 #[cfg(test)]
 mod tests;
 
-use core::num::NonZeroU64;
 use std::{
     fmt::{Debug, Display},
     hash::Hash,
     marker::PhantomData,
-    time::Duration,
 };
 
 use backends::BlendBackend;
@@ -155,7 +153,6 @@ where
         + Clone
         + Send
         + Sync
-        + Unpin
         + 'static,
 {
     fn init(
@@ -195,25 +192,30 @@ where
 
         wait_until_services_are_ready!(
             &overwatch_handle,
-            Some(Duration::from_mins(1)),
+            None,
             TimeService<_, _>,
             PreloadKmsService<_>,
             NetworkService<Dispatcher::Backend, _, _>
         )
         .await?;
 
+        // Chain-network takes requests once it's ready, which it is after the
+        // initial block download, however long that takes.
+        wait_until_services_are_ready!(&overwatch_handle, None, Dispatcher::ChainNetworkService)
+            .await?;
+
         let kms = KmsServiceApi::<PreloadKmsService<_>, RuntimeServiceId>::new(
             overwatch_handle.relay::<PreloadKmsService<_>>().await?,
         );
 
-        // TODO: This will go once we do not need to pass the secret key anymore, i.e.,
-        // when we have libp2p integration with KMS.
+        // TODO: This will go once we do not need to pass the secret key
+        // anymore, i.e., when we have libp2p integration with KMS.
         let non_ephemeral_signing_key = {
             let (sender, receiver) = oneshot::channel();
-            kms.execute(
+            Box::pin(kms.execute(
                 non_ephemeral_signing_key_id,
                 KeyOperators::Ed25519(Box::new(LeakSecretKeyOperator::new(sender))),
-            )
+            ))
             .await
             .expect("Failed to interact with KMS to fetch non-ephemeral signing key.");
             receiver
@@ -372,9 +374,9 @@ where
 
     notify_ready();
 
-    // No need to wait for the PoL stream to return an element. We just move on and
-    // will have a `None` handler until secret info for an epoch is passed to this
-    // service.
+    // No need to wait for the PoL stream to return an element. We just move on
+    // and will have a `None` handler until secret info for an epoch is
+    // passed to this service.
     let mut secret_pol_info_stream = PolInfoProvider::subscribe(overwatch_handle)
         .await
         .expect("Should not fail to subscribe to secret PoL info stream.");
@@ -450,8 +452,7 @@ where
                         pending_transactions.queue(transaction);
                     }
                     ServiceMessage::Blend(DataPayload::BlockProposal(proposal)) => {
-                        let proposal_copies = NonZeroU64::new(era.parameters.data_replication_factor.checked_add(1).expect("Data replication factor should not overflow when incremented.")).expect("Number of block proposal copies cannot be zero by definition.");
-                        current_epoch.queue_proposal(proposal, proposal_copies);
+                        current_epoch.queue_proposal(proposal, era.parameters.data_message_quotas.copies());
                     }
                     ServiceMessage::GetNetworkInfo { reply } => {
                         drop(reply.send(Some(NetworkInfo {
@@ -461,6 +462,9 @@ where
                     }
                     ServiceMessage::GetPendingTransactions { reply } => {
                         drop(reply.send(pending_transactions.iter().cloned().collect()));
+                    }
+                    ServiceMessage::GetCoreStatus { reply } => {
+                        let _ = reply.send(None);
                     }
                 }
             }

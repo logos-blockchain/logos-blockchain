@@ -1,4 +1,10 @@
-use std::{collections::HashSet, fmt::Debug, hash::Hash, marker::PhantomData, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Debug,
+    hash::Hash,
+    marker::PhantomData,
+    time::Duration,
+};
 
 use backon::{ExponentialBuilder, Retryable as _};
 use futures::{
@@ -14,7 +20,7 @@ use lb_core::{
     header::HeaderId,
     mantle::{
         ledger::verification_mode::StandardMode,
-        traits::SignedMantleTx,
+        traits::{SignedMantleTx, StorageSize},
         transactions::{hash::TxHash, states::Preverified},
     },
 };
@@ -40,7 +46,6 @@ pub trait IbdBlockProcessor<B> {
 pub struct ChainNetworkIbdBlockProcessor<Cryptarchia, Mempool>
 where
     Cryptarchia: CryptarchiaServiceData,
-    Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
     Mempool:
         RecoverableMempool<BlockId = HeaderId, Key = TxHash, Item = Cryptarchia::Tx> + Send + Sync,
 {
@@ -52,7 +57,7 @@ impl<Cryptarchia, Mempool> IbdBlockProcessor<Block<Cryptarchia::Tx>>
     for ChainNetworkIbdBlockProcessor<Cryptarchia, Mempool>
 where
     Cryptarchia: CryptarchiaServiceData,
-    Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
+    Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + StorageSize + Debug + Clone + Send,
     Mempool:
         RecoverableMempool<BlockId = HeaderId, Key = TxHash, Item = Cryptarchia::Tx> + Send + Sync,
 {
@@ -61,17 +66,13 @@ where
     }
 
     async fn process_block(&mut self, block: Block<Cryptarchia::Tx>) -> Result<(), Error> {
-        crate::apply_block_and_reconcile_mempool::<_, Mempool>(
-            block,
-            &self.cryptarchia,
-            &self.mempool_adapter,
-        )
-        .await
-        .map_err(Error::from)
+        crate::apply_block_and_reconcile_mempool(block, &self.cryptarchia, &self.mempool_adapter)
+            .await
+            .map_err(Error::from)
     }
 
     async fn has_processed_block(&self, block_id: HeaderId) -> Result<bool, Error> {
-        Ok(self.cryptarchia.get_ledger_state(block_id).await?.is_some())
+        Ok(self.cryptarchia.has_block(block_id).await?)
     }
 }
 
@@ -80,17 +81,14 @@ where
 /// Each round, IBD fetches the chain tip from every configured peer in
 /// parallel, enqueues every fetched tip that is not yet in the local tree as
 /// an orphan into the [`OrphanBlocksDownloader`], drains the downloader, then
-/// re-fetches. IBD completes once every fetched tip is in the local tree.
+/// re-fetches. IBD completes once every fetched tip is in the local tree or
+/// has been given up on after `tip_download_max_attempts` rounds, and fails
+/// if that leaves no tip in the local tree.
 ///
 /// The orphan downloader fans out across connected and discovered peers,
 /// so block downloads themselves are not restricted to the configured IBD
 /// peer set.
-pub struct InitialBlockDownload<NetAdapter, BlockProcessor, RuntimeServiceId>
-where
-    NetAdapter: NetworkAdapter<RuntimeServiceId>,
-    NetAdapter::PeerId: Clone + Eq + Hash,
-    BlockProcessor: IbdBlockProcessor<NetAdapter::Block>,
-{
+pub struct InitialBlockDownload<NetAdapter, BlockProcessor, RuntimeServiceId> {
     block_processor: BlockProcessor,
     network: NetAdapter,
     _phantom: PhantomData<RuntimeServiceId>,
@@ -98,10 +96,6 @@ where
 
 impl<NetAdapter, BlockProcessor, RuntimeServiceId>
     InitialBlockDownload<NetAdapter, BlockProcessor, RuntimeServiceId>
-where
-    NetAdapter: NetworkAdapter<RuntimeServiceId>,
-    NetAdapter::PeerId: Clone + Eq + Hash,
-    BlockProcessor: IbdBlockProcessor<NetAdapter::Block>,
 {
     pub const fn new(block_processor: BlockProcessor, network: NetAdapter) -> Self {
         Self {
@@ -150,7 +144,8 @@ where
     /// 1. Fetch tips from configured peers
     /// 2. Enqueue tips into orphan downloader
     /// 3. Drain orphan downloader, downloading/applying blocks.
-    /// 4. Repeat 1~3 until all tips are present in the local tree
+    /// 4. Repeat 1~3 until all tips are present in the local tree or given up
+    ///    on, failing with [`Error::AllTipsAbandoned`] if none is present
     ///
     /// Between each round, sleep for `config.round_delay` to not overload the
     /// configured peers with tip requests if the block downloads have been
@@ -171,14 +166,32 @@ where
             orphan_config.max_rejected_cache_size,
         );
 
+        let mut attempts: HashMap<HeaderId, usize> = HashMap::new();
+        let mut given_up: HashSet<HeaderId> = HashSet::new();
         loop {
-            let unsynced_tips = self.collect_unsynced_tips(&config).await?;
-            if unsynced_tips.is_empty() {
-                info!(target: LOG_TARGET, "IBD complete: all configured peer tips are present in the local tree");
-                return Ok(());
+            let (synced, unsynced_tips) = self.collect_tips(&config).await?;
+            attempts.retain(|tip, _| unsynced_tips.contains(tip));
+            given_up.retain(|tip| unsynced_tips.contains(tip));
+            let retryable_tips: HashSet<HeaderId> = unsynced_tips
+                .iter()
+                .copied()
+                .filter(|tip| {
+                    let attempt = attempts.entry(*tip).or_default();
+                    if *attempt < config.tip_download_max_attempts {
+                        *attempt += 1;
+                        return true;
+                    }
+                    if given_up.insert(*tip) {
+                        error!(target: LOG_TARGET, "giving up on tip {tip:?}: not downloaded after {attempt} rounds");
+                    }
+                    false
+                })
+                .collect();
+            if retryable_tips.is_empty() {
+                return finish(synced, unsynced_tips.len());
             }
             let info = self.block_processor.info().await?;
-            enqueue_tips(&mut downloader, unsynced_tips, &info);
+            enqueue_tips(&mut downloader, retryable_tips, &info);
 
             self.drain_downloader(&mut downloader).await;
 
@@ -197,9 +210,9 @@ where
 
         // Use `timeout` because `downloader.next()` can stall forever if a
         // download fails and leaves the queue empty.
-        // The timeout lets us re-check `should_poll` and exit cleanly in that case.
-        // Also, the timeout is useful to give the node time for peer discovery
-        // before starting the next IBD round.
+        // The timeout lets us re-check `should_poll` and exit cleanly in that
+        // case. Also, the timeout is useful to give the node time for
+        // peer discovery before starting the next IBD round.
         // TODO: improve `OrphanBlocksDownloader` to simplify this.
         while downloader.should_poll() {
             match tokio::time::timeout(Duration::from_secs(1), downloader.next()).await {
@@ -225,13 +238,14 @@ where
         }
     }
 
-    /// Fetches tips from the configured peers and returns those not yet in the
-    /// local tree. Returns [`Error::AllPeersFailed`] if no peer responded
-    /// across every retry attempt.
-    async fn collect_unsynced_tips(
+    /// Fetches tips from the configured peers and returns how many are in the
+    /// local tree, and those that are not yet. Returns
+    /// [`Error::AllPeersFailed`] if no peer responded across every retry
+    /// attempt.
+    async fn collect_tips(
         &self,
         config: &IbdConfig<NetAdapter::PeerId>,
-    ) -> Result<HashSet<HeaderId>, Error> {
+    ) -> Result<(usize, HashSet<HeaderId>), Error> {
         debug!(target: LOG_TARGET, "collecting unsynced tips from {} peers", config.peers.len());
 
         let tips = fetch_tips_with_retry(&self.network, config)
@@ -240,7 +254,8 @@ where
                 |_| error!(target: LOG_TARGET, "no configured peer returned a tip this round"),
             )?;
 
-        Ok(try_join_all(tips.into_iter().map(async |tip| {
+        let fetched = tips.len();
+        let unsynced_tips: HashSet<HeaderId> = try_join_all(tips.into_iter().map(async |tip| {
             self.block_processor
                 .has_processed_block(tip)
                 .await
@@ -249,7 +264,8 @@ where
         .await?
         .into_iter()
         .flatten()
-        .collect())
+        .collect();
+        Ok((fetched - unsynced_tips.len(), unsynced_tips))
     }
 }
 
@@ -318,14 +334,28 @@ where
     }
 }
 
+/// Ends IBD with `synced` tips in the local tree and `abandoned` given up on:
+/// fails if no tip is in the local tree.
+fn finish(synced: usize, abandoned: usize) -> Result<(), Error> {
+    if synced == 0 {
+        error!(target: LOG_TARGET, "IBD failed: gave up on all {abandoned} configured peer tips");
+        return Err(Error::AllTipsAbandoned);
+    }
+    if abandoned == 0 {
+        info!(target: LOG_TARGET, "IBD complete: all {synced} configured peer tips are present in the local tree");
+    } else {
+        warn!(target: LOG_TARGET, "IBD complete: {synced} configured peer tips are present in the local tree, {abandoned} given up on");
+    }
+    Ok(())
+}
+
 fn enqueue_tips<NetAdapter, RuntimeServiceId>(
     downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
     tips: HashSet<HeaderId>,
     info: &CryptarchiaInfo,
 ) where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Clone + Send + Sync + 'static,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync + 'static,
+    RuntimeServiceId: Send + Sync,
 {
     for tip in tips {
         if let Err(e) = downloader.enqueue_orphan(tip, None, info.tip, info.lib) {
@@ -344,6 +374,8 @@ pub enum Error {
     AllPeersFailed(#[from] AllPeersFailed),
     #[error("Block processing failed: {0}")]
     BlockProcessing(#[from] ChainError),
+    #[error("No configured peer tip could be downloaded")]
+    AllTipsAbandoned,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -354,9 +386,8 @@ pub struct AllPeersFailed;
 mod tests {
     use core::future::ready;
     use std::{
-        collections::HashMap,
         iter::empty,
-        num::{NonZero, NonZeroU64},
+        num::{NonZero, NonZeroU32, NonZeroU64, NonZeroUsize},
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -364,15 +395,25 @@ mod tests {
     };
 
     use futures::stream;
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         block::Proposal,
         era::{AcceptedForkDigests, ForkDigest},
+        mantle::{
+            GenesisParameters, GenesisTime,
+            gas::{Gas, GasProfile},
+        },
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::{EpochConfig, Era, Slot, UncleSlots};
+    use lb_cryptarchia_sync::AdditionalBlocks;
+    use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_ledger::{
-        ConsensusExcludedKeys, LedgerState,
-        config::{BlendPoWConfig, EraScheduledConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+        LedgerState,
+        config::{
+            BlendPoWConfig, EmaSmoothing, EraScheduledConfig, ModulusShift, PoWConfig, PowFeeShare,
+            RewardPoWConfig,
+        },
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
     use lb_network_service::{
@@ -380,9 +421,9 @@ mod tests {
         message::{BackendNetworkMsg, ChainSyncEvent},
     };
     use lb_time::era::{EpochLength, EraEntriesAfterGenesis, EraSchedule, EraTiming};
-    use lb_utils::math::{NonNegativeRatio, PositiveF64};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
     use overwatch::{overwatch::OverwatchHandle, services::relay::OutboundRelay};
-    use tokio_stream::wrappers::BroadcastStream;
+    use tokio_stream::wrappers::{BroadcastStream, ReceiverStream};
 
     use super::*;
     use crate::network::BoxedStream;
@@ -511,9 +552,9 @@ mod tests {
 
     /// A peer that streams a block whose parent is unknown to the consensus
     /// triggers `process_block` to fail, which must in turn call
-    /// `cancel_active_download` on the orphan downloader. The IBD then keeps
-    /// retrying that same tip (no per-tip retry limit yet), so the test bounds
-    /// the run with a timeout and asserts the failure counter advanced.
+    /// `cancel_active_download` on the orphan downloader. The IBD retries that
+    /// tip `tip_download_max_attempts` times, then gives up on it and, with no
+    /// other tip, fails.
     #[tokio::test]
     async fn block_apply_error_triggers_cancel() {
         let invalid_chain = vec![
@@ -531,16 +572,50 @@ mod tests {
             MockNetworkAdapter::<()>::new(vec![(NodeId(0), peer)]),
         );
 
-        let _result = tokio::time::timeout(
-            Duration::from_millis(200),
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
             ibd.run(config([NodeId(0)].into()), &orphan_config()),
         )
-        .await;
+        .await
+        .expect("IBD test timed out");
 
-        assert!(
-            failures.load(Ordering::SeqCst) > 0,
-            "process_block must have failed at least once",
+        assert!(matches!(result, Err(Error::AllTipsAbandoned)));
+        assert_eq!(failures.load(Ordering::SeqCst), 2);
+    }
+
+    /// One peer is stuck on a tip that can't be downloaded while another's tip
+    /// keeps advancing: IBD gives up on the stuck tip and completes once the
+    /// advancing one is synced.
+    #[tokio::test]
+    async fn stuck_peer_does_not_block_an_advancing_one() {
+        let stuck = BlockProvider::new(
+            vec![Block::genesis(), Block::new(9, 100, 2, 2)],
+            Ok(Block::new(9, 100, 2, 2)),
         );
+        let chain = vec![
+            Block::genesis(),
+            Block::new(1, GENESIS_ID, 1, 1),
+            Block::new(2, 1, 2, 2),
+            Block::new(3, 2, 3, 3),
+        ];
+        let healthy = BlockProvider::with_tips(
+            chain.clone(),
+            vec![
+                Ok(Block::new(1, GENESIS_ID, 1, 1)),
+                Ok(Block::new(2, 1, 2, 2)),
+                Ok(Block::new(3, 2, 3, 3)),
+            ],
+        );
+        let block_processor = run_ibd(
+            HashMap::from([(NodeId(0), stuck), (NodeId(1), healthy)]),
+            [NodeId(0), NodeId(1)].into(),
+        )
+        .await
+        .unwrap();
+
+        let cryptarchia = block_processor.cryptarchia;
+        assert!(chain.iter().all(|b| cryptarchia.has_block(&b.id)));
+        assert!(!cryptarchia.has_block(&[9; 32].into()));
     }
 
     /// Multi-round flow: round 1 syncs the peer's first reported tip, round 2
@@ -714,6 +789,7 @@ mod tests {
             tips_fetch_min_delay: Duration::from_millis(250),
             tips_fetch_max_delay: Duration::from_secs(1),
             round_delay: Duration::from_secs(1),
+            tip_download_max_attempts: 2,
         }
     }
 
@@ -875,7 +951,7 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             unimplemented!()
         }
@@ -885,9 +961,9 @@ mod tests {
             target_block: HeaderId,
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
-            additional_blocks: HashSet<HeaderId>,
+            additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
-            let mut known_blocks = additional_blocks;
+            let mut known_blocks: HashSet<HeaderId> = additional_blocks.iter().copied().collect();
             known_blocks.insert(local_tip);
             known_blocks.insert(latest_immutable_block);
 
@@ -913,7 +989,7 @@ mod tests {
     #[async_trait::async_trait]
     impl<RuntimeServiceId> NetworkBackend<RuntimeServiceId> for MockNetworkBackend<RuntimeServiceId>
     where
-        RuntimeServiceId: Send + Sync + 'static,
+        RuntimeServiceId: Send + Sync,
     {
         type Settings = ();
         type Message = ();
@@ -940,11 +1016,14 @@ mod tests {
             unimplemented!()
         }
 
-        async fn subscribe_to_pubsub(&mut self) -> BroadcastStream<Self::PubSubEvent> {
+        async fn subscribe_to_pubsub(
+            &mut self,
+            _topics: HashSet<String>,
+        ) -> BroadcastStream<Self::PubSubEvent> {
             unimplemented!()
         }
 
-        async fn subscribe_to_chainsync(&mut self) -> BroadcastStream<Self::ChainSyncEvent> {
+        async fn subscribe_to_chainsync(&mut self) -> ReceiverStream<Self::ChainSyncEvent> {
             unimplemented!()
         }
     }
@@ -953,10 +1032,11 @@ mod tests {
         let ledger_config = ledger_config();
         lb_chain_service::Cryptarchia::from_genesis(
             [GENESIS_ID; 32].into(),
-            LedgerState::from_utxos(empty(), &ledger_config, 0, &ConsensusExcludedKeys::empty()),
+            LedgerState::from_notes(empty(), &ledger_config, &genesis_parameters()),
             single_era(ledger_config),
             lb_cryptarchia_engine::State::Bootstrapping,
         )
+        .unwrap()
     }
 
     /// `config` as the only era, from genesis.
@@ -978,21 +1058,76 @@ mod tests {
     /// A reward config with claiming disabled, standing in for a real
     /// deployment config in tests.
     fn disabled_reward_config() -> RewardPoWConfig {
-        RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: 9,
-            ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
-            target_claims_per_block: 100,
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            target_claim_per_block: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).unwrap(),
+        RewardPoWConfig::new(
+            ModulusShift::new::<26>(),
+            EmaSmoothing::new(9, NonZeroU64::new(10).unwrap()).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+            0,
+            NonZeroU64::MIN,
+            PowFeeShare::new(0, NonZeroU64::MIN).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// The costs of the deployments' current gas profile.
+    const GAS_PROFILE: GasProfile = GasProfile {
+        transfer: Gas::new(10),
+        channel_config: Gas::new(24),
+        channel_inscribe: Gas::new(26),
+        channel_deposit: Gas::new(26),
+        channel_withdraw: Gas::new(33),
+        sdp_declare: Gas::new(1693),
+        sdp_withdraw: Gas::new(0),
+        sdp_active: Gas::new(15117),
+        claim_pow_reward: Gas::new(1506),
+        kilobyte: Gas::new(30),
+        note_set: Gas::new(8961),
+        proof: Gas::new(4177),
+        root: Gas::new(2332),
+        buffered: Gas::new(60),
+        nullifier: Gas::new(1758),
+        commitment: Gas::new(58),
+        signature: Gas::new(557),
+        user_step: Gas::new(28),
+    };
+
+    #[must_use]
+    /// The genesis parameters of a test chain: the supply cap and the genesis
+    /// gas prices of the deployments.
+    fn genesis_parameters() -> GenesisParameters {
+        GenesisParameters {
+            chain_id: "test".to_owned().try_into().unwrap(),
+            start_time: GenesisTime::new(0),
+            epoch_nonce: Fr::ZERO,
+            max_supply: 10_000_000_000_000_000_000,
+            pow_reward_pool: 0,
+            rewards_reserve: 1_000_000_000_000_000_000,
+            storage_gas_price: 1_000_000_000.try_into().unwrap(),
+            execution_gas_price: 1_000_000_000.try_into().unwrap(),
         }
     }
 
-    #[must_use]
+    /// The block rewards of the specification, on the supply cap of the
+    /// deployments and a block every 30 seconds.
+    const BLOCK_REWARDS: lb_ledger::config::BlockRewardsConfig =
+        lb_ledger::config::BlockRewardsConfig::new(
+            lb_ledger::config::BlockRewardsParameters {
+                max_emission_rate: ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+                min_emission_rate: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
+                stake_target: ProperU32Fraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
+                stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZero::new(4).unwrap()),
+                pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
+                pooled_fees_window: NonZero::new(120).unwrap(),
+                blend_share: ProperU32Fraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+            },
+            10_000_000_000_000_000_000,
+            NonZero::new(1).unwrap(),
+            ProperU32Fraction::new(1, NonZero::new(30).unwrap()).unwrap(),
+        )
+        .unwrap();
+
     fn ledger_config() -> lb_ledger::Config {
         let epoch_config = EpochConfig {
             epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
@@ -1001,12 +1136,16 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
-            NonNegativeRatio::new(1, 10.try_into().unwrap()),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
+        )
+        .unwrap();
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         lb_ledger::Config {
             epoch_config,
@@ -1017,26 +1156,44 @@ mod tests {
                         ServiceType::BlendNetwork,
                         ServiceParameters {
                             inactivity_period: 20.try_into().unwrap(),
-                            epoch: 0.into(),
                         },
                     )]
                     .into(),
                 ),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: rewards::blend::RewardsParameters {
-                        rounds_per_epoch: epoch_length.try_into().unwrap(),
-                        message_frequency_per_round: PositiveF64::try_from(1.0).unwrap(),
-                        num_blend_layers: NonZeroU64::new(3).unwrap(),
-                        minimum_network_size: NonZeroU64::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        rounds_per_epoch: RoundCount::new(epoch_length),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
+                            .unwrap(),
+                        cover_replication_factor: 0,
+                        num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                        minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
-                min_stake: MinStake {
-                    threshold: 1,
-                    timestamp: 0,
-                },
+                min_stake: MinStake { threshold: 1 },
             },
+            max_transactions: 1024,
+            max_transactions_size: 2 * 1024 * 1024,
+            max_op_data_size: 2 * 1024 * 1024 * 7 / 8,
+            root_window: 1024,
+            channel_withdraw_delay: 86_400.into(),
+            execution_market: lb_ledger::config::ExecutionMarketConfig {
+                max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
+            },
+            storage_market: lb_ledger::config::StorageMarketConfig {
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
+            },
+            block_rewards: BLOCK_REWARDS,
+            gas_profile: GAS_PROFILE,
             pow_config: PoWConfig {
                 blend: BlendPoWConfig {
                     base_difficulty: ModulusShift::new::<19>(),

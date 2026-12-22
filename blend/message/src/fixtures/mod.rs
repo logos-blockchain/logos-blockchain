@@ -1,8 +1,12 @@
+use core::num::NonZeroUsize;
+
 use lb_binary_codec::canonical::codec_fixtures;
 use lb_blend_proofs::{
     quota::{PROOF_OF_QUOTA_SIZE, VerifiedProofOfQuota},
     selection::{PROOF_OF_SELECTION_SIZE, VerifiedProofOfSelection},
 };
+use lb_core::block::{BlockLimits, Proposal};
+use lb_groth16::Fr;
 use lb_key_management_system_keys::keys::{
     ED25519_PUBLIC_KEY_SIZE, ED25519_SIGNATURE_SIZE, Ed25519PublicKey, Ed25519Signature,
     UnsecuredEd25519Key,
@@ -25,19 +29,39 @@ use crate::{
         payload::Payload,
         public_header::{PublicHeader, PublicHeaderWithVerifiedSignature, VerifiedPublicHeader},
     },
+    reward::{BlendingToken, EpochRandomness},
 };
 
 // -- Payload ---------------------------------------------------------------
 
 /// The payload body size of the fixtures: the largest block proposal of an era
-/// that allows four uncles.
-const FIXTURE_PAYLOAD_BODY_SIZE: u16 = 18_187;
+/// under the limits below, which match the deployment templates.
+/// It is currently `17_757` bytes.
+const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
+    let block_limits = BlockLimits {
+        max_uncles: 4,
+        max_transactions: 1024,
+        max_transactions_size: 2 * 1024 * 1024,
+    };
+    let size = Proposal::max_encoded_size(block_limits);
+    assert!(
+        size <= u16::MAX as usize,
+        "The largest proposal must fit a Blend payload."
+    );
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "The assertion above bounds the size."
+    )]
+    {
+        size as u16
+    }
+};
 
 /// The layout of the fixture messages: one blending header, and bodies of
 /// [`FIXTURE_PAYLOAD_BODY_SIZE`].
 #[cfg(test)]
 const FIXTURE_LAYOUT: crate::encap::MessageLayout = crate::encap::MessageLayout {
-    num_blend_layers: core::num::NonZeroU64::new(1).unwrap(),
+    num_blend_layers: NonZeroUsize::MIN,
     payload_body_size: FIXTURE_PAYLOAD_BODY_SIZE,
 };
 
@@ -89,14 +113,14 @@ codec_fixtures!(
 
 codec_fixtures!(
     EncapsulatedPrivateHeader,
-    context = core::num::NonZeroU64::new(1).unwrap(),
+    context = NonZeroUsize::MIN,
     Self::try_initialize(
         &[EncapsulationInput::new(
             UnsecuredEd25519Key::from_bytes(&[1u8; 32]),
             &UnsecuredEd25519Key::from_bytes(&[2u8; 32]).public_key(),
             VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
             VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
-        )], 1
+        )], NonZeroUsize::MIN
     ).unwrap() => "aac741e4d4aa7dda96f8f12343513612b5b4aaef97b76eeabccd84305ea75366cfa700c71fc60e212e0a81aeadecf66902674a92cf5b9bb8737cc4cda97dd7c4c8a32ce737a704492afbfa0e5e9988d1e746708b59e5aa250a9093712d7fd084bbef87879e7e241cbdd5a2bdafbbc0afaf745d730d655ca70225c2bb0f6f76bdc95d3ed0bac9ea1d54e7cd6f599100bd6ad82be4897abfe33832f8889f748ab5c6081edb3d77a672fe46bb4ef878e1a76fefb190282d97f890ea6c8707dec0747adfc07dbe99e730c392b53fef3a54f5b72f615f7a73c31cc6909d178b9a64da4dc79cc33e0a6bec5ff869584cb048967efc8705946115785193df89ae0b8059c4648560259f84b6096e1758d8c5f165cc70c4eeecab307ceb559b8c49fdaf1098"
 );
 
@@ -179,7 +203,7 @@ fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
                 &inputs,
                 PayloadType::BlockProposal,
                 payload_body,
-                inputs.len(),
+                NonZeroUsize::new(inputs.len()).expect("inputs are non-empty"),
             )
             .expect("inputs are non-empty"),
             // Fixed stand-ins for `try_new`'s randomly-sampled outer-sender identity.
@@ -238,4 +262,24 @@ codec_fixtures!(
     EncapsulatedMessageWithVerifiedPublicHeader,
     encode_only,
     wire_fixture_message() => include_str!("encapsulated_message.hex")
+);
+
+// -- Rewards ---------------------------------------------------------------
+
+// The reward lottery only hashes these encodings, so they have no decoder.
+codec_fixtures!(
+    BlendingToken,
+    encode_only,
+    Self::new(
+        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        VerifiedProofOfQuota::from_bytes_unchecked([2; PROOF_OF_QUOTA_SIZE]),
+        VerifiedProofOfSelection::from_bytes_unchecked([3; PROOF_OF_SELECTION_SIZE]),
+    ) => "0101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303"
+);
+
+codec_fixtures!(
+    EpochRandomness,
+    encode_only,
+    Self::from(Fr::from(0x0102_0304_0506_0708u64))
+        => "0807060504030201000000000000000000000000000000000000000000000000"
 );

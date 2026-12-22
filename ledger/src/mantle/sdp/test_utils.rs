@@ -1,11 +1,14 @@
 //! Test-only helpers shared between `mantle::sdp::tests` and the outer
 //! [`crate::LedgerState`] tests in `lib.rs`.
 
+use core::num::NonZeroUsize;
+use std::ops::RangeInclusive;
+
 use lb_blend_crypto::merkle::MerkleTree;
 use lb_blend_message::reward::{BlendingToken, BlendingTokenEvaluation};
 use lb_blend_proofs::{
     quota::{
-        Quota, VerifiedProofOfQuota,
+        VerifiedProofOfQuota,
         inputs::prove::{
             PrivateInputs, PublicInputs,
             private::ProofOfCoreQuotaInputs,
@@ -15,11 +18,19 @@ use lb_blend_proofs::{
     selection::VerifiedProofOfSelection,
 };
 use lb_core::{blend::core_quota, sdp::blend::ActivityProof};
-use lb_key_management_system_keys::keys::{Ed25519Key, ZkKey};
+use lb_cryptarchia_engine::{Epoch, Slot};
+use lb_key_management_system_keys::keys::{Ed25519Key, ZkKey, kdf_public_key};
 
 use crate::{EpochState, mantle::sdp::rewards::blend::RewardsParameters};
 
-const SINGLE_NODE_SNAPSHOT_SIZE: usize = 1;
+const SINGLE_NODE_SNAPSHOT_SIZE: NonZeroUsize = NonZeroUsize::MIN;
+
+/// The slots of `epoch` in the tests of the rewards, whose epochs hold 100
+/// slots.
+pub fn epoch_slots(epoch: Epoch) -> RangeInclusive<Slot> {
+    let first_slot = u64::from(epoch.into_inner()) * 100;
+    Slot::new(first_slot)..=Slot::new(first_slot + 99)
+}
 
 /// Generates an activity proof with a real `PoQ` + `PoSel` that the
 /// `rewards` module will accept for the single-provider snapshot used
@@ -33,13 +44,14 @@ const SINGLE_NODE_SNAPSHOT_SIZE: usize = 1;
 pub fn generate_activity_proof(
     provider_zk_key: &ZkKey,
     target_epoch_state: &EpochState,
+    target_epoch_slots: &RangeInclusive<Slot>,
     current_epoch_state: &EpochState,
     blend_params: &RewardsParameters,
 ) -> ActivityProof {
     let activity_epoch = target_epoch_state.epoch();
-    let zk_id = provider_zk_key.to_public_key();
-    // Build a Merkle tree with a single leaf corresponding to the provider's zk_id.
-    // This function works only for single-provider snapshots.
+    let zk_id = kdf_public_key(provider_zk_key.as_fr());
+    // Build a Merkle tree with a single leaf corresponding to the provider's
+    // zk_id. This function works only for single-provider snapshots.
     let merkle_tree = MerkleTree::new(vec![zk_id.into_inner()]).unwrap();
     let core_path_and_selectors = merkle_tree.get_proof_for_key(&zk_id.into_inner()).unwrap();
 
@@ -47,22 +59,21 @@ pub fn generate_activity_proof(
         blend_params.rounds_per_epoch,
         blend_params.message_frequency_per_round,
         blend_params.num_blend_layers,
+        blend_params.cover_replication_factor,
         SINGLE_NODE_SNAPSHOT_SIZE,
-    );
-    let num_blend_layers = blend_params.num_blend_layers.get();
-    let message_quota = Quota::try_new(
-        num_blend_layers + (num_blend_layers * blend_params.data_replication_factor),
     )
-    .expect("Leader Quota must fit within the width the `PoQ` circuit allows.");
-    // Match `RewardsParameters::leader_inputs(target_epoch_state)`: the target
-    // snapshot's `proof_verifier` was constructed with these values, so any
-    // proof must reproduce them exactly.
+    .expect("Core Quota must fit within the width the `PoQ` circuit allows.");
+    // Match `RewardsParameters::leader_inputs(target_epoch_state, ..)`: the
+    // target snapshot's `proof_verifier` was constructed with these values,
+    // so any proof must reproduce them exactly.
     let leader_inputs = LeaderInputs {
-        pol_ledger_aged: target_epoch_state.utxos.root(),
+        pol_eligible_aged: target_epoch_state.eligible_root(),
         pol_epoch_nonce: *target_epoch_state.nonce(),
-        message_quota,
+        message_quota: blend_params.data_message_quotas.leadership(),
         lottery_0: target_epoch_state.lottery_0,
         lottery_1: target_epoch_state.lottery_1,
+        pol_window_first_slot: target_epoch_slots.start().into_inner(),
+        pol_window_last_slot: target_epoch_slots.end().into_inner(),
     };
     let core_inputs = CoreInputs {
         zk_root: merkle_tree.root(),
@@ -70,12 +81,11 @@ pub fn generate_activity_proof(
     };
     let token_evaluation = BlendingTokenEvaluation::new(
         quota,
-        SINGLE_NODE_SNAPSHOT_SIZE as u64,
+        SINGLE_NODE_SNAPSHOT_SIZE,
         blend_params.activity_threshold_sensitivity,
-    )
-    .unwrap();
-    // `current_epoch_state.nonce()` equals `current_epoch_state.epoch_randomness()`
-    // in the rewards module.
+    );
+    // `current_epoch_state.nonce()` equals
+    // `current_epoch_state.epoch_randomness()` in the rewards module.
     let epoch_randomness = (*current_epoch_state.nonce()).into();
 
     // Ephemeral signing key (separate from the provider's identity key —
@@ -91,7 +101,7 @@ pub fn generate_activity_proof(
         // exactly, even though this proof takes the core branch.
         pow: PowInputs {
             pow_blend_difficulty: target_epoch_state.blend_pow_difficulty,
-            pow_quota: message_quota,
+            pow_quota: blend_params.data_message_quotas.pow(),
         },
     };
     for message_release_index in public_inputs.core.quota.values_range() {

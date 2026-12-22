@@ -1,11 +1,11 @@
 use core::fmt::{self, Debug, Formatter};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lb_binary_codec::{bincode::SerializeOp, canonical::BinaryEncode};
+use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend::message::encap::validated::EncapsulatedMessageWithVerifiedPublicHeader;
 use lb_core::{
     crypto::{Digest as _, Hasher},
-    mantle::NoteId,
+    mantle::Value,
     sdp::Locator,
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
@@ -32,6 +32,31 @@ pub struct CoreInfo<NodeId> {
     pub old_epoch_peers: Option<Vec<NodeId>>,
 }
 
+/// A core node's Blend status.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CoreStatus {
+    pub epoch_peers: EpochPeers,
+    /// Blending tokens collected in the current epoch.
+    pub tokens_collected_in_current_epoch: usize,
+}
+
+/// The negotiated peers for the current epoch.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct EpochPeers {
+    pub total: usize,
+    pub healthy: usize,
+}
+
+impl<NodeId> From<&CoreInfo<NodeId>> for EpochPeers {
+    fn from(core_info: &CoreInfo<NodeId>) -> Self {
+        let peers = &core_info.current_epoch_peers;
+        Self {
+            total: peers.len(),
+            healthy: peers.iter().filter(|(_, healthy)| *healthy).count(),
+        }
+    }
+}
+
 pub enum ProxyServiceMessage<InnerMessage> {
     Inner(InnerMessage),
     Blend {
@@ -40,7 +65,7 @@ pub enum ProxyServiceMessage<InnerMessage> {
     },
     JoinAsCore {
         locator: Locator,
-        service_note_id: NoteId,
+        amount: Value,
         reply: oneshot::Sender<Result<SdpSubmission, lb_sdp_service::api::Error>>,
     },
     GetZkId {
@@ -70,6 +95,11 @@ pub enum ServiceMessage<NodeId> {
     GetPendingTransactions {
         reply: oneshot::Sender<Vec<Vec<u8>>>,
     },
+    /// Request this node's core status. `None` when the node is not a core
+    /// node.
+    GetCoreStatus {
+        reply: oneshot::Sender<Option<CoreStatus>>,
+    },
 }
 
 impl<NodeId> Debug for ServiceMessage<NodeId> {
@@ -80,6 +110,7 @@ impl<NodeId> Debug for ServiceMessage<NodeId> {
             Self::GetPendingTransactions { .. } => {
                 f.debug_struct("GetPendingTransactions").finish()
             }
+            Self::GetCoreStatus { .. } => f.debug_struct("GetCoreStatus").finish(),
         }
     }
 }
@@ -119,13 +150,13 @@ impl DataPayload {
     /// Whether it fits is up to the payload body size of the epoch it is sent
     /// in, which Blend checks when the payload is submitted.
     // TODO: This will go once we move away from `Vec<u8>` and into strong types
-    // for each message type Blend supports. Then we can also implement `TryFrom`
+    // for each message type Blend supports. Then we can also implement `From`
     // directly.
-    pub fn try_from_transaction<Tx>(transaction: &Tx) -> Result<Self, TransactionNotBlendable>
+    pub fn from_transaction<Tx>(transaction: &Tx) -> Self
     where
-        Tx: SerializeOp,
+        Tx: BinaryEncode,
     {
-        Ok(Self::Transaction(transaction.to_bytes()?.to_vec()))
+        Self::Transaction(transaction.encode_to_vec())
     }
 
     /// Encodes a proposal for blending.
@@ -248,13 +279,6 @@ mod tests {
 pub struct PayloadTooLarge {
     pub size: usize,
     pub maximum: u16,
-}
-
-/// Why a transaction cannot be carried by the Blend network.
-#[derive(Debug, thiserror::Error)]
-pub enum TransactionNotBlendable {
-    #[error("Transaction cannot be encoded: {0}")]
-    Encoding(#[from] lb_binary_codec::bincode::Error),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]

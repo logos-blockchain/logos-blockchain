@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 use lb_core::{block::genesis::GenesisBlock, mantle::GenesisTime};
 pub use logos::{GeneralConfig, create_general_configs_from_prepared_network};
 use network::NetworkParams;
-use rand::{Rng as _, thread_rng};
+use rand::RngExt as _;
 
 use crate::{
     consensus::{SHORT_PROLONGED_BOOTSTRAP_PERIOD, SdpFundingConfig},
@@ -76,11 +76,11 @@ pub fn create_general_configs_with_blend_core_subset(
         "n_blend_core_nodes({n_blend_core_nodes}) must be less than or equal to n_nodes({n_nodes})",
     );
 
-    let mut ids: Vec<_> = (0..n_nodes).map(|i| [i as u8; 32]).collect();
+    let mut ids = vec![[0u8; 32]; n_nodes];
     let mut blend_ports = Vec::with_capacity(n_nodes);
 
     for id in &mut ids {
-        thread_rng().fill(id);
+        rand::rng().fill(id);
         blend_ports.push(unique::get_reserved_available_udp_port().unwrap());
     }
 

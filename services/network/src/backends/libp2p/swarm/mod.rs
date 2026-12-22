@@ -36,12 +36,12 @@ use lb_libp2p::{
 use lb_log_targets::network_service;
 use lb_time::Era;
 use lb_utils::tokio::task::spawn;
-use rand::RngCore;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use rand::SeedableRng;
+use tokio::sync::{mpsc, oneshot};
 use tokio_stream::StreamExt as _;
 
 use super::{
-    Libp2pConfig, Message, TopicHash,
+    Libp2pConfig, TopicHash,
     command::{Command, Dial, NetworkCommand},
 };
 use crate::backends::libp2p::{
@@ -54,7 +54,7 @@ mod identify;
 mod kademlia;
 
 pub use chainsync::ChainSyncCommand;
-pub use gossipsub::PubSubCommand;
+pub use gossipsub::{PubSubCommand, PubSubSubscriber};
 pub use kademlia::DiscoveryCommand;
 
 use crate::message::ChainSyncEvent;
@@ -88,13 +88,14 @@ struct AdvertisedProtocols {
     protocols: HashSet<Libp2pStreamProtocol>,
 }
 
-pub struct SwarmHandler<R: Clone + Send + RngCore + 'static> {
-    pub swarm: Swarm<R>,
+pub struct SwarmHandler<Rng: rand::Rng + SeedableRng + Send + 'static> {
+    pub swarm: Swarm<Rng>,
     pub pending_dials: HashMap<ConnectionId, Dial>,
     pub commands_tx: mpsc::Sender<Command>,
     pub commands_rx: mpsc::Receiver<Command>,
-    pub pubsub_messages_tx: broadcast::Sender<Message>,
-    pub chainsync_events_tx: broadcast::Sender<ChainSyncEvent>,
+    pub pubsub_subscribers: Vec<PubSubSubscriber>,
+    /// Where peers' chain sync requests go, once someone subscribes.
+    pub chainsync_events_tx: Option<mpsc::Sender<ChainSyncEvent>>,
     pub max_data_size_by_topic: HashMap<TopicHash, usize>,
 
     pending_queries: HashMap<QueryId, PendingQueryData>,
@@ -123,17 +124,15 @@ fn max_data_size_by_topic_of_eras(era_schedule: &Libp2pEraSchedule) -> HashMap<T
 // TODO: make this configurable
 const BACKOFF: u64 = 5;
 // TODO: make this configurable
-const MAX_RETRY: usize = 3;
+const MAX_RETRY: u32 = 3;
 
-impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
     pub fn new(
         config: Libp2pConfig,
         current_era: Era,
         commands_tx: mpsc::Sender<Command>,
         commands_rx: mpsc::Receiver<Command>,
-        pubsub_events_tx: broadcast::Sender<Message>,
-        chainsync_events_tx: broadcast::Sender<ChainSyncEvent>,
-        rng: R,
+        rng: Rng,
     ) -> Self {
         let Libp2pConfig {
             inner,
@@ -167,8 +166,8 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
         )
         .unwrap();
 
-        // Keep the dialing history since swarm.connect doesn't return the result
-        // synchronously
+        // Keep the dialing history since swarm.connect doesn't return the
+        // result synchronously
         let pending_dials = HashMap::<ConnectionId, Dial>::new();
 
         Self {
@@ -176,8 +175,8 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
             pending_dials,
             commands_tx,
             commands_rx,
-            pubsub_messages_tx: pubsub_events_tx,
-            chainsync_events_tx,
+            pubsub_subscribers: Vec::new(),
+            chainsync_events_tx: None,
             max_data_size_by_topic,
             pending_queries: HashMap::new(),
             era_schedule,
@@ -192,12 +191,11 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
 
         for initial_peer in &initial_peers {
             let (tx, _) = oneshot::channel();
-            let dial = Dial {
+            self.connect(Dial {
                 addr: initial_peer.clone(),
                 retry_count: 0,
                 result_sender: tx,
-            };
-            Self::schedule_connect(dial, self.commands_tx.clone()).await;
+            });
         }
 
         loop {
@@ -212,7 +210,7 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
         }
     }
 
-    fn handle_event(&mut self, event: SwarmEvent<BehaviourEvent<R>>) {
+    fn handle_event(&mut self, event: SwarmEvent<BehaviourEvent<Rng>>) {
         match event {
             SwarmEvent::Behaviour(behaviour_event) => {
                 self.handle_behaviour_event(behaviour_event);
@@ -223,7 +221,7 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
         }
     }
 
-    fn handle_behaviour_event(&mut self, behaviour_event: BehaviourEvent<R>) {
+    fn handle_behaviour_event(&mut self, behaviour_event: BehaviourEvent<Rng>) {
         match behaviour_event {
             BehaviourEvent::Gossipsub(event) => {
                 self.handle_gossipsub_event(event);
@@ -245,7 +243,7 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
         clippy::cognitive_complexity,
         reason = "TODO: Address this at some point."
     )]
-    fn handle_swarm_event(&mut self, event: SwarmEvent<BehaviourEvent<R>>) {
+    fn handle_swarm_event(&mut self, event: SwarmEvent<BehaviourEvent<Rng>>) {
         match event {
             SwarmEvent::ConnectionEstablished {
                 peer_id,
@@ -302,7 +300,8 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
                             "Evicting stale address after WrongPeerId (expected {peer_id:?}, obtained {obtained}): {dial_addr}"
                         );
                         self.remove_kademlia_address_for_dial(peer_id, dial_addr);
-                        // Drop any matching pending dial so it is not also retried.
+                        // Drop any matching pending dial so it is not also
+                        // retried.
                         self.pending_dials.remove(&connection_id);
                     }
                     error => {
@@ -314,17 +313,8 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
                     }
                 }
             }
-            SwarmEvent::ExternalAddrConfirmed { address } => {
-                self.handle_external_addr_confirmed(&address);
-            }
             _ => {}
         }
-    }
-
-    fn handle_external_addr_confirmed(&mut self, address: &Multiaddr) {
-        let local_peer_id = *self.swarm.swarm().local_peer_id();
-        self.swarm.kademlia_add_address(local_peer_id, address);
-        tracing::debug!(target: LOG_TARGET, %address, "added confirmed external address to Kademlia");
     }
 
     fn remove_kademlia_address_for_dial(&mut self, peer_id: Option<PeerId>, dial_addr: &Multiaddr) {
@@ -540,7 +530,8 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
 
         match self.swarm.connect(&dial.addr) {
             Ok(connection_id) => {
-                // Dialing has been scheduled. The result will be notified as a SwarmEvent.
+                // Dialing has been scheduled. The result will be notified as a
+                // SwarmEvent.
                 self.pending_dials.insert(connection_id, dial);
             }
             Err(e) => {
@@ -596,8 +587,8 @@ impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
     }
 }
 
-const fn exp_backoff(retry: usize) -> Duration {
-    Duration::from_secs(BACKOFF.pow(retry as u32))
+const fn exp_backoff(retry: u32) -> Duration {
+    Duration::from_secs(BACKOFF.pow(retry))
 }
 
 #[cfg(test)]
@@ -605,14 +596,16 @@ mod tests {
     use std::{net::Ipv4Addr, num::NonZero, sync::Once, time::Instant};
 
     use lb_core::header::HeaderId;
+    use lb_cryptarchia_sync::{ProviderResponse, TipResponseFailureReason};
     use lb_time::era::{EraEntriesAfterGenesis, EraSchedule, EraTiming};
-    use rand::rngs::OsRng;
+    use rand::rngs::StdRng;
     use testing_framework_tools::net::get_available_udp_port;
     use time::OffsetDateTime;
+    use tokio::sync::broadcast;
     use tracing_subscriber::EnvFilter;
 
     use super::*;
-    use crate::backends::libp2p::Libp2pEraConfig;
+    use crate::backends::libp2p::{Libp2pEraConfig, Message};
 
     static INIT: Once = Once::new();
 
@@ -655,6 +648,12 @@ mod tests {
                 },
                 ..Default::default()
             }),
+            connection_limits_config: lb_libp2p::ConnectionLimitsSettings {
+                max_pending_incoming: 128.try_into().unwrap(),
+                max_established_incoming: 512.try_into().unwrap(),
+                max_established_per_peer: 8.try_into().unwrap(),
+                max_incoming_per_ip: 8.try_into().unwrap(),
+            },
         }
     }
 
@@ -724,29 +723,19 @@ mod tests {
         })
     }
 
-    fn create_handler() -> SwarmHandler<OsRng> {
+    fn create_handler() -> SwarmHandler<StdRng> {
         create_handler_with_eras(one_era(HashMap::new()))
     }
 
-    fn create_handler_with_eras(era_schedule: Libp2pEraSchedule) -> SwarmHandler<OsRng> {
+    fn create_handler_with_eras(era_schedule: Libp2pEraSchedule) -> SwarmHandler<StdRng> {
         let (tx, rx) = mpsc::channel(10);
-        let (pubsub_events_tx, _) = broadcast::channel(10);
-        let (chainsync_events_tx, _) = broadcast::channel(10);
         let config = Libp2pConfig {
             inner: create_swarm_config(get_available_udp_port().unwrap(), false),
             initial_peers: vec![],
             era_schedule,
         };
 
-        SwarmHandler::new(
-            config,
-            Era::genesis(),
-            tx,
-            rx,
-            pubsub_events_tx,
-            chainsync_events_tx,
-            OsRng,
-        )
+        SwarmHandler::new(config, Era::genesis(), tx, rx, StdRng::seed_from_u64(0))
     }
 
     fn create_test_address() -> Multiaddr {
@@ -799,25 +788,26 @@ mod tests {
     fn create_gossipsub_handler(
         topic: TopicHash,
         max_data_size: usize,
-    ) -> (SwarmHandler<OsRng>, broadcast::Receiver<Message>) {
+    ) -> (SwarmHandler<StdRng>, broadcast::Receiver<Message>) {
         let (commands_tx, commands_rx) = mpsc::channel(1);
         let (pubsub_events_tx, pubsub_events_rx) = broadcast::channel(1);
-        let (chainsync_events_tx, _) = broadcast::channel(1);
         let config = create_libp2p_config(
             vec![],
             get_available_udp_port().unwrap(),
-            HashMap::from([(topic, max_data_size)]),
+            HashMap::from([(topic.clone(), max_data_size)]),
         );
 
-        let handler = SwarmHandler::new(
+        let mut handler = SwarmHandler::new(
             config,
             Era::genesis(),
             commands_tx,
             commands_rx,
-            pubsub_events_tx,
-            chainsync_events_tx,
-            OsRng,
+            StdRng::seed_from_u64(1),
         );
+        handler.handle_pubsub_command(PubSubCommand::AddSubscriber {
+            topics: [topic].into(),
+            events_tx: pubsub_events_tx,
+        });
 
         (handler, pubsub_events_rx)
     }
@@ -848,6 +838,32 @@ mod tests {
             pubsub_events_rx.try_recv().unwrap().data.len(),
             max_data_size
         );
+    }
+
+    #[tokio::test]
+    async fn a_burst_on_one_topic_leaves_another_topics_messages_alone() {
+        let transactions = lb_libp2p::gossipsub::IdentTopic::new("transactions").hash();
+        let proposals = lb_libp2p::gossipsub::IdentTopic::new("proposals").hash();
+        let (mut handler, _) = create_gossipsub_handler(transactions.clone(), 512);
+        handler
+            .max_data_size_by_topic
+            .insert(proposals.clone(), 512);
+        let (events_tx, mut proposal_events) = broadcast::channel(1);
+        handler.handle_pubsub_command(PubSubCommand::AddSubscriber {
+            topics: [proposals.clone()].into(),
+            events_tx,
+        });
+
+        handler.handle_gossipsub_event(gossipsub_message_event(proposals.clone(), 512));
+        for _ in 0..4 {
+            handler.handle_gossipsub_event(gossipsub_message_event(transactions.clone(), 512));
+        }
+
+        assert_eq!(proposal_events.try_recv().unwrap().topic, proposals);
+        assert!(matches!(
+            proposal_events.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     #[tokio::test]
@@ -946,14 +962,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn starts_with_more_initial_peers_than_the_commands_channel_holds() {
+        let (commands_tx, commands_rx) = mpsc::channel(1);
+        let config =
+            create_libp2p_config(vec![], get_available_udp_port().unwrap(), HashMap::new());
+        let mut handler = SwarmHandler::new(
+            config,
+            Era::genesis(),
+            commands_tx.clone(),
+            commands_rx,
+            StdRng::seed_from_u64(2),
+        );
+        let initial_peers = (1..=3)
+            .map(|port| {
+                format!("/ip4/127.0.0.1/udp/{port}/quic-v1")
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        let task = tokio::spawn(async move {
+            handler.run(initial_peers).await;
+        });
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_for_network_info(&commands_tx, |_| true),
+        )
+        .await
+        .expect("the swarm should reach its loop");
+
+        task.abort();
+    }
+
+    #[tokio::test]
     async fn forwards_exact_limit_outbound_data_after_successful_publish() {
         let topic = "transactions";
         let topic_hash = lb_libp2p::gossipsub::IdentTopic::new(topic).hash();
         let max_data_size = 512;
 
         let (bootstrap_commands_tx, bootstrap_commands_rx) = mpsc::channel(10);
-        let (bootstrap_pubsub_events_tx, _) = broadcast::channel(10);
-        let (bootstrap_chainsync_events_tx, _) = broadcast::channel(10);
         let bootstrap_config = create_libp2p_config(
             vec![],
             get_available_udp_port().unwrap(),
@@ -964,9 +1011,7 @@ mod tests {
             Era::genesis(),
             bootstrap_commands_tx.clone(),
             bootstrap_commands_rx,
-            bootstrap_pubsub_events_tx,
-            bootstrap_chainsync_events_tx,
-            OsRng,
+            StdRng::seed_from_u64(3),
         );
         bootstrap.handle_pubsub_command(PubSubCommand::Subscribe(topic.to_owned()));
         let bootstrap_peer_id = *bootstrap.swarm.swarm().local_peer_id();
@@ -984,7 +1029,6 @@ mod tests {
 
         let (peer_commands_tx, peer_commands_rx) = mpsc::channel(10);
         let (peer_pubsub_events_tx, mut peer_pubsub_events_rx) = broadcast::channel(10);
-        let (peer_chainsync_events_tx, _) = broadcast::channel(10);
         let peer_config = create_libp2p_config(
             vec![bootstrap_address.clone()],
             get_available_udp_port().unwrap(),
@@ -995,10 +1039,12 @@ mod tests {
             Era::genesis(),
             peer_commands_tx.clone(),
             peer_commands_rx,
-            peer_pubsub_events_tx,
-            peer_chainsync_events_tx,
-            OsRng,
+            StdRng::seed_from_u64(4),
         );
+        peer.handle_pubsub_command(PubSubCommand::AddSubscriber {
+            topics: [topic_hash.clone()].into(),
+            events_tx: peer_pubsub_events_tx,
+        });
         peer.handle_pubsub_command(PubSubCommand::Subscribe(topic.to_owned()));
         let peer_task = tokio::spawn(async move {
             peer.run(vec![bootstrap_address]).await;
@@ -1210,6 +1256,36 @@ mod tests {
         assert_eq!(handler.swarm.kademlia_discovered_peers(), []);
     }
 
+    /// A chain sync request the subscriber has no room for is refused at once,
+    /// so the peer isn't left waiting on it.
+    #[tokio::test]
+    async fn a_chain_sync_request_past_a_full_queue_is_refused() {
+        let mut handler = create_handler();
+        let (events_tx, mut events) = mpsc::channel(1);
+        handler.handle_chainsync_command(ChainSyncCommand::SetSubscriber { events_tx });
+        let (taken, mut taken_replies) = mpsc::channel(1);
+        let (refused, mut refused_replies) = mpsc::channel(1);
+
+        handler.handle_chainsync_event(lb_cryptarchia_sync::Event::TipRequest {
+            reply_sender: taken,
+        });
+        handler.handle_chainsync_event(lb_cryptarchia_sync::Event::TipRequest {
+            reply_sender: refused,
+        });
+
+        assert!(matches!(
+            events.try_recv(),
+            Ok(ChainSyncEvent::TipRequest { .. })
+        ));
+        assert!(taken_replies.try_recv().is_err());
+        assert!(matches!(
+            refused_replies.try_recv(),
+            Ok(ProviderResponse::Unavailable {
+                reason: TipResponseFailureReason::Unknown
+            })
+        ));
+    }
+
     #[tokio::test]
     async fn advertised_protocols_are_pruned_only_when_peer_is_no_longer_known() {
         let mut handler = create_handler();
@@ -1262,9 +1338,6 @@ mod tests {
         let (tx1, rx1) = mpsc::channel(10);
         txs.push(tx1.clone());
 
-        let (pubsub_events_tx, _) = broadcast::channel(10);
-        let (chainsync_events_tx, _) = broadcast::channel(10);
-
         let config =
             create_libp2p_config(vec![], get_available_udp_port().unwrap(), HashMap::new());
         let mut bootstrap_node = SwarmHandler::new(
@@ -1272,9 +1345,7 @@ mod tests {
             Era::genesis(),
             tx1.clone(),
             rx1,
-            pubsub_events_tx,
-            chainsync_events_tx,
-            OsRng,
+            StdRng::seed_from_u64(5),
         );
 
         let bootstrap_node_peer_id = *bootstrap_node.swarm.swarm().local_peer_id();
@@ -1319,8 +1390,6 @@ mod tests {
             txs.push(tx.clone());
 
             // Each node connects to the bootstrap node
-            let (pubsub_events_tx, _) = broadcast::channel(10);
-            let (chainsync_events_tx, _) = broadcast::channel(10);
 
             let config = create_libp2p_config(
                 vec![bootstrap_addr.clone()],
@@ -1332,9 +1401,7 @@ mod tests {
                 Era::genesis(),
                 tx.clone(),
                 rx,
-                pubsub_events_tx,
-                chainsync_events_tx,
-                OsRng,
+                StdRng::seed_from_u64(6),
             );
 
             let peer_id = *handler.swarm.swarm().local_peer_id();
@@ -1375,7 +1442,8 @@ mod tests {
                     .collect::<Vec<_>>();
 
                 if routing_table.len() >= NODE_COUNT - 1 {
-                    // This node's routing table is fully populated, mark for removal
+                    // This node's routing table is fully populated, mark for
+                    // removal
                     indices_to_remove.push(idx);
                     tracing::info!(
                         target: LOG_TARGET,
@@ -1425,21 +1493,12 @@ mod tests {
         init_tracing();
 
         let (tx, rx) = mpsc::channel(10);
-        let (pubsub_events_tx, _) = broadcast::channel(10);
-        let (chainsync_events_tx, _) = broadcast::channel(10);
 
         let config =
             create_libp2p_config(vec![], get_available_udp_port().unwrap(), HashMap::new());
 
-        let mut handler = SwarmHandler::new(
-            config,
-            Era::genesis(),
-            tx,
-            rx,
-            pubsub_events_tx,
-            chainsync_events_tx,
-            OsRng,
-        );
+        let mut handler =
+            SwarmHandler::new(config, Era::genesis(), tx, rx, StdRng::seed_from_u64(7));
 
         let remote_peer = PeerId::random();
         let remote_addr = format!(
@@ -1509,24 +1568,16 @@ mod tests {
         init_tracing();
 
         let (tx, rx) = mpsc::channel(10);
-        let (pubsub_events_tx, _) = broadcast::channel(10);
-        let (chainsync_events_tx, _) = broadcast::channel(10);
 
         let config =
             create_libp2p_config(vec![], get_available_udp_port().unwrap(), HashMap::new());
 
-        let mut handler = SwarmHandler::new(
-            config,
-            Era::genesis(),
-            tx,
-            rx,
-            pubsub_events_tx,
-            chainsync_events_tx,
-            OsRng,
-        );
+        let mut handler =
+            SwarmHandler::new(config, Era::genesis(), tx, rx, StdRng::seed_from_u64(8));
 
-        // A peer learned via discovery (Kademlia/Identify), i.e. NOT through our
-        // own `connect()` call, so there is no `pending_dials` entry for it.
+        // A peer learned via discovery (Kademlia/Identify), i.e. NOT through
+        // our own `connect()` call, so there is no `pending_dials`
+        // entry for it.
         let expected_peer = PeerId::random();
         let remote_addr = format!(
             "/ip4/127.0.0.1/udp/{}/quic-v1",
@@ -1576,20 +1627,11 @@ mod tests {
         init_tracing();
 
         let (tx, rx) = mpsc::channel(10);
-        let (pubsub_events_tx, _) = broadcast::channel(10);
-        let (chainsync_events_tx, _) = broadcast::channel(10);
 
         let config =
             create_libp2p_config(vec![], get_available_udp_port().unwrap(), HashMap::new());
-        let mut handler = SwarmHandler::new(
-            config,
-            Era::genesis(),
-            tx,
-            rx,
-            pubsub_events_tx,
-            chainsync_events_tx,
-            OsRng,
-        );
+        let mut handler =
+            SwarmHandler::new(config, Era::genesis(), tx, rx, StdRng::seed_from_u64(9));
 
         let expected_peers: Vec<(PeerId, Multiaddr)> = std::iter::repeat_with(|| {
             let peer_id = PeerId::random();
@@ -1627,20 +1669,11 @@ mod tests {
         init_tracing();
 
         let (tx, rx) = mpsc::channel(10);
-        let (pubsub_events_tx, _) = broadcast::channel(10);
-        let (chainsync_events_tx, _) = broadcast::channel(10);
 
         let config =
             create_libp2p_config(vec![], get_available_udp_port().unwrap(), HashMap::new());
-        let mut handler = SwarmHandler::new(
-            config,
-            Era::genesis(),
-            tx,
-            rx,
-            pubsub_events_tx,
-            chainsync_events_tx,
-            OsRng,
-        );
+        let mut handler =
+            SwarmHandler::new(config, Era::genesis(), tx, rx, StdRng::seed_from_u64(10));
 
         handler.bootstrap_kad_from_peers(&vec![]);
 

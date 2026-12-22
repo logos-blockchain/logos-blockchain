@@ -1,4 +1,4 @@
-use rand::{RngCore as _, SeedableRng as _};
+use rand::{Rng as _, SeedableRng as _};
 use rand_chacha::ChaCha20Rng;
 
 use crate::chacha20_seed;
@@ -31,7 +31,7 @@ impl Cipher {
 
     /// XORs two byte slices in-place.
     fn xor_in_place(a: &mut [u8], b: &[u8]) {
-        assert_eq!(a.len(), b.len());
+        assert_eq!(a.len(), b.len(), "XOR operands must have the same length");
         a.iter_mut().zip(b.iter()).for_each(|(x1, &x2)| *x1 ^= x2);
     }
 
@@ -121,8 +121,8 @@ mod tests {
         // because `Cipher` advances PRNG at each encryption.
         assert_ne!(xor_two_ciphers, xor_two_plains);
 
-        // Even if someone knows `plain1` "somehow" (while not knowing the seed),
-        // he can't recover `plain2` in the following way.
+        // Even if someone knows `plain1` "somehow" (while not knowing the
+        // seed), he can't recover `plain2` in the following way.
         let leaked_plain2 = xor(&plain1, &xor_two_ciphers);
         assert_ne!(leaked_plain2, plain2);
     }

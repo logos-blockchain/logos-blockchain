@@ -11,6 +11,7 @@ use lb_core::{
         transactions::genesis_tx::{ChainId, GenesisTime},
     },
 };
+use lb_ledger::{LedgerError, LedgerState, config::BlockRewardsConfig};
 use lb_time::{
     Epoch, Slot,
     era::{EpochLength, EraEntriesAfterGenesis, SlotDuration},
@@ -23,6 +24,7 @@ use era::GENESIS_EPOCH;
 pub use era::{EraDeclarations, EraScheduleError};
 
 use crate::config::{
+    cryptarchia::ledger_config_for_era,
     deployment::era::ruleset::{EraRuleset, v1},
     time::check_transition_periods,
 };
@@ -96,10 +98,12 @@ impl DeploymentSettings {
         genesis_block: GenesisBlock,
     ) -> Result<Self, InvalidDeployment> {
         // Before resolving the eras, which reads their epoch lengths.
-        eras.validate()?;
-        let (genesis_id, genesis_time) = (
+        let (genesis_derived, after_genesis_derived) = eras.validate()?;
+        let genesis_parameters = genesis_block.genesis_tx().genesis_parameters();
+        let (genesis_id, genesis_time, max_supply) = (
             genesis_block.header().id(),
-            genesis_block.genesis_tx().genesis_parameters().start_time,
+            genesis_parameters.start_time,
+            genesis_parameters.max_supply,
         );
         let eras_after_genesis = eras.eras_after_genesis();
         let mut era_digests = Vec::with_capacity(eras_after_genesis.len() + 1);
@@ -108,7 +112,24 @@ impl DeploymentSettings {
         // Called in activation order: the fork digest of an era is over the
         // digests of the eras up to it, and an era accepts the fork digests
         // of the eras before it until one refuses the transactions of those.
-        let mut definition = |first_epoch: Epoch, ruleset: &EraRuleset| {
+        let mut definition = |era: usize, first_epoch: Epoch, ruleset: &EraRuleset, derived| {
+            // The block rewards of every era follow the supply cap the genesis
+            // inscribes and the time the era's blocks take.
+            let EraRuleset::V1(parameters) = ruleset;
+            let block_rewards = BlockRewardsConfig::new(
+                parameters.cryptarchia.block_rewards,
+                max_supply,
+                parameters.time.slot_duration_in_seconds,
+                parameters.cryptarchia.slot_activation_coeff.get(),
+            )
+            .ok_or_else(|| {
+                InvalidDeployment::new(format!(
+                    "Era {era}: its block rewards cannot reward the blocks of a chain capped at \
+                     {max_supply}, the supply cap of the genesis, under its slot duration and \
+                     slot activation coefficient: a derived value does not fit, the scale of \
+                     the release's weight rounds down to zero, or a reward overflows an i128."
+                ))
+            })?;
             let digest = EraDigest::compute(first_epoch, ruleset);
             era_digests.push(digest);
             let fork_digest = ForkDigest::compute(genesis_id, era_digests.iter().copied());
@@ -120,23 +141,27 @@ impl DeploymentSettings {
             }
             accepted_fork_digests.push(fork_digest);
             previous_ruleset = Some(ruleset.clone());
-            EraDefinition {
+            Ok(EraDefinition {
                 ruleset: ruleset.clone(),
                 digest,
                 fork_digest,
                 accepted_fork_digests: AcceptedForkDigests::new(accepted_fork_digests.clone()),
-            }
+                block_rewards,
+                derived,
+            })
         };
-        let genesis = definition(GENESIS_EPOCH, eras.genesis_era());
-        let after_genesis = EraEntriesAfterGenesis::try_from_iter(eras_after_genesis.iter().map(
-            |(&first_epoch, ruleset)| {
-                (
-                    first_epoch,
-                    definition(Epoch::new(first_epoch.get()), ruleset),
-                )
-            },
-        ))
-        .expect("The resolved eras are as many as the declared ones.");
+        let genesis = definition(0, GENESIS_EPOCH, eras.genesis_era(), genesis_derived)?;
+        let after_genesis = eras_after_genesis
+            .iter()
+            .zip(after_genesis_derived)
+            .enumerate()
+            .map(|(index, ((&first_epoch, ruleset), derived))| {
+                definition(index + 1, Epoch::new(first_epoch.get()), ruleset, derived)
+                    .map(|definition| (first_epoch, definition))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let after_genesis = EraEntriesAfterGenesis::try_from_iter(after_genesis)
+            .expect("The resolved eras are as many as the declared ones.");
         let eras =
             EraSchedule::new(genesis_time.into(), genesis, after_genesis).map_err(|error| {
                 InvalidDeployment::new(format!("The eras cannot be resolved: {error}."))
@@ -160,6 +185,16 @@ impl DeploymentSettings {
         &self.genesis_block
     }
 
+    /// The ledger state this deployment's chain starts from: its genesis block
+    /// applied under the genesis era's parameters, or why the ledger rejects
+    /// it.
+    pub fn genesis_ledger_state(&self) -> Result<LedgerState, LedgerError<HeaderId>> {
+        let config = ledger_config_for_era(self.eras.genesis().parameters)
+            .expect("A loaded deployment has a consensus config for each of its eras.");
+        LedgerState::from_genesis_tx(self.genesis_block.genesis_tx().clone(), &config)
+            .map(|(state, _events)| state)
+    }
+
     /// The chain this deployment targets, read off the genesis inscription.
     #[must_use]
     pub fn chain_id(&self) -> ChainId {
@@ -167,6 +202,16 @@ impl DeploymentSettings {
             .genesis_tx()
             .genesis_parameters()
             .chain_id
+    }
+
+    /// The fork digest of every era of this deployment, era `n` at position
+    /// `n`.
+    #[must_use]
+    pub fn fork_digests(&self) -> Vec<ForkDigest> {
+        self.era_schedule()
+            .iter()
+            .map(|era| era.parameters.fork_digest)
+            .collect()
     }
 
     /// When this deployment's chain starts, read off the genesis inscription.
@@ -304,6 +349,10 @@ pub struct EraDefinition {
     pub fork_digest: ForkDigest,
     /// The fork digests a transaction may carry in this era.
     pub accepted_fork_digests: AcceptedForkDigests,
+    /// The block rewards of the era, on the supply cap of the genesis.
+    pub block_rewards: BlockRewardsConfig,
+    /// The values derived from its ruleset when the deployment loaded.
+    pub derived: v1::DerivedParameters,
 }
 
 impl SlotDuration for EraDefinition {
@@ -333,7 +382,7 @@ mod tests {
     use lb_chain_service::TipEra;
     use lb_core::era::{AcceptedForkDigests, ForkDigest};
     use lb_time::{Epoch, Era, Slot, era::EpochLength as _};
-    use lb_utils::{math::NonNegativeRatio, yaml::INCLUDE_TAG};
+    use lb_utils::{math::NonNegativeU32Ratio, yaml::INCLUDE_TAG};
     use serde_yaml::Value;
 
     use super::{
@@ -386,16 +435,17 @@ mod tests {
     ) -> Result<DeploymentSettings, InvalidDeployment> {
         let genesis = ruleset(|parameters| {
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, NonZero::new(20).unwrap())
+                NonNegativeU32Ratio::new(1, NonZero::new(20).unwrap())
                     .try_into()
                     .unwrap();
         });
         let short_epochs = ruleset(|parameters| {
             let cryptarchia = &mut parameters.cryptarchia;
             cryptarchia.security_param = NonZero::new(2).unwrap();
-            cryptarchia.slot_activation_coeff = NonNegativeRatio::new(1, NonZero::new(2).unwrap())
-                .try_into()
-                .unwrap();
+            cryptarchia.slot_activation_coeff =
+                NonNegativeU32Ratio::new(1, NonZero::new(2).unwrap())
+                    .try_into()
+                    .unwrap();
             cryptarchia.uncle_reference_window_in_block = 1;
             cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
@@ -413,6 +463,15 @@ mod tests {
     #[test]
     fn default_initialization() {
         drop(DeploymentSettings::default());
+    }
+
+    // The block must satisfy the ledger, the supply rule of Mantle Ledger
+    // Initialization included, or the node refuses to start.
+    #[test]
+    fn the_ledger_accepts_the_default_genesis_block() {
+        DeploymentSettings::default()
+            .genesis_ledger_state()
+            .expect("the ledger accepts the default genesis block");
     }
 
     #[test]
@@ -451,6 +510,100 @@ mod tests {
         let settings = DeploymentSettings::default();
         let as_str = serde_yaml::to_string(&settings).unwrap();
         let _recovered: DeploymentSettings = serde_yaml::from_str(&as_str).unwrap();
+    }
+
+    /// Why the default deployment fails to load once the field at `path` of
+    /// its genesis era holds `value`.
+    fn refusal_with_genesis_field(path: &[&str], value: impl Into<Value>) -> String {
+        let mut deployment = serde_yaml::to_value(DeploymentSettings::default()).unwrap();
+        let field = path
+            .iter()
+            .copied()
+            .fold(&mut deployment["eras"][0], |field, key| {
+                field.get_mut(key).unwrap()
+            });
+        *field = value.into();
+        serde_yaml::from_value::<DeploymentSettings>(deployment)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_deployment_with_a_blend_base_difficulty_below_2_to_the_16_fails_to_load() {
+        let reason = refusal_with_genesis_field(
+            &["cryptarchia", "pow_config", "blend", "base_difficulty"],
+            238u32,
+        );
+        assert!(
+            reason
+                .contains("Era 0: The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, p/2^238"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_deployment_with_an_ema_smoothing_factor_at_its_precision_fails_to_load() {
+        let reason = refusal_with_genesis_field(
+            &[
+                "cryptarchia",
+                "pow_config",
+                "reward",
+                "ema_smoothing_factor",
+            ],
+            10u64,
+        );
+        assert!(
+            reason.contains("EMA smoothing factor (10) must be below EMA smoothing precision (10)"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_deployment_with_a_reward_target_cap_at_most_its_floor_fails_to_load() {
+        // A cap of p/2^251 = 6, below the floor of ⌈9/(10 − 9)⌉ = 9.
+        let reason = refusal_with_genesis_field(
+            &["cryptarchia", "pow_config", "reward", "minimum_difficulty"],
+            251u32,
+        );
+        assert!(
+            reason
+                .contains("reward target cap (p/2^251) must be above the reward target floor (9)"),
+            "{reason}"
+        );
+    }
+
+    /// `C · β_max > 0` of the Blend core quota: without cover messages, `C` is
+    /// 0.
+    #[test]
+    fn a_deployment_without_cover_messages_fails_to_load() {
+        let reason = refusal_with_genesis_field(
+            &[
+                "blend",
+                "core",
+                "scheduler",
+                "cover",
+                "message_frequency_per_round",
+                "numerator",
+            ],
+            0u32,
+        );
+        assert!(reason.contains("0/1 must lie above 0."), "{reason}");
+    }
+
+    #[test]
+    fn a_later_era_with_a_blend_damping_denominator_above_4_is_refused() {
+        let later = ruleset(|parameters| {
+            let blend = &mut parameters.cryptarchia.pow_config.blend;
+            blend.damping_num = NonZero::new(1).unwrap();
+            blend.damping_den_offset = 4;
+        });
+        let reason = deployment([(0, ruleset(|_| ())), (10, later)])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("Era 1: The Blend PoW damping denominator `BLEND_DAMPING_DEN`, 1 + 4"),
+            "{reason}"
+        );
     }
 
     #[test]
@@ -528,7 +681,8 @@ mod tests {
     fn a_deployment_that_changes_the_era_of_the_tip_is_refused() {
         let two_eras = two_eras();
         let era_1 = two_eras.era_schedule().get(Era::new(1)).unwrap();
-        // A tip in era 1, a slot the default deployment gives to the genesis era.
+        // A tip in era 1, a slot the default deployment gives to the genesis
+        // era.
         let tip_era = TipEra {
             slot: era_1.first_slot,
             fork_digest: era_1.parameters.fork_digest,
@@ -565,8 +719,7 @@ mod tests {
         let mut changed = settings.clone();
         changed
             .update_genesis_era_parameters(|parameters| {
-                let reward = &mut parameters.cryptarchia.pow_config.reward;
-                reward.slot_window = reward.slot_window.checked_add(1).unwrap();
+                parameters.cryptarchia.pow_config.blend.damping_den_offset += 1;
             })
             .unwrap();
         let genesis_fork_digest = |settings: &DeploymentSettings| {

@@ -1,10 +1,9 @@
-use core::fmt::Debug;
+use core::{fmt::Debug, num::NonZeroUsize};
 use std::sync::LazyLock;
 
-use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, DecodeError};
+use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_blend_crypto::pseudo_random_sized_bytes;
 use lb_groth16::{fr_from_bytes, fr_from_bytes_unchecked, fr_to_bytes};
-use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -25,23 +24,20 @@ pub enum Error {
         // `Some` if the provided index is less than the membership size, `None` otherwise, since
         // we skip computing the expected index if the provided one would fail regardless of the
         // calculated value because it's too large.
-        expected: Option<u64>,
-        provided: u64,
+        expected: Option<usize>,
+        provided: usize,
     },
-    #[error("Overflow when verifying PoSel.")]
-    Overflow,
     #[error("Key nullifier mismatch. Expected {expected}, provided {provided}.")]
     KeyNullifierMismatch { expected: ZkHash, provided: ZkHash },
     #[error("Invalid input: {0}.")]
     InvalidInput(Box<dyn core::error::Error>),
     #[error("Proof of Selection verification failed.")]
     Verification,
-    #[error("Empty membership.")]
-    EmptyMembershipSet,
 }
 
 /// A Proof of Selection as described in the Blend spec: <https://lip.logos.co/blockchain/raw/blend-protocol.html#proof-of-selection>.
-#[derive(Clone, Debug, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, BinaryDecode)]
+#[decode(try_from = "[u8; PROOF_OF_SELECTION_SIZE]")]
 pub struct ProofOfSelection {
     #[serde(with = "lb_groth16::serde::serde_fr")]
     selection_randomness: ZkHash,
@@ -50,23 +46,15 @@ pub struct ProofOfSelection {
 impl ProofOfSelection {
     /// Returns the index the Proof of Selection refers to, for the provided
     /// membership size.
-    pub fn expected_index(&self, membership_size: usize) -> Result<usize, Error> {
-        if membership_size == 0 {
-            return Err(Error::EmptyMembershipSet);
-        }
+    #[must_use]
+    pub fn expected_index(&self, membership_size: NonZeroUsize) -> usize {
         // Condition 1: https://lip.logos.co/blockchain/raw/blend-protocol.html#proof-of-selection
         let selection_randomness_bytes = fr_to_bytes(&self.selection_randomness);
-        let pseudo_random_output: u64 = {
-            let pseudo_random_output_bytes =
-                pseudo_random_sized_bytes::<8>(&DOMAIN_SEPARATION_TAG, &selection_randomness_bytes);
-            let pseudo_random_biguint = BigUint::from_bytes_le(&pseudo_random_output_bytes[..]);
-            pseudo_random_biguint
-                .try_into()
-                .map_err(|_| Error::Overflow)?
-        };
-        (pseudo_random_output % u64::try_from(membership_size).map_err(|_| Error::Overflow)?)
-            .try_into()
-            .map_err(|_| Error::Overflow)
+        let pseudo_random_output = usize::from_le_bytes(pseudo_random_sized_bytes::<8>(
+            &DOMAIN_SEPARATION_TAG,
+            &selection_randomness_bytes,
+        ));
+        pseudo_random_output % membership_size
     }
 
     pub fn verify(
@@ -77,16 +65,16 @@ impl ProofOfSelection {
             total_membership_size,
         }: &VerifyInputs,
     ) -> Result<VerifiedProofOfSelection, Error> {
-        if expected_node_index >= total_membership_size {
+        if *expected_node_index >= total_membership_size.get() {
             return Err(Error::IndexMismatch {
                 expected: None,
                 provided: *expected_node_index,
             });
         }
-        let final_index = self.expected_index(*total_membership_size as usize)?;
-        if final_index != *expected_node_index as usize {
+        let final_index = self.expected_index(*total_membership_size);
+        if final_index != *expected_node_index {
             return Err(Error::IndexMismatch {
-                expected: Some(final_index as u64),
+                expected: Some(final_index),
                 provided: *expected_node_index,
             });
         }
@@ -137,22 +125,8 @@ impl BinaryEncode for ProofOfSelection {
     }
 }
 
-impl BinaryDecode for ProofOfSelection {
-    type Context = ();
-
-    fn decode<'input>(
-        input: &'input [u8],
-        (): &Self::Context,
-    ) -> Result<(&'input [u8], Self), DecodeError> {
-        let (rest, value) = <[u8; _]>::decode(input, &())?;
-        let proof = Self::try_from(value)
-            .map_err(|_| DecodeError::invalid_value::<Self>("not a valid proof of selection"))?;
-        Ok((rest, proof))
-    }
-}
-
 /// A verified Proof of Selection.
-#[derive(Clone, Debug, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, BinaryEncode)]
 pub struct VerifiedProofOfSelection(ProofOfSelection);
 
 impl VerifiedProofOfSelection {
@@ -165,7 +139,8 @@ impl VerifiedProofOfSelection {
 
     /// Returns the index the Proof of Selection refers to, for the provided
     /// membership size.
-    pub fn expected_index(&self, membership_size: usize) -> Result<usize, Error> {
+    #[must_use]
+    pub fn expected_index(&self, membership_size: NonZeroUsize) -> usize {
         self.0.expected_index(membership_size)
     }
 
@@ -202,16 +177,6 @@ impl AsRef<ProofOfSelection> for VerifiedProofOfSelection {
 impl PartialEq<ProofOfSelection> for VerifiedProofOfSelection {
     fn eq(&self, other: &ProofOfSelection) -> bool {
         self.0 == *other
-    }
-}
-
-impl BinaryEncode for VerifiedProofOfSelection {
-    fn encoded_length(&self) -> usize {
-        self.0.encoded_length()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        self.0.encode_into(out);
     }
 }
 

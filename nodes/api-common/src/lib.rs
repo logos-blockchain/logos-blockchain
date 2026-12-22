@@ -4,17 +4,8 @@ use std::collections::BTreeMap;
 use time::UtcDateTime;
 
 pub mod bodies;
-pub mod metrics;
 pub mod paths;
-#[cfg(feature = "profiling")]
-pub mod pprof;
 pub mod queries;
-pub mod settings;
-
-#[cfg(all(feature = "profiling", target_os = "windows"))]
-compile_error!(
-    "The `profiling` feature is not supported on Windows since `pprof` is not available."
-);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 pub struct TimeInfo {
@@ -64,12 +55,23 @@ mod rfc3339_utc {
 
 /// This maximum blocks stream chunk size is a happy medium between performance
 /// and memory use
-pub const MAX_BLOCKS_STREAM_CHUNK_SIZE: usize = 1_000;
+pub const MAX_BLOCKS_STREAM_CHUNK_SIZE: NonZero<usize> = NonZero::new(1_000).unwrap();
 /// This is a safe default chunk size for streaming blocks, allowing for
 /// efficient delivery without overburdening the server or client.
-pub const DEFAULT_BLOCKS_STREAM_CHUNK_SIZE: usize = 100;
+pub const DEFAULT_BLOCKS_STREAM_CHUNK_SIZE: NonZero<usize> = NonZero::new(100).unwrap();
 /// 200 years worth of blocks if 1 is produced every 10s
-pub const MAX_BLOCKS_STREAM_BLOCKS: usize = 630_720_000;
+pub const MAX_BLOCKS_STREAM_BLOCKS: NonZero<usize> = NonZero::new(630_720_000).unwrap();
 /// This is a safe default number of blocks to present the canonical chain
 /// at the tip but not too much to overburden a client.
-pub const DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM: usize = 100;
+pub const DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM: NonZero<usize> = NonZero::new(100).unwrap();
+
+#[must_use]
+pub const fn default_max_body_size() -> usize {
+    // This has to allow for JSON object bytes, which is larger than the actual
+    // payload data size. Typical JSON overhead for binary data:
+    // - Base64 encoding: ~1.33× (33% increase).
+    // - JSON structure (quotes, braces, commas): adds 10-20% typically.
+    // - Combined realistic overhead: ~1.5-1.6× for Base64-encoded binary data
+    //   in JSON.
+    10 * 1024 * 1024
+}

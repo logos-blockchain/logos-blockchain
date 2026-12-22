@@ -5,7 +5,6 @@ use lb_libp2p::{
     libp2p::kad::{self, PeerInfo, ProgressStep, QueryId},
 };
 use lb_log_targets::network_service;
-use rand::RngCore;
 use tokio::sync::oneshot;
 
 use crate::backends::libp2p::swarm::SwarmHandler;
@@ -23,7 +22,7 @@ pub enum DiscoveryCommand {
         reply: oneshot::Sender<HashSet<PeerId>>,
     },
     DumpRoutingTable {
-        reply: oneshot::Sender<HashMap<u32, Vec<PeerId>>>,
+        reply: oneshot::Sender<HashMap<usize, Vec<PeerId>>>,
     },
 }
 
@@ -33,7 +32,7 @@ pub struct PendingQueryData {
     accumulated_results: Vec<PeerInfo>,
 }
 
-impl<R: Clone + Send + RngCore + 'static> SwarmHandler<R> {
+impl<R: rand::Rng + rand::SeedableRng + Send + 'static> SwarmHandler<R> {
     pub(super) fn bootstrap_kad_from_peers(&mut self, initial_peers: &Vec<Multiaddr>) {
         for peer_addr in initial_peers {
             if let Some(Protocol::P2p(peer_id_bytes)) = peer_addr.iter().last() {

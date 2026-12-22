@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     env,
     fmt::Debug,
-    hash::BuildHasher,
     num::NonZero,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicUsize},
@@ -12,12 +11,13 @@ use std::{
 pub use blockchain_test_support::runtime_info::{NodeWalletKey, NodeWalletKeyRole};
 use cucumber::World;
 use educe::Educe;
+use lb_api_common::bodies::wallet::transfer_funds::WalletTransferFundsRequestBody;
 use lb_binary_codec::bincode::DeserializeOp as _;
 use lb_core::{
     era::ForkDigest,
     header::HeaderId,
     mantle::{
-        GenesisTime, SignedOps, Utxo,
+        GenesisTime, SignedOps,
         ledger::verification_mode::StandardMode,
         transactions::{
             hash::TxHash,
@@ -25,15 +25,18 @@ use lb_core::{
         },
     },
 };
-use lb_http_api_common::bodies::wallet::transfer_funds::WalletTransferFundsRequestBody;
-use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_key_management_system_service::keys::{UnsecuredZkKey, ZkPublicKey};
 use lb_libp2p::{Multiaddr, PeerId};
 use lb_node::config::RunConfig;
 use lb_testing_framework::{
-    LbcClusterBackend, LbcEnv, LbcK8sManualCluster, LbcScenario, NodeHttpClient, ScenarioBuilder,
+    LbcClusterBackend, LbcEnv, LbcScenario, NodeHttpClient, ScenarioBuilder,
     ScenarioBuilderExt as _,
-    configs::{deployment::SdpFundingConfig, wallet::WalletAccount},
-    env::set_default_env,
+    configs::{
+        deployment::{
+            CucumberParameterSet, EraBoundarySchedule, NodeBinaryProfile, SdpFundingConfig,
+        },
+        wallet::WalletAccount,
+    },
     get_reserved_available_udp_port, workloads,
 };
 use testing_framework_core::{
@@ -46,7 +49,8 @@ use tracing::warn;
 use crate::{
     BIN_PATH_RELEASE,
     common::wallet::{
-        TrackedWalletKeys, TrackedWalletKeysBySource, TrackedWallets, WalletDiagnostics,
+        GenesisNotes, TrackedWalletKeys, TrackedWalletKeysBySource, TrackedWallets,
+        WalletDiagnostics, record_note_openings,
         scanner::{
             ScannerSeed, SharedWalletScannerState, WalletScannerRuntime, WalletScannerState,
             build_fork_group_scanner_configs, start_wallet_scanners, wait_for_scanner_catch_up,
@@ -63,6 +67,7 @@ use crate::{
         deployment::{LocalDeployment, LocalImplementation, runtime_info::NodeRuntimeInfoSource},
         error::{StepError, StepResult},
         fee_reserve::{SCENARIO_FEE_ACCOUNT_NAME, ScenarioFeeState},
+        k8s,
         steps::{
             nodes::{BlendRelayRegistry, restore_all_blend_reachability},
             tokio_console::profile::TokioConsoleProfile,
@@ -244,6 +249,8 @@ pub struct ScenarioLifecycle {
     /// Resolved genesis time for this Cucumber scenario attempt. It is set in
     /// the scenario hook and reused by every deployment build or rebuild.
     pub genesis_time: Option<GenesisTime>,
+    pub node_binary_profile: Option<NodeBinaryProfile>,
+    pub explicit_genesis_time: bool,
     /// Base directory for scenario artifacts like logs and generated configs.
     pub scenario_base_dir: PathBuf,
     /// Cucumber scenario name used in scenario-local diagnostic artifacts.
@@ -269,10 +276,16 @@ pub struct ScenarioLifecycle {
 pub struct ChainParameters {
     /// Manual: List of genesis block UTXOs allocated in the genesis
     /// configuration.
-    pub genesis_block_utxos: Vec<Utxo>,
+    pub genesis_block_utxos: GenesisNotes,
     /// Manual: Header id of the locally generated genesis block, when the
     /// cluster deployment carries one.
     pub genesis_block_id: Option<HeaderId>,
+    /// A finalized source-era block whose ancestry must survive the transition.
+    pub era_boundary_finalized_anchor: Option<HeaderId>,
+    /// Node prepared with an empty local runtime before joining an active era.
+    pub era_boundary_fresh_late_joiner: Option<String>,
+    /// Runtime directories present before a late joiner is launched.
+    pub era_boundary_late_joiner_prior_runtime_dirs: Vec<String>,
     /// Manual: List of genesis tokens allocated to wallets accounts.
     pub genesis_tokens: Vec<GenesisTokens>,
     /// Effective epoch length, populated from the first launched node's
@@ -302,7 +315,7 @@ pub struct ClusterState {
 
     /// Manual: Optional k8s manual cluster instance for scenarios that use the
     /// k8s deployer.
-    pub k8s_manual_cluster: Option<LbcK8sManualCluster>,
+    pub k8s_manual_cluster: Option<k8s::ManualCluster>,
     /// Manual: Pending manual-cluster build recipe used to rebuild the local
     /// cluster when deployment-shape steps change before any nodes start.
     pub manual_cluster_spec: Option<ManualClusterSpec>,
@@ -317,6 +330,8 @@ pub struct ClusterState {
     /// Manual: Number of leading nodes declared as blend providers in the
     /// generated deployment. Defaults to all nodes when unset.
     pub blend_core_nodes: Option<usize>,
+    /// Selected shared Cryptarchia parameter profile for generated deployments.
+    pub cucumber_parameter_set: Option<CucumberParameterSet>,
     /// Manual: Mapping of logical node names to their corresponding libp2p peer
     /// IDs.
     pub node_peer_ids: HashMap<String, PeerId>,
@@ -496,6 +511,8 @@ pub struct NodeStartupConfig {
     /// Manual: If set, nodes use a `DeploymentSettings` loaded from disk
     /// bypassing generated genesis/test deployment.
     pub deployment_config_override_path: Option<PathBuf>,
+    /// Optional consecutive-era fixture for normal era-boundary Cucumber tests.
+    pub era_boundary_schedule: Option<EraBoundarySchedule>,
     /// Manual: Whether to have dynamically started nodes join the external
     /// network
     pub join_external_network: Option<bool>,
@@ -544,7 +561,7 @@ pub struct WalletRegistry {
     pub wallet_info: WalletInfoMap,
     /// Manual: Mapping of wallet account indices to their corresponding wallet
     /// account in the cluster.
-    pub wallet_accounts: HashMap<usize, WalletAccount>,
+    pub wallet_accounts: HashMap<u64, WalletAccount>,
     /// Manual: Public keys of wallet accounts whose secret keys are
     /// provisioned into node KMS configs at cluster build time.
     ///
@@ -1006,7 +1023,7 @@ impl Debug for CucumberWorld {
 pub struct GenesisTokens {
     /// The account index in the genesis tokens that this allocation corresponds
     /// to.
-    pub account_index: usize,
+    pub account_index: u64,
     /// The number of tokens allocated to this account in the genesis
     /// configuration.
     pub token_count: usize,
@@ -1119,6 +1136,8 @@ pub struct NodeInfo {
     /// Name assigned to the node by TF.
     pub runtime_name: String,
     pub client: NodeHttpClient,
+    /// Security parameter in the effective configuration used at startup.
+    pub cryptarchia_security_param: Option<NonZero<u32>>,
     /// Chain height vs. hash at that height
     pub chain_info: ChainInfoMap,
     /// The wallets associated with this node.
@@ -1362,15 +1381,29 @@ impl CucumberWorld {
             .unwrap_or_default();
 
         let mut wallet_keys = TrackedWalletKeysBySource::new();
-        for (wallet_name, public_key) in wallets {
-            wallet_keys.add_wallet(&group_key, wallet_name, *public_key);
+        // The scanner derives nullifiers and proves with the secret key, so
+        // node funding wallets are not tracked.
+        for (wallet_name, _public_key) in wallets {
+            let Some(WalletType::User { wallet_account }) = self
+                .wallet_registry
+                .wallet_info
+                .get(wallet_name)
+                .map(|wallet| &wallet.wallet_type)
+            else {
+                continue;
+            };
+            wallet_keys.add_wallet(
+                &group_key,
+                wallet_name,
+                UnsecuredZkKey::new(*wallet_account.secret_key.as_fr()),
+            );
         }
 
         if let Some(fee_wallet_account) = self.wallet_registry.fee_state.wallet_account.clone() {
             wallet_keys.add_wallet(
                 &group_key,
                 SCENARIO_FEE_ACCOUNT_NAME,
-                fee_wallet_account.public_key(),
+                UnsecuredZkKey::new(*fee_wallet_account.secret_key.as_fr()),
             );
         }
 
@@ -1530,7 +1563,7 @@ impl CucumberWorld {
         self.ensure_expected_deployer(expected)?;
 
         if expected.requires_local_node_binary() && self.cluster.implementation.is_logos() {
-            Self::ensure_local_node_binary()?;
+            self.ensure_local_node_binary()?;
         }
 
         Ok(())
@@ -1563,7 +1596,7 @@ impl CucumberWorld {
             .with_backend(match expected {
                 DeployerKind::Local => LbcClusterBackend::Local,
                 DeployerKind::Compose => LbcClusterBackend::Compose,
-                DeployerKind::K8s => LbcClusterBackend::K8s,
+                DeployerKind::K8s => k8s::cluster_backend(),
             });
 
         builder = builder.with_run_duration(Duration::from_secs(duration_secs));
@@ -1603,7 +1636,7 @@ impl CucumberWorld {
         Ok(())
     }
 
-    fn ensure_local_node_binary() -> Result<(), StepError> {
+    fn ensure_local_node_binary(&self) -> Result<(), StepError> {
         if host_node_binary_from_env_var_available() {
             return Ok(());
         }
@@ -1612,12 +1645,14 @@ impl CucumberWorld {
             return Ok(());
         }
 
+        if self.lifecycle.node_binary_profile == Some(NodeBinaryProfile::TokioConsole) {
+            // The profiling build is resolved independently from the CI release
+            // binary.
+            return Ok(());
+        }
+
         let default_binary = ci_node_binary_path().ok_or_else(missing_node_binary_error)?;
-        warn_if_overriding_invalid_node_binary(&default_binary);
-        let default_binary_display = default_binary.display().to_string();
-
-        set_default_env(LOGOS_BLOCKCHAIN_NODE_BIN, &default_binary_display);
-
+        warn_if_invalid_node_binary_override(&default_binary);
         Ok(())
     }
 
@@ -1853,7 +1888,7 @@ impl CucumberWorld {
             .len()
     }
 
-    pub fn missing_observed_transaction_hashes<S: BuildHasher>(
+    pub fn missing_observed_transaction_hashes<S>(
         &self,
         expected: &HashSet<TxHash, S>,
     ) -> Vec<TxHash> {
@@ -1985,6 +2020,8 @@ impl CucumberWorld {
                         wallet.wallet_name, wallet.node_name
                     ),
                 })??;
+        // A scanned wallet adopts the note once it knows its opening.
+        record_note_openings([response.recipient_note]);
 
         Ok(response.hash)
     }
@@ -2171,14 +2208,14 @@ fn ci_node_binary_path() -> Option<PathBuf> {
     None
 }
 
-fn warn_if_overriding_invalid_node_binary(path: &Path) {
+fn warn_if_invalid_node_binary_override(path: &Path) {
     if env::var_os(LOGOS_BLOCKCHAIN_NODE_BIN).is_none() {
         return;
     }
 
     warn!(
         target: TARGET,
-        "'{LOGOS_BLOCKCHAIN_NODE_BIN:?}' does not point to a valid file, overriding it to '{}'.",
+        "'{LOGOS_BLOCKCHAIN_NODE_BIN:?}' does not point to a valid file; falling back to '{}'.",
         path.display()
     );
 }
@@ -2237,12 +2274,12 @@ fn wallet_info_display(wallet_info: &WalletInfoMap) -> String {
     format!("WalletInfoMap({})", wallets.join(", "))
 }
 
-fn wallet_accounts_display(wallet_accounts: &HashMap<usize, WalletAccount>) -> String {
+fn wallet_accounts_display(wallet_accounts: &HashMap<u64, WalletAccount>) -> String {
     let accounts: Vec<_> = wallet_accounts
         .iter()
         .map(|(k, v)| format!("'{k}: {:?} {:?} {:?}'", v.label, v.value, v.secret_key))
         .collect();
-    format!("HashMap<usize, WalletAccount>({})", accounts.join(", "))
+    format!("HashMap<u64, WalletAccount>({})", accounts.join(", "))
 }
 
 fn wallet_utxos_by_block_display(wallet_diagnostics: &WalletDiagnostics) -> String {

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     num::{NonZeroU64, NonZeroUsize},
     sync::{
         Arc,
@@ -10,8 +10,11 @@ use std::{
 
 use async_trait::async_trait;
 use common_http_client::ApiBlock;
-use lb_core::mantle::ops::OpRef;
-use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_core::mantle::{
+    notes::{NoteNullifier, derive_note_nullifier},
+    ops::OpRef,
+    traits::GenesisTx as _,
+};
 use lb_node::HeaderId;
 use testing_framework_app::AppHostEnv;
 use testing_framework_core::scenario::{DynError, Expectation, RunContext};
@@ -21,7 +24,8 @@ use tokio::{sync::broadcast, time::sleep};
 use super::workload::{SubmissionPlan, limited_user_count, submission_plan};
 use crate::workloads::LbcRunContextExt as _;
 
-const MIN_INCLUSION_RATIO: f64 = 0.5;
+/// At least one in this many submitted transactions must be included: half.
+const MIN_INCLUSION_DIVISOR: u64 = 2;
 const CATCHUP_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_CATCHUP_WAIT: Duration = Duration::from_mins(1);
 
@@ -42,6 +46,8 @@ struct CaptureState {
 enum TxExpectationError {
     #[error("transaction workload requires seeded accounts")]
     MissingAccounts,
+    #[error("transaction workload requires a genesis block")]
+    MissingGenesisBlock,
     #[error("transaction workload planned zero transactions")]
     NoPlannedTransactions,
     #[error("transaction inclusion expectation not captured")]
@@ -139,7 +145,7 @@ impl Expectation<AppHostEnv> for TxInclusionExpectation {
             .as_ref()
             .ok_or(TxExpectationError::NotCaptured)?;
 
-        let required = ((state.expected as f64) * MIN_INCLUSION_RATIO).ceil() as u64;
+        let required = state.expected.div_ceil(MIN_INCLUSION_DIVISOR);
         let observed = wait_for_required_inclusions(state, required, ctx).await;
         report_inclusion_result(observed, required, state.expected)
     }
@@ -190,7 +196,7 @@ async fn wait_for_required_inclusions(
 fn build_capture_plan(
     expectation: &TxInclusionExpectation,
     ctx: &RunContext<AppHostEnv>,
-) -> Result<(SubmissionPlan, HashSet<ZkPublicKey>), DynError> {
+) -> Result<(SubmissionPlan, HashSet<NoteNullifier>), DynError> {
     let wallet_accounts = ctx
         .lbc_deployment()?
         .config()
@@ -204,13 +210,31 @@ fn build_capture_plan(
     let available = limited_user_count(expectation.user_limit, wallet_accounts.len());
     let plan = submission_plan(expectation.txs_per_block, ctx, available)?;
 
-    let wallet_pks = wallet_accounts
+    // Outputs are commitments, so a transaction of a tracked account is the
+    // one spending its genesis notes.
+    let wallet_keys = wallet_accounts
         .into_iter()
         .take(plan.transaction_count)
-        .map(|account| account.secret_key.to_public_key())
+        .map(|account| (account.secret_key.to_public_key(), account.secret_key))
+        .collect::<HashMap<_, _>>();
+    let deployment = ctx.lbc_deployment()?;
+    let genesis_block = deployment
+        .config()
+        .genesis_block
+        .as_ref()
+        .ok_or(TxExpectationError::MissingGenesisBlock)?;
+    let wallet_nullifiers = genesis_block
+        .genesis_tx()
+        .initial_notes()
+        .iter()
+        .filter_map(|note| {
+            wallet_keys.get(&note.public_key).map(|secret_key| {
+                derive_note_nullifier(&note.commitment(), &secret_key.nullifier_key())
+            })
+        })
         .collect::<HashSet<_>>();
 
-    Ok((plan, wallet_pks))
+    Ok((plan, wallet_nullifiers))
 }
 
 const fn catchup_wait_budget(_ctx: &RunContext<AppHostEnv>) -> Duration {
@@ -221,7 +245,7 @@ const fn catchup_wait_budget(_ctx: &RunContext<AppHostEnv>) -> Duration {
 
 fn capture_tx_outputs(
     block: &ApiBlock,
-    tracked_accounts: &HashSet<ZkPublicKey>,
+    tracked_accounts: &HashSet<NoteNullifier>,
     observed: &AtomicU64,
 ) {
     for tx in &block.transactions {
@@ -229,10 +253,10 @@ fn capture_tx_outputs(
             let OpRef::Transfer(transfer) = op else {
                 continue;
             };
-            for note in &transfer.outputs {
-                if tracked_accounts.contains(&note.pk) {
+            for nullifier in &transfer.inputs {
+                if tracked_accounts.contains(nullifier) {
                     observed.fetch_add(1, Ordering::Relaxed);
-                    tracing::debug!(pk = ?note.pk, "tx inclusion observed account output");
+                    tracing::debug!(?nullifier, "tx inclusion observed account input");
                     break;
                 }
             }

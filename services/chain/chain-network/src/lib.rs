@@ -1,5 +1,6 @@
 pub mod api;
 mod bootstrap;
+mod ingestion;
 mod mempool;
 mod metrics;
 pub mod network;
@@ -7,20 +8,16 @@ mod relays;
 mod sync;
 
 use core::{fmt::Debug, num::NonZeroUsize, pin::pin};
-use std::{
-    fmt::Display,
-    hash::Hash,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, fmt::Display, hash::Hash};
 
 use bootstrap::ibd::ChainNetworkIbdBlockProcessor;
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
 use lb_chain_service::{
-    AppliedBlock,
-    api::{CryptarchiaServiceApi, CryptarchiaServiceData},
+    AppliedBlock, BlockWithVerifiedHeader, VerifiedBlockHeader,
+    api::{ApiError, CryptarchiaServiceApi, CryptarchiaServiceData},
 };
 use lb_core::{
-    block::{Block, BlockTransactions, Proposal, verify_header_alone, verify_header_signature},
+    block::{Block, BlockLimits, BlockTransactions, Proposal},
     header::HeaderId,
     mantle::{
         ledger::verification_mode::StandardMode,
@@ -35,7 +32,7 @@ use lb_cryptarchia_engine::EraSchedule;
 pub use lb_cryptarchia_engine::{Epoch, Slot};
 pub use lb_ledger::EpochState;
 use lb_log_targets::chain;
-use lb_network_service::NetworkService;
+use lb_network_service::{NetworkService, message::ChainSyncEvent};
 use lb_services_utils::wait_until_services_are_ready;
 use lb_storage_service::StorageService;
 use lb_time_service::{TimeService, api::TimeServiceApi};
@@ -43,7 +40,7 @@ use lb_tx_service::{
     TxMempoolService, backend::RecoverableMempool,
     network::NetworkAdapter as MempoolNetworkAdapter, storage::MempoolStorageAdapter,
 };
-use lb_utils::{bounded::BoundedError, math::NonNegativeRatio, tokio::task::spawn};
+use lb_utils::{bounded::BoundedError, math::ProperU32Fraction, tokio::task::spawn};
 use network::NetworkAdapter;
 use overwatch::{
     DynError, OpaqueServiceResourcesHandle,
@@ -55,12 +52,10 @@ use overwatch::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::{
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, oneshot},
     task::JoinHandle,
-    time::sleep,
 };
-use tracing::{Level, debug, error, info, instrument, span, trace, warn};
-use tracing_futures::Instrument as _;
+use tracing::{Instrument as _, Level, debug, error, info, instrument, span, trace};
 
 pub use crate::{
     bootstrap::config::{BootstrapConfig, IbdConfig},
@@ -68,32 +63,27 @@ pub use crate::{
 };
 use crate::{
     bootstrap::ibd::InitialBlockDownload,
+    ingestion::{BlockIngestion, IngestionHandle},
     mempool::{MempoolAdapter as MempoolAdapterTrait, adapter::MempoolAdapter},
     relays::ChainNetworkRelays,
     sync::{
         orphan_handler::OrphanBlocksDownloader,
-        tip_poll::{PolledTip, TipPollParams, poll_peer_tips_if_behind},
+        tip_poll::{TipPollParams, poll_peer_tips_if_behind},
     },
 };
 
 const SERVICE_ID: &str = "ChainNetwork";
 
 pub(crate) const LOG_TARGET: &str = chain::network::ROOT;
-const FUTURE_BLOCK_MAX_RETRIES: usize = 3;
-const FUTURE_BLOCK_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Error)]
 pub enum Error {
     #[error(transparent)]
-    Cryptarchia(#[from] lb_chain_service::api::ApiError),
+    Cryptarchia(#[from] ApiError),
     #[error("Serialization error: {0}")]
     Serialisation(#[from] lb_binary_codec::bincode::Error),
     #[error("Invalid block: {0}")]
     InvalidBlock(String),
-    #[error("Header is not valid on its own: {0}")]
-    InvalidHeader(#[from] lb_core::block::HeaderError),
-    #[error("Invalid block header signature")]
-    InvalidSignature,
     #[error("No combination of candidate transactions reproduces the block root")]
     NoMatchingReconstruction,
     #[error("Reference {index} ({prefix}) matches no local transaction")]
@@ -104,6 +94,8 @@ pub enum Error {
     Mempool(String),
     #[error("Block header id not found: {0}")]
     HeaderIdNotFound(HeaderId),
+    #[error("The initial block download is still running")]
+    InitialBlockDownloadRunning,
     #[error(transparent)]
     BoundedError(#[from] BoundedError),
 }
@@ -111,17 +103,17 @@ pub enum Error {
 impl From<lb_core::block::Error> for Error {
     fn from(e: lb_core::block::Error) -> Self {
         match e {
-            lb_core::block::Error::Signature => Self::InvalidSignature,
-            lb_core::block::Error::Serialisation(_)
-            | lb_core::block::Error::Header(_)
+            lb_core::block::Error::Header(_)
             | lb_core::block::Error::BodyRootMismatch
-            | lb_core::block::Error::KeyMismatch
             | lb_core::block::Error::BoundedError(_)
             | lb_core::block::Error::ContentTooBig { .. } => Self::InvalidBlock(e.to_string()),
         }
     }
 }
 
+/// What other services ask of chain-network. They are to ask only once it's
+/// ready, which it is when the initial block download is done: until then,
+/// every message is refused.
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
@@ -140,7 +132,7 @@ pub enum Message<Tx> {
 #[derive(Debug, Clone)]
 pub struct ChainNetworkSettings<NodeId, NetworkAdapterSettings>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     pub network: NetworkAdapterSettings,
     pub bootstrap: BootstrapConfig<NodeId>,
@@ -156,7 +148,10 @@ pub struct ChainNetworkEraSettings {
     /// The era's active slot coefficient `f`: blocks are expected `1/f` slots
     /// apart, which sets how often the tip poll runs and how far the local tip
     /// may lag before it polls.
-    pub slot_activation_coeff: NonNegativeRatio,
+    pub slot_activation_coeff: ProperU32Fraction,
+    /// The most uncles, transactions and transaction bytes a block of the era
+    /// may hold: what a block rebuilt from a proposal of the era is held to.
+    pub block_limits: BlockLimits,
 }
 
 #[expect(clippy::allow_attributes_without_reason)]
@@ -302,7 +297,7 @@ where
 
     #[expect(clippy::too_many_lines, reason = "TODO: Address this at some point.")]
     async fn run(mut self) -> Result<(), DynError> {
-        let mut relays: ChainNetworkRelays<
+        let relays: ChainNetworkRelays<
             Cryptarchia,
             Mempool,
             MempoolNetAdapter,
@@ -325,22 +320,21 @@ where
             .notifier()
             .get_updated_settings();
 
-        // Wait for services (except Chain) to become ready, with timeout
-        wait_until_services_are_ready!(
-            &self.service_resources_handle.overwatch_handle,
-            Some(Duration::from_mins(1)),
-            NetworkService<_, _, _>,
-            TxMempoolService<_, _, _, _, _>,
-            TimeService<_, _>
-        )
-        .await?;
-        // Wait for Chain service to become ready, without timeout
         wait_until_services_are_ready!(
             &self.service_resources_handle.overwatch_handle,
             None,
-            Cryptarchia // becomes ready after recoverying blocks
+            NetworkService<_, _, _>,
+            TxMempoolService<_, _, _, _, _>,
+            TimeService<_, _>,
+            Cryptarchia
         )
         .await?;
+
+        notify_mempool_of_highest_block::<_, Mempool>(
+            relays.cryptarchia(),
+            relays.mempool_adapter(),
+        )
+        .await;
 
         // The adapters start in the era of the slot the clock is in, follow
         // the eras its slot ticks enter after it, and drop what they keep of
@@ -365,6 +359,22 @@ where
             network_adapter.clone(),
         );
 
+        // Blocks go through ingestion from here on, a future the service polls
+        // along with its other inputs, from the initial block download on, so
+        // that the service only routes and is never held up by a block.
+        let (ingestion, ingestion_run) = BlockIngestion::new(
+            relays.cryptarchia().clone(),
+            relays.mempool_adapter().clone(),
+            OrphanBlocksDownloader::new(
+                network_adapter.clone(),
+                sync_config.orphan.max_orphan_cache_size,
+                sync_config.orphan.max_rejected_cache_size,
+            ),
+            era_schedule.map(|era| era.parameters.block_limits),
+        )
+        .start();
+        let mut ingestion_run = pin!(ingestion_run);
+
         // The adapters keep following the clock while the initial block
         // download runs, so they never fall behind its eras. The download
         // works on its own copies of them, through chain sync only.
@@ -377,21 +387,25 @@ where
                     if tick.era > current_era {
                         current_era = tick.era;
                         network_adapter.rotate_era(current_era).await;
-                        relays.mempool_adapter_mut().rotate_era(current_era).await;
+                        ingestion.rotate_era(current_era);
                     }
                 }
                 Some(transition_end) = era_transition_ends.next() => {
                     network_adapter.complete_era_transition(transition_end.era()).await;
-                    relays.mempool_adapter_mut().complete_era_transition(transition_end.era()).await;
+                    ingestion.complete_era_transition(transition_end.era());
                 }
+                Some(msg) = self.service_resources_handle.inbound_relay.next() => {
+                    Self::refuse_message(msg);
+                }
+                never = &mut ingestion_run => match never {},
             }
         };
 
         match initial_block_download_result {
             Ok(_) => {
                 info!(target: LOG_TARGET, "Initial Block Download completed successfully");
-                // Notify chain-service that IBD is complete so it can start the prolonged
-                // bootstrap timer
+                // Notify chain-service that IBD is complete so it can start the
+                // prolonged bootstrap timer
                 if let Err(e) = relays.cryptarchia().notify_ibd_completed().await {
                     error!(target: LOG_TARGET, "Failed to notify chain-service of IBD completion: {e:?}");
                 }
@@ -417,42 +431,36 @@ where
         }
 
         let mut incoming_proposals = network_adapter.proposals_stream().await?;
-        let mut chainsync_events = network_adapter.chainsync_events_stream().await?;
-
-        let mut orphan_downloader = Box::pin(OrphanBlocksDownloader::new(
-            network_adapter.clone(),
-            sync_config.orphan.max_orphan_cache_size,
-            sync_config.orphan.max_rejected_cache_size,
-        ));
+        let mut chainsync_forwarding = pin!(
+            forward_chainsync_events(
+                network_adapter.chainsync_events_stream().await?,
+                relays.cryptarchia(),
+            )
+            .fuse()
+        );
 
         // Set up the proactive tip-poll lag watchdog: in each era, derive the
         // polling cadence / lag threshold from the era's active slot
-        // coefficient `f`, every era's now so that one they can't be derived
-        // for is reported at startup. In such an era, or when polling is
-        // disabled, the watchdog stays inert and slot ticks only drive the eras.
+        // coefficient `f`. When polling is disabled, the watchdog stays inert
+        // and slot ticks only drive the eras.
         let tip_poll_params = sync_config.tip_poll.enabled.then(|| {
             era_schedule.map(|era| {
-                match TipPollParams::derive(&sync_config.tip_poll, era.parameters.slot_activation_coeff) {
-                    Ok(params) => {
-                        info!(
-                            target: LOG_TARGET,
-                            era = era.era.into_inner(),
-                            cadence_slots = params.cadence_slots,
-                            lag_threshold_slots = params.lag_threshold_slots,
-                            max_peers = params.max_peers,
-                            "Tip-poll lag watchdog enabled"
-                        );
-                        Some(params)
-                    }
-                    Err(e) => {
-                        error!(target: LOG_TARGET, era = era.era.into_inner(), %e, "Failed to derive tip-poll params; watchdog disabled in this era");
-                        None
-                    }
-                }
+                let params = TipPollParams::derive(
+                    &sync_config.tip_poll,
+                    era.parameters.slot_activation_coeff,
+                );
+                info!(
+                    target: LOG_TARGET,
+                    era = era.era.into_inner(),
+                    cadence_slots = params.cadence_slots,
+                    lag_threshold_slots = params.lag_threshold_slots,
+                    max_peers = params.max_peers,
+                    "Tip-poll lag watchdog enabled"
+                );
+                params
             })
         });
 
-        let (polled_tip_tx, mut polled_tip_rx) = mpsc::channel::<PolledTip>(32);
         let mut tip_poll_task: Option<JoinHandle<()>> = None;
 
         self.notify_service_ready();
@@ -462,83 +470,19 @@ where
                 tokio::select! {
                     Some(proposal) = incoming_proposals.next() => {
                         self.note_received_proposal(&proposal);
-                        self.handle_incoming_proposal(
-                            proposal,
-                            orphan_downloader.as_mut().get_mut(),
-                            &relays,
-                        )
-                        .await;
-                    }
-
-                    Some(event) = chainsync_events.next() => {
-                        // Forward the chain sync event to chain-service for handling
-                        if let Err(e) = relays.cryptarchia().handle_chainsync_event(event).await {
-                            error!(target: LOG_TARGET, "Failed to forward chainsync event to chain-service: {e}");
-                        }
-                    }
-
-                    Some(polled) = polled_tip_rx.recv() => {
-                        Self::enqueue_polled_tip(
-                            orphan_downloader.as_mut().get_mut(),
-                            polled.tip,
-                            polled.height,
-                            &polled.local,
-                        );
-                    }
-
-                    Some(block) = orphan_downloader.next(), if orphan_downloader.should_poll() => {
-                        let header_id = block.header().id();
-                        debug!(
-                            target: LOG_TARGET,
-                            "Processing block from orphan downloader: {header_id:?}"
-                        );
-
-                        match should_process_block(
-                            relays.cryptarchia(),
-                            block.header().id(),
-                            block.header().slot(),
-                        )
-                        .await
-                        {
-                            Ok(()) => {}
-                            Err(DoNotProcessBlock::OlderThanLib) => {
-                                orphan_downloader.insert_rejected_block(header_id);
-                                continue;
-                            }
-                            Err(DoNotProcessBlock::AlreadyApplied) => continue,
-                        }
-
-                        Self::log_received_block(&block);
-
-                        match Self::apply_block_with_future_block_retry(block, &relays)
-                            .await
-                        {
-                            Ok(()) => {
-                                trace!(target: LOG_TARGET, {
-                                    counter.consensus_processed_blocks = 1
-                                }, "Processed consensus block");
-                            }
-                            Err(e) => {
-                                error!(target: LOG_TARGET, "Error processing orphan downloader block: {e:?}");
-                                if !is_recoverable_apply_error(&e) {
-                                    orphan_downloader.insert_rejected_block(header_id);
-                                }
-                                orphan_downloader.cancel_active_download();
-                            }
-                        }
+                        ingestion.enqueue_proposal(proposal);
                     }
 
                     Some(tick) = slot_ticks.next() => {
                         if tick.era > current_era {
                             current_era = tick.era;
                             network_adapter.rotate_era(current_era).await;
-                            orphan_downloader.as_mut().get_mut().rotate_era(current_era).await;
-                            relays.mempool_adapter_mut().rotate_era(current_era).await;
+                            ingestion.rotate_era(current_era);
                         }
 
                         let Some(params) = tip_poll_params
                             .as_ref()
-                            .and_then(|params| *params.at_slot(tick.slot).parameters)
+                            .map(|params| *params.at_slot(tick.slot).parameters)
                         else {
                             continue;
                         };
@@ -553,7 +497,7 @@ where
                         // `poll_peer_tips_if_behind` will cause deadlock unless it's spawned off.
                         let adapter = network_adapter.clone();
                         let cryptarchia = relays.cryptarchia().clone();
-                        let tx = polled_tip_tx.clone();
+                        let tx = ingestion.polled_tips();
                         tip_poll_task = Some(spawn("logos/chain/tip-poll", async move {
                             if let Some(polled) = poll_peer_tips_if_behind(
                                 &adapter,
@@ -569,13 +513,18 @@ where
 
                     Some(transition_end) = era_transition_ends.next() => {
                         network_adapter.complete_era_transition(transition_end.era()).await;
-                        orphan_downloader.as_mut().get_mut().complete_era_transition(transition_end.era()).await;
-                        relays.mempool_adapter_mut().complete_era_transition(transition_end.era()).await;
+                        ingestion.complete_era_transition(transition_end.era());
                     }
 
-                    Some(msg) = self.service_resources_handle.inbound_relay.next() => {
-                        Self::handle_message(msg, &self.received_proposals_sender, &relays).await;
+                    // Any message can be a local block, which has to find room
+                    // in ingestion's queue.
+                    Some(msg) = self.service_resources_handle.inbound_relay.next(), if ingestion.has_room_for_local_block() => {
+                        Self::handle_message(msg, &self.received_proposals_sender, &ingestion);
                     }
+
+                    () = &mut chainsync_forwarding => {}
+
+                    never = &mut ingestion_run => match never {},
                 }
             }
         };
@@ -639,241 +588,40 @@ where
         );
     }
 
-    async fn handle_incoming_proposal(
-        &self,
-        proposal: Proposal,
-        orphan_downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
-        relays: &ChainNetworkRelays<
-            Cryptarchia,
-            Mempool,
-            MempoolNetAdapter,
-            NetAdapter,
-            RuntimeServiceId,
-        >,
-    ) where
-        RuntimeServiceId: Send + Sync + 'static,
-    {
-        let block_id = proposal.header().id();
-        let block_slot = proposal.header().slot();
-        metrics::consensus_proposals_received_total("network");
-
-        match should_process_block(relays.cryptarchia(), block_id, block_slot).await {
-            Ok(()) => {}
-            Err(DoNotProcessBlock::OlderThanLib) => {
-                metrics::consensus_proposals_ignored_total("older_than_lib", "network");
-                orphan_downloader.insert_rejected_block(block_id);
-                return;
-            }
-            Err(DoNotProcessBlock::AlreadyApplied) => {
-                metrics::consensus_proposals_ignored_total("already_processed", "network");
-                return;
-            }
-        }
-
-        // Check the proposal before any mempool scanning.
-        if let Err(e) = verify_proposal_and_cache_rejected(&proposal, orphan_downloader) {
-            metrics::consensus_observe_proposal_reconstruct_err("network", &e);
-            return;
-        }
-
-        let reconstruct_started_at = Instant::now();
-        let block = match reconstruct_block_from_proposal(proposal, relays.mempool_adapter()).await
-        {
-            Ok(block) => {
-                metrics::consensus_observe_proposal_reconstruct_ok(
-                    reconstruct_started_at.elapsed(),
-                );
-                block
-            }
-            Err(e) => {
-                metrics::consensus_observe_proposal_reconstruct_err("network", &e);
-                error!(
-                    target: LOG_TARGET,
-                    "Failed to reconstruct block from proposal: {:?}",
-                    e
-                );
-                // Deliberately not recorded against `block_id`. Failing to
-                // resolve a reference says the transaction has not reached
-                // *this* mempool, not that the block is invalid; the same block
-                // may arrive in full through chain synchronisation and must
-                // then be judged on its merits.
-                return;
-            }
-        };
-
-        self.apply_reconstructed_block(block, orphan_downloader, relays)
-            .await;
-    }
-
-    #[expect(
-        clippy::cognitive_complexity,
-        reason = "Keep proposal error handling in one match."
-    )]
-    fn handle_proposal_processing_error(
-        err: Error,
-        block_id: HeaderId,
-        orphan_downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
-    ) where
-        RuntimeServiceId: Send + Sync + 'static,
-    {
-        match err {
-            Error::Cryptarchia(lb_chain_service::api::ApiError::ParentMissing { parent, info }) => {
-                debug!(
-                    target: LOG_TARGET, ?block_id, ?parent,
-                    "Parent block missing. Trying to enqueue block for orphan processing",
-                );
-                if let Err(e) =
-                    orphan_downloader.enqueue_orphan(block_id, Some(parent), info.tip, info.lib)
-                {
-                    error!(
-                        target: LOG_TARGET, %e, ?block_id, ?parent,
-                        "Failed to enqueue block for orphan processing",
-                    );
-                }
-            }
-            Error::Cryptarchia(lb_chain_service::api::ApiError::FutureBlock {
-                block_slot,
-                current_slot,
-            }) => {
-                warn!(
-                    target: LOG_TARGET, ?block_id, ?block_slot, ?current_slot,
-                    "Block is still from a future slot after apply retries",
-                );
-            }
-            err => {
-                error!(
-                    target: LOG_TARGET, %err, ?block_id,
-                    "Error processing reconstructed block",
-                );
-                if !is_recoverable_apply_error(&err) {
-                    orphan_downloader.insert_rejected_block(block_id);
-                }
-            }
-        }
-    }
-
-    async fn apply_reconstructed_block(
-        &self,
-        block: Block<Mempool::Item>,
-        orphan_downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
-        relays: &ChainNetworkRelays<
-            Cryptarchia,
-            Mempool,
-            MempoolNetAdapter,
-            NetAdapter,
-            RuntimeServiceId,
-        >,
-    ) where
-        RuntimeServiceId: Send + Sync + 'static,
-    {
-        Self::log_received_block(&block);
-
-        let block_id = block.header().id();
-        let started_at = Instant::now();
-
-        match Self::apply_block_with_future_block_retry(block, relays).await {
-            Ok(()) => {
-                metrics::consensus_observe_apply_block_ok(started_at.elapsed());
-                orphan_downloader.remove_orphan(&block_id);
-                trace!(target: LOG_TARGET, {
-                    counter.consensus_processed_blocks = 1
-                }, "Processed consensus block");
-            }
-            Err(err) => {
-                metrics::consensus_observe_apply_block_err(&err);
-                Self::handle_proposal_processing_error(err, block_id, orphan_downloader);
-            }
-        }
-    }
-
-    async fn apply_block_with_future_block_retry(
-        block: Block<Mempool::Item>,
-        relays: &ChainNetworkRelays<
-            Cryptarchia,
-            Mempool,
-            MempoolNetAdapter,
-            NetAdapter,
-            RuntimeServiceId,
-        >,
-    ) -> Result<(), Error>
-    where
-        RuntimeServiceId: Send + Sync + 'static,
-    {
-        retry_future_block_apply_with_delay(
-            block.header().id(),
-            FUTURE_BLOCK_MAX_RETRIES,
-            FUTURE_BLOCK_RETRY_DELAY,
-            || {
-                apply_block_and_reconcile_mempool::<_, Mempool>(
-                    block.clone(),
-                    relays.cryptarchia(),
-                    relays.mempool_adapter(),
-                )
-            },
-        )
-        .await
-    }
-
-    fn log_received_block(block: &Block<Mempool::Item>) {
-        let content_size = 0; // TODO: calculate the actual content size
-        let transactions = block.transactions_iter().len();
-
-        trace!(target: LOG_TARGET, {
-            counter.received_blocks = 1,
-            transactions = transactions,
-            bytes = content_size
-        }, "Received block");
-        trace!(target: LOG_TARGET, {
-            histogram.received_blocks_data = content_size,
-            transactions = transactions,
-        }, "Recorded received block size");
-    }
-
-    /// Hand a tip discovered by the watchdog to the orphan downloader and
-    /// record the outcome. `chosen_tip`/`chosen_height` describe the polled
-    /// tip; `local` is the local chain info it is being caught up against.
-    fn enqueue_polled_tip(
-        orphan_downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
-        chosen_tip: HeaderId,
-        chosen_height: u64,
-        local: &lb_chain_service::CryptarchiaInfo,
-    ) where
-        RuntimeServiceId: Send + Sync + 'static,
-    {
-        match orphan_downloader.enqueue_orphan(chosen_tip, None, local.tip, local.lib) {
-            Ok(()) => {
-                info!(
-                    target: LOG_TARGET,
-                    tip = ?chosen_tip, height = chosen_height, local_height = local.height,
-                    "tip poll: enqueued peer tip for catch-up"
-                );
-                metrics::tip_poll_enqueued_total();
-            }
-            Err(e) => {
-                debug!(target: LOG_TARGET, %e, tip = ?chosen_tip, "tip poll: did not enqueue polled tip");
-            }
-        }
-    }
-
     fn note_received_proposal(&self, proposal: &Proposal) {
         if self.received_proposals_sender.receiver_count() > 0 {
             drop(self.received_proposals_sender.send(proposal.clone()));
         }
     }
 
-    async fn handle_message(
+    /// Refuses `msg`, which came before the initial block download was done,
+    /// and so before this service was ready.
+    fn refuse_message(msg: Message<Mempool::Item>) {
+        match msg {
+            Message::SubscribeToProposals { result_sender } => {
+                error!(
+                    target: LOG_TARGET,
+                    "Refusing a proposal subscription during the initial block download"
+                );
+                drop(result_sender);
+            }
+            Message::ApplyBlockAndReconcileMempool { resp, .. } => {
+                error!(
+                    target: LOG_TARGET,
+                    "Refusing to apply a block during the initial block download"
+                );
+                if resp.send(Err(Error::InitialBlockDownloadRunning)).is_err() {
+                    debug!(target: LOG_TARGET, "The requester hung up before the refusal");
+                }
+            }
+        }
+    }
+
+    fn handle_message(
         msg: Message<Mempool::Item>,
         received_proposals: &broadcast::Sender<Proposal>,
-        relays: &ChainNetworkRelays<
-            Cryptarchia,
-            Mempool,
-            MempoolNetAdapter,
-            NetAdapter,
-            RuntimeServiceId,
-        >,
-    ) where
-        RuntimeServiceId: Send,
-    {
+        ingestion: &IngestionHandle<Mempool::Item>,
+    ) {
         match msg {
             Message::SubscribeToProposals { result_sender } => {
                 if result_sender.send(received_proposals.subscribe()).is_err() {
@@ -884,22 +632,28 @@ where
                 }
             }
             Message::ApplyBlockAndReconcileMempool { block, resp } => {
-                let result = apply_block_and_reconcile_mempool::<_, Mempool>(
-                    block,
-                    relays.cryptarchia(),
-                    relays.mempool_adapter(),
-                )
-                .await;
-
-                if let Err(send_err) = resp.send(result) {
-                    error!(
-                        target: LOG_TARGET,
-                        "Failed to send ApplyBlockAndReconcileMempool response: {:?}", send_err
-                    );
-                }
+                ingestion.apply_local_block(block, resp);
             }
         }
     }
+}
+
+/// Hands chain sync requests to the chain service, one after the other. The
+/// service loop polls this along with its other inputs, so that a busy chain
+/// service holds up nothing else.
+async fn forward_chainsync_events<Cryptarchia>(
+    events: network::BoxedStream<ChainSyncEvent>,
+    cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
+) where
+    Cryptarchia: CryptarchiaServiceData<Tx: Send>,
+{
+    events
+        .for_each(async |event| {
+            if let Err(e) = cryptarchia.handle_chainsync_event(event).await {
+                error!(target: LOG_TARGET, "Failed to forward chainsync event to chain-service: {e}");
+            }
+        })
+        .await;
 }
 
 async fn should_process_block<Cryptarchia>(
@@ -915,12 +669,13 @@ where
         return Err(DoNotProcessBlock::OlderThanLib);
     }
 
-    match cryptarchia.get_ledger_state(block_id).await {
-        Ok(Some(_)) => Err(DoNotProcessBlock::AlreadyApplied),
-        Ok(None) => Ok(()),
+    match cryptarchia.has_block(block_id).await {
+        Ok(true) => Err(DoNotProcessBlock::AlreadyApplied),
+        Ok(false) => Ok(()),
         Err(err) => {
             error!(target: LOG_TARGET, err = ?err, "Failure when checking if block already processed");
-            // block processing is idempotent, so we can safely re-process a block
+            // block processing is idempotent, so we can safely re-process a
+            // block
             Ok(())
         }
     }
@@ -931,48 +686,6 @@ where
 enum DoNotProcessBlock {
     OlderThanLib,
     AlreadyApplied,
-}
-
-/// Verifies the proposal header and signature without mempool scanning.
-///
-/// If the proposal header is invalid, cache the block ID as rejected in the
-/// orphan downloader, so that we don't waste time downloading the block later.
-///
-/// If the signature is invalid, do not cache the block ID as rejected, because
-/// a genuine proposal with the same block ID may arrive later, and it should be
-/// accepted. The block ID does not commit to the signature.
-fn verify_proposal_and_cache_rejected<NetAdapter, RuntimeServiceId>(
-    proposal: &Proposal,
-    orphan_downloader: &mut OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>,
-) -> Result<(), Error>
-where
-    NetAdapter: NetworkAdapter<RuntimeServiceId> + Send + Sync + Clone + 'static,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync + 'static,
-{
-    match verify_proposal(proposal) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let block_id = proposal.header().id();
-            if matches!(e, Error::InvalidSignature) {
-                error!(target: LOG_TARGET, %e, ?block_id, "invalid proposal signature: not caching block ID as rejected in orphan downloader");
-            } else {
-                error!(target: LOG_TARGET, %e, ?block_id, "invalid proposal header: caching block ID as rejected in orphan downloader");
-                orphan_downloader.insert_rejected_block(proposal.header().id());
-            }
-            Err(e)
-        }
-    }
-}
-
-/// Verifies the proposal header and signature without mempool scanning.
-fn verify_proposal(proposal: &Proposal) -> Result<(), Error> {
-    verify_header_alone(proposal.header())?;
-
-    Ok(verify_header_signature(
-        proposal.header(),
-        proposal.signature(),
-    )?)
 }
 
 async fn is_after_lib<Cryptarchia>(
@@ -1020,6 +733,19 @@ fn is_at_or_before_lib(block_slot: Slot, lib_slot: Slot) -> bool {
 /// - `CommsFailure`: relay failure has nothing to do with block validity; a
 ///   blanket "reject" here would poison the cache whenever chain-service is
 ///   temporarily unreachable.
+/// - `Storage`: a local storage failure says nothing of the block either, which
+///   is applied again once the storage recovers.
+/// - `InvalidLeaderProof` / `InvalidOperationProof`: a bad copy, discarded
+///   without a verdict against the block ID, which does not cover these proofs.
+///   The genuine block shares the ID.
+/// - `InvalidUncles` / `InvalidBody`: they condemn only the received copy. The
+///   uncles are verified with the header, before the body root confirms that
+///   they are the ones the block ID commits to. A genuine copy may arrive
+///   later.
+///
+/// A `reward_value` differing from the computed reward is terminal: the block
+/// ID covers both the value and the body that `BlockWithVerifiedHeader::new`
+/// confirmed.
 ///
 /// Other apply errors (e.g. validation failures surfaced as
 /// `ApiError::Unexpected`) are treated as terminal for the orphan pipeline.
@@ -1027,69 +753,45 @@ const fn is_recoverable_apply_error(err: &Error) -> bool {
     matches!(
         err,
         Error::Cryptarchia(
-            lb_chain_service::api::ApiError::ParentMissing { .. }
-                | lb_chain_service::api::ApiError::FutureBlock { .. }
-                | lb_chain_service::api::ApiError::AlreadyApplied(_)
-                | lb_chain_service::api::ApiError::CommsFailure(_),
+            ApiError::ParentMissing { .. }
+                | ApiError::FutureBlock { .. }
+                | ApiError::AlreadyApplied(_)
+                | ApiError::CommsFailure(_)
+                | ApiError::InvalidLeaderProof
+                | ApiError::InvalidOperationProof(_)
+                | ApiError::InvalidUncles(_)
+                | ApiError::InvalidBody(_)
+                | ApiError::Storage { .. },
         ),
     )
 }
 
-/// Retry applying a block when `Cryptarchia` reports it as a `FutureBlock`.
-///
-/// This is an acceptable incremental policy, where we accept bounded per-block
-/// latency to reduce immediate orphan churn.
-///
-/// This helper is intentionally defined in the chain-network service (instead
-/// of chain-service) because retry policy depends on **where the block came
-/// from** (for example: gossipsub, chainsync, orphan download, etc.).
-///
-/// Different ingress paths may require different retry/backoff behavior, so the
-/// networking layer owns this control and decides when/how often to retry
-/// before surfacing an error.
-async fn retry_future_block_apply_with_delay<F, Fut>(
-    block_id: HeaderId,
-    max_retries: usize,
-    retry_delay: Duration,
-    mut apply_block: F,
-) -> Result<(), Error>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<(), Error>>,
+/// Pass the highest slot of the block tree to the mempool service.
+async fn notify_mempool_of_highest_block<Cryptarchia, Mempool>(
+    cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
+    mempool: &MempoolAdapter<Mempool::Item>,
+) where
+    Cryptarchia: CryptarchiaServiceData<Tx: Send>,
+    Mempool:
+        RecoverableMempool<BlockId = HeaderId, Key = TxHash, Item = Cryptarchia::Tx> + Send + Sync,
 {
-    let mut last_err: Option<Error> = None;
-
-    for attempt in 0..=max_retries {
-        match apply_block().await {
-            Ok(()) => return Ok(()),
-            Err(Error::Cryptarchia(lb_chain_service::api::ApiError::FutureBlock {
-                block_slot,
-                current_slot,
-            })) if attempt < max_retries => {
-                debug!(
-                    target: LOG_TARGET,
-                    ?block_id,
-                    ?block_slot,
-                    ?current_slot,
-                    attempt,
-                    "Future block received; deferring apply retry"
-                );
-                last_err = Some(Error::Cryptarchia(
-                    lb_chain_service::api::ApiError::FutureBlock {
-                        block_slot,
-                        current_slot,
-                    },
-                ));
-                sleep(retry_delay).await;
+    // The genesis slot as the LIB releases nothing.
+    match cryptarchia.highest_block().await {
+        Ok((highest_id, highest_slot)) => {
+            if let Err(err) = mempool
+                .notify_processed_block(highest_id, highest_slot, Slot::genesis())
+                .await
+            {
+                error!(target: LOG_TARGET, err, "could not give the mempool the highest block");
             }
-            Err(err) => return Err(err),
+        }
+        Err(err) => {
+            error!(target: LOG_TARGET, ?err, "could not read the highest block for the mempool");
         }
     }
-
-    Err(last_err.expect("future block retry loop should capture last FutureBlock error"))
 }
 
-/// Try to add a [`Block`] to [`Cryptarchia`].
+/// Try to add a [`Block`] to [`Cryptarchia`], verifying its header first.
 /// A [`Block`] is only added if it's valid
 #[expect(clippy::allow_attributes_without_reason)]
 #[instrument(
@@ -1098,27 +800,90 @@ where
     skip(block, cryptarchia, mempool),
     fields(block_id = %block.header().id(), tx_count = block.transactions().len())
 )]
-async fn apply_block_and_reconcile_mempool<Cryptarchia, Mempool>(
+async fn apply_block_and_reconcile_mempool<Cryptarchia>(
     block: Block<Cryptarchia::Tx>,
     cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
-    mempool: &MempoolAdapter<Mempool::Item>,
+    mempool: &MempoolAdapter<Cryptarchia::Tx>,
 ) -> Result<(), Error>
 where
     Cryptarchia: CryptarchiaServiceData,
-    Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send,
-    Mempool:
-        RecoverableMempool<BlockId = HeaderId, Key = TxHash, Item = Cryptarchia::Tx> + Send + Sync,
+    Cryptarchia::Tx:
+        SignedMantleTx<Preverified, StandardMode> + StorageSize + Debug + Clone + Send + 'static,
+{
+    let (applied, block_id, block_slot) = apply_block_to_chain(block, cryptarchia).await?;
+    reconcile_mempool(applied, block_id, block_slot, mempool).await;
+    Ok(())
+}
+
+/// Try to add a [`Block`] to [`Cryptarchia`], verifying its header first.
+/// What it changed comes back with the block's ID and slot, for the mempool
+/// to follow with [`reconcile_mempool`].
+async fn apply_block_to_chain<Cryptarchia>(
+    block: Block<Cryptarchia::Tx>,
+    cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
+) -> Result<(AppliedBlock<Cryptarchia::Tx>, HeaderId, Slot), Error>
+where
+    Cryptarchia: CryptarchiaServiceData,
+    Cryptarchia::Tx:
+        SignedMantleTx<Preverified, StandardMode> + StorageSize + Debug + Clone + Send + 'static,
 {
     trace!(target: LOG_TARGET, "Received proposal with ID: {:?}", block.header().id());
 
+    let header = cryptarchia
+        .verify_header(block.header().clone(), block.uncle_headers().clone())
+        .await?;
+    // The count of the transactions was held to the block's era when the block
+    // was decoded, and the ledger holds it to that era again when applying it.
+    let transactions = BlockTransactions::try_new(block.into_transactions(), u16::MAX)?;
+    let block = BlockWithVerifiedHeader::new(header, transactions)
+        .map_err(|e| Error::Cryptarchia(ApiError::InvalidBody(e.to_string())))?;
+    let (block_id, block_slot) = (block.header().id(), block.header().slot());
+    let applied = cryptarchia.apply_block(block).await?;
+    Ok((applied, block_id, block_slot))
+}
+
+/// Try to add a [`BlockWithVerifiedHeader`] to [`Cryptarchia`], as
+/// [`apply_block_and_reconcile_mempool`] does for a [`Block`].
+#[instrument(
+    target = LOG_TARGET,
+    level = "debug",
+    skip(block, cryptarchia, mempool),
+    fields(block_id = %block.header().id(), tx_count = block.transactions_iter().len())
+)]
+async fn apply_block_with_verified_header_and_reconcile_mempool<Cryptarchia>(
+    block: BlockWithVerifiedHeader<Cryptarchia::Tx>,
+    cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
+    mempool: &MempoolAdapter<Cryptarchia::Tx>,
+) -> Result<(), Error>
+where
+    Cryptarchia: CryptarchiaServiceData,
+    Cryptarchia::Tx: SignedMantleTx<Preverified, StandardMode> + Debug + Clone + Send + 'static,
+{
     let block_id = block.header().id();
     let block_slot = block.header().slot();
-    let AppliedBlock {
+    let applied = cryptarchia.apply_block(block).await?;
+    reconcile_mempool(applied, block_id, block_slot, mempool).await;
+    Ok(())
+}
+
+/// Lets the mempool follow how applying a block changed the canonical chain.
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "the logging macros of the two mempool notifications count as branches"
+)]
+async fn reconcile_mempool<Tx>(
+    AppliedBlock {
         tip,
         newly_canonical_txs,
         reorged_txs,
         lib_slot,
-    } = cryptarchia.apply_block(block).await?;
+    }: AppliedBlock<Tx>,
+    block_id: HeaderId,
+    block_slot: Slot,
+    mempool: &MempoolAdapter<Tx>,
+) where
+    Tx: Send,
+{
     debug!(
         target: LOG_TARGET, ?block_id, ?tip,
         retired_txs = newly_canonical_txs.len(), reinserted_txs = reorged_txs.len(),
@@ -1135,55 +900,55 @@ where
         error!(target: LOG_TARGET, err, "could not notify mempool of canonical chain update");
     }
 
-    // Notify the mempool to trigger evictions and release txs whose block became
-    // immutable.
+    // Notify the mempool to trigger evictions and release txs whose block
+    // became immutable.
     if let Err(err) = mempool
         .notify_processed_block(block_id, block_slot, lib_slot)
         .await
     {
         error!(target: LOG_TARGET, err, "could not notify mempool of processed block");
     }
-
-    Ok(())
 }
 
-/// Reconstruct a `Block` from a `Proposal` by resolving its reference prefixes
-/// against the local mempool.
+/// Reconstruct a block from the verified header of a proposal by resolving
+/// the proposal's reference prefixes against the local mempool.
 ///
 /// A reference is a 16-byte prefix of the transaction hash. Two distinct hashes
 /// cannot be found or manufactured to share one at any feasible cost, so every
 /// reference resolves to exactly one local transaction and resolution never
 /// branches. `header.body_root` still commits to the full hashes and
-/// `Block::reconstruct` checks it, which is what catches the residual,
-/// cryptographically negligible case of a prefix matching the wrong
+/// [`BlockWithVerifiedHeader::new`] checks it, which is what catches the
+/// residual, cryptographically negligible case of a prefix matching the wrong
 /// transaction.
 ///
-/// The caller must have validated the header first: this walks the mempool once
-/// per reference, so an unauthenticated proposal has to be discarded before it
-/// gets here. The proposal's uncle headers were decoded under the maximum of
-/// the era of its slot, which the rebuilt block keeps.
+/// Taking a [`VerifiedBlockHeader`] means the header was validated first: this
+/// reads the mempool for every reference, so an unauthenticated proposal has
+/// to be discarded before it gets here. The block is held to the transaction
+/// count of `block_limits`, those of the era of the proposal's slot: the
+/// proposal's uncle headers were decoded under them, which the rebuilt block
+/// keeps. The ledger holds the transactions, and the data of their Operations,
+/// to the block's era when it applies the block.
 async fn reconstruct_block_from_proposal<Item>(
-    proposal: Proposal,
+    header: VerifiedBlockHeader,
+    references: &[TxHashPrefix],
+    block_limits: BlockLimits,
     mempool: &impl MempoolAdapterTrait<Item>,
-) -> Result<Block<Item>, Error>
+) -> Result<BlockWithVerifiedHeader<Item>, Error>
 where
     Item: SignedMantleTx<Preverified, StandardMode> + StorageSize + Clone + Send + Sync + 'static,
 {
-    let mut transactions = Vec::with_capacity(proposal.mempool_transactions().len());
-    for (index, prefix) in proposal.mempool_transactions().iter().copied().enumerate() {
-        transactions.push(resolve_reference(index, prefix, mempool).await?);
-    }
+    let transactions = resolve_references(references, mempool).await?;
 
-    Block::reconstruct(
-        proposal.header().clone(),
-        proposal.uncle_headers().clone(),
-        BlockTransactions::try_from(transactions)?,
-        *proposal.signature(),
+    BlockWithVerifiedHeader::new(
+        header,
+        BlockTransactions::try_new(transactions, block_limits.max_transactions)
+            .map_err(|_| Error::NoMatchingReconstruction)?,
     )
     .map_err(|_| Error::NoMatchingReconstruction)
 }
 
-/// The single local transaction a reference means.
+/// The single local transaction each reference means, in the order of the
+/// references. The first one that doesn't resolve is the one reported.
 ///
 /// A reference resolves only when the match is unique. Zero matches means the
 /// transaction has not reached this mempool; two or more would be a prefix
@@ -1192,67 +957,72 @@ where
 /// the match is unique when it exists, the result does not depend on the order
 /// in which the mempool is scanned.
 ///
-/// Two candidates are taken so that "collides" is distinguishable from
-/// "resolves" without draining the stream.
-async fn resolve_reference<Item>(
-    index: usize,
-    prefix: TxHashPrefix,
+/// The references go to the mempool together, in one round trip, and what it
+/// finds comes back in no particular order.
+async fn resolve_references<Item>(
+    references: &[TxHashPrefix],
     mempool: &impl MempoolAdapterTrait<Item>,
-) -> Result<Item, Error>
+) -> Result<Vec<Item>, Error>
 where
-    Item: Hashable<Hash = TxHash> + Send + Sync + 'static,
+    Item: Hashable<Hash = TxHash> + Clone + Send + Sync + 'static,
 {
-    let mut candidates: Vec<Item> = mempool
-        .get_transactions_by_prefix(prefix)
-        .await
-        .map_err(|e| Error::Mempool(format!("Failed to resolve reference {index}: {e}")))?
-        .take(2)
-        // We collect into a `Vec` since we are only taking at most 2 elements.
-        .collect()
-        .await;
-
-    match candidates.len() {
-        0 => {
-            metrics::consensus_observe_proposal_missing_txs(1);
-            Err(Error::UnresolvedReference { index, prefix })
-        }
-        1 => Ok(candidates.remove(0)),
-        _ => Err(Error::CollidingReference { index, prefix }),
+    if references.is_empty() {
+        return Ok(Vec::new());
     }
+
+    let mut matches = mempool
+        .get_transactions_by_prefixes(references.iter().copied())
+        .await
+        .map_err(|e| Error::Mempool(format!("Failed to resolve references: {e}")))?;
+    let mut candidates: HashMap<TxHashPrefix, Vec<Item>> = HashMap::new();
+    while let Some(item) = matches.next().await {
+        candidates
+            .entry(item.hash().prefix())
+            .or_default()
+            .push(item);
+    }
+
+    references
+        .iter()
+        .copied()
+        .enumerate()
+        .map(
+            |(index, prefix)| match candidates.get(&prefix).map(Vec::as_slice) {
+                // Only one match
+                Some([item]) => Ok(item.clone()),
+                // At least two matches
+                Some([_, _, ..]) => Err(Error::CollidingReference { index, prefix }),
+                // No match
+                None | Some([]) => {
+                    metrics::consensus_observe_proposal_missing_txs(1);
+                    Err(Error::UnresolvedReference { index, prefix })
+                }
+            },
+        )
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{HashMap, HashSet},
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-
     use futures::stream;
     use lb_binary_codec::canonical::BinaryDecodeExt as _;
     use lb_core::{
-        block::UncleHeaders,
-        mantle::{
-            traits::Hasher,
-            transactions::{Ops, hash::REFERENCE_PREFIX_BYTES},
-        },
+        block::{TxInBlock, UncleHeaders},
+        era::ForkFingerprint,
+        mantle::{traits::Hasher, transactions::hash::REFERENCE_PREFIX_BYTES},
         proofs::leader_proof::Groth16LeaderProof,
     };
     use lb_cryptarchia_engine::Era;
-    use lb_cryptarchia_sync::TipResponse;
-    use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519PublicKey, Ed25519Signature};
-    use lb_network_service::{
-        backends::mock::Mock,
-        message::{BackendNetworkMsg, ChainSyncEvent},
-    };
-    use lb_tx_service::TxsWithCommonPrefix;
+    use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
+    use lb_network_service::{backends::mock::Mock, message::BackendNetworkMsg};
+    use lb_tx_service::TxsByPrefix;
     use overwatch::services::relay::OutboundRelay;
 
     use super::*;
     use crate::network::BoxedStream;
 
     /// A transaction that is nothing but its hash, which is all
-    /// [`resolve_reference`] looks at.
+    /// [`resolve_references`] looks at.
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct HashOnlyTx(TxHash);
 
@@ -1278,7 +1048,7 @@ mod tests {
         async fn notify_canonical_chain_updated(
             &self,
             _entered: HashMap<TxHash, Slot>,
-            _reorged: Vec<HashOnlyTx>,
+            _reorged: Vec<TxInBlock<HashOnlyTx>>,
         ) -> Result<(), DynError> {
             unimplemented!("resolution never changes the canonical chain")
         }
@@ -1292,10 +1062,17 @@ mod tests {
             unimplemented!("resolution never processes blocks")
         }
 
-        async fn get_transactions_by_prefix(
+        async fn get_transactions_by_prefixes<Prefixes>(
             &self,
-            _prefix: TxHashPrefix,
-        ) -> Result<TxsWithCommonPrefix<HashOnlyTx>, DynError> {
+            prefixes: Prefixes,
+        ) -> Result<TxsByPrefix<HashOnlyTx>, DynError>
+        where
+            Prefixes: IntoIterator<Item = TxHashPrefix> + Send,
+        {
+            assert!(
+                prefixes.into_iter().next().is_some(),
+                "there was nothing to look up"
+            );
             Ok(Box::pin(stream::iter(self.0.clone())))
         }
     }
@@ -1315,25 +1092,52 @@ mod tests {
         vec![HashOnlyTx(TxHash(first)), HashOnlyTx(TxHash(second))]
     }
 
+    fn prefix_of(byte: u8) -> TxHashPrefix {
+        TxHash([byte; 32]).prefix()
+    }
+
+    /// An empty block has no reason to wait on a busy mempool.
     #[tokio::test]
-    async fn a_reference_resolves_to_its_one_matching_transaction() {
+    async fn a_proposal_without_references_leaves_the_mempool_alone() {
+        let resolved: Vec<HashOnlyTx> = resolve_references(&[], &FixedCandidates(Vec::new()))
+            .await
+            .expect("there is nothing to resolve");
+
+        assert_eq!(resolved, vec![]);
+    }
+
+    #[tokio::test]
+    async fn references_resolve_in_their_own_order() {
+        let mempool = FixedCandidates(vec![tx(8), tx(7)]);
+
+        let resolved = resolve_references(&[prefix_of(7), prefix_of(8)], &mempool)
+            .await
+            .expect("unique matches resolve");
+
+        assert_eq!(resolved, [tx(7), tx(8)]);
+    }
+
+    /// A proposal that refers to one transaction twice is for
+    /// `Block::reconstruct` to judge, not for resolution.
+    #[tokio::test]
+    async fn two_references_to_one_transaction_both_resolve() {
         let mempool = FixedCandidates(vec![tx(7)]);
 
-        let resolved = resolve_reference(0, TxHash([7u8; 32]).prefix(), &mempool)
+        let resolved = resolve_references(&[prefix_of(7), prefix_of(7)], &mempool)
             .await
             .expect("a unique match resolves");
 
-        assert_eq!(resolved, tx(7));
+        assert_eq!(resolved, [tx(7), tx(7)]);
     }
 
     #[tokio::test]
     async fn a_reference_matching_nothing_locally_is_unresolved() {
-        let mempool = FixedCandidates(Vec::new());
-        let prefix = TxHash([7u8; 32]).prefix();
+        let mempool = FixedCandidates(vec![tx(1)]);
+        let prefix = prefix_of(7);
 
         assert!(matches!(
-            resolve_reference(3, prefix, &mempool).await,
-            Err(Error::UnresolvedReference { index: 3, prefix: p }) if p == prefix
+            resolve_references(&[prefix_of(1), prefix], &mempool).await,
+            Err(Error::UnresolvedReference { index: 1, prefix: p }) if p == prefix
         ));
     }
 
@@ -1350,145 +1154,124 @@ mod tests {
             "the pair must collide"
         );
 
-        let mempool = FixedCandidates(candidates);
+        let mempool = FixedCandidates([candidates, vec![tx(1)]].concat());
 
         assert!(matches!(
-            resolve_reference(1, prefix, &mempool).await,
+            resolve_references(&[prefix_of(1), prefix], &mempool).await,
             Err(Error::CollidingReference { index: 1, prefix: p }) if p == prefix
         ));
     }
 
-    fn future_block_error() -> Error {
-        Error::Cryptarchia(lb_chain_service::api::ApiError::FutureBlock {
-            block_slot: Slot::new(2),
-            current_slot: Slot::new(1),
-        })
-    }
-
+    /// Which reference gets reported can't depend on the mempool's order, as
+    /// two validators holding the same mempool have to decide alike.
     #[tokio::test]
-    async fn retry_future_block_apply_retries_until_success() {
-        let attempts = AtomicUsize::new(0);
-
-        let result = retry_future_block_apply_with_delay(
-            HeaderId::from([1u8; 32]),
-            3,
-            Duration::ZERO,
-            || {
-                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-                async move {
-                    if attempt < 2 {
-                        Err(future_block_error())
-                    } else {
-                        Ok(())
-                    }
-                }
-            },
-        )
-        .await;
-
-        assert!(result.is_ok());
-        assert_eq!(attempts.load(Ordering::SeqCst), 3);
-    }
-
-    #[tokio::test]
-    async fn retry_future_block_apply_returns_last_future_block_after_exhausting_retries() {
-        let attempts = AtomicUsize::new(0);
-
-        let result = retry_future_block_apply_with_delay(
-            HeaderId::from([2u8; 32]),
-            2,
-            Duration::ZERO,
-            || {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                async { Err(future_block_error()) }
-            },
-        )
-        .await;
+    async fn the_first_reference_that_does_not_resolve_is_the_one_reported() {
+        let candidates = colliding_pair();
+        let colliding = candidates[0].hash().prefix();
+        let missing = prefix_of(7);
+        let mempool = FixedCandidates(candidates);
 
         assert!(matches!(
-            result,
-            Err(Error::Cryptarchia(
-                lb_chain_service::api::ApiError::FutureBlock { .. }
-            ))
+            resolve_references(&[missing, colliding], &mempool).await,
+            Err(Error::UnresolvedReference { index: 0, prefix: p }) if p == missing
         ));
-        assert_eq!(attempts.load(Ordering::SeqCst), 3);
     }
 
-    #[tokio::test]
-    async fn retry_future_block_apply_does_not_retry_non_future_block_errors() {
-        let attempts = AtomicUsize::new(0);
-
-        let result = retry_future_block_apply_with_delay(
-            HeaderId::from([3u8; 32]),
-            3,
-            Duration::ZERO,
-            || {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                async {
-                    Err(Error::InvalidBlock(
-                        "non-future-block errors should fail immediately".to_owned(),
-                    ))
-                }
-            },
-        )
-        .await;
-
-        assert!(matches!(result, Err(Error::InvalidBlock(_))));
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-    }
-
-    /// A block ID rejected due to a tampered signature must not be cached by
-    /// the orphan downloader, because the genuine proposal (with the same ID)
-    /// may arrive later and must be accepted.
+    /// Failures in what the block ID does not commit to (the proofs, and the
+    /// uncles and the transactions before the body root confirms them) condemn
+    /// only the received copy, so they must not get the block ID rejected: a
+    /// genuine copy may arrive later.
     #[test]
-    fn tampered_signature_block_is_not_cached_by_orphan_downloader() {
-        let leader_key = Ed25519Key::from_bytes(&[1; 32]);
-        let genuine = Block::create(
-            HeaderId::from([0; 32]),
-            Slot::new(1),
-            UncleHeaders::empty(),
-            leader_proof(&leader_key.public_key()),
-            BlockTransactions::<Ops>::empty(),
-            &leader_key,
-        )
-        .expect("block must be created")
-        .to_proposal();
-
-        let mut signature = genuine.signature().to_bytes();
-        signature[0] ^= 1;
-        let tampered = Proposal {
-            signature: Ed25519Signature::from_bytes(&signature),
-            ..genuine.clone()
-        };
-        let block_id = genuine.header().id();
-        // The tampered proposal has the same block ID as the genuine one,
-        // because the block ID doesn't commit to the signature.
-        assert_eq!(tampered.header().id(), block_id);
-
-        let mut orphan_downloader =
-            OrphanBlocksDownloader::<_, usize>::new(NoopNetworkAdapter, NonZeroUsize::MIN, 1);
-
-        assert!(matches!(
-            verify_proposal_and_cache_rejected(&tampered, &mut orphan_downloader),
-            Err(Error::InvalidSignature)
-        ));
-        // check that the rejected block was not cached in the orphan downloader.
-        assert!(!orphan_downloader.has_rejected_block(&block_id));
-
-        verify_proposal_and_cache_rejected(&genuine, &mut orphan_downloader)
-            .expect("genuine proposal must pass");
+    fn proof_uncle_and_body_failures_do_not_condemn_the_block() {
+        for err in [
+            ApiError::InvalidLeaderProof,
+            ApiError::InvalidOperationProof(HeaderId::from([1; 32])),
+            ApiError::InvalidUncles(String::new()),
+            ApiError::InvalidBody(String::new()),
+        ] {
+            assert!(is_recoverable_apply_error(&Error::Cryptarchia(err)));
+        }
+        for err in [
+            ApiError::InvalidHeader(String::new()),
+            ApiError::InvalidSlot {
+                parent: Slot::new(1),
+                block: Slot::new(1),
+            },
+            ApiError::Unexpected(String::new()),
+        ] {
+            assert!(!is_recoverable_apply_error(&Error::Cryptarchia(err)));
+        }
     }
 
-    /// A network adapter that the orphan downloader holds but never calls here.
+    /// The block ID covers the reward value and, through the body root every
+    /// applied block has confirmed, the transactions the reward is computed
+    /// from. The chain service reports this failure as `Unexpected`, which the
+    /// callers of `is_recoverable_apply_error` cache as rejected.
+    #[test]
+    fn wrong_reward_value_reported_as_unexpected_is_not_recoverable() {
+        assert!(!is_recoverable_apply_error(&Error::Cryptarchia(
+            ApiError::Unexpected(
+                lb_ledger::LedgerError::<HeaderId>::WrongRewardValue {
+                    header: 1,
+                    computed: 2,
+                }
+                .to_string()
+            )
+        )));
+    }
+
+    /// A local storage failure is no verdict on the block, which is applied
+    /// again once the storage recovers.
+    #[test]
+    fn local_storage_failure_is_not_cached_by_orphan_downloader() {
+        assert!(is_recoverable_apply_error(&Error::Cryptarchia(
+            ApiError::Storage {
+                id: HeaderId::from([1; 32]),
+                reason: "the disk is full".to_owned(),
+            }
+        )));
+    }
+
+    /// A dummy block at `slot`.
+    pub fn block<Tx>(slot: u64) -> Block<Tx>
+    where
+        Tx: Hashable<Hash = TxHash> + StorageSize,
+    {
+        Block::create(
+            HeaderId::from([0; 32]),
+            Slot::new(slot),
+            ForkFingerprint::new([0; 2]),
+            UncleHeaders::empty(),
+            leader_proof(),
+            BlockTransactions::empty(),
+            usize::MAX,
+        )
+        .unwrap()
+    }
+
+    /// A network adapter that does nothing but serve the orphan downloader
+    /// `download`, whatever it asks for.
     #[derive(Clone)]
-    struct NoopNetworkAdapter;
+    pub struct NoopNetworkAdapter<Block> {
+        download: Vec<(HeaderId, Block)>,
+    }
+
+    impl<Block> NoopNetworkAdapter<Block> {
+        pub const fn new(download: Vec<(HeaderId, Block)>) -> Self {
+            Self { download }
+        }
+    }
 
     #[async_trait::async_trait]
-    impl<RuntimeServiceId: Send + Sync> NetworkAdapter<RuntimeServiceId> for NoopNetworkAdapter {
+    impl<RuntimeServiceId, Block> NetworkAdapter<RuntimeServiceId> for NoopNetworkAdapter<Block>
+    where
+        RuntimeServiceId: Send + Sync,
+        Block: Clone + Send + Sync + 'static,
+    {
         type Backend = Mock;
         type Settings = ();
         type PeerId = ();
-        type Block = ();
+        type Block = Block;
         type Proposal = ();
 
         async fn new(
@@ -1525,7 +1308,7 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             unimplemented!()
         }
@@ -1535,17 +1318,17 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
-            unimplemented!()
+            Ok(Box::new(stream::iter(
+                self.download.clone().into_iter().map(Ok),
+            )))
         }
     }
 
-    /// A dummy leader proof carrying only `leader_key`
-    fn leader_proof(leader_key: &Ed25519PublicKey) -> Groth16LeaderProof {
-        // Layout: `proof (128B) || entropy_contribution (32B) || leader_key (32B) ||
-        // voucher_cm (32B)`
-        let bytes = [&[0u8; 160][..], leader_key.as_bytes(), &[0u8; 32]].concat();
-        Groth16LeaderProof::decode_all(&bytes).expect("leader proof bytes must decode")
+    /// A dummy leader proof, which nothing here verifies.
+    fn leader_proof() -> Groth16LeaderProof {
+        Groth16LeaderProof::decode_all(&[0; Groth16LeaderProof::CANONICAL_ENCODED_SIZE])
+            .expect("leader proof bytes must decode")
     }
 }

@@ -18,7 +18,7 @@
 //! proof crates. Proving happens once up front, so expect a short idle period
 //! before the first benchmark.
 
-use std::sync::LazyLock;
+use std::{num::NonZeroUsize, sync::LazyLock};
 
 use divan::counter::ItemsCount;
 use lb_blend_crypto::{ZkHash, merkle::MerkleTree};
@@ -46,11 +46,11 @@ use logos_blockchain_blend_message::{
 
 /// Number of blending headers every wire message carries. Deployment
 /// configurations currently use a single layer.
-const NUM_BLEND_LAYERS: usize = 1;
+const NUM_BLEND_LAYERS: NonZeroUsize = NonZeroUsize::MIN;
 
 /// The size the payload body is padded to: the largest block proposal of an
 /// era that allows four uncles, so the signed message has its production size.
-const PAYLOAD_BODY_SIZE: u16 = 18_187;
+const PAYLOAD_BODY_SIZE: u16 = 18_197;
 
 /// Quota advertised by the proof fixture; the proven key index must stay below
 /// it.
@@ -116,10 +116,12 @@ static FIXTURE: LazyLock<(EncapsulatedMessage, RealProofsVerifier)> = LazyLock::
         // benchmark optimistic compared to production values.
         leader: LeaderInputs {
             pol_epoch_nonce: full_width_value(1001),
-            pol_ledger_aged: full_width_value(1002),
+            pol_eligible_aged: full_width_value(1002),
             message_quota: Quota::ONE,
             lottery_0: full_width_value(1003),
             lottery_1: full_width_value(1004),
+            pol_window_first_slot: 648_000,
+            pol_window_last_slot: 1_295_999,
         },
         pow: PowInputs::disabled(),
     };
@@ -176,7 +178,7 @@ fn main() {
 /// The signature check alone: the slice of header verification nodes run
 /// immediately today, with the `PoQ` check deferred.
 #[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
-fn bench_verify_header_signature(bencher: divan::Bencher) {
+fn bench_verify_header_signature(bencher: divan::Bencher<'_, '_>) {
     let (message, _) = &*FIXTURE;
     bencher
         .counter(ItemsCount::new(1usize))
@@ -186,7 +188,7 @@ fn bench_verify_header_signature(bencher: divan::Bencher) {
 
 /// The deferred `PoQ` check alone, starting from a signature-verified message.
 #[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
-fn bench_verify_proof_of_quota(bencher: divan::Bencher) {
+fn bench_verify_proof_of_quota(bencher: divan::Bencher<'_, '_>) {
     let (message, verifier) = &*FIXTURE;
     let signature_verified = message
         .clone()
@@ -201,7 +203,7 @@ fn bench_verify_proof_of_quota(bencher: divan::Bencher) {
 /// Complete public-header verification — signature plus `PoQ` in one call: the
 /// per-message cost once the `PoQ` check is no longer deferred.
 #[divan::bench(sample_count = SAMPLE_COUNT, sample_size = 1)]
-fn bench_verify_public_header_complete(bencher: divan::Bencher) {
+fn bench_verify_public_header_complete(bencher: divan::Bencher<'_, '_>) {
     let (message, verifier) = &*FIXTURE;
     bencher
         .counter(ItemsCount::new(1usize))

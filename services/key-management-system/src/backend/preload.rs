@@ -21,6 +21,7 @@ pub enum PreloadBackendError {
     AlreadyRegisteredKeyId(KeyId),
 }
 
+#[derive(Clone)]
 pub struct PreloadKMSBackend {
     keys: HashMap<KeyId, Key>,
 }
@@ -48,8 +49,8 @@ impl KMSBackend for PreloadKMSBackend {
         }
     }
 
-    // Keys created after initialization will be held in memory but not persisted
-    // across restarts
+    // Keys created after initialization will be held in memory but not
+    // persisted across restarts
     fn register(&mut self, key_id: &Self::KeyId, key: Self::Key) -> Result<(), Self::Error> {
         if self.keys.contains_key(key_id) {
             return Err(PreloadBackendError::AlreadyRegisteredKeyId(key_id.clone()));
@@ -100,13 +101,13 @@ impl KMSBackend for PreloadKMSBackend {
     }
 
     async fn execute(
-        &mut self,
+        &self,
         key_id: &Self::KeyId,
         operator: Self::KeyOperations,
     ) -> Result<(), Self::Error> {
         let key = self
             .keys
-            .get_mut(key_id)
+            .get(key_id)
             .ok_or_else(|| PreloadBackendError::NotRegisteredKeyId(key_id.to_owned()))?;
 
         key.execute(operator)
@@ -124,7 +125,7 @@ mod tests {
         Ed25519Key, PayloadEncoding, ZkKey, secured_key::SecureKeyOperator,
     };
     use num_bigint::BigUint;
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use super::*;
 
@@ -137,8 +138,8 @@ mod tests {
     #[async_trait::async_trait]
     impl<Key, Error> SecureKeyOperator for NoKeyOperator<Key, Error>
     where
-        Key: Send + Sync + 'static,
-        Error: Send + Sync + 'static,
+        Key: Send,
+        Error: Send,
     {
         type Key = Key;
         type Error = Error;
@@ -168,7 +169,7 @@ mod tests {
     async fn preload_backend() {
         // Initialize a backend with a pre-generated key in the setting
         let key_id = "blend/1".to_owned();
-        let key = Key::Ed25519(Ed25519Key::generate(&mut OsRng));
+        let key = Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng)));
         let mut backend = PreloadKMSBackend::new(PreloadKMSBackendSettings {
             keys: HashMap::from_iter([(key_id.clone(), key.clone())]),
         });
@@ -205,7 +206,7 @@ mod tests {
         });
 
         let key_id = "blend/not_registered".to_owned();
-        let key = Key::Ed25519(Ed25519Key::generate(&mut OsRng));
+        let key = Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng)));
 
         // Fetching public key fails
         assert!(matches!(
@@ -240,7 +241,7 @@ mod tests {
             keys: [
                 (
                     "test1".into(),
-                    Key::Ed25519(Ed25519Key::generate(&mut OsRng)),
+                    Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng))),
                 ),
                 (
                     "test2".into(),

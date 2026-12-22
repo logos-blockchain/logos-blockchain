@@ -6,7 +6,6 @@ use std::{
 };
 
 use cucumber::{gherkin::Step, given, then, when};
-use lb_binary_codec::bincode::DeserializeOp as _;
 use lb_common_http_client::CommonHttpClient;
 use lb_config::kms::key_id_for_preload_backend;
 use lb_core::mantle::GenesisTime;
@@ -26,7 +25,6 @@ use tokio::time::{Instant, sleep};
 use tracing::{info, warn};
 
 use crate::{
-    common::wallet::WalletUtxos,
     cucumber::{
         error::{StepError, StepResult},
         steps::{
@@ -40,34 +38,27 @@ use crate::{
                 config_override::{set_deployment_config_override, set_user_config_override},
                 create_snapshot_all_nodes_with_wallet_state,
                 create_snapshot_node_with_wallet_state,
-                diagnostics::{BlendDiagnosticEventLogger, set_blend_diagnostic_parameter_set},
+                diagnostics::{BlendDiagnosticEventLogger, set_cucumber_parameter_set},
                 ensure_all_nodes_agree_on_lib,
                 ensure_fee_sponsorship_and_fork_groups_are_not_mixed,
                 get_cryptarchia_info_all_nodes, nodes_converged, parse_genesis_wallet_tokens_row,
                 parse_mining_wallet_resources_table_row, parse_url,
-                parse_wallet_resources_table_row, poll_all_nodes_and_update_consensus_cache,
-                restart_node, restore_all_blend_reachability, set_blend_reachability,
+                parse_wallet_resources_table_row, restart_node, restore_all_blend_reachability,
+                set_blend_reachability,
                 snapshots::validate_snapshot_path_component,
                 start_node, start_nodes_order_respecting_dependencies, stop_all_nodes, stop_node,
                 verify_genesis_wallet_resources_table_indexes,
                 verify_mining_node_wallet_resources_table_indexes,
                 verify_node_wallet_resources_table_indexes,
                 verify_reponsive_and_network_ready_with_timeout, wait_all_nodes_responive,
-                wait_for_all_nodes_to_be_synced_to_chain,
-            },
-            transactions::utils::{
-                create_and_submit_transaction_hashes_with_utxo_cache,
-                wait_for_transactions_inclusion,
+                wait_for_all_nodes_to_be_synced_to_chain, wait_for_canonical_convergence,
             },
         },
         utils::{
-            blend_core_locator_from_node_yaml, blend_core_zk_pk_from_node_yaml,
+            blend_core_locator_from_node_yaml, blend_core_zk_id_from_node_yaml,
             resolve_literal_or_env,
         },
-        wallet::{
-            snapshot::prepare_wallet_snapshot_restore_if_present,
-            sync::{WalletSendReadiness, wait_wallet_send_ready},
-        },
+        wallet::snapshot::prepare_wallet_snapshot_restore_if_present,
         world::{
             ConfigOverride, CucumberWorld, GenesisTokens, ManualClusterKind, ManualClusterSpec,
             NodeSnapshot, PublicCryptarchiaEndpointPeer,

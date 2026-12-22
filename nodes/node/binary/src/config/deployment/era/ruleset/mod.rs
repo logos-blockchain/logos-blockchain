@@ -1,5 +1,6 @@
 use core::{num::NonZero, time::Duration};
 
+use lb_core::sdp::{InactivityPeriod, MinStake, ServiceType};
 use serde::{Deserialize, Serialize};
 
 use crate::config::deployment::InvalidDeployment;
@@ -28,8 +29,12 @@ impl EraRuleset {
 
     /// Checks the era's parameters, alone and against those of the era before
     /// it, `previous`, if there is one, refusing the first value found
-    /// invalid.
-    pub(super) fn validate(&self, previous: Option<&Self>) -> Result<(), InvalidDeployment> {
+    /// invalid, and gives the values derived from them that only valid ones
+    /// have.
+    pub(super) fn validate(
+        &self,
+        previous: Option<&Self>,
+    ) -> Result<v1::DerivedParameters, InvalidDeployment> {
         match self {
             Self::V1(parameters) => {
                 parameters.validate(previous.map(|Self::V1(previous)| previous))
@@ -57,18 +62,9 @@ impl EraRuleset {
 
     /// The number of slots in each epoch of the era.
     #[must_use]
-    pub const fn epoch_length(&self) -> NonZero<u64> {
+    pub fn epoch_length(&self) -> NonZero<u64> {
         match self {
-            Self::V1(parameters) => NonZero::new(parameters.cryptarchia.slots_per_epoch())
-                .expect("an epoch has at least one slot: its phases and base period are not zero"),
-        }
-    }
-
-    #[must_use]
-    pub fn blend_payload_body_size(&self) -> u16 {
-        match self {
-            Self::V1(parameters) => u16::try_from(parameters.cryptarchia.max_proposal_size())
-                .expect("max proposal size fits in u16"),
+            Self::V1(parameters) => parameters.cryptarchia.slots_per_epoch(),
         }
     }
 
@@ -76,11 +72,41 @@ impl EraRuleset {
     /// once the next era starts: Blend's epoch transition period, which the
     /// era's messages still in flight need to arrive.
     #[must_use]
-    pub const fn era_transition_slots(&self) -> u64 {
+    pub fn era_transition_slots(&self) -> u64 {
         match self {
             Self::V1(parameters) => parameters
                 .blend
                 .epoch_transition_slots(parameters.cryptarchia.average_slots_per_block()),
+        }
+    }
+
+    /// The least a node must stake to declare for a service in the era.
+    #[must_use]
+    pub const fn min_stake(&self) -> MinStake {
+        match self {
+            Self::V1(parameters) => parameters.cryptarchia.sdp_config.min_stake,
+        }
+    }
+
+    /// How long a node of `service` can go without proving activity in the
+    /// era, or `None` if the era has no parameters for `service`.
+    #[must_use]
+    pub fn inactivity_period(&self, service: ServiceType) -> Option<InactivityPeriod> {
+        match self {
+            Self::V1(parameters) => parameters
+                .cryptarchia
+                .sdp_config
+                .service_params_by_type()
+                .find(|(service_type, _)| *service_type == service)
+                .map(|(_, service_parameters)| service_parameters.inactivity_period),
+        }
+    }
+
+    /// The fewest core nodes Blend runs on, and pays rewards on, in the era.
+    #[must_use]
+    pub const fn blend_minimum_network_size(&self) -> v1::blend::MinimumNetworkSize {
+        match self {
+            Self::V1(parameters) => parameters.blend.common.minimum_network_size,
         }
     }
 }

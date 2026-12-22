@@ -1,0 +1,124 @@
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch: # Allow manual triggering
+
+name: Post-merge checks
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  features:
+    name: Check packages feature combinations (${{ matrix.platform.label }}, ${{ matrix.shard.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          # Using self-hosted runners because we were running out of memory on GitHub-hosted runners
+          - os: bladerunner-linux
+            label: self-hosted-linux
+          - os: bladerunner-macos
+            label: self-hosted-macos
+        # The jobs run in parallel, so the packages are grouped to take about the same time in each:
+        # - node: has many feature combinations, and each one is slow to build.
+        # - tests-and-tools: the other slow packages.
+        # - rest: everything else. It excludes the packages above, so new crates land here automatically.
+        shard:
+          # `dhat-heap` replaces jemalloc as the allocator, so the two are not checked together.
+          - name: node
+            selection: >-
+              --package logos-blockchain-node
+              --mutually-exclusive-features dhat-heap,jemalloc
+          - name: tests-and-tools
+            selection: >-
+              --package logos-blockchain-c
+              --package logos-blockchain-config
+              --package logos-blockchain-tests
+              --package logos-blockchain-tools
+              --package blockchain-test-interop
+              --package blockchain-test-logos
+          - name: rest
+            selection: >-
+              --workspace
+              --exclude logos-blockchain-node
+              --exclude logos-blockchain-c
+              --exclude logos-blockchain-config
+              --exclude logos-blockchain-tests
+              --exclude logos-blockchain-tools
+              --exclude blockchain-test-interop
+              --exclude blockchain-test-logos
+    runs-on: ${{ matrix.platform.os }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      CARGO_BUILD_WARNINGS: deny
+      # Every run builds from scratch, so compiling incrementally only adds work.
+      CARGO_INCREMENTAL: 0
+    steps:
+      # Disable rustup override before checkout, so the toolchain state is clean before any workspace files or
+      # .rust-toolchain.toml are present. Prevents a stale override from affecting the toolchain resolution during
+      # checkout or subsequent steps.
+      - name: Disable rustup override
+        run: rustup override unset || true
+
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@5651179950649c44da31d346537e20c0534f0f25  # v2.49.35
+        with:
+          tool: cargo-hack
+
+      # Prune before building, so a reused runner has room.
+      - name: Prune disk space (cache-aware, self-hosted)
+        uses: $/.github/actions/prune-disk-space
+
+      - name: Annotate compiler messages
+        run: echo "::add-matcher::.github/matchers/rust.json"
+
+      - name: Run Clippy on every feature combination
+        run: cargo hack clippy --feature-powerset --all-targets --keep-going ${{ matrix.shard.selection }}
+
+  report:
+    name: Report failures
+    needs: [ features ]
+    if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: bladerunner-linux
+    permissions:
+      # Lists this run's jobs and reads the commit's author.
+      actions: read
+      contents: read
+      # Opens or comments on the failure issue.
+      issues: write
+    steps:
+      - name: Create or update failure issue
+        run: |
+          FAILED_JOBS=$(nix run 'nixpkgs#gh' -- api \
+            /repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs \
+            --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")')
+
+          TITLE="[CI GENERATED] Post-merge checks failed"
+          EXISTING_ISSUE=$(nix run 'nixpkgs#gh' -- issue list --search "$TITLE" --state open --json number --jq '.[0].number')
+
+          COMMIT_AUTHOR=$(nix run 'nixpkgs#gh' -- api \
+            /repos/${{ github.repository }}/commits/${{ github.sha }} \
+            --jq '.author.login // empty' 2>/dev/null || true)
+
+          BODY="Post-merge checks failed in the following jobs: $FAILED_JOBS
+          See details: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+          if [ -z "$EXISTING_ISSUE" ]; then
+            nix run 'nixpkgs#gh' -- issue create --title "$TITLE" --body "$BODY" --label "bug" --assignee "$COMMIT_AUTHOR"
+          else
+            nix run 'nixpkgs#gh' -- issue comment "$EXISTING_ISSUE" --body "Another failure occurred: $BODY"
+          fi
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}

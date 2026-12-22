@@ -14,11 +14,13 @@ version     = { workspace = true }
 workspace = true
 
 [dev-dependencies]
-divan       = { workspace = true }
-lb-core     = { features = ["test-utils"], workspace = true }
-lb-groth16  = { workspace = true }
-lb-mmr      = { workspace = true }
-lb-utxotree = { workspace = true }
+lb-blend-primitives = { workspace = true }
+lb-core             = { features = ["test-utils"], workspace = true }
+lb-faucet           = { workspace = true }
+lb-groth16          = { features = ["test-utils"], workspace = true }
+lb-mmr              = { workspace = true }
+serial_test         = { workspace = true }
+strum               = { features = ["derive"], workspace = true }
 
 [dependencies]
 async-trait                      = { workspace = true }
@@ -26,45 +28,38 @@ axum                             = { features = ["http1", "json", "tokio"], work
 bincode                          = { workspace = true }
 blockchain-test-support          = { workspace = true }
 cucumber                         = { features = ["macros", "output-junit"], workspace = true }
-ed25519                          = { workspace = true }
 educe                            = { features = ["Default"], workspace = true }
 futures                          = { workspace = true }
 futures-util                     = { workspace = true }
 hex                              = { workspace = true }
-humantime                        = { workspace = true }
-lb-api-service                   = { workspace = true }
+jiff                             = { features = ["alloc"], workspace = true }
+lb-api-common                    = { workspace = true }
 lb-binary-codec                  = { workspace = true }
 lb-chain-service                 = { workspace = true }
 lb-common-http-client            = { workspace = true }
 lb-config                        = { workspace = true }
 lb-core                          = { workspace = true }
-lb-faucet                        = { workspace = true }
 lb-groth16                       = { workspace = true }
-lb-http-api-common               = { workspace = true }
 lb-key-management-system-service = { workspace = true }
 lb-libp2p                        = { workspace = true }
 lb-log-targets                   = { workspace = true }
 lb-mmr                           = { workspace = true }
-lb-node                          = { features = ["testing"], workspace = true }
+lb-node                          = { workspace = true }
 lb-pow-service                   = { workspace = true }
+lb-sdp-service                   = { workspace = true }
 lb-storage-service               = { workspace = true }
 lb-testing-framework             = { workspace = true }
 lb-tx-service                    = { workspace = true }
 lb-utils                         = { workspace = true }
 lb-wallet                        = { workspace = true }
-lb-zksign                        = { workspace = true }
+lb-zktransfer                    = { workspace = true }
 libp2p                           = { workspace = true }
-num-bigint                       = { workspace = true }
-rand                             = { workspace = true }
+rand                             = { features = ["sys_rng"], workspace = true }
 rand_chacha                      = { workspace = true }
 reqwest                          = { features = ["json"], workspace = true }
-rpds                             = { workspace = true }
 serde                            = { features = ["derive"], workspace = true }
 serde_json                       = { workspace = true }
 serde_yaml                       = { workspace = true }
-serial_test                      = { workspace = true }
-strum                            = { features = ["derive", "std"], workspace = true }
-strum_macros                     = { workspace = true }
 tempfile                         = { workspace = true }
 testing-framework-app            = { workspace = true }
 testing-framework-core           = { workspace = true }
@@ -76,11 +71,9 @@ tracing                          = { workspace = true }
 tracing-subscriber               = { features = ["env-filter", "fmt"], workspace = true }
 
 [features]
-cucumber             = []
-cucumber_stand_alone = []
-mantle_sdp           = []
-testing_framework    = []
-tip_poll_self_heal   = []
+cucumber          = []
+k8s               = ["lb-testing-framework/k8s"]
+testing-framework = []
 
 [[test]]
 name = "test_cli_restart"
@@ -91,9 +84,8 @@ name = "test_cryptarchia_blocks_streaming"
 path = "src/tests/cryptarchia/blocks_streaming.rs"
 
 [[test]]
-name              = "test_cryptarchia_tip_poll_self_heal"
-path              = "src/tests/cryptarchia/tip_poll_self_heal.rs"
-required-features = ["tip_poll_self_heal"]
+name = "test_cryptarchia_tip_poll_self_heal"
+path = "src/tests/cryptarchia/tip_poll_self_heal.rs"
 
 [[test]]
 name = "test_mantle_chain_start"
@@ -104,59 +96,61 @@ name = "test_mantle_channel"
 path = "src/tests/mantle/channel.rs"
 
 [[test]]
+name = "test_mantle_zk_channel"
+path = "src/tests/mantle/zk_channel.rs"
+
+[[test]]
 name = "test_mantle_faucet"
 path = "src/tests/mantle/faucet.rs"
 
 [[test]]
-name              = "test_mantle_sdp_ops"
-path              = "src/tests/mantle/sdp/ops.rs"
-required-features = ["mantle_sdp"]
+name = "test_mantle_sdp_ops"
+path = "src/tests/mantle/sdp/ops.rs"
 
 [[test]]
-name              = "test_mantle_sdp_blend"
-path              = "src/tests/mantle/sdp/activity.rs"
-required-features = ["mantle_sdp"]
+name = "test_mantle_sdp_blend"
+path = "src/tests/mantle/sdp/activity.rs"
 
 [[test]]
 name = "test_mantle_leader"
 path = "src/tests/mantle/leader.rs"
 
 [[test]]
+name = "test_mantle_pow_claim_targets"
+path = "src/tests/mantle/pow_claim_targets.rs"
+
+[[test]]
 name              = "test_testing_framework_smoke_local"
 path              = "src/tests/testing_framework/smoke_local.rs"
-required-features = ["testing_framework"]
+required-features = ["testing-framework"]
 
 [[test]]
 name              = "test_testing_framework_external_urls_inscription"
 path              = "src/tests/testing_framework/external_urls_inscription.rs"
-required-features = ["testing_framework"]
+required-features = ["testing-framework"]
 
 [[test]]
 name              = "test_testing_framework_fork_detector"
 path              = "src/tests/testing_framework/fork_detector.rs"
-required-features = ["testing_framework"]
+required-features = ["testing-framework"]
 
 [[test]]
 name              = "test_testing_framework_k8s_smoke"
 path              = "src/tests/testing_framework/k8s_smoke.rs"
-required-features = ["testing_framework"]
+required-features = ["k8s", "testing-framework"]
 
 [[test]]
 name              = "test_testing_framework_cucumber_smoke_local"
 path              = "cucumber_tests/stand_alone_tests/cucumber_smoke_local.rs"
-required-features = ["cucumber_stand_alone"]
+required-features = ["cucumber"]
 
 [[test]]
 name              = "test_testing_framework_cucumber_smoke_k8s"
 path              = "cucumber_tests/stand_alone_tests/cucumber_smoke_k8s.rs"
-required-features = ["cucumber_stand_alone"]
+required-features = ["cucumber", "k8s"]
 
 [[test]]
 harness           = false                        # Cucumber will have its own main() function to run tests.
 name              = "cucumber"
 path              = "cucumber_tests/cucumber.rs"
 required-features = ["cucumber"]
-
-[[bench]]
-harness = false
-name    = "voucher"

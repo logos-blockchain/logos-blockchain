@@ -1,11 +1,3 @@
-#![cfg_attr(
-    feature = "testing-disable-proposal-publish",
-    allow(
-        dead_code,
-        reason = "with proposal publishing disabled for testing, some functions and struct fields are unused"
-    )
-)]
-
 use std::marker::PhantomData;
 
 use lb_blend_service::{
@@ -23,7 +15,7 @@ const LOG_TARGET: &str = chain::leader::BLEND;
 
 pub struct BlendAdapter<BlendService>
 where
-    BlendService: ServiceData + lb_blend_service::ServiceComponents,
+    BlendService: ServiceData,
 {
     relay: OutboundRelay<<BlendService as ServiceData>::Message>,
     // `fn() -> BlendService` (rather than `PhantomData<BlendService>`) so the
@@ -35,7 +27,7 @@ where
 
 impl<BlendService> BlendAdapter<BlendService>
 where
-    BlendService: ServiceData + lb_blend_service::ServiceComponents,
+    BlendService: ServiceData,
 {
     pub const fn new(relay: OutboundRelay<<BlendService as ServiceData>::Message>) -> Self {
         Self {

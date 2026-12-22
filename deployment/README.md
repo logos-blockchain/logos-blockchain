@@ -1,8 +1,12 @@
 # Docker Compose Deployment for Logos Blockchain
 
-The Logos blockchain Docker Compose deployment contains four distinct service types:
+The Compose files in this directory:
 
-- **Logos Blockchain Node Services**: Multiple dynamically spawned Logos blockchain nodes that synchronizes their configuration via cfgsync utility.
+- `compose.yml`: one node built from this checkout, running the standalone one-node network
+  (`nodes/node/standalone-node-config.yaml` and `nodes/node/standalone-deployment-config.yaml`).
+- `compose.setup.yml` and `compose.run.yml`: the devnet and testnet stack, from published images, configured by
+  the `.env.<env>` files.
+- `compose.tracing.yml`: Grafana, Loki, Prometheus and an OpenTelemetry collector.
 
 ## Building
 
@@ -16,13 +20,7 @@ docker compose build
 
 ## Configuring
 
-Configuration of the Docker deployment is accomplished using an `.env` file next to `compose.yml` in this directory. A documented example is in `.env.example`, and each environment has its own file (`.env.devnet`, `.env.testnet`); select one by pointing Compose at it, e.g. `docker compose --env-file .env.devnet up`, or by copying it to the default `.env`.
-
-To adjust the count of Logos blockchain nodes, modify the variable:
-
-```bash
-DOCKER_COMPOSE_LIBP2P_REPLICAS=100
-```
+`compose.yml` takes no configuration. The devnet and testnet stack is configured with an `.env` file in this directory. A documented example is in `.env.example`, and each environment has its own file (`.env.devnet`, `.env.testnet`); select one by pointing Compose at it, e.g. `docker compose --env-file .env.devnet -f compose.setup.yml up`, or by copying it to the default `.env`.
 
 ## Running
 
@@ -44,22 +42,45 @@ Followed by:
 docker compose logs -f logos-blockchain-node
 ```
 
+### Container user
+
+The node and tools images run as the unprivileged user `logos`, with UID and GID `10001`. A new `node-data`
+volume takes that ownership from the tools image. A volume created before, when the containers ran as root,
+has to be handed over once, with the stack stopped (`docker volume ls` shows its full name):
+
+```bash
+docker run --rm -v <project>_node-data:/node-data debian:trixie-slim chown -R 10001:10001 /node-data
+```
+
+Files put into the volume from outside, such as a node's `user_config.yaml` and `keystore.yaml`, must belong
+to `10001` too. A node refuses a keystore that users other than its owner can access: keep `keystore.yaml` at
+mode `600`.
+
 ## Using deployment
 
-Bootstrap node is accessible from the host via `3000` and `18080` ports. To expose other Logos blockchain nodes, please update `logos-blockchain-node` service in the `compose.yml` file with this configuration:
+The node of `compose.yml` serves its API inside the container only:
 
 ```bash
-  logos-blockchain-node-0:
-    ports:
-    - "3001-3010:3000" # Use range depending on the number of Logos blockchain node replicas.
-    - "18081-18190:18080"
+docker compose exec logos-blockchain-node curl -s localhost:8080/cryptarchia/info
 ```
 
-After running `docker compose up`, the randomly assigned ports can be viewed with `ps` command:
+### Reaching the node API by name
 
-```bash
-docker compose ps 
+A node answers to `localhost` and to IP addresses. A client that reaches its API by any other host name gets
+`403 Forbidden` until that name is listed in the node's user config, which is what stops a web page from reaching the
+API through DNS rebinding. In `compose.run.yml` the explorer and the faucet both call node 0 by name, so that node needs:
+
+```yaml
+api:
+  backend:
+    allowed_hosts:
+      - logos-blockchain-node-0
+      - logos_blockchain_node_0
 ```
+
+Web pages are refused the same way, unless the node serves them itself: list a page's origin in
+`api.backend.cors_origins`, such as `https://app.example`, for it to use the API. There is no wildcard for either
+setting.
 
 ## Release & deployment file taxonomy
 
@@ -77,11 +98,10 @@ optional `shared/` dir, so files common to every environment have a natural home
 deployment/ceremony/genesis/
   shared/                         # (optional) inputs common to ALL environments
   <env>/
-    inscribe.yaml                 # TEMPLATE entropy/PoW reward pool + PER-RELEASE chain_id/genesis_time
-    deployment-template.yaml      # PER-TYPE era-zero params (consensus / blend / time)
+    inscribe.yaml                 # TEMPLATE entropy/supply/reserves/gas prices + PER-RELEASE chain_id/genesis_time
+    deployment-template.yaml      # PER-TYPE eras, keyed by first epoch (consensus / blend / time)
     stakeholders.yaml             # PER-TYPE genesis stake distribution
-    providers.yaml                # PER-TYPE bootstrap providers (id, locators)
-    consensus_excluded_keys.yaml  # PER-TYPE consensus-excluded identity + funds
+    providers.yaml                # PER-TYPE bootstrap providers (id, locators, declared amount)
 ```
 
 The per-environment `.env` files (`.env.devnet`, `.env.testnet`) live in
@@ -96,7 +116,12 @@ tests validate:
 | Trigger | Inputs | Output (committed) |
 | --- | --- | --- |
 | `.github/workflows/genesis-ceremony.yml` (devnet / testnet) | `deployment/ceremony/genesis/<env>/*` | `nodes/node/binary/src/config/deployment/settings.yaml` and the era files it includes, `era/schedule/<era number>.yaml` next to it |
-| `scripts/standalone-genesis-ceremony.sh` (local) | `deployment/ceremony/genesis/standalone/*` | `nodes/node/standalone-deployment-config.yaml` and the era file it includes, `era/schedule/0.yaml` next to it |
+| `scripts/standalone-genesis-ceremony.sh` (local) | `deployment/ceremony/genesis/standalone/*` | `nodes/node/standalone-deployment-config.yaml` and the era files it includes, `era/schedule/<era number>.yaml` next to it |
+
+The stakes of `stakeholders.yaml` and the amounts of `providers.yaml` must sum to
+8950000000000000000 lepta: with the 50000000000000000 of the pow reward pool and
+the 1000000000000000000 of the rewards reserve, this is the maximum supply. The
+ceremony and the node reject a genesis block that does not.
 
 ### Eras
 
@@ -127,8 +152,32 @@ way, relative to itself, so they must be shipped next to it:
 `cleanup_node_data.sh` copies it to `/node-data/era/schedule/`, next to
 `/node-data/deployment.yaml`.
 
-The ceremony writes the genesis era only: re-running it replaces a schedule
-with that era alone, and removes the era files of the schedule it replaces.
+The ceremony writes the eras of its environment's `deployment-template.yaml`,
+which keys them by the epoch each starts at, as `eras` does above, each
+written out in full, every section under its version tag: an era takes no
+value from the era before it. YAML anchors can share a section two eras have
+in common, whole: a section that changes is written out in full.
+
+```yaml
+0: !V1
+  blend:
+    ...
+  cryptarchia:
+    ...
+  time: &time
+    slot_duration_in_seconds: 1
+40: !V1
+  blend:
+    ...
+  cryptarchia:
+    ...
+  time: *time
+```
+
+The ceremony checks the whole schedule as the node does, and writes each era
+to its own file. Re-running it generates the genesis block again and removes
+the era files of the schedule it replaces, so to append an era to a chain that
+is already running, add its file and include it by hand, as above.
 
 The node checks every era when it loads a deployment, and refuses to start on
 one it cannot run: values the specifications rule out (a slot activation
@@ -155,18 +204,16 @@ Shared blueprints reused by every deployment type; not edited per release.
 
 - `deployment/compose.yml`, `deployment/compose.run.yml`, `deployment/compose.setup.yml`, `deployment/compose.tracing.yml`
 - `Dockerfile`, `deployment/Dockerfile`
-- `deployment/cfgsync.yaml`, `deployment/cfgsync/deployment-settings.yaml`
 - `deployment/nginx/*`, `deployment/scripts/*`, `deployment/systemd/*`
-- the `# TEMPLATE` section (`entropy_sources`, `pow_reward_pool`) of each `deployment/ceremony/genesis/<env>/inscribe.yaml`
+- the `# TEMPLATE` section (`entropy_sources`, `max_supply`, `pow_reward_pool`, `rewards_reserve`, `storage_gas_price`, `execution_gas_price`) of each `deployment/ceremony/genesis/<env>/inscribe.yaml`
 
 ### 2. Template for a certain deployment type
 Per-type blueprints; change only when a network type is re-defined.
 
-- The blueprint files in `deployment/ceremony/genesis/<env>/` (`deployment-template.yaml`, `stakeholders.yaml`, `providers.yaml`,
-  `consensus_excluded_keys.yaml`)
+- The blueprint files in `deployment/ceremony/genesis/<env>/` (`deployment-template.yaml`, `stakeholders.yaml`, `providers.yaml`)
 - The `# DEPLOYMENT TYPE` section of `.env.<env>`
   (`TOOLS_IMAGE_LABEL`, `EXPLORER_IMAGE_LABEL`, `ENV_TITLE_STRING`,
-  `PUBLIC_IP_ADDR`, `DOCKER_COMPOSE_LIBP2P_REPLICAS`, node ports)
+  `PUBLIC_IP_ADDR`, node ports)
 
 ### 3. Per-release info (edited on every release)
 
@@ -175,7 +222,7 @@ Per-type blueprints; change only when a network type is re-defined.
 - The `version` input of the genesis ceremony workflow (named in the ceremony's commit message)
 
 Generated each release (by the ceremony, not hand-edited):
-`nodes/node/binary/src/config/deployment/settings.yaml` and its genesis era
-file, `nodes/node/binary/src/config/deployment/era/schedule/0.yaml`,
-`nodes/node/standalone-deployment-config.yaml` and its genesis era file,
-`nodes/node/era/schedule/0.yaml`.
+`nodes/node/binary/src/config/deployment/settings.yaml` and its era files, in
+`nodes/node/binary/src/config/deployment/era/schedule/`, and
+`nodes/node/standalone-deployment-config.yaml` and its era files, in
+`nodes/node/era/schedule/`.

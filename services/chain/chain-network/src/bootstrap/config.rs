@@ -1,21 +1,18 @@
 use std::{collections::HashSet, hash::Hash, time::Duration};
 
-use serde::{Deserialize, Serialize};
-
-#[serde_with::serde_as]
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct BootstrapConfig<NodeId>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     pub ibd: IbdConfig<NodeId>,
 }
 
 /// IBD configuration.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct IbdConfig<NodeId>
 where
-    NodeId: Clone + Eq + Hash,
+    NodeId: Eq + Hash,
 {
     /// Peers to query for the chain tip during IBD.
     pub peers: HashSet<NodeId>,
@@ -27,4 +24,6 @@ where
     pub tips_fetch_max_delay: Duration,
     /// Delay between IBD rounds.
     pub round_delay: Duration,
+    /// Number of rounds a tip may stay unsynced before IBD gives up on it.
+    pub tip_download_max_attempts: usize,
 }

@@ -1,4 +1,4 @@
-use core::{fmt::Debug, hash::Hash, marker::PhantomData, num::NonZeroU64, time::Duration};
+use core::{fmt::Debug, hash::Hash, marker::PhantomData, num::NonZeroUsize};
 use std::fmt::Display;
 
 use async_trait::async_trait;
@@ -70,9 +70,9 @@ where
 impl<NodeId, Dispatcher, TimeBackend, ChainService, RuntimeServiceId> ServiceCore<RuntimeServiceId>
     for BlendService<NodeId, Dispatcher, TimeBackend, ChainService, RuntimeServiceId>
 where
-    NodeId: Clone + Debug + Eq + Hash + Send + Sync + node_id::TryFrom + 'static,
+    NodeId: Clone + Debug + Eq + Hash + Send + Sync + node_id::TryFrom,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Send + Sync,
-    TimeBackend: lb_time_service::backends::TimeBackend + Send,
+    TimeBackend: lb_time_service::backends::TimeBackend,
     ChainService: CryptarchiaServiceData<Tx: Send>,
     RuntimeServiceId: AsServiceId<Self>
         + AsServiceId<PreloadKmsService<RuntimeServiceId>>
@@ -86,7 +86,6 @@ where
         + Display
         + Send
         + Sync
-        + Unpin
         + 'static,
 {
     fn init(
@@ -124,7 +123,7 @@ where
 
         wait_until_services_are_ready!(
             &overwatch_handle,
-            Some(Duration::from_mins(1)),
+            None,
             NetworkService<_, _, _>,
             TimeService<_, _>,
             PreloadKmsService<_>,
@@ -135,10 +134,10 @@ where
         let kms = KmsServiceApi::<PreloadKmsService<_>, RuntimeServiceId>::new(
             overwatch_handle.relay::<PreloadKmsService<_>>().await?,
         );
-        let PublicKeyEncoding::Ed25519(signing_public_key) = kms
-            .public_key(non_ephemeral_signing_key_id)
-            .await
-            .expect("KMS does not have key with the specified ID.")
+        let PublicKeyEncoding::Ed25519(signing_public_key) =
+            Box::pin(kms.public_key(non_ephemeral_signing_key_id))
+                .await
+                .expect("KMS does not have key with the specified ID.")
         else {
             panic!("Non-ephemeral signing key must be an Ed25519 key");
         };
@@ -243,9 +242,9 @@ async fn run<NodeId, Dispatcher, RuntimeServiceId>(
     payload_dispatcher: &mut Dispatcher,
     mut era: Era,
     local_node_id: &NodeId,
-    minimum_network_sizes: &EraSchedule<NonZeroU64>,
+    minimum_network_sizes: &EraSchedule<NonZeroUsize>,
 ) where
-    NodeId: Clone + Eq + Hash + Sync,
+    NodeId: Clone + Sync,
     Dispatcher: PayloadDispatcher<RuntimeServiceId> + Sync,
 {
     loop {
@@ -311,11 +310,16 @@ async fn handle_inbound_message<NodeId, Dispatcher, RuntimeServiceId>(
         ServiceMessage::GetPendingTransactions { reply } => {
             drop(reply.send(Vec::new()));
         }
+        ServiceMessage::GetCoreStatus { reply } => {
+            let _ = reply.send(None);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use core::time::Duration;
+
     use futures::{stream, stream::BoxStream};
     use lb_network_service::{backends::NetworkBackend, message::BackendNetworkMsg};
     use overwatch::{overwatch::OverwatchHandle, services::relay::OutboundRelay};
@@ -336,8 +340,8 @@ mod tests {
     const LOCAL: NodeId = [99; 32];
     const OTHER: NodeId = [1; 32];
 
-    fn minimum(n: u64) -> NonZeroU64 {
-        NonZeroU64::new(n).expect("test minimum is non-zero")
+    fn minimum(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).expect("test minimum is non-zero")
     }
 
     fn epoch(number: u32, members: &[NodeId]) -> EpochEvent<(Epoch, MembershipInfo<NodeId>)> {
@@ -350,7 +354,7 @@ mod tests {
     #[async_trait]
     impl<RuntimeServiceId> PayloadDispatcher<RuntimeServiceId> for RecordingDispatcher
     where
-        RuntimeServiceId: Send + 'static,
+        RuntimeServiceId: 'static,
     {
         type Backend = TestNetworkBackend;
         type MempoolService = TestMempoolService<RuntimeServiceId>;
@@ -397,10 +401,13 @@ mod tests {
         async fn process(&self, _: Self::Message) {}
         async fn rotate_era(&mut self, _: Era) {}
         async fn complete_era_transition(&mut self, _ended_era: Era) {}
-        async fn subscribe_to_pubsub(&mut self) -> BroadcastStream<Self::PubSubEvent> {
+        async fn subscribe_to_pubsub(
+            &mut self,
+            _: std::collections::HashSet<String>,
+        ) -> BroadcastStream<Self::PubSubEvent> {
             unimplemented!()
         }
-        async fn subscribe_to_chainsync(&mut self) -> BroadcastStream<Self::ChainSyncEvent> {
+        async fn subscribe_to_chainsync(&mut self) -> ReceiverStream<Self::ChainSyncEvent> {
             unimplemented!()
         }
     }

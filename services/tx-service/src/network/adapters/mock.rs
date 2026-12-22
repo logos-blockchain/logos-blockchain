@@ -22,7 +22,7 @@ const LOG_TARGET: &str = mempool::network::ROOT;
 /// The mock message carrying `tx`: its canonical encoding, hex-encoded in
 /// the payload.
 #[must_use]
-pub fn mock_message(tx: &Ops, timestamp: usize) -> MockMessage {
+pub fn mock_message(tx: &Ops, timestamp: u64) -> MockMessage {
     MockMessage {
         payload: hex::encode(tx.encode_to_vec()),
         content_topic: MOCK_TX_CONTENT_TOPIC,
@@ -38,7 +38,7 @@ pub fn tx_from_mock_message(message: &MockMessage) -> Option<Ops> {
         return None;
     }
     let bytes = hex::decode(message.payload()).ok()?;
-    let (rest, tx) = Ops::decode(&bytes, &()).ok()?;
+    let (rest, tx) = Ops::decode(&bytes, &u32::MAX).ok()?;
     rest.is_empty().then_some(tx)
 }
 
@@ -93,7 +93,10 @@ impl<RuntimeServiceId> NetworkAdapter<RuntimeServiceId> for MockAdapter<RuntimeS
         let (sender, receiver) = tokio::sync::oneshot::channel();
         if let Err(error) = self
             .network_relay
-            .send(NetworkMsg::SubscribeToPubSub { sender })
+            .send(NetworkMsg::SubscribeToPubSub {
+                topics: [MOCK_PUB_SUB_TOPIC.into()].into(),
+                sender,
+            })
             .await
         {
             tracing::error!(target: LOG_TARGET, err = ?error);

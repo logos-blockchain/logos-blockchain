@@ -3,22 +3,27 @@ use std::{
     fmt::Debug,
     hash::Hash,
     pin::Pin,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
-use futures::Stream;
+use futures::{Stream, StreamExt as _};
 use indexmap::{IndexMap, IndexSet};
 use lb_core::{
+    block::TxInBlock,
     era::AcceptedForkDigests,
     mantle::{
-        traits::{Hashable, MantleTx},
+        OpRef,
+        traits::{Hashable, MantleTx, StorageSize},
         transactions::hash::PrefixedKey,
     },
 };
 use lb_cryptarchia_engine::Slot;
 use lb_log_targets::mempool;
-use lb_time::{Era, era::EraSchedule};
+use lb_time::{
+    Era,
+    era::{EraSchedule, EraTiming},
+};
 use serde::{Deserialize, Serialize};
 
 use super::Status;
@@ -26,30 +31,89 @@ use crate::{
     backend::{
         AdmissionTime, MemPool, MempoolError, RecoverableMempool,
         evictor::Evictor,
-        policy::{BlockSlots, EvictableTx as _, PowClaimEvictionSettings},
+        policy::{BlockSlots, EvictableTx as _, PowClaimEvictionSettings, TtlSettings},
     },
     metrics,
     storage::{BlockSlotLookup, MempoolStorageAdapter},
 };
 
-const REMOVED_ITEM_GRACE_PERIOD: Duration = Duration::from_mins(10);
 const LOG_TARGET: &str = mempool::POOL;
-
-/// Default time a pending transaction may stay in the pool before eviction.
-pub const DEFAULT_TX_TTL: Duration = Duration::from_hours(1);
 
 /// Settings for the [`Mempool`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MempoolSettings {
-    /// How long a pending transaction is allowed to stay in the pool before
-    /// it is evicted. `None` disables expiry-based eviction.
-    pub tx_ttl: Option<Duration>,
+    /// The TTL and the retirement grace of every era: expiry and release
+    /// follow those of the era in force.
+    pub ttl: EraSchedule<TtlSettings>,
     /// Eviction of transactions carrying an expired `PoW` reward claim, with
     /// the settings of every era. `None` disables it.
     pub pow_claim: Option<EraSchedule<PowClaimEvictionSettings>>,
     /// The fork digests each era accepts: a transaction is admitted only if
     /// the era in force accepts the one it carries.
     pub accepted_fork_digests: EraSchedule<AcceptedForkDigests>,
+    /// The slot timing of every era, to date a reorged transaction the pool
+    /// never held by the start of the slot of the block carrying it. `None`
+    /// dates it at its re-admission instead.
+    pub era_timing: Option<EraSchedule<EraTiming>>,
+    /// What a transaction must fit to be admitted, in every era: the pool
+    /// admits each under the era it is in.
+    pub admission: EraSchedule<AdmissionLimits>,
+}
+
+/// What a transaction must fit, in an era, for the pool to admit it: what a
+/// block of the era could carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdmissionLimits {
+    /// The most bytes a transaction may take in its canonical encoding: all
+    /// that a block's transactions may.
+    pub max_transaction_size: usize,
+    /// The most bytes of data an Operation may carry: an inscription, or a
+    /// deposit's metadata.
+    pub max_op_data_size: usize,
+}
+
+impl AdmissionLimits {
+    /// Refuses `item` if it, or the data one of its Operations carries, is
+    /// larger than the era allows.
+    fn admit<Item>(&self, item: &Item) -> Result<(), MempoolError>
+    where
+        Item: MantleTx + StorageSize,
+    {
+        let size = item.storage_size();
+        if size > self.max_transaction_size {
+            return Err(MempoolError::ItemTooLarge {
+                size,
+                max: self.max_transaction_size,
+            });
+        }
+        for op in item.op_refs_iter() {
+            let (size, too_large): (usize, fn(usize, usize) -> MempoolError) = match op {
+                OpRef::ChannelInscribe(inscription) => {
+                    (inscription.inscriptions_len(), inscription_too_large)
+                }
+                OpRef::ZkChannelInscribe(inscription) => {
+                    (inscription.inscription.len(), inscription_too_large)
+                }
+                OpRef::ZkChannelDeposit(deposit) => {
+                    (deposit.inscription.len(), inscription_too_large)
+                }
+                OpRef::ChannelDeposit(deposit) => (deposit.metadata.len(), metadata_too_large),
+                _ => continue,
+            };
+            if size > self.max_op_data_size {
+                return Err(too_large(size, self.max_op_data_size));
+            }
+        }
+        Ok(())
+    }
+}
+
+const fn inscription_too_large(size: usize, max: usize) -> MempoolError {
+    MempoolError::InscriptionTooLarge { size, max }
+}
+
+const fn metadata_too_large(size: usize, max: usize) -> MempoolError {
+    MempoolError::MetadataTooLarge { size, max }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -61,23 +125,13 @@ where
     /// oldest first.
     pub pending_items: IndexMap<Key, AdmissionTime>,
     /// Retired item keys not carried by a canonical block (inapplicable or
-    /// evicted).
-    pub removed_items: BTreeMap<Key, RemovedItem>,
+    /// evicted), mapped to their admission timestamp in milliseconds.
+    pub removed_items: BTreeMap<Key, AdmissionTime>,
     /// Retired item keys carried by a canonical block that is not yet
     /// immutable.
     #[serde(default)]
     pub included_in_canonical: HashMap<Key, IncludedItem>,
     pub last_item_timestamp: u64,
-}
-
-/// A retired item not carried by a canonical block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemovedItem {
-    /// Retirement timestamp in milliseconds.
-    pub removed_at: u64,
-    /// Admission timestamp in milliseconds, kept if the item is admitted
-    /// again.
-    pub admitted_at: AdmissionTime,
 }
 
 /// A retired item carried by a canonical block that is not yet immutable.
@@ -92,6 +146,17 @@ pub struct IncludedItem {
 
 /// Transactions are keyed by their hash.
 pub type ItemKey<Item> = <Item as Hashable>::Hash;
+
+/// An item that passed the pool's checks, to admit once it's stored.
+struct Admitted<Item, BlockId>
+where
+    Item: Hashable,
+{
+    key: ItemKey<Item>,
+    item: Item,
+    block_slots: BlockSlots<BlockId>,
+    timestamp: u64,
+}
 
 pub struct Mempool<BlockId, Item, Storage, RuntimeServiceId>
 where
@@ -113,17 +178,19 @@ where
     /// unique.
     by_prefix: HashMap<<ItemKey<Item> as PrefixedKey>::Prefix, Vec<ItemKey<Item>>>,
     /// Retired items not carried by a canonical block (inapplicable or
-    /// evicted). They keep their prefix index entry and body for a grace
-    /// period after retirement, unlike [`Self::included_in_canonical`], which
-    /// keeps them until the carrying block becomes immutable.
-    removed_items: BTreeMap<ItemKey<Item>, RemovedItem>,
+    /// evicted), mapped to their admission timestamp in milliseconds. They
+    /// keep their prefix index entry and body until the evictor selects them
+    /// for release, unlike [`Self::included_in_canonical`], which keeps them
+    /// until the carrying block becomes immutable.
+    removed_items: BTreeMap<ItemKey<Item>, AdmissionTime>,
     /// Retired items carried by a canonical block that is not yet immutable.
     /// They keep their prefix index entry and body until the block becomes
     /// immutable, since until then a competing block can carry them too.
     included_in_canonical: HashMap<ItemKey<Item>, IncludedItem>,
+    settings: MempoolSettings,
     last_item_timestamp: u64,
     evictor: Evictor<Item, BlockId>,
-    accepted_fork_digests: EraSchedule<AcceptedForkDigests>,
+    /// The era the pool admits transactions under.
     era_in_force: Era,
     storage_adapter: Storage,
     _phantom: std::marker::PhantomData<(BlockId, Item, RuntimeServiceId)>,
@@ -132,8 +199,7 @@ where
 impl<BlockId, Item, Storage, RuntimeServiceId> Debug
     for Mempool<BlockId, Item, Storage, RuntimeServiceId>
 where
-    BlockId: Debug,
-    Item: Debug + Hashable<Hash: Debug + PrefixedKey<Prefix: Debug>>,
+    Item: Hashable<Hash: Debug + PrefixedKey<Prefix: Debug>>,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Mempool")
@@ -151,8 +217,14 @@ where
 impl<BlockId, Item, Storage, RuntimeServiceId> MemPool
     for Mempool<BlockId, Item, Storage, RuntimeServiceId>
 where
-    Item: Clone + Send + Sync + 'static + Serialize + for<'de> Deserialize<'de> + MantleTx,
-    ItemKey<Item>: Ord + PrefixedKey<Prefix: Eq + Hash + Send + Sync>,
+    Item: Clone
+        + Send
+        + Sync
+        + 'static
+        + Serialize
+        + for<'de> Deserialize<'de>
+        + MantleTx
+        + StorageSize,
     BlockId: Hash
         + Eq
         + Copy
@@ -184,8 +256,8 @@ where
             included_in_canonical: HashMap::new(),
             last_item_timestamp: 0,
             evictor: Evictor::new(&settings),
-            accepted_fork_digests: settings.accepted_fork_digests,
             era_in_force: current_era,
+            settings,
             storage_adapter: storage,
             _phantom: std::marker::PhantomData,
         }
@@ -207,58 +279,12 @@ where
         key: Self::Key,
         item: I,
     ) -> Result<(), MempoolError> {
-        self.prune_removed_items().await;
-
-        if self.pending_items.contains_key(&key) || self.included_in_canonical.contains_key(&key) {
-            return Err(MempoolError::ExistingItem);
-        }
-
-        let timestamp = current_timestamp_millis();
-        let item = item.into();
-
-        let fork_digest = item.fork_digest();
-        let accepted = self
-            .accepted_fork_digests
-            .get(self.era_in_force)
-            .is_some_and(|era| era.parameters.accepts(&fork_digest));
-        if !accepted {
-            return Err(MempoolError::UnacceptedForkDigest(fork_digest));
-        }
-
-        // By the time a transaction arrives the chain may already be past the
-        // point where a block could include it; such a transaction is refused
-        // rather than admitted and evicted on the next sweep.
-        let block_slots = self.resolve_claim_anchors(&item).await;
-        if self.evictor.is_expired(&item, timestamp, &block_slots) {
-            return Err(MempoolError::Expired);
-        }
-
+        let admission = self.check_admission(key, item.into()).await?;
         self.storage_adapter
-            .store_item(key, item.clone())
+            .store_items([(key, admission.item.clone())])
             .await
             .map_err(|e| MempoolError::StorageError(format!("{e:?}")))?;
-
-        // If `item` is admitted again after being retired, remove it from
-        // `removed_items` and use the original admission time stored there.
-        let removed_item = self.removed_items.remove(&key);
-        let admitted_at = removed_item.map_or(timestamp, |removed| removed.admitted_at);
-        self.index_by_prefix(&key);
-        self.evictor.on_add(&key, &item, timestamp, &block_slots);
-        let index = self.insert_pending(key, admitted_at);
-        self.last_item_timestamp = timestamp;
-        tracing::debug!(
-            target: LOG_TARGET,
-            admitted_at,
-            index,
-            readmission = removed_item.is_some(),
-            pending_items = self.pending_items.len(),
-            last_item_timestamp = self.last_item_timestamp,
-            "Added item to mempool",
-        );
-
-        metrics::mempool_transactions_added();
-        metrics::mempool_transactions_pending(self.pending_items.len());
-
+        self.admit(admission);
         Ok(())
     }
 
@@ -294,55 +320,50 @@ where
     }
 
     async fn remove(&mut self, keys: &[Self::Key]) {
-        self.prune_removed_items().await;
-
-        let removed_at = current_timestamp_millis();
-
-        self.retire(keys.iter().copied(), removed_at, "removed");
+        self.retire(keys.iter().copied(), "removed");
 
         // Removals come from leaders dropping inapplicable transactions, so
         // they double as a trigger for eviction alongside processed-block
         // notifications.
         self.retire(
-            self.evictor
-                .select_evictions(removed_at, &self.pending_items),
-            removed_at,
+            self.evictor.select_retirements(
+                current_timestamp_millis(),
+                self.era_in_force,
+                &self.pending_items,
+            ),
             "evicted",
         );
+        self.release_retained_internal().await;
 
         metrics::mempool_transactions_pending(self.pending_items.len());
+    }
+
+    async fn release_retained(&mut self) -> bool {
+        self.release_retained_internal().await
     }
 
     async fn on_canonical_chain_updated(
         &mut self,
         entered: HashMap<Self::Key, Slot>,
-        reorged: Vec<Self::Item>,
+        reorged: Vec<TxInBlock<Self::Item>>,
     ) -> Vec<Self::Item> {
         // A reorged tx leaves `included_in_canonical` to be admitted again
-        // below. If its admission fails, it is retained in `removed_items`
-        // like any other retired tx.
-        let now = current_timestamp_millis();
-        for item in &reorged {
+        // below. If it is too old, or its admission fails, it is retained in
+        // `removed_items` like any other retired tx.
+        for TxInBlock { tx: item, .. } in &reorged {
             let key = item.hash();
             if let Some(included) = self.included_in_canonical.remove(&key) {
-                self.removed_items.insert(
-                    key,
-                    RemovedItem {
-                        removed_at: now,
-                        admitted_at: included.admitted_at,
-                    },
-                );
+                self.removed_items.insert(key, included.admitted_at);
             }
         }
 
         let mut count = 0usize;
         for (key, slot) in entered {
             let admitted_at = if let Some(admitted_at) = self.pending_items.shift_remove(&key) {
-                self.evictor.on_remove(&key);
                 count += 1;
                 admitted_at
-            } else if let Some(removed) = self.removed_items.remove(&key) {
-                removed.admitted_at
+            } else if let Some(admitted_at) = self.removed_items.remove(&key) {
+                admitted_at
             } else if let Some(included) = self.included_in_canonical.get(&key) {
                 included.admitted_at
             } else {
@@ -357,10 +378,22 @@ where
         metrics::mempool_transactions_removed(count);
         metrics::mempool_transactions_pending(self.pending_items.len());
 
-        let mut readmitted = Vec::with_capacity(reorged.len());
-        for item in reorged {
-            match self.add_item(item.hash(), item.clone()).await {
-                Ok(()) => readmitted.push(item),
+        let now = current_timestamp_millis();
+        let mut admitted = Vec::with_capacity(reorged.len());
+        for TxInBlock { tx: item, slot } in reorged {
+            let key = item.hash();
+            // A tx whose age reached the TTL is not admitted again.
+            let admitted_at = self
+                .removed_items
+                .get(&key)
+                .copied()
+                .or_else(|| self.slot_start(slot))
+                .unwrap_or(now);
+            if self.is_expired(admitted_at, now) {
+                continue;
+            }
+            match self.check_admission(key, item).await {
+                Ok(admission) => admitted.push(admission),
                 // Already pending: the pool didn't hold it when its block
                 // entered the canonical chain, and received it afterwards.
                 Err(MempoolError::ExistingItem) => {}
@@ -370,21 +403,47 @@ where
                 ),
             }
         }
-        readmitted
+
+        if admitted.is_empty() {
+            return Vec::new();
+        }
+
+        let items = admitted
+            .iter()
+            .map(|admission| (admission.key, admission.item.clone()));
+        if let Err(error) = self.storage_adapter.store_items(items).await {
+            tracing::debug!(
+                target: LOG_TARGET,
+                "Could not store the reorged items admitted again: {error:?}"
+            );
+            return Vec::new();
+        }
+        admitted
+            .into_iter()
+            .filter_map(|admission| {
+                // A transaction carried by two reorged blocks is admitted once.
+                if self.pending_items.contains_key(&admission.key) {
+                    return None;
+                }
+                let item = admission.item.clone();
+                self.admit(admission);
+                Some(item)
+            })
+            .collect()
     }
 
     async fn on_processed_block(&mut self, block_id: BlockId, slot: Slot, lib_slot: Slot) {
-        self.prune_removed_items().await;
         self.release_immutable(lib_slot).await;
 
         self.evictor.on_processed_block(&block_id, slot);
 
         let now = current_timestamp_millis();
         self.retire(
-            self.evictor.select_evictions(now, &self.pending_items),
-            now,
+            self.evictor
+                .select_retirements(now, self.era_in_force, &self.pending_items),
             "evicted",
         );
+        self.release_retained().await;
 
         metrics::mempool_transactions_pending(self.pending_items.len());
     }
@@ -403,6 +462,10 @@ where
             .map(|key| {
                 if self.pending_items.contains_key(key) {
                     Status::Pending
+                } else if self.removed_items.contains_key(key)
+                    || self.included_in_canonical.contains_key(key)
+                {
+                    Status::Retained
                 } else {
                     Status::Unknown
                 }
@@ -411,12 +474,18 @@ where
     }
 }
 
+#[async_trait]
 impl<BlockId, Item, Storage, RuntimeServiceId> RecoverableMempool
     for Mempool<BlockId, Item, Storage, RuntimeServiceId>
 where
-    Item: Clone + Send + Sync + 'static + Serialize + for<'de> Deserialize<'de> + MantleTx,
-    ItemKey<Item>:
-        Ord + PrefixedKey<Prefix: Eq + Hash + Send + Sync> + Serialize + for<'de> Deserialize<'de>,
+    Item: Clone
+        + Send
+        + Sync
+        + 'static
+        + Serialize
+        + for<'de> Deserialize<'de>
+        + MantleTx
+        + StorageSize,
     BlockId: Hash
         + Eq
         + Copy
@@ -445,7 +514,7 @@ where
         }
     }
 
-    fn recover(
+    async fn recover(
         settings: <Self as MemPool>::Settings,
         current_era: Era,
         state: Self::RecoveryState,
@@ -470,24 +539,34 @@ where
             }
         }
 
-        Self {
+        let mut pool = Self {
             pending_items: state.pending_items,
             by_prefix,
             removed_items: state.removed_items,
             included_in_canonical: state.included_in_canonical,
             last_item_timestamp: state.last_item_timestamp,
             evictor: Evictor::new(&settings),
-            accepted_fork_digests: settings.accepted_fork_digests,
             era_in_force: current_era,
+            settings,
             storage_adapter: storage,
             _phantom: std::marker::PhantomData,
-        }
+        };
+
+        pool.add_recovered_items_to_evictor().await;
+        pool
     }
 }
 
 impl<BlockId, Item, Storage, RuntimeServiceId> Mempool<BlockId, Item, Storage, RuntimeServiceId>
 where
-    Item: Clone + Send + Sync + 'static + Serialize + for<'de> Deserialize<'de> + MantleTx,
+    Item: Clone
+        + Send
+        + Sync
+        + 'static
+        + Serialize
+        + for<'de> Deserialize<'de>
+        + MantleTx
+        + StorageSize,
     ItemKey<Item>: Ord + PrefixedKey<Prefix: Eq + Hash + Send + Sync>,
     BlockId: Hash
         + Eq
@@ -506,6 +585,88 @@ where
     Storage::Error: Debug,
     RuntimeServiceId: Send + Sync,
 {
+    /// The checks an item goes through before it's admitted.
+    async fn check_admission(
+        &self,
+        key: ItemKey<Item>,
+        item: Item,
+    ) -> Result<Admitted<Item, BlockId>, MempoolError> {
+        // A transaction no block of the era could carry is refused, whether it
+        // is new or was admitted under an earlier era.
+        self.settings
+            .admission
+            .get(self.era_in_force)
+            .expect("The pool is only ever in a scheduled era.")
+            .parameters
+            .admit(&item)?;
+
+        if self.pending_items.contains_key(&key) || self.included_in_canonical.contains_key(&key) {
+            return Err(MempoolError::ExistingItem);
+        }
+
+        let fork_digest = item.fork_digest();
+        let accepted = self
+            .settings
+            .accepted_fork_digests
+            .get(self.era_in_force)
+            .is_some_and(|era| era.parameters.accepts(&fork_digest));
+        if !accepted {
+            return Err(MempoolError::UnacceptedForkDigest(fork_digest));
+        }
+
+        // By the time a transaction arrives the chain may already be past the
+        // point where a block could include it; such a transaction is refused
+        // rather than admitted and evicted on the next sweep.
+        let timestamp = current_timestamp_millis();
+        let block_slots = self.resolve_claim_anchors(&item).await;
+        if self
+            .evictor
+            .is_expired(&item, timestamp, self.era_in_force, &block_slots)
+        {
+            return Err(MempoolError::Expired);
+        }
+
+        Ok(Admitted {
+            key,
+            item,
+            block_slots,
+            timestamp,
+        })
+    }
+
+    /// Make a stored item pending.
+    fn admit(
+        &mut self,
+        Admitted {
+            key,
+            item,
+            block_slots,
+            timestamp,
+        }: Admitted<Item, BlockId>,
+    ) {
+        // If `item` is admitted again after being retired, remove it from
+        // `removed_items` and use the original admission time stored there.
+        let removed_item = self.removed_items.remove(&key);
+        let admitted_at = removed_item.unwrap_or(timestamp);
+        self.index_by_prefix(&key);
+        self.evictor
+            .on_add(&key, &item, timestamp, self.era_in_force, &block_slots);
+        let index = self.insert_pending(key, admitted_at);
+        self.last_item_timestamp = timestamp;
+        tracing::debug!(
+            target: LOG_TARGET,
+            admitted_at,
+            index,
+            readmission = removed_item.is_some(),
+            pending_items = self.pending_items.len(),
+            last_item_timestamp = self.last_item_timestamp,
+            "Added item to mempool",
+        );
+
+        metrics::mempool_transactions_added();
+        metrics::mempool_transactions_pending(self.pending_items.len());
+    }
+
     /// Record `key` in the prefix index, under the prefix a block proposal
     /// would use to refer to it, unless it is already there.
     ///
@@ -539,34 +700,53 @@ where
         }
     }
 
-    /// Retire pending items that are inapplicable or evicted, keeping the
-    /// evictor in sync. Items carried by a canonical block go through
-    /// `on_canonical_chain_updated` instead.
+    /// Retire pending items that are inapplicable or evicted. Items carried by
+    /// a canonical block go through `on_canonical_chain_updated` instead. The
+    /// evictor keeps tracking a retired item until it is released, so a
+    /// retained claim is still released at its deadline.
     ///
     /// A retired item keeps its prefix index entry, and its body, until
-    /// [`Self::prune_removed_items`] drops both after the grace period.
+    /// [`Self::release_retained`] drops both once the evictor selects it for
+    /// release.
     ///
     /// Items not in `pending_items` are ignored, such as ones the mempool
     /// doesn't hold (e.g. from a downloaded block).
-    fn retire(&mut self, keys: impl IntoIterator<Item = ItemKey<Item>>, at: u64, cause: &str) {
+    fn retire(&mut self, keys: impl IntoIterator<Item = ItemKey<Item>>, cause: &str) {
         let mut count = 0usize;
         for key in keys {
             let Some(admitted_at) = self.pending_items.shift_remove(&key) else {
                 continue;
             };
-            self.evictor.on_remove(&key);
-            self.removed_items.insert(
-                key,
-                RemovedItem {
-                    removed_at: at,
-                    admitted_at,
-                },
-            );
+            self.removed_items.insert(key, admitted_at);
             count += 1;
         }
 
         log_retired_items(count, cause, self.pending_items.len());
         metrics::mempool_transactions_removed(count);
+    }
+
+    /// Add every recovered item to the evictor, which is not saved.
+    async fn add_recovered_items_to_evictor(&mut self) {
+        let keys = self
+            .pending_items
+            .keys()
+            .chain(self.removed_items.keys())
+            .chain(self.included_in_canonical.keys())
+            .copied()
+            .collect::<Vec<_>>();
+        let items = match self.get_items_by_keys(keys).await {
+            Ok(items) => items.collect::<Vec<_>>().await,
+            Err(e) => {
+                tracing::warn!(target: LOG_TARGET, "Failed to load recovered items: {e:?}");
+                return;
+            }
+        };
+        let now = current_timestamp_millis();
+        for item in items {
+            let block_slots = self.resolve_claim_anchors(&item).await;
+            self.evictor
+                .on_add(&item.hash(), &item, now, self.era_in_force, &block_slots);
+        }
     }
 
     /// Slots of the blocks the `PoW` reward claims in `item` are anchored
@@ -596,27 +776,36 @@ where
         slots
     }
 
-    async fn prune_removed_items(&mut self) {
-        let now = current_timestamp_millis();
-        let grace_period_millis = REMOVED_ITEM_GRACE_PERIOD.as_millis() as u64;
-
-        let expired_keys = self
-            .removed_items
-            .iter()
-            .filter(|(_, removed)| now.saturating_sub(removed.removed_at) >= grace_period_millis)
-            .map(|(key, _)| *key)
-            .collect::<Vec<_>>();
-
-        if !self.delete_retained(&expired_keys).await {
-            return;
+    /// Release the retired items the evictor selects for release, in
+    /// [`Self::removed_items`] or [`Self::included_in_canonical`]. Returns
+    /// whether any was released.
+    async fn release_retained_internal(&mut self) -> bool {
+        let releases = self.evictor.select_releases(
+            current_timestamp_millis(),
+            self.era_in_force,
+            &self.removed_items,
+            &self.included_in_canonical,
+        );
+        debug_assert!(
+            releases
+                .iter()
+                .all(|key| self.removed_items.contains_key(key)
+                    || self.included_in_canonical.contains_key(key)),
+            "the evictor must only select retired items for release"
+        );
+        if !self.delete_retained(&releases).await {
+            return false;
         }
-        for key in expired_keys {
-            self.removed_items.remove(&key);
+        for key in &releases {
+            self.removed_items.remove(key);
+            self.included_in_canonical.remove(key);
         }
+        !releases.is_empty()
     }
 
-    /// Delete the bodies of retired `keys` and drop them from the prefix
-    /// index. Returns `false`, leaving everything in place, if storage fails.
+    /// Delete the bodies of retired `keys`, drop them from the prefix index
+    /// and stop tracking them for eviction. Returns `false`, leaving
+    /// everything in place, if storage fails.
     async fn delete_retained(&mut self, keys: &[ItemKey<Item>]) -> bool {
         if keys.is_empty() {
             return true;
@@ -627,8 +816,22 @@ where
         }
         for key in keys {
             self.unindex_by_prefix(key);
+            self.evictor.on_release(key);
         }
         true
+    }
+
+    /// When `slot` starts, in milliseconds since the Unix epoch, if the slot
+    /// timing is known.
+    fn slot_start(&self, slot: Slot) -> Option<AdmissionTime> {
+        let start = self.settings.era_timing.as_ref()?.checked_time_of(slot)?;
+        u64::try_from(start.unix_timestamp_nanos() / 1_000_000).ok()
+    }
+
+    /// Whether an item admitted at `admitted_at` reached the TTL of the era in
+    /// force at `now`.
+    fn is_expired(&self, admitted_at: AdmissionTime, now: u64) -> bool {
+        TtlSettings::of_era(&self.settings.ttl, self.era_in_force).is_expired(admitted_at, now)
     }
 
     /// Insert `key` into [`Self::pending_items`] at the position its
@@ -663,10 +866,12 @@ where
 }
 
 fn current_timestamp_millis() -> u64 {
-    SystemTime::now()
+    let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_millis() as u64
+        .as_millis();
+    u64::try_from(millis)
+        .expect("Milliseconds since the Unix epoch fit a u64 for 500 million years.")
 }
 
 fn log_retired_items(count: usize, cause: &str, pending_items: usize) {

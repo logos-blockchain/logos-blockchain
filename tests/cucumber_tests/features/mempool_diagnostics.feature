@@ -32,7 +32,7 @@ Feature: Mempool diagnostics
       | NODE_10   | 10            | WALLET_10A  | NODE_9       |
     And I log diagnostic identities
     When node "NODE_1" is at height 2 in 300 seconds
-    When I perform continuous transactions on user wallets with 250 coin split outputs of 20000 LGO, 250 transactions of 8000 LGO each for 3 cycles with 3 epochs headroom
+    When I perform continuous transactions on user wallets with 250 coin split outputs of 20000 LOGOS, 250 transactions of 8000 LOGOS each for 3 cycles with 3 epochs headroom
     When I log wallet balances for all wallets
     When I start peer node "NODE_LATE" connected to node "NODE_1"
     When all nodes converged to within 0 blocks in 3000 seconds
@@ -71,10 +71,10 @@ Feature: Mempool diagnostics
       | NODE_10   | 10            | WALLET_10A  | NODE_9       |
     And I log diagnostic identities
     When all nodes have at least 2 blocks and converged to within 0 blocks in 300 seconds
-    And I perform 4 coin split transactions for each user wallet with 250 outputs of 20000 LGO each
+    And I perform 4 coin split transactions for each user wallet with 250 outputs of 20000 LOGOS each
     And I verify each wallet has minimum 1000 outputs "available" in 3000 seconds
     When I log wallet balances for all wallets
-    And I perform 3 stress continuous cycles with 250 transactions of 1 LGO to the next user wallet with 3 epochs headroom
+    And I perform 3 stress continuous cycles with 250 transactions of 1 LOGOS to the next user wallet with 3 epochs headroom
     When I log wallet balances for all wallets
     When I start peer node "NODE_LATE" connected to node "NODE_1"
     When all nodes converged to within 0 blocks in 3000 seconds
@@ -97,7 +97,7 @@ Feature: Mempool diagnostics
       | 10            | 1           | 110000000    |
     And I have a cluster with capacity of 12 nodes
     And no nodes are declared as blend providers
-    And the cluster uses diagnostic parameter set "<parameter_set>"
+    And the cluster uses parameter set "<parameter_set>"
     And I start nodes with wallet resources:
       | node_name | account_index | wallet_name | connected_to |
       | NODE_1    | 1             | WALLET_01A  |              |
@@ -117,7 +117,7 @@ Feature: Mempool diagnostics
     When I split available funds in each user wallet into <transactions_per_wallet> approximately equal outputs
     And I verify each wallet has minimum <transactions_per_wallet> outputs "available" in 300 seconds
     And I record mempool pending counts for "independent" workload at "before_load"
-    When I perform <rounds> independent next-wallet rounds with <transactions_per_wallet> transactions per wallet at 1 LGO each and <epochs_headroom> epochs fee headroom
+    When I perform <rounds> independent next-wallet rounds with <transactions_per_wallet> transactions per wallet at 1 LOGOS each and <epochs_headroom> epochs fee headroom
     And I record mempool pending counts for "independent" workload at "after_load"
     And I observe the "independent" mempool drain for <drain_epochs> epochs
     Then I stop all nodes
@@ -143,7 +143,7 @@ Feature: Mempool diagnostics
       | 10            | 1           | 110000000    |
     And I have a cluster with capacity of 12 nodes
     And no nodes are declared as blend providers
-    And the cluster uses diagnostic parameter set "<parameter_set>"
+    And the cluster uses parameter set "<parameter_set>"
     And I start nodes with wallet resources:
       | node_name | account_index | wallet_name | connected_to |
       | NODE_1    | 1             | WALLET_01A  |              |
@@ -163,7 +163,7 @@ Feature: Mempool diagnostics
     When I split available funds in each user wallet into <transactions_per_wallet> approximately equal outputs
     And I verify each wallet has minimum <transactions_per_wallet> outputs "available" in 300 seconds
     And I record mempool pending counts for "dependent" workload at "before_load"
-    When I perform <rounds> dependent next-wallet rounds with <transactions_per_wallet> transactions per wallet at 1 LGO each and <epochs_headroom> epochs fee headroom
+    When I perform <rounds> dependent next-wallet rounds with <transactions_per_wallet> transactions per wallet at 1 LOGOS each and <epochs_headroom> epochs fee headroom
     And I record mempool pending counts for "dependent" workload at "after_load"
     And I observe the "dependent" mempool drain for <drain_epochs> epochs
     Then I stop all nodes

@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use educe::Educe;
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend_crypto::random_sized_bytes;
@@ -23,7 +25,7 @@ use crate::{
     reward::BlendingToken,
 };
 
-#[derive(Educe, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[derive(Educe, Clone, PartialEq, Eq, Serialize, Deserialize, Hash, BinaryEncode)]
 #[educe(Debug)]
 /// An encapsulated message whose public header signature has been verified.
 pub struct EncapsulatedMessageWithVerifiedSignature {
@@ -37,7 +39,7 @@ impl EncapsulatedMessageWithVerifiedSignature {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        encapsulation_layers: usize,
+        encapsulation_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         Ok(EncapsulatedMessageWithVerifiedPublicHeader::try_new(
             inputs,
@@ -97,20 +99,6 @@ impl EncapsulatedMessageWithVerifiedSignature {
     }
 }
 
-impl BinaryEncode for EncapsulatedMessageWithVerifiedSignature {
-    fn encoded_length(&self) -> usize {
-        self.public_header_with_verified_signature
-            .encoded_length()
-            .checked_add(self.encapsulated_part.encoded_length())
-            .unwrap()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        self.public_header_with_verified_signature.encode_into(out);
-        self.encapsulated_part.encode_into(out);
-    }
-}
-
 impl From<EncapsulatedMessageWithVerifiedSignature> for EncapsulatedMessage {
     fn from(value: EncapsulatedMessageWithVerifiedSignature) -> Self {
         Self::from_components(
@@ -121,16 +109,15 @@ impl From<EncapsulatedMessageWithVerifiedSignature> for EncapsulatedMessage {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(test, derive(Default))]
 /// Required inputs to verify a `PoSel` proof, minus the key nullifier that is
 /// retrieved from the verified `PoQ` of the outer Blend layer.
 pub struct RequiredProofOfSelectionVerificationInputs {
-    pub expected_node_index: u64,
-    pub total_membership_size: u64,
+    pub expected_node_index: usize,
+    pub total_membership_size: NonZeroUsize,
 }
 
 /// An encapsulated message whose public header has been verified.
-#[derive(Educe, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
+#[derive(Educe, Clone, PartialEq, Eq, Serialize, Deserialize, Hash, BinaryEncode)]
 #[educe(Debug)]
 pub struct EncapsulatedMessageWithVerifiedPublicHeader {
     validated_public_header: VerifiedPublicHeader,
@@ -159,7 +146,7 @@ impl EncapsulatedMessageWithVerifiedPublicHeader {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        encapsulation_layers: usize,
+        encapsulation_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         // Create the encapsulated part.
         let (part, signing_key, proof_of_quota) = inputs.iter().enumerate().fold(
@@ -315,20 +302,6 @@ impl EncapsulatedMessageWithVerifiedPublicHeader {
     #[cfg(any(feature = "unsafe-test-functions", test))]
     pub const fn public_header_mut(&mut self) -> &mut VerifiedPublicHeader {
         &mut self.validated_public_header
-    }
-}
-
-impl BinaryEncode for EncapsulatedMessageWithVerifiedPublicHeader {
-    fn encoded_length(&self) -> usize {
-        self.validated_public_header
-            .encoded_length()
-            .checked_add(self.encapsulated_part.encoded_length())
-            .unwrap()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        self.validated_public_header.encode_into(out);
-        self.encapsulated_part.encode_into(out);
     }
 }
 

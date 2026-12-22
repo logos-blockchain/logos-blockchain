@@ -15,8 +15,8 @@ impl PartialEq for Box<dyn OnEvent> {
     fn eq(&self, other: &Self) -> bool {
         // OnEvent derives from Debug, so we can compare them by their debug
         // representation, which is sufficient for testing purposes. This way we
-        // can avoid implementing additional trait for comparing trait objects, which is
-        // more error prone.
+        // can avoid implementing additional trait for comparing trait objects,
+        // which is more error prone.
         let lhs = format!("{self:?}");
         let rhs = format!("{other:?}");
         lhs == rhs
@@ -39,9 +39,9 @@ pub fn all_events<'a>() -> HashSet<TestEvent<'a>> {
         mapping_failed_address_mismatch(),
         mapping_ok(),
         mapping_ok_address_mismatch(),
+        mapping_ok_new_external_address(),
         new_listen_address(),
         external_address_confirmed(),
-        external_address_confirmed_address_mismatch(),
         default_gateway_changed(),
         default_gateway_changed_no_local_address(),
         local_address_changed(),
@@ -210,17 +210,25 @@ pub enum BinaryCompatDialBackError {
     NoConnection,
 }
 
+#[expect(
+    unsafe_code,
+    reason = "libp2p's `autonat::v2::client::Event` has private fields: it is read from a layout-compatible copy."
+)]
 pub fn autonat_failed<'a>() -> TestEvent<'a> {
-    // SAFETY: layout and alignment of `BinaryCompatAutonatEvent` is compatible with
-    // `autonat::v2::client::Event`
+    // SAFETY: layout and alignment of `BinaryCompatAutonatEvent` is compatible
+    // with `autonat::v2::client::Event`
     TestEvent::AutonatClientFailed(unsafe {
         &*(&raw const *AUTONAT_FAILED).cast::<autonat::v2::client::Event>()
     })
 }
 
+#[expect(
+    unsafe_code,
+    reason = "libp2p's `autonat::v2::client::Event` has private fields: it is read from a layout-compatible copy."
+)]
 pub fn autonat_failed_address_mismatch<'a>() -> TestEvent<'a> {
-    // SAFETY: layout and alignment of `BinaryCompatAutonatEvent` is compatible with
-    // `autonat::v2::client::Event`
+    // SAFETY: layout and alignment of `BinaryCompatAutonatEvent` is compatible
+    // with `autonat::v2::client::Event`
     TestEvent::AutonatClientFailed(unsafe {
         &*(&raw const *AUTONAT_FAILED_1).cast::<autonat::v2::client::Event>()
     })
@@ -248,6 +256,13 @@ pub fn mapping_ok_address_mismatch<'a>() -> TestEvent<'a> {
     })
 }
 
+pub fn mapping_ok_new_external_address<'a>() -> TestEvent<'a> {
+    TestEvent::AddressMapping(address_mapper::Event::NewExternalMappedAddress {
+        local_address: ADDR.clone(),
+        external_address: ADDR_1.clone(),
+    })
+}
+
 pub fn new_listen_address<'a>() -> TestEvent<'a> {
     TestEvent::FromSwarm(FromSwarm::NewListenAddr(NewListenAddr {
         addr: &ADDR,
@@ -255,15 +270,10 @@ pub fn new_listen_address<'a>() -> TestEvent<'a> {
     }))
 }
 
+/// The swarm's echo of a confirmation that the state machine issued itself.
 pub fn external_address_confirmed<'a>() -> TestEvent<'a> {
     TestEvent::FromSwarm(FromSwarm::ExternalAddrConfirmed(ExternalAddrConfirmed {
         addr: &ADDR,
-    }))
-}
-
-pub fn external_address_confirmed_address_mismatch<'a>() -> TestEvent<'a> {
-    TestEvent::FromSwarm(FromSwarm::ExternalAddrConfirmed(ExternalAddrConfirmed {
-        addr: &ADDR_1,
     }))
 }
 

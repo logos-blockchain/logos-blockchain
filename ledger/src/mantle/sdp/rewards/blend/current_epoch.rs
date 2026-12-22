@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use core::num::NonZeroUsize;
+use std::{collections::HashMap, ops::RangeInclusive};
 
 use lb_blend_crypto::merkle::sort_nodes_and_build_merkle_tree;
 use lb_blend_message::{
@@ -14,14 +15,17 @@ use lb_core::{
     mantle::Value,
     sdp::{Declaration, ProviderId, ServiceType},
 };
-use lb_cryptarchia_engine::Epoch;
+use lb_cryptarchia_engine::{Epoch, Slot};
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use rpds::HashTrieMapSync;
 use tracing::debug;
 
 use crate::{
     EpochState,
-    mantle::sdp::rewards::blend::{LOG_TARGET, RewardsParameters, target_epoch::TargetEpochState},
+    mantle::sdp::rewards::{
+        RewardKeys,
+        blend::{LOG_TARGET, RewardsParameters, target_epoch::TargetEpochState},
+    },
 };
 
 /// Immutable state of the current epoch.
@@ -41,11 +45,15 @@ pub struct CurrentEpochState {
 }
 
 impl CurrentEpochState {
-    pub fn new(epoch_state: &EpochState, settings: &RewardsParameters) -> Self {
+    pub fn new(
+        epoch_state: &EpochState,
+        epoch_slots: &RangeInclusive<Slot>,
+        settings: &RewardsParameters,
+    ) -> Self {
         Self {
             epoch: epoch_state.epoch(),
             epoch_randomness: (*epoch_state.nonce()).into(),
-            leader_input: settings.leader_inputs(epoch_state),
+            leader_input: settings.leader_inputs(epoch_state, epoch_slots),
             pow_input: settings.pow_inputs(epoch_state),
         }
     }
@@ -81,6 +89,10 @@ impl CurrentEpochTracker {
         }
     }
 
+    pub const fn epoch_income(&self) -> Value {
+        self.epoch_income
+    }
+
     /// Finalizes the current epoch tracker.
     ///
     /// It returns [`CurrentEpochTrackerOutput::WithTargetEpoch`] by
@@ -99,6 +111,7 @@ impl CurrentEpochTracker {
         current_reward_epoch_state: &CurrentEpochState,
         last_epoch_state: &EpochState,
         next_epoch_state: &EpochState,
+        next_epoch_slots: &RangeInclusive<Slot>,
         target_settings: &RewardsParameters,
         settings: &RewardsParameters,
     ) -> CurrentEpochTrackerOutput<ProofsVerifier>
@@ -129,7 +142,11 @@ impl CurrentEpochTracker {
                 next_epoch_state.epoch,
             );
             return CurrentEpochTrackerOutput::WithoutTargetEpoch {
-                current_epoch_state: CurrentEpochState::new(next_epoch_state, settings),
+                current_epoch_state: CurrentEpochState::new(
+                    next_epoch_state,
+                    next_epoch_slots,
+                    settings,
+                ),
                 current_epoch_tracker: Self::new(),
             };
         }
@@ -139,26 +156,34 @@ impl CurrentEpochTracker {
             .for_service(&ServiceType::BlendNetwork);
 
         let declaration_count = maybe_declarations.map_or(0, HashMap::len);
-        if declaration_count < target_settings.minimum_network_size.get() as usize {
+        let Some(num_core_nodes) = NonZeroUsize::new(declaration_count)
+            .filter(|count| *count >= target_settings.minimum_network_size)
+        else {
             debug!(target: LOG_TARGET, "Declaration count({}) is below minimum network size({}). Switching to WithoutTargetEpoch mode",
                 declaration_count,
                 target_settings.minimum_network_size.get()
             );
             return CurrentEpochTrackerOutput::WithoutTargetEpoch {
-                current_epoch_state: CurrentEpochState::new(next_epoch_state, settings),
+                current_epoch_state: CurrentEpochState::new(
+                    next_epoch_state,
+                    next_epoch_slots,
+                    settings,
+                ),
                 current_epoch_tracker: Self::new(),
             };
-        }
+        };
 
-        let (providers, zk_root) = Self::providers_and_zk_root(
-            maybe_declarations
-                .expect("declaration set must exist since it's larger than minimum network size")
-                .values(),
-        );
+        let declarations = maybe_declarations
+            .expect("declaration set must exist since it's larger than minimum network size");
+        let (providers, zk_root) = Self::providers_and_zk_root(declarations.values());
+        let reward_keys = declarations
+            .values()
+            .map(|declaration| (declaration.provider_id, RewardKeys::from(declaration)))
+            .collect();
 
-        let (core_quota, token_evaluation) = target_settings.core_quota_and_token_evaluation(
-            providers.size() as u64,
-        ).expect("evaluation parameters shouldn't overflow. panicking since we can't process the new epoch");
+        // One provider per declaration: SDP refuses a repeated provider.
+        let (core_quota, token_evaluation) =
+            target_settings.core_quota_and_token_evaluation(num_core_nodes);
 
         let proof_verifier = Self::create_proof_verifier(
             current_reward_epoch_state.leader_input,
@@ -181,19 +206,24 @@ impl CurrentEpochTracker {
             target_epoch_state: TargetEpochState::new(
                 last_epoch_state.epoch(),
                 providers,
+                reward_keys,
                 target_settings.minimum_network_size,
                 token_evaluation,
                 proof_verifier,
                 self.epoch_income,
             ),
-            current_epoch_state: CurrentEpochState::new(next_epoch_state, settings),
+            current_epoch_state: CurrentEpochState::new(
+                next_epoch_state,
+                next_epoch_slots,
+                settings,
+            ),
             current_epoch_tracker: Self::new(),
         }
     }
 
     fn providers_and_zk_root<'d>(
         declarations: impl Iterator<Item = &'d Declaration>,
-    ) -> (HashTrieMapSync<ProviderId, (ZkPublicKey, u64)>, ZkHash) {
+    ) -> (HashTrieMapSync<ProviderId, (ZkPublicKey, usize)>, ZkHash) {
         let mut providers = declarations
             .map(|declaration| (declaration.provider_id, declaration.zk_id))
             .collect::<Vec<_>>();
@@ -206,15 +236,7 @@ impl CurrentEpochTracker {
         let providers = providers
             .into_iter()
             .enumerate()
-            .map(|(i, (provider_id, zk_id))| {
-                (
-                    provider_id,
-                    (
-                        zk_id,
-                        u64::try_from(i).expect("provider index must fit in u64"),
-                    ),
-                )
-            })
+            .map(|(i, (provider_id, zk_id))| (provider_id, (zk_id, i)))
             .collect();
 
         (providers, zk_root)

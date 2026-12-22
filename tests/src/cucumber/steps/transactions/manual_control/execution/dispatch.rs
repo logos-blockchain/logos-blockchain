@@ -1,13 +1,14 @@
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
-use lb_core::{header::HeaderId, mantle::Utxo};
+use lb_core::header::HeaderId;
+use lb_wallet::OwnedNote;
 
 use super::{
-    BTreeMap, BuildHasher, CucumberWorld, Duration, HashSet, ManualCommand, NoteId, StepError,
-    TARGET, TxHash, WalletOutputState, WalletSendReadiness, WalletUtxos, all_user_wallets,
-    build_cycle_fee_policy, clear_all_wallet_encumbrances, clear_wallet_encumbrances,
-    create_snapshot_all_nodes_with_wallet_state, create_snapshot_node_with_wallet_state,
-    current_available_utxos_for_user_wallets,
+    BTreeMap, BuildHasher, CucumberWorld, Duration, HashSet, ManualCommand, NoteNullifier,
+    StepError, TARGET, TxHash, WalletOutputState, WalletSendReadiness, WalletUtxos,
+    all_user_wallets, build_cycle_fee_policy, clear_all_wallet_encumbrances,
+    clear_wallet_encumbrances, create_snapshot_all_nodes_with_wallet_state,
+    create_snapshot_node_with_wallet_state, current_available_utxos_for_user_wallets,
     dependent::{DependentBurstDiagnostics, DependentTransactionLoadState, shuffle_if_dependent},
     drain_all_node_wallets, execute_coin_split, execute_coin_split_with_utxo_cache,
     execute_continuous_round_robin, execute_drain, execute_send, export_funds, extend_note_id_set,
@@ -528,14 +529,7 @@ async fn execute_continuous_next_wallet_user_wallet_inner(
     };
     let reservation_retirement = match scanner_group_id.as_deref() {
         Some(scanner_group_id) => {
-            let security_parameter = world
-                .startup
-                .manual_node_config_overrides
-                .cryptarchia_security_param
-                .ok_or_else(|| StepError::LogicalError {
-                    message: "continuous Blend workload has no effective Cryptarchia security parameter for reservation aging".to_owned(),
-                })?
-                .get();
+            let security_parameter = effective_security_parameter(world)?;
             Some(ContinuousWorkloadRetirementContext {
                 scanner_group_id,
                 security_parameter,
@@ -557,9 +551,10 @@ async fn execute_continuous_next_wallet_user_wallet_inner(
             dependent_state.clear_last_burst_diagnostics();
         }
         if scanner_group_id.is_some() {
-            // The scanner's tracked reservations already exclude pending inputs.
-            // Keep this set round-local so mined or explicitly retired UTXOs can
-            // be selected again once they are available on the canonical chain.
+            // The scanner's tracked reservations already exclude pending
+            // inputs. Keep this set round-local so mined or
+            // explicitly retired UTXOs can be selected again once
+            // they are available on the canonical chain.
             used_input_note_ids.clear();
         }
         log_next_wallet_round_started(
@@ -711,6 +706,28 @@ async fn execute_continuous_next_wallet_user_wallet_inner(
     Ok((included_transaction_count, outstanding_transaction_count))
 }
 
+fn effective_security_parameter(world: &CucumberWorld) -> Result<u32, StepError> {
+    let mut parameter = None;
+    for node in world.nodes_info.values() {
+        let resolved = node.cryptarchia_security_param;
+        let value = resolved.or(world.startup.manual_node_config_overrides.cryptarchia_security_param)
+            .ok_or_else(|| StepError::LogicalError {
+                message: format!("node `{}` has no effective Cryptarchia security parameter for reservation aging", node.name),
+            })?.get();
+        if parameter.is_some_and(|previous| previous != value) {
+            return Err(StepError::LogicalError {
+                message:
+                    "continuous Blend workload nodes have different Cryptarchia security parameters"
+                        .to_owned(),
+            });
+        }
+        parameter = Some(value);
+    }
+    parameter.ok_or_else(|| StepError::LogicalError {
+        message: "continuous Blend workload has no running node for reservation aging".to_owned(),
+    })
+}
+
 const MAX_BLOCK_TRANSACTIONS: usize = 1_024;
 const OPEN_BLOCK_MAX_TRANSACTIONS: usize = MAX_BLOCK_TRANSACTIONS * 95 / 100;
 const CONTINUOUS_ROUND_INCLUSION_TIMEOUT: Duration = Duration::from_mins(10);
@@ -733,7 +750,7 @@ struct ContinuousWorkloadRetirementContext<'a> {
 #[derive(Debug, Clone)]
 struct ContinuousWorkloadReservation {
     wallet_name: String,
-    inputs: Vec<Utxo>,
+    inputs: Vec<OwnedNote>,
     reserved_height: u64,
     reserved_tip: Option<HeaderId>,
     eligible_for_retirement: bool,
@@ -756,7 +773,7 @@ pub struct ContinuousWorkloadReservations {
 struct ReservationRetirementCandidate {
     tx_hash: TxHash,
     wallet_name: String,
-    inputs: Vec<Utxo>,
+    inputs: Vec<OwnedNote>,
 }
 
 #[derive(Debug, Default)]
@@ -779,7 +796,7 @@ impl ContinuousWorkloadReservations {
         &mut self,
         tx_hash: TxHash,
         wallet_name: String,
-        inputs: Vec<Utxo>,
+        inputs: Vec<OwnedNote>,
         reserved_height: u64,
         reserved_tip: Option<HeaderId>,
     ) {
@@ -856,7 +873,7 @@ impl ContinuousWorkloadReservations {
                     reservation
                         .inputs
                         .iter()
-                        .map(Utxo::id)
+                        .map(|input| input.nullifier)
                         .collect::<HashSet<_>>(),
                 )
             })
@@ -893,10 +910,10 @@ impl ContinuousWorkloadReservations {
                 .iter()
                 .filter(|input| {
                     !active_note_ids.iter().any(|(other_hash, note_ids)| {
-                        other_hash != tx_hash && note_ids.contains(&input.id())
+                        other_hash != tx_hash && note_ids.contains(&input.nullifier)
                     })
                 })
-                .copied()
+                .cloned()
                 .collect::<Vec<_>>();
             if inputs.is_empty() {
                 continue;
@@ -914,7 +931,7 @@ impl ContinuousWorkloadReservations {
     fn mark_retired(
         &mut self,
         candidate: &ReservationRetirementCandidate,
-        released_inputs: &[Utxo],
+        released_inputs: &[OwnedNote],
         current_height: u64,
     ) {
         self.active.remove(&candidate.tx_hash);
@@ -1286,7 +1303,7 @@ fn maintain_continuous_workload_reservations(
         let note_ids = candidate
             .inputs
             .iter()
-            .map(Utxo::id)
+            .map(|input| input.nullifier)
             .collect::<HashSet<_>>();
         let released_inputs = world
             .with_wallets_mut(|wallets| {
@@ -1531,12 +1548,12 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
     round_number: usize,
     epochs_headroom: u32,
     available_utxos: &mut WalletUtxos,
-    used_input_note_ids: &HashSet<NoteId, S>,
+    used_input_note_ids: &HashSet<NoteNullifier, S>,
     dependent_state: Option<&DependentTransactionLoadState>,
     mempool_diagnostics: bool,
     reservation_retirement: Option<ContinuousWorkloadRetirementContext<'_>>,
     workload_reservations: &mut ContinuousWorkloadReservations,
-) -> Result<(HashSet<TxHash>, HashSet<NoteId>), StepError> {
+) -> Result<(HashSet<TxHash>, HashSet<NoteNullifier>), StepError> {
     let policy = build_cycle_fee_policy(world, step, &wallet_names[0], epochs_headroom).await?;
     let mode = if dependent_state.is_some() {
         "CONTINUOUS DEPENDENT NEXT WALLET"
@@ -1673,7 +1690,7 @@ async fn execute_ring_send_round_with_utxo_cache<S: BuildHasher + Sync>(
         "Built next-wallet workload UTXO indexes once for the round"
     );
 
-    let mut cycle_used_input_note_ids: HashSet<NoteId> = HashSet::new();
+    let mut cycle_used_input_note_ids: HashSet<NoteNullifier> = HashSet::new();
     for submission in &signed_submissions {
         extend_note_id_set(
             &mut cycle_used_input_note_ids,
@@ -2308,10 +2325,13 @@ mod continuous_workload_reservation_tests {
 
     use lb_core::{
         header::HeaderId,
-        mantle::{Note, TxHash, Utxo},
+        mantle::{Note, TxHash, note_set::NoteSetIndex, notes::NoteNullifier},
     };
-    use lb_key_management_system_service::keys::ZkPublicKey;
+    use lb_groth16::Fr;
+    use lb_key_management_system_service::keys::{UnsecuredZkKey, ZkPublicKey};
+    use lb_mmr::MerklePath;
     use lb_testing_framework::configs::wallet::WalletAccount;
+    use lb_wallet::OwnedNote;
 
     use super::{
         ContinuousRoundCompletion, ContinuousWorkloadReservations,
@@ -2319,6 +2339,91 @@ mod continuous_workload_reservation_tests {
         execute_continuous_next_wallet_user_wallet_with_cancellation,
         maintain_continuous_workload_reservations, verify_next_wallet_round_completion,
     };
+
+    #[test]
+    fn workload_reads_effective_profile_and_deployment_override() {
+        use lb_testing_framework::configs::deployment::CucumberParameterSet;
+        for (name, expected) in [
+            ("cucumber_fixture", 8),
+            ("fast_repro", 3),
+            ("testnet_representative", 10),
+        ] {
+            let mut settings = CucumberParameterSet::from_name(name)
+                .expect("profile")
+                .effective_deployment_settings();
+            let mut world = test_world_with_runtime_parameter(
+                settings
+                    .genesis_era_parameters()
+                    .cryptarchia
+                    .security_param
+                    .get(),
+            );
+            assert_eq!(
+                super::effective_security_parameter(&world).expect("effective parameter"),
+                expected
+            );
+            settings
+                .update_genesis_era_parameters(|parameters| {
+                    parameters.cryptarchia.security_param = std::num::NonZeroU32::new(30).unwrap();
+                })
+                .expect("valid override");
+            world
+                .nodes_info
+                .get_mut("NODE_1")
+                .unwrap()
+                .cryptarchia_security_param =
+                Some(settings.genesis_era_parameters().cryptarchia.security_param);
+            world
+                .startup
+                .manual_node_config_overrides
+                .cryptarchia_security_param = std::num::NonZeroU32::new(12);
+            assert_eq!(
+                super::effective_security_parameter(&world).expect("explicit override"),
+                30
+            );
+        }
+    }
+
+    #[test]
+    fn background_workload_reads_the_same_effective_deployment() {
+        let mut world = test_world_with_runtime_parameter(10);
+        world.wallet_registry.wallet_info.insert(
+            "wallet".into(),
+            WalletInfo {
+                wallet_name: "wallet".into(),
+                node_name: "NODE_1".into(),
+                wallet_type: WalletType::User {
+                    wallet_account: WalletAccount::deterministic(1, 1, true).unwrap(),
+                },
+            },
+        );
+        let background = world
+            .background_workload_view(&["NODE_1".to_owned()])
+            .expect("background view");
+        assert_eq!(super::effective_security_parameter(&world).unwrap(), 10);
+        assert_eq!(
+            super::effective_security_parameter(&background).unwrap(),
+            10
+        );
+    }
+
+    fn test_world_with_runtime_parameter(parameter: u32) -> CucumberWorld {
+        let mut world = CucumberWorld::default();
+        world.nodes_info.insert(
+            "NODE_1".into(),
+            crate::cucumber::world::NodeInfo {
+                name: "NODE_1".into(),
+                runtime_name: "node-0".into(),
+                client: lb_testing_framework::NodeHttpClient::new("127.0.0.1:1".parse().unwrap()),
+                cryptarchia_security_param: std::num::NonZeroU32::new(parameter),
+                chain_info: HashMap::new(),
+                wallet_info: HashMap::new(),
+                runtime_dir: std::path::PathBuf::new(),
+                immediate_start: false,
+            },
+        );
+        world
+    }
     use crate::{
         common::wallet::{
             TrackedWalletKeys, WalletOutputState, WalletReservedInputs,
@@ -2330,12 +2435,13 @@ mod continuous_workload_reservation_tests {
             world::{CucumberWorld, WalletInfo, WalletType},
         },
     };
-    fn input(value: u64, index: usize) -> Utxo {
-        Utxo::new(
-            [u8::try_from(index).expect("test input index fits u8"); 32],
-            index,
-            Note::new(value, ZkPublicKey::zero()),
-        )
+    fn input(value: u64, index: u64) -> OwnedNote {
+        OwnedNote {
+            note: Note::new(value, Fr::from(index), ZkPublicKey::zero()),
+            note_set: NoteSetIndex::Ledger,
+            nullifier: NoteNullifier(Fr::from(index)),
+            path: MerklePath::try_new(0, Vec::new()).expect("an empty path is bounded"),
+        }
     }
 
     fn block_id(seed: u8) -> HeaderId {
@@ -2365,7 +2471,13 @@ mod continuous_workload_reservation_tests {
         let input = input(25, 1);
         let anchor = block_id(10);
         let mut reservations = ContinuousWorkloadReservations::default();
-        reservations.register(tx_hash, "wallet".to_owned(), vec![input], 100, Some(anchor));
+        reservations.register(
+            tx_hash,
+            "wallet".to_owned(),
+            vec![input.clone()],
+            100,
+            Some(anchor),
+        );
 
         let (active, candidates) = reservations.observe_canonical_chain(
             105,
@@ -2464,7 +2576,7 @@ mod continuous_workload_reservation_tests {
         reservations.register(
             shared_hash,
             "wallet".to_owned(),
-            vec![shared_input],
+            vec![shared_input.clone()],
             100,
             Some(anchor),
         );
@@ -2494,14 +2606,14 @@ mod continuous_workload_reservation_tests {
         reservations.register(
             first_hash,
             "wallet".to_owned(),
-            vec![shared_input],
+            vec![shared_input.clone()],
             100,
             Some(anchor),
         );
         reservations.register(
             second_hash,
             "wallet".to_owned(),
-            vec![shared_input],
+            vec![shared_input.clone()],
             100,
             Some(anchor),
         );
@@ -2543,6 +2655,19 @@ mod continuous_workload_reservation_tests {
             .startup
             .manual_node_config_overrides
             .cryptarchia_security_param = std::num::NonZeroU32::new(10);
+        world.nodes_info.insert(
+            "NODE_9".into(),
+            crate::cucumber::world::NodeInfo {
+                name: "NODE_9".into(),
+                runtime_name: "node-0".into(),
+                client: lb_testing_framework::NodeHttpClient::new("127.0.0.1:1".parse().unwrap()),
+                cryptarchia_security_param: None,
+                chain_info: HashMap::new(),
+                wallet_info: HashMap::new(),
+                runtime_dir: directory.path().to_owned(),
+                immediate_start: false,
+            },
+        );
         for (index, name) in [(1, "wallet"), (2, "recipient")] {
             world.wallet_registry.wallet_info.insert(
                 name.to_owned(),
@@ -2556,8 +2681,9 @@ mod continuous_workload_reservation_tests {
                 },
             );
         }
-        // Stop preparation at fee-policy validation after the executor's initial
-        // maintenance pass, without requiring live nodes or submitting a batch.
+        // Stop preparation at fee-policy validation after the executor's
+        // initial maintenance pass, without requiring live nodes or
+        // submitting a batch.
         let command = ManualCommand::ContinuousNextWalletUserWallets {
             cycles: 1,
             num_transactions: 1,
@@ -2575,9 +2701,12 @@ mod continuous_workload_reservation_tests {
             .with_wallets_mut(|wallets| {
                 wallets.replace_current_wallets_utxos([(
                     "wallet".into(),
-                    vec![stale_input, unrelated_input],
+                    vec![stale_input.clone(), unrelated_input.clone()],
                 )]);
-                for (hash, input) in [(outstanding, stale_input), (unrelated, unrelated_input)] {
+                for (hash, input) in [
+                    (outstanding, stale_input.clone()),
+                    (unrelated, unrelated_input.clone()),
+                ] {
                     wallets.record_wallet_reservation(
                         "wallet",
                         hash,
@@ -2612,7 +2741,10 @@ mod continuous_workload_reservation_tests {
             security_parameter: 10,
         };
         let mut reservations = ContinuousWorkloadReservations::default();
-        for (hash, input) in [(outstanding, stale_input), (unrelated, unrelated_input)] {
+        for (hash, input) in [
+            (outstanding, stale_input.clone()),
+            (unrelated, unrelated_input.clone()),
+        ] {
             reservations.register(
                 hash,
                 "wallet".to_owned(),
@@ -2641,6 +2773,7 @@ mod continuous_workload_reservation_tests {
             group.applied_height = u64::from(height);
             group.target_height = Some(group.applied_height);
             group.applied_tip = Some(block_id(height));
+            group.target_tip = group.applied_tip;
             world
                 .scanner
                 .state
@@ -2697,7 +2830,7 @@ mod continuous_workload_reservation_tests {
                     wallets
                         .current_wallet_states([TrackedWalletKeys::new(
                             "wallet",
-                            [ZkPublicKey::zero()],
+                            [UnsecuredZkKey::new(Fr::from(0u64))],
                         )])
                         .into_values()
                         .next()

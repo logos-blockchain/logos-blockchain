@@ -4,7 +4,7 @@ pub mod time;
 use core::{fmt::Debug, hash::Hash};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    num::NonZero,
+    num::{NonZero, NonZeroU64},
     sync::Arc,
 };
 
@@ -51,12 +51,12 @@ impl State {
             Self::Bootstrapping => {
                 maxvalid_bg(&cryptarchia.local_chain, &cryptarchia.branches, |slot| {
                     let config = cryptarchia.era_schedule.at_slot(slot).parameters;
-                    (config.security_param().get().into(), config.s_gen())
+                    (NonZeroU64::from(config.security_param()), config.s_gen())
                 })
             }
             Self::Online => maxvalid_mc(&cryptarchia.local_chain, &cryptarchia.branches, |slot| {
                 let config = cryptarchia.era_schedule.at_slot(slot).parameters;
-                config.security_param().get().into()
+                NonZeroU64::from(config.security_param())
             }),
         }
     }
@@ -68,18 +68,10 @@ impl State {
         match cryptarchia.state {
             Self::Bootstrapping => cryptarchia.branches.lib,
             Self::Online => {
-                // The LIB moves up the local chain while it lies deeper than
-                // the `k` of the era of its own slot.
-                let tip = &cryptarchia.local_chain;
-                let is_block_within_the_k_of_its_era = |block: &Branch<Id>| {
-                    let config = cryptarchia.era_schedule.at_slot(block.slot).parameters;
-                    tip.length.saturating_sub(block.length) <= config.security_param().get().into()
-                };
+                // The LIB is the LIB candidate of the local chain.
                 cryptarchia
                     .branches
-                    .lib_to_tip_blocks(tip)
-                    .find(|block| is_block_within_the_k_of_its_era(block))
-                    .expect("The tip is within the `k` of its era.")
+                    .lib_candidate(&cryptarchia.local_chain, &cryptarchia.era_schedule)
                     .id
             }
         }
@@ -97,7 +89,7 @@ fn maxvalid_bg<'b, Id, SlotParams>(
 ) -> &'b Branch<Id>
 where
     Id: Eq + Hash + Copy,
-    SlotParams: Fn(Slot) -> (u64, NonZero<u64>),
+    SlotParams: Fn(Slot) -> (NonZero<u64>, NonZero<u64>),
 {
     let mut cmax = local_chain;
 
@@ -108,15 +100,25 @@ where
             .expect("local chain and fork must have a common ancestor");
         let (k, s_gen) = params_at(lowest_common_ancestor.slot);
         let m = cmax.length - lowest_common_ancestor.length;
-        if m <= k {
+        if m <= k.get() {
             // Classic longest chain rule with parameter k
             if cmax.length < chain.length {
                 cmax = chain;
             }
         } else {
-            // The chain is forking too much, we need to pay a bit more attention
-            // In particular, select the chain that is the densest after the fork
-            let density_slot = Slot::from(u64::from(lowest_common_ancestor.slot) + s_gen.get());
+            // The chain is forking too much, we need to pay a bit more
+            // attention In particular, select the chain that is the
+            // densest after the fork
+            let density_slot = Slot::new(
+                lowest_common_ancestor
+                    .slot
+                    .into_inner()
+                    .checked_add(s_gen.get())
+                    .expect(
+                        "The Genesis density window ends below `u64::MAX`: no block slot runs \
+                         ahead of the clock.",
+                    ),
+            );
             let cmax_density = branches.walk_back_before(cmax, density_slot).length;
             let candidate_density = branches.walk_back_before(chain, density_slot).length;
             if cmax_density < candidate_density {
@@ -136,7 +138,7 @@ fn maxvalid_mc<'b, Id, SecurityParamAtSlot>(
 ) -> &'b Branch<Id>
 where
     Id: Eq + Hash + Copy,
-    SecurityParamAtSlot: Fn(Slot) -> u64,
+    SecurityParamAtSlot: Fn(Slot) -> NonZero<u64>,
 {
     let mut cmax = local_chain;
 
@@ -147,7 +149,7 @@ where
             .expect("local chain and fork must have a common ancestor");
         let k = security_param_at_slot(lowest_common_ancestor.slot);
         let m = cmax.length - lowest_common_ancestor.length;
-        if m <= k && cmax.length < chain.length {
+        if m <= k.get() && cmax.length < chain.length {
             // Classic longest chain rule with parameter k
             cmax = chain;
         }
@@ -367,23 +369,55 @@ where
         })
     }
 
-    /// The blocks of the chain of `tip`, from the LIB up to `tip`.
-    ///
-    /// Starts at the oldest block in the tree if the LIB is not an ancestor of
-    /// `tip`.
-    fn lib_to_tip_blocks<'a>(
+    /// The LIB candidate of `tip`: its deepest ancestor that is at most `k`
+    /// blocks below `tip`, with the `k` of the era of that ancestor.
+    fn lib_candidate<'a>(
         &'a self,
         tip: &'a Branch<Id>,
+        era_schedule: &EraSchedule<Config>,
+    ) -> &'a Branch<Id> {
+        self.blocks_down_to_lib_candidate(tip, era_schedule)
+            .last()
+            .expect("The tip is within the `k` of its era.")
+    }
+
+    /// The blocks from `tip` down to its LIB candidate.
+    fn blocks_down_to_lib_candidate<'a>(
+        &'a self,
+        tip: &'a Branch<Id>,
+        era_schedule: &EraSchedule<Config>,
     ) -> impl Iterator<Item = &'a Branch<Id>> {
-        let tip_to_lib_blocks: Vec<_> = core::iter::successors(Some(tip), |block| {
-            if block.id == self.lib {
-                None
-            } else {
-                self.parent(block)
-            }
+        let k_of = |config: &Config| -> u64 { config.security_param().get().into() };
+        let depth = |block: &Branch<Id>| {
+            tip.length
+                .checked_sub(block.length)
+                .expect("A block on the chain of the tip is no longer than the tip.")
+        };
+        let is_within_the_k_of_its_era =
+            |block: &Branch<Id>| depth(block) <= k_of(era_schedule.at_slot(block.slot).parameters);
+        let max_k = era_schedule
+            .iter()
+            .map(|era| k_of(era.parameters))
+            .max()
+            .expect("The schedule has the genesis era.");
+
+        // The walk ends at the LIB, since no block below it can become the
+        // LIB, and every block deeper than the largest `k` of all eras is too
+        // deep.
+        let mut blocks: Vec<_> = core::iter::successors(Some(tip), |block| {
+            (block.id != self.lib).then(|| self.parent(block)).flatten()
         })
+        .take_while(|block| depth(block) <= max_k)
         .collect();
-        tip_to_lib_blocks.into_iter().rev()
+        // Moves up from the deepest block while it is deeper than the `k` of
+        // its era.
+        let too_deep = blocks
+            .iter()
+            .rev()
+            .take_while(|block| !is_within_the_k_of_its_era(block))
+            .count();
+        blocks.truncate(blocks.len().saturating_sub(too_deep));
+        blocks.into_iter()
     }
 
     /// Walks back from `branch`, newest first, while the slot is newer than
@@ -518,7 +552,8 @@ where
         } else {
             // It's safer to compute LCA here, not in `fork_choice`,
             // because `fork_choice` may walk through multiple candidates
-            // whose pairwise LCAs don't lie on `old_local_chain`'s parent chain.
+            // whose pairwise LCAs don't lie on `old_local_chain`'s parent
+            // chain.
             let lca = self
                 .branches
                 .lca(&old_local_chain, &self.local_chain)
@@ -615,24 +650,25 @@ where
     fn prunable_forks(
         &self,
         max_div_depth: u64,
-    ) -> impl Iterator<Item = ForkDivergenceInfo<Id>> + '_ {
+    ) -> Box<dyn Iterator<Item = ForkDivergenceInfo<Id>> + '_> {
         let local_chain = &self.local_chain;
         let Some(deepest_div_block) = local_chain.length.checked_sub(max_div_depth) else {
             tracing::debug!(
                 target: LOG_TARGET,
                 "No prunable fork, the canonical chain is not longer than the provided depth. Canonical chain length: {}, provided max_div_depth: {}", local_chain.length, max_div_depth
             );
-            return Box::new(core::iter::empty())
-                as Box<dyn Iterator<Item = ForkDivergenceInfo<Id>>>;
+            return Box::new(core::iter::empty());
         };
         Box::new(self.non_canonical_forks().filter_map(move |fork| {
-            // We calculate LCA once and store it in `ForkInfo` so it can be consumed
-            // elsewhere without the need to re-calculate it.
+            // We calculate LCA once and store it in `ForkInfo` so it can be
+            // consumed elsewhere without the need to re-calculate
+            // it.
             let lca = self
                 .branches
                 .lca(local_chain, fork)
                 .expect("local chain and fork must have a common ancestor");
-            // If the fork is diverged deeper than `deepest_div_block`, it's prunable.
+            // If the fork is diverged deeper than `deepest_div_block`, it's
+            // prunable.
             (lca.length < deepest_div_block).then_some(ForkDivergenceInfo {
                 tip: fork.clone(),
                 lca: lca.clone(),
@@ -649,6 +685,27 @@ where
             .filter(|fork_tip| fork_tip.id != self.tip())
     }
 
+    /// Returns `block` and its ancestors down to the LIB candidate of `block`.
+    ///
+    /// The LIB candidate of `block` is the block that would be the LIB if
+    /// `block` were the tip of the local chain in Online mode.
+    pub fn blocks_down_to_lib_candidate<'a>(
+        &'a self,
+        block: &'a Branch<Id>,
+    ) -> impl Iterator<Item = Id> + 'a {
+        self.branches
+            .blocks_down_to_lib_candidate(block, &self.era_schedule)
+            .map(Branch::id)
+    }
+
+    /// Returns the blocks from every tip down to its LIB candidate.
+    pub fn blocks_down_to_lib_candidates(&self) -> HashSet<Id> {
+        self.branches
+            .branches()
+            .flat_map(|tip| self.blocks_down_to_lib_candidate(tip))
+            .collect()
+    }
+
     /// Remove all blocks of a fork from `tip` to `lca`, excluding `lca`.
     fn prune_fork(&mut self, ForkDivergenceInfo { lca, tip }: &ForkDivergenceInfo<Id>) -> Vec<Id> {
         let tip_removed = self.branches.tips.remove_mut(&tip.id);
@@ -660,8 +717,9 @@ where
         let mut removed_blocks = vec![];
         while current_tip != lca.id {
             let Some(branch) = self.branches.branches.get(&current_tip).cloned() else {
-                // If tip is not in branch set, it means this tip was sharing part of its
-                // history with another fork that has already been removed.
+                // If tip is not in branch set, it means this tip was sharing
+                // part of its history with another fork that
+                // has already been removed.
                 break;
             };
             self.branches.branches.remove_mut(&current_tip);
@@ -773,16 +831,18 @@ where
         Id: Ord,
     {
         let era = self.era_schedule.at_slot(slot);
-        let window_start =
-            u64::from(slot).saturating_sub(era.parameters.uncle_reference_window_in_slot());
+        let window_start = Slot::new(
+            slot.into_inner()
+                .saturating_sub(era.parameters.uncle_reference_window_in_slot()),
+        );
 
         let (ancestors, occupied_slots) = self.collect_chain_within_window(parent, window_start);
         let candidates = {
             let mut candidates =
                 self.uncle_candidates(slot, window_start, &ancestors, &occupied_slots);
             candidates.retain(|(_, uncle)| uncle.slot >= era.first_slot);
-            // Oldest parent first, because the slot window moves and the oldest candidates
-            // are the closest to expiring.
+            // Oldest parent first, because the slot window moves and the oldest
+            // candidates are the closest to expiring.
             // One uncle per slot, breaking ties by the uncle's slot and ID.
             candidates
                 .sort_unstable_by_key(|(parent_slot, uncle)| (*parent_slot, uncle.slot, uncle.id));
@@ -807,13 +867,13 @@ where
     fn collect_chain_within_window(
         &self,
         parent: &Branch<Id>,
-        window_start: u64,
+        window_start: Slot,
     ) -> (HashMap<Id, Slot>, HashSet<Slot>) {
         let mut ancestors = HashMap::new();
         let mut occupied_slots = HashSet::new();
         let mut ancestor = Some(parent);
         while let Some(block) = ancestor {
-            if block.slot.into_inner() < window_start {
+            if block.slot < window_start {
                 break;
             }
             ancestors.insert(block.id, block.slot);
@@ -822,7 +882,7 @@ where
                 block
                     .uncle_slots
                     .iter()
-                    .filter(|uncle_slot| uncle_slot.into_inner() >= window_start)
+                    .filter(|uncle_slot| **uncle_slot >= window_start)
                     .copied(),
             );
             ancestor = self.branches.parent(block);
@@ -839,7 +899,7 @@ where
     fn uncle_candidates(
         &self,
         slot: Slot,
-        window_start: u64,
+        window_start: Slot,
         ancestors: &HashMap<Id, Slot>,
         occupied_slots: &HashSet<Slot>,
     ) -> Vec<(Slot, &Branch<Id>)> {
@@ -848,7 +908,7 @@ where
             let mut current = Some(branch_tip);
             while let Some(block) = current {
                 // Reached the chain of `parent` or the window's end.
-                if block.slot.into_inner() < window_start || ancestors.contains_key(&block.id) {
+                if block.slot < window_start || ancestors.contains_key(&block.id) {
                     break;
                 }
                 if block.slot < slot
@@ -972,10 +1032,10 @@ pub mod tests {
     };
 
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
-    use lb_utils::math::NonNegativeRatio;
+    use lb_utils::{math::PositiveU32Ratio, num::LosslessFrom as _};
 
     use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
-    use crate::{Config, EraSchedule, ReorgedBlocks, State};
+    use crate::{Config, EraSchedule, ReorgedBlocks, SlotActivationCoeff, State};
 
     /// The most uncles a block may reference in the tests' eras.
     pub const TEST_MAX_UNCLES: u8 = 4;
@@ -1028,11 +1088,12 @@ pub mod tests {
     pub fn config_with(security_param: u32) -> Config {
         Config::new(
             NonZero::new(security_param).unwrap(),
-            NonNegativeRatio::new(1, 10.try_into().unwrap()),
-            1f64.try_into().expect("1 > 0"),
+            SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             TEST_MAX_UNCLES,
         )
+        .unwrap()
     }
 
     fn hash<T: Hash>(t: &T) -> [u8; 32] {
@@ -1065,7 +1126,7 @@ pub mod tests {
         for i in 1..length.get() {
             let new_block = hash(&i);
             let (_, reorged_blocks) = engine
-                .receive_block(new_block, parent, i.into(), UncleSlots::default())
+                .receive_block(new_block, parent, Slot::new(i), UncleSlots::default())
                 .expect("test block to be applied successfully.");
             assert!(
                 reorged_blocks.is_empty(),
@@ -1165,8 +1226,8 @@ pub mod tests {
             [(0.into(), hash(&0u64))].into(),
         );
 
-        // Try to add a fork from b0, but it should fail with `Error::MissingParent`.
-        //   pruned
+        // Try to add a fork from b0, but it should fail with
+        // `Error::MissingParent`.   pruned
         //   ||
         // (b0 --) b1(LIB) - b2
         //     \
@@ -1179,8 +1240,8 @@ pub mod tests {
 
     #[test]
     fn test_fork_choice() {
-        // by setting a low k we trigger the density choice rule, and the shorter chain
-        // is denser after the fork
+        // by setting a low k we trigger the density choice rule, and the
+        // shorter chain is denser after the fork
         let config = config_with(10);
         let s_gen = config.s_gen().get();
         let initial_height = 49;
@@ -1192,11 +1253,12 @@ pub mod tests {
         let mut short_p = engine.tip();
         // the node sees first the short chain.
         for slot in initial_height..(initial_height + s_gen) {
-            // build chain not too dense because we'll build a denser chain later
+            // build chain not too dense because we'll build a denser chain
+            // later
             if slot % 2 == 0 {
                 let new_block = hash(&format!("short-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, short_p, slot.into(), UncleSlots::default())
+                    .receive_block(new_block, short_p, Slot::new(slot), UncleSlots::default())
                     .unwrap();
                 assert!(reorged_blocks.is_empty());
                 short_p = new_block;
@@ -1204,24 +1266,25 @@ pub mod tests {
         }
         assert_eq!(engine.tip(), short_p);
 
-        // then it receives a longer chain which is however less dense after the fork
+        // then it receives a longer chain which is however less dense after the
+        // fork
         for slot in initial_height..(initial_height + s_gen) {
             if slot % 3 == 0 {
                 let new_block = hash(&format!("long-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, long_p, slot.into(), UncleSlots::default())
+                    .receive_block(new_block, long_p, Slot::new(slot), UncleSlots::default())
                     .unwrap();
                 assert!(reorged_blocks.is_empty());
                 long_p = new_block;
             }
             assert_eq!(engine.tip(), short_p);
         }
-        // even if the long chain is much longer, it will never be accepted as it's not
-        // dense enough
+        // even if the long chain is much longer, it will never be accepted as
+        // it's not dense enough
         for slot in (initial_height + s_gen)..(initial_height + 2 * s_gen) {
             let new_block = hash(&format!("long-{slot}"));
             let (_, reorged_blocks) = engine
-                .receive_block(new_block, long_p, slot.into(), UncleSlots::default())
+                .receive_block(new_block, long_p, Slot::new(slot), UncleSlots::default())
                 .unwrap();
             assert!(reorged_blocks.is_empty());
             long_p = new_block;
@@ -1237,7 +1300,11 @@ pub mod tests {
             let k = long_branch.length;
             let s_gen = engine.era_schedule.genesis().parameters.s_gen();
             assert_eq!(
-                maxvalid_bg(short_branch, engine.branches(), |_| (k, s_gen)).id,
+                maxvalid_bg(short_branch, engine.branches(), |_| (
+                    NonZero::new(k).unwrap(),
+                    s_gen
+                ))
+                .id,
                 long_p
             );
 
@@ -1247,19 +1314,19 @@ pub mod tests {
             for slot in initial_height..=tip_height {
                 let new_block = hash(&format!("dense-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, parent, slot.into(), UncleSlots::default())
+                    .receive_block(new_block, parent, Slot::new(slot), UncleSlots::default())
                     .unwrap();
 
                 if slot < tip_height {
                     assert!(reorged_blocks.is_empty());
                 } else {
                     // on the last block we trigger the reorg
-                    let expected_reorg_len = tip_height - initial_height;
+                    let expected_reorg_len = usize::lossless_from(tip_height - initial_height);
                     assert_reorged_blocks(
                         &reorged_blocks,
                         &orig_engine.tip(),
                         &short_p,
-                        expected_reorg_len as usize,
+                        expected_reorg_len,
                         &engine,
                     );
                 }
@@ -1354,8 +1421,8 @@ pub mod tests {
         );
     }
 
-    // It tests that nothing is pruned when the pruning depth is greater than the
-    // canonical chain length.
+    // It tests that nothing is pruned when the pruning depth is greater than
+    // the canonical chain length.
     #[test]
     fn pruning_too_back_in_time() {
         // Create a chain with 50+1 blocks with k=50.
@@ -1405,6 +1472,43 @@ pub mod tests {
         );
         assert!(!cryptarchia.branches.tips.contains(&hash(&0u64)));
         assert!(!cryptarchia.branches.branches.contains_key(&hash(&0u64)));
+    }
+
+    #[test]
+    fn blocks_down_to_lib_candidates_are_the_last_blocks_of_every_branch() {
+        // k=2
+        // b0(LIB) - b1 - b2 - b3 - b4 - b5
+        //                  \
+        //                   b100
+        let mut cryptarchia = create_canonical_chain(6.try_into().unwrap(), Some(config_with(2)));
+        cryptarchia
+            .receive_block(hash(&100u64), hash(&2u64), 3.into(), UncleSlots::default())
+            .expect("test block to be applied successfully.");
+
+        assert_eq!(
+            cryptarchia.blocks_down_to_lib_candidates(),
+            [3u64, 4, 5, 1, 2, 100].iter().map(hash).collect()
+        );
+    }
+
+    #[test]
+    fn lib_candidate_is_the_lib_when_the_next_era_lowers_k() {
+        // k=10 up to slot 49, and k=5 from slot 50.
+        // b0 - ... - b47 - ... - b57
+        let eras = schedule(50, config_with(10), [(1, config_with(5))]);
+        let cryptarchia = create_canonical_chain_over(58.try_into().unwrap(), eras);
+
+        // b47 is 10 blocks below the tip, which is within the `k` of its era.
+        let blocks: Vec<_> = cryptarchia
+            .blocks_down_to_lib_candidate(cryptarchia.tip_branch())
+            .collect();
+        assert_eq!(
+            blocks,
+            (47..=57u64).rev().map(|i| hash(&i)).collect::<Vec<_>>()
+        );
+
+        let (cryptarchia, _) = cryptarchia.online();
+        assert_eq!(cryptarchia.lib(), hash(&47u64));
     }
 
     #[test]
@@ -1521,8 +1625,8 @@ pub mod tests {
             create_canonical_chain_over(25.try_into().unwrap(), eras).online();
         assert_eq!(cryptarchia.lib(), hash(&14u64));
 
-        // A longer fork off b21 is 3 blocks deep from the tip, beyond the k=2 of
-        // the era of the common ancestor, so it is not adopted.
+        // A longer fork off b21 is 3 blocks deep from the tip, beyond the k=2
+        // of the era of the common ancestor, so it is not adopted.
         let mut parent = hash(&21u64);
         for i in 0..4u64 {
             let block = hash(&format!("a-{i}"));
@@ -1826,10 +1930,10 @@ mod uncle_tests {
         sync::Arc,
     };
 
-    use lb_utils::math::NonNegativeRatio;
+    use lb_utils::math::PositiveU32Ratio;
 
     use crate::{
-        Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleSlots,
+        Branch, Config, Cryptarchia, EraSchedule, Slot, SlotActivationCoeff, State, UncleSlots,
         tests::{TEST_MAX_UNCLES, schedule, single_era},
     };
 
@@ -1843,8 +1947,8 @@ mod uncle_tests {
         //  |-- u1(7)
         //  |-------- u2(8)
         //
-        // Only u3 is selected. Other uncles are excluded because of the following
-        // reasons:
+        // Only u3 is selected. Other uncles are excluded because of the
+        // following reasons:
         // - u1's parent is older than the window.
         // - u2's parent is older than the window.
         // - u4 is out of the window.
@@ -1882,8 +1986,9 @@ mod uncle_tests {
         //  |
         //  |----- u1(9)
         //
-        // With `uncle_reference_window_in_slot = 1`, a proposal at slot 11 can only
-        // reference slot 10. It means that no uncle can be selected.
+        // With `uncle_reference_window_in_slot = 1`, a proposal at slot 11 can
+        // only reference slot 10. It means that no uncle can be
+        // selected.
         let [g, b1, b2, u1, u2, u3] = [0u64, 1, 2, 3, 4, 5];
         let window = 1;
         let engine = build_tree(
@@ -2003,7 +2108,8 @@ mod uncle_tests {
         //  |-- u1(1)
         //
         // `u1` is selected with a window that reaches `g`, but never with
-        // `uncle_reference_window_in_slot = 0`, which disables uncle references.
+        // `uncle_reference_window_in_slot = 0`, which disables uncle
+        // references.
         let [g, b1, u1] = [0u64, 1, 2];
         let blocks = [(b1, g, 2.into()), (u1, g, 1.into())];
 
@@ -2180,8 +2286,8 @@ mod uncle_tests {
         //          |--------------- u2(5)
         //
         // The order of the selected uncles should be: [u2, u1, u3].
-        // - The parent slot(3) of u1 and u2 is smaller than the parent slot(4) of u3
-        //   and u4.
+        // - The parent slot(3) of u1 and u2 is smaller than the parent slot(4)
+        //   of u3 and u4.
         // - u2's slot(5) is smaller than u1's slot(6).
         // - u3's ID(3) is smaller than u4's ID(4).
         let [g, b1, b2, u1, u2, u3, u4] = [0u64, 1u64, 2, 3, 4, 5, 6];
@@ -2215,20 +2321,20 @@ mod uncle_tests {
     }
 
     fn config_with_max_uncles(uncle_reference_window_in_slot: u32, max_uncles: u8) -> Config {
-        // Pick `f` just below 1, so that `uncle_reference_window_in_block` equals
-        // `uncle_reference_window_in_slot`.
-        let f_numerator = uncle_reference_window_in_slot + 1;
-        let f_denominator = NonZeroU32::new(uncle_reference_window_in_slot + 2).unwrap();
-        let uncle_reference_window_in_block =
-            (uncle_reference_window_in_slot * f_numerator).div_ceil(f_denominator.get());
+        // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
+        // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
+        // allows. A window of no slots is one of no blocks.
+        let uncle_reference_window_in_block = uncle_reference_window_in_slot.min(1);
+        let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot.max(1) + 2).unwrap();
 
         Config::new(
             NonZero::new(10).unwrap(),
-            NonNegativeRatio::new(f_numerator, f_denominator),
-            1f64.try_into().expect("1 > 0"),
+            SlotActivationCoeff::new(3, f_denominator).unwrap(),
+            PositiveU32Ratio::ONE,
             uncle_reference_window_in_block,
             max_uncles,
         )
+        .unwrap()
     }
 
     type HeaderId = u64;

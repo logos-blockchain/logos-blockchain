@@ -1,5 +1,6 @@
-use std::{fmt::Display, marker::PhantomData};
+use std::marker::PhantomData;
 
+use jiff::fmt::friendly::{SpanParser, SpanPrinter};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _, ser::Error as _};
 use serde_with::{DeserializeAs, SerializeAs};
 use time::Duration;
@@ -61,13 +62,23 @@ pub type HOUR = BoundTag<'h'>;
 pub type DAY = BoundTag<'d'>;
 
 // we have a limitation to const types, so we better use the ones defined.
-fn fill_duration_measure<T: TimeTag>() -> Result<String, impl Display> {
-    match T::inner() {
-        v @ ('d' | 'h' | 'm' | 's') => Ok(v.to_string()),
-        'l' => Ok("ms".to_owned()),
-        'n' => Ok("ns".to_owned()),
-        other => Err(format!("'{other}' measure not supported")),
-    }
+fn lower_bound<const MIN_DURATION: usize, T>() -> Result<Duration, String>
+where
+    T: TimeTag,
+{
+    let unit = match T::inner() {
+        'd' => Duration::DAY,
+        'h' => Duration::HOUR,
+        'm' => Duration::MINUTE,
+        's' => Duration::SECOND,
+        'l' => Duration::MILLISECOND,
+        'n' => Duration::NANOSECOND,
+        other => return Err(format!("'{other}' measure not supported")),
+    };
+    i32::try_from(MIN_DURATION)
+        .ok()
+        .and_then(|count| unit.checked_mul(count))
+        .ok_or_else(|| format!("{MIN_DURATION} × {unit} is out of range"))
 }
 
 impl<const MIN_DURATION: usize, TAG: TimeTag> Serialize
@@ -82,7 +93,7 @@ impl<const MIN_DURATION: usize, TAG: TimeTag> Serialize
         }
         let std_duration: core::time::Duration =
             self.duration.try_into().map_err(S::Error::custom)?;
-        serializer.collect_str(&humantime::format_duration(std_duration))
+        serializer.serialize_str(&SpanPrinter::new().unsigned_duration_to_string(&std_duration))
     }
 }
 
@@ -155,29 +166,15 @@ impl<'de, const MIN_DURATION: usize, TAG: TimeTag> Deserialize<'de>
         D: Deserializer<'de>,
     {
         let value: Duration = if deserializer.is_human_readable() {
-            let value = String::deserialize(deserializer)?;
-            humantime::parse_duration(&value)
-                .map_err(D::Error::custom)?
-                .try_into()
-                .map_err(D::Error::custom)?
+            let value = SpanParser::new()
+                .parse_duration(String::deserialize(deserializer)?)
+                .map_err(D::Error::custom)?;
+            Duration::new(value.as_secs(), value.subsec_nanos())
         } else {
             Duration::deserialize(deserializer)?
         };
 
-        let reformat_measure = fill_duration_measure::<TAG>().map_err(D::Error::custom)?;
-        let parsed_duration =
-            humantime::parse_duration(format!("{MIN_DURATION}{reformat_measure}").as_str())
-                .map_err(D::Error::custom)?;
-        let min_duration = Duration::new(
-            parsed_duration
-                .as_secs()
-                .try_into()
-                .map_err(D::Error::custom)?,
-            parsed_duration
-                .subsec_nanos()
-                .try_into()
-                .map_err(D::Error::custom)?,
-        );
+        let min_duration = lower_bound::<MIN_DURATION, TAG>().map_err(D::Error::custom)?;
         if value < min_duration {
             return Err(D::Error::custom(format!(
                 "Minimal duration is {min_duration} but got {value}"

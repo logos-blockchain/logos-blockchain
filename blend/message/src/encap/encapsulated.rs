@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 
 use educe::Educe;
 use itertools::Itertools as _;
@@ -39,13 +39,17 @@ const LOG_TARGET: &str = blend::message::ROOT;
 pub type MessageIdentifier = ZkHash;
 
 /// An unverified encapsulated message that is received from a peer.
-#[derive(Educe, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Educe, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, BinaryDecode)]
+// Encoding (and sending) of unverified messages should not be done outside of
+// tests, so this impl is only available in tests.
+#[cfg_attr(test, derive(BinaryEncode))]
 #[educe(Debug)]
 pub struct EncapsulatedMessage {
     /// A public header that is not encapsulated.
     public_header: PublicHeader,
     /// Encapsulated parts
     #[educe(Debug(ignore))] // too long
+    #[context]
     encapsulated_part: EncapsulatedPart,
 }
 
@@ -122,46 +126,10 @@ impl EncapsulatedMessage {
     }
 }
 
-// Encoding (and sending) of unverified messages should not be done outside of
-// tests, so this impl is only available in tests.
-#[cfg(test)]
-impl BinaryEncode for EncapsulatedMessage {
-    fn encoded_length(&self) -> usize {
-        self.public_header
-            .encoded_length()
-            .checked_add(self.encapsulated_part.encoded_length())
-            .unwrap()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        self.public_header.encode_into(out);
-        self.encapsulated_part.encode_into(out);
-    }
-}
-
-impl BinaryDecode for EncapsulatedMessage {
-    type Context = MessageLayout;
-
-    fn decode<'input>(
-        input: &'input [u8],
-        context: &Self::Context,
-    ) -> Result<(&'input [u8], Self), DecodeError> {
-        let (input, public_header) = PublicHeader::decode(input, &())?;
-        let (input, encapsulated_part) = EncapsulatedPart::decode(input, context)?;
-        Ok((
-            input,
-            Self {
-                public_header,
-                encapsulated_part,
-            },
-        ))
-    }
-}
-
 /// Part of the message that should be encapsulated.
 // TODO: Consider having `InitializedPart` that just finished the initialization step and doesn't
 // have `decapsulate` method.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, BinaryEncode)]
 pub struct EncapsulatedPart {
     private_header: EncapsulatedPrivateHeader,
     payload: EncapsulatedPayload,
@@ -174,7 +142,7 @@ impl EncapsulatedPart {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        num_layers: usize,
+        num_layers: NonZeroUsize,
     ) -> Self {
         Self {
             private_header: EncapsulatedPrivateHeader::new_unchecked(inputs, num_layers),
@@ -194,7 +162,7 @@ impl EncapsulatedPart {
         inputs: &[EncapsulationInput],
         payload_type: PayloadType,
         payload_body: PaddedPayloadBody,
-        num_layers: usize,
+        num_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         Ok(Self {
             private_header: EncapsulatedPrivateHeader::try_initialize(inputs, num_layers)?,
@@ -297,20 +265,6 @@ impl EncapsulatedPart {
     }
 }
 
-impl BinaryEncode for EncapsulatedPart {
-    fn encoded_length(&self) -> usize {
-        self.private_header
-            .encoded_length()
-            .checked_add(self.payload.encoded_length())
-            .unwrap()
-    }
-
-    fn encode_into(&self, out: &mut Vec<u8>) {
-        self.private_header.encode_into(out);
-        self.payload.encode_into(out);
-    }
-}
-
 impl BinaryDecode for EncapsulatedPart {
     type Context = MessageLayout;
 
@@ -369,15 +323,21 @@ fn verify_last_reconstructed_public_header(
     Ok(())
 }
 
-/// Returns the body that should be signed.
+/// Returns the body that should be signed: the canonical encodings of the
+/// private header and of the payload.
 fn signing_body(
     private_header: &EncapsulatedPrivateHeader,
     payload: &EncapsulatedPayload,
 ) -> Vec<u8> {
-    private_header
-        .iter_bytes()
-        .chain(payload.iter_bytes())
-        .collect::<Vec<_>>()
+    let mut body = Vec::with_capacity(
+        private_header
+            .encoded_length()
+            .checked_add(payload.encoded_length())
+            .unwrap(),
+    );
+    private_header.encode_into(&mut body);
+    payload.encode_into(&mut body);
+    body
 }
 
 /// An encapsulated private header, which is a set of encapsulated blending
@@ -389,7 +349,7 @@ pub(crate) struct EncapsulatedPrivateHeader(Box<[EncapsulatedBlendingHeader]>);
 
 impl EncapsulatedPrivateHeader {
     #[cfg(test)]
-    pub fn new_unchecked(inputs: &[EncapsulationInput], num_layers: usize) -> Self {
+    pub fn new_unchecked(inputs: &[EncapsulationInput], num_layers: NonZeroUsize) -> Self {
         Self::from_inputs(inputs, num_layers)
     }
 
@@ -399,12 +359,12 @@ impl EncapsulatedPrivateHeader {
     /// `num_layers` inputs.
     pub(crate) fn try_initialize(
         inputs: &[EncapsulationInput],
-        num_layers: usize,
+        num_layers: NonZeroUsize,
     ) -> Result<Self, Error> {
         if inputs.is_empty() {
             return Err(Error::EmptyEncapsulationInputs);
         }
-        if inputs.len() > num_layers {
+        if inputs.len() > num_layers.get() {
             return Err(Error::EncapsulationCountExceeded);
         }
 
@@ -412,16 +372,17 @@ impl EncapsulatedPrivateHeader {
     }
 
     // Randomize the private header, then fill the last `inputs.len()` blending
-    // headers in the reconstructable way, so that the corresponding signatures can
-    // be verified later. Plus, encapsulate those last `inputs.len()` headers.
+    // headers in the reconstructable way, so that the corresponding signatures
+    // can be verified later. Plus, encapsulate those last `inputs.len()`
+    // headers.
     //
     // The private header always holds `num_layers` (`ß_max`) blending headers,
     // however many times the message is actually encapsulated. When the sender
     // encapsulates fewer times, the leading `ß_max - inputs.len()` headers are
     // filled with non-reconstructable random bytes, so the encapsulation count
     // leaks neither through the message size (constant) nor through the header
-    // contents. This follows steps 2-4 of the Message Initialization section of the
-    // spec: <https://github.com/logos-co/logos-lips/blob/master/docs/blockchain/raw/message-encapsulation.md>.
+    // contents. This follows steps 2-4 of the Message Initialization section of
+    // the spec: <https://github.com/logos-co/logos-lips/blob/master/docs/blockchain/raw/message-encapsulation.md>.
     //
     // Example: for `num_layers` 3 and 2 inputs,
     // BlendingHeaders[0]: RANDOM
@@ -429,12 +390,13 @@ impl EncapsulatedPrivateHeader {
     // BlendingHeaders[2]:               Enc(inputs[0], RND(inputs[0]))
     //
     // Notation:
-    // - RANDOM: Pseudo-random bytes generated from fresh entropy, reconstructable
-    //   by nobody
-    // - RND(seed): Pseudo-random bytes generated from `seed` with the `HEADER` DST
+    // - RANDOM: Pseudo-random bytes generated from fresh entropy,
+    //   reconstructable by nobody
+    // - RND(seed): Pseudo-random bytes generated from `seed` with the `HEADER`
+    //   DST
     // - Enc(key, data): Encrypt `data` by XOR-ing with RND(key)
-    fn from_inputs(inputs: &[EncapsulationInput], num_layers: usize) -> Self {
-        let unused_layers = num_layers.saturating_sub(inputs.len());
+    fn from_inputs(inputs: &[EncapsulationInput], num_layers: NonZeroUsize) -> Self {
+        let unused_layers = num_layers.get().saturating_sub(inputs.len());
         Self(
             core::iter::repeat_with(EncapsulatedBlendingHeader::random)
                 .take(unused_layers)
@@ -466,8 +428,8 @@ impl EncapsulatedPrivateHeader {
     }
 
     /// Encapsulates the private header.
-    // TODO: Use two different types for encapsulated and unencapsulated blending
-    // headers?
+    // TODO: Use two different types for encapsulated and unencapsulated
+    // blending headers?
     fn encapsulate(
         mut self,
         shared_key: &SharedKey,
@@ -482,8 +444,8 @@ impl EncapsulatedPrivateHeader {
 
         // Replace the first blending header with the new one.
         // We don't distinguish between locally-generated (valid)
-        // `BlendingHeader`s and received (unverified) ones, so we use regular `PoQ` and
-        // `PoSel` instead of their verified counterparts.
+        // `BlendingHeader`s and received (unverified) ones, so we use regular
+        // `PoQ` and `PoSel` instead of their verified counterparts.
         self.replace_first(EncapsulatedBlendingHeader::initialize(&BlendingHeader {
             signing_pubkey,
             proof_of_quota: *proof_of_quota.as_ref(),
@@ -510,8 +472,8 @@ impl EncapsulatedPrivateHeader {
     where
         Verifier: ProofsVerifier,
     {
-        // We call a bunch of `.expect()`s in the following code, so we need to check we
-        // are dealing with a message with at least one layer.
+        // We call a bunch of `.expect()`s in the following code, so we need to
+        // check we are dealing with a message with at least one layer.
         if self.0.is_empty() {
             return Err(Error::EmptyEncapsulationInputs);
         }
@@ -540,7 +502,8 @@ impl EncapsulatedPrivateHeader {
                 Error::ProofOfSelectionVerificationFailed(selection::Error::Verification)
             })?;
 
-        // Build a new public header with the values in the first blending header.
+        // Build a new public header with the values in the first blending
+        // header.
         let public_header = PublicHeader::new(signing_pubkey, &proof_of_quota, signature);
 
         // Shift blending headers one leftward.
@@ -596,12 +559,6 @@ impl EncapsulatedPrivateHeader {
             .last_mut()
             .expect("Private header always has at least one blending header.") = header;
     }
-
-    fn iter_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        self.0
-            .iter()
-            .flat_map(EncapsulatedBlendingHeader::iter_bytes)
-    }
 }
 
 impl BinaryEncode for EncapsulatedPrivateHeader {
@@ -617,13 +574,13 @@ impl BinaryEncode for EncapsulatedPrivateHeader {
 }
 
 impl BinaryDecode for EncapsulatedPrivateHeader {
-    type Context = NonZeroU64;
+    type Context = NonZeroUsize;
 
     fn decode<'input>(
         mut input: &'input [u8],
         context: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
-        let mut layers = Vec::with_capacity(context.get() as usize);
+        let mut layers = Vec::with_capacity(context.get());
         for _ in 0..context.get() {
             let (remaining, layer) = EncapsulatedBlendingHeader::decode(input, &())?;
             layers.push(layer);
@@ -689,10 +646,6 @@ impl EncapsulatedBlendingHeader {
     /// Remove a layer of encapsulation.
     fn decapsulate(&mut self, cipher: &mut Cipher) {
         cipher.decrypt(&mut self.0[..]);
-    }
-
-    fn iter_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        self.0.iter().copied()
     }
 }
 
@@ -768,10 +721,6 @@ impl EncapsulatedPayload {
     fn decapsulate(mut self, cipher: &mut Cipher) -> Self {
         cipher.decrypt(&mut self.0[..]);
         self
-    }
-
-    fn iter_bytes(&self) -> impl Iterator<Item = u8> + '_ {
-        self.0.iter().copied()
     }
 }
 

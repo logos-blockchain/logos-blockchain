@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     num::NonZero,
     path::PathBuf,
     sync::{
@@ -9,42 +9,34 @@ use std::{
     time::Duration,
 };
 
-use lb_chain_service::Epoch;
+use lb_blend_primitives::time::RoundCount;
 use lb_common_http_client::Error;
+use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
-    mantle::{
-        NoteId, OpProof, Utxo,
-        ops::{Op, ZkAndEd25519Proof},
-        traits::Hashable as _,
-    },
-    sdp::{
-        Declaration, DeclarationId, DeclarationMessage, Locator, ProviderId, ServiceType,
-        WithdrawMessage,
-    },
+    mantle::Value,
+    sdp::{Declaration, DeclarationId, Locator, NumberOfEpochs, ServiceType},
 };
-use lb_key_management_system_service::keys::{Ed25519Key, Ed25519Signature, ZkKey};
 use lb_node::config::{
     RunConfig,
     deployment::era::ruleset::v1::{blend::MinimumNetworkSize, cryptarchia::EpochConfig},
 };
+use lb_sdp_service::DeclarationRequest;
 use lb_testing_framework::{
-    DeploymentBuilder, NodeHttpClient, TopologyConfig as TfTopologyConfig,
+    DeploymentBuilder, LbcNodeConfig, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::wallet::{WalletAccount, WalletConfig},
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::{
         chain::wait_for_transactions_inclusion,
         manual_cluster::{
-            LocalManualClusterHarnessBase, build_local_manual_cluster, genesis_wallet_utxos,
-            read_manual_node_logs, wait_for_height as wait_for_manual_cluster_height,
+            LocalManualClusterHarnessBase, build_local_manual_cluster,
+            wait_for_height as wait_for_manual_cluster_height, wait_for_spend_depth,
             wait_for_tip_slot,
         },
-        wallet::funded_signed_tx,
     },
     cucumber::defaults::E2E_ARTIFACTS_DIR,
 };
-use num_bigint::BigUint;
 use testing_framework_core::scenario::{DynError, StartNodeOptions};
 use tokio::time::{sleep, timeout};
 
@@ -63,134 +55,92 @@ use tokio::time::{sleep, timeout};
     clippy::large_futures,
     reason = "Manual-cluster startup futures are large in these integration tests; boxing would not improve readability"
 )]
-#[expect(
-    clippy::too_many_lines,
-    reason = "This test covers a full E2E flow with multiple steps, and breaking it up would not improve readability"
-)]
 async fn sdp_ops_e2e() {
-    let (
-        _cluster,
-        _node0_name,
-        node0,
-        genesis_utxos,
-        funding_wallet,
-        spare_note_secret_key,
-        spare_note_id,
-        slots_per_epoch,
-    ) = start_sdp_manual_cluster("sdp-ops").await;
+    let (_cluster, _node0_name, node0, min_stake, slots_per_epoch) =
+        start_sdp_manual_cluster("sdp-ops").await;
 
     let inclusion_timeout = Duration::from_mins(1);
 
+    // The node's wallet funds the stake with an exact note and its KMS holds
+    // the provider key, so the new declaration reuses node-0's provider and
+    // zk keys with another locator. The SDP binds each id to one stored
+    // declaration per service, so node-0's genesis declaration is withdrawn
+    // and removed first.
     let existing = wait_for_sdp_declarations(&node0, Duration::from_secs(30))
         .await
         .expect("fetching SDP declarations should succeed");
-    let locked: HashSet<_> = existing.values().map(|decl| decl.service_note_id).collect();
-    let service_note_id = spare_note_id;
-    assert!(
-        !locked.contains(&service_note_id),
-        "manual-cluster wallet note must be unused before submitting declare"
-    );
-
-    let provider_signing_key = Ed25519Key::from_bytes(&[7u8; 32]);
-    let provider_zk_key = ZkKey::from(BigUint::from(7u64));
-    let provider_id = ProviderId::try_from(provider_signing_key.public_key().to_bytes())
-        .expect("provider signing key should yield a provider id");
-    let zk_id = provider_zk_key.to_public_key();
+    let (genesis_declaration_id, genesis_declaration) = existing
+        .into_iter()
+        .next()
+        .expect("node-0 should be declared at genesis");
+    withdraw_and_wait_for_removal(
+        &node0,
+        genesis_declaration_id,
+        inclusion_timeout,
+        slots_per_epoch,
+    )
+    .await;
+    let provider_id = genesis_declaration.provider_id;
     let locator: Locator = "/ip4/127.0.0.1/tcp/9100"
         .parse()
         .expect("Valid locator multiaddr");
 
-    let declaration = DeclarationMessage {
+    let declaration = DeclarationRequest {
         service_type: ServiceType::BlendNetwork,
         locators: locator.into(),
         provider_id,
-        zk_id,
-        service_note_id,
+        zk_id: genesis_declaration.zk_id,
+        // The keys of the genesis service note, which the node's wallet holds.
+        note_pk: genesis_declaration.note_pk,
+        note_stake_pk: genesis_declaration.note_stake_pk,
+        amount: min_stake,
     };
     let declaration_id = declaration.id();
 
-    let (declare_tx, _declare_fee) = funded_signed_tx(
-        &node0,
-        &genesis_utxos,
-        &funding_wallet,
-        HashMap::new(),
-        Op::SDPDeclare(declaration),
-        |tx_hash| {
-            let ed25519_sig = Ed25519Signature::from_bytes(
-                &provider_signing_key
-                    .sign_payload(tx_hash.as_signing_bytes())
-                    .to_bytes(),
-            );
-            let zk_sig = ZkKey::multi_sign(
-                &[spare_note_secret_key.clone(), provider_zk_key.clone()],
-                &tx_hash.to_fr(),
-            )
-            .expect("SDP declare zk proof should build");
-
-            let proof = ZkAndEd25519Proof {
-                zk_sig,
-                ed25519_sig,
-            };
-            OpProof::ZkAndEd25519Sigs(proof)
-        },
-    )
-    .await;
-    let declare_hash = declare_tx.hash();
-
-    node0
-        .submit_transaction(&declare_tx)
+    let declare_hash = node0
+        .post_declaration(&declaration)
         .await
-        .expect("submit declare transaction");
+        .expect("submit declare transaction")
+        .tx_id
+        .expect("the declaration should be submitted");
 
-    let declare_included =
-        wait_for_transactions_inclusion(&node0, &[declare_hash], inclusion_timeout).await;
+    assert!(
+        wait_for_transactions_inclusion(&node0, &[declare_hash], inclusion_timeout).await,
+        "declare transaction should be included"
+    );
 
-    assert!(declare_included, "declare transaction should be included");
-
-    let declaration_created = get_declaration(&node0, &provider_id)
+    let declaration_created = get_declaration_by_id(&node0, &declaration_id)
         .await
         .expect("API must succeed")
         .expect("declaration should appear after submission");
+    assert_eq!(declaration_created.provider_id, provider_id);
 
-    // Submit an withdraw tx immediately.
-    let withdraw_message = WithdrawMessage {
-        declaration_id,
-        nonce: declaration_created
-            .nonce
-            .checked_next()
-            .expect("declaration nonce sequence has not been exhausted"),
-    };
+    // Submit a withdraw tx as soon as the change of the declaration can fund
+    // it.
+    wait_for_spend_depth(&node0, inclusion_timeout).await;
+    withdraw_and_wait_for_removal(&node0, declaration_id, inclusion_timeout, slots_per_epoch).await;
+}
 
-    let (withdraw_tx, _withdraw_fee) = funded_signed_tx(
-        &node0,
-        &genesis_utxos,
-        &funding_wallet,
-        HashMap::new(),
-        Op::SDPWithdraw(withdraw_message),
-        |tx_hash| {
-            OpProof::ZkSig(
-                ZkKey::multi_sign(
-                    &[spare_note_secret_key.clone(), provider_zk_key.clone()],
-                    &tx_hash.to_fr(),
-                )
-                .expect("SDP withdraw zk proof should build"),
-            )
-        },
-    )
-    .await;
-    let withdraw_hash = withdraw_tx.hash();
-
-    node0
-        .submit_transaction(&withdraw_tx)
+async fn withdraw_and_wait_for_removal(
+    node: &NodeHttpClient,
+    declaration_id: DeclarationId,
+    inclusion_timeout: Duration,
+    slots_per_epoch: u64,
+) {
+    // The node's wallet spends the service note.
+    let withdraw_hash = node
+        .post_withdrawal(declaration_id)
         .await
-        .expect("submit withdraw transaction");
+        .expect("submit withdraw transaction")
+        .tx_id
+        .expect("the withdrawal should be submitted");
 
     assert!(
-        wait_for_transactions_inclusion(&node0, &[withdraw_hash], inclusion_timeout).await,
+        wait_for_transactions_inclusion(node, &[withdraw_hash], inclusion_timeout).await,
         "withdraw transaction should be included"
     );
 
-    let withdraw_epoch = get_declaration(&node0, &provider_id)
+    let withdraw_epoch = get_declaration_by_id(node, &declaration_id)
         .await
         .expect("API must succeed")
         .expect("declaration must still exist until the snapshot finalization delay has passed")
@@ -200,8 +150,13 @@ async fn sdp_ops_e2e() {
     // Wait until the `withdraw_at + 1` epoch has started: in its first block
     // the service note is unlocked and the declaration is removed.
     wait_for_tip_slot(
-        &node0,
-        (u64::from(withdraw_epoch.strict_add(Epoch::new(2)).into_inner()) * slots_per_epoch).into(),
+        node,
+        (u64::from(
+            withdraw_epoch
+                .strict_add(NumberOfEpochs::new(2))
+                .into_inner(),
+        ) * slots_per_epoch)
+            .into(),
         Duration::from_mins(3),
     )
     .await
@@ -209,19 +164,18 @@ async fn sdp_ops_e2e() {
 
     // Check that the declaration has been removed
     assert!(
-        !node0
+        !node
             .get_sdp_declarations()
             .await
             .unwrap()
-            .values()
-            .any(|declaration| declaration.provider_id == provider_id)
+            .contains_key(&declaration_id)
     );
 }
 
 /// Test that SDP declaration is correctly restored after validator restart.
 ///
-/// This test verifies that after restart, the validator fetches its declaration
-/// from the ledger and the SDP service correctly loads declaration state.
+/// This test verifies that after restart, the validator finds the same
+/// declaration in the ledger, as its Blend status shows.
 #[tokio::test]
 #[expect(
     clippy::large_futures,
@@ -241,7 +195,11 @@ async fn sdp_declaration_restoration_e2e() {
     );
 
     let initial_declaration = declarations.values().next().unwrap().clone();
-    let target_service_note = initial_declaration.service_note_id;
+    let target_service_note = initial_declaration.service_note;
+
+    let declaration_id = wait_for_blend_declaration_id(&node0, Duration::from_mins(1))
+        .await
+        .expect("node should find its declaration before restart");
 
     cluster_harness
         .cluster()
@@ -265,7 +223,7 @@ async fn sdp_declaration_restoration_e2e() {
 
     let restored_declaration = post_restart_declarations
         .values()
-        .find(|d| d.service_note_id == target_service_note)
+        .find(|d| d.service_note == target_service_note)
         .expect("original declaration should still exist after restart");
 
     assert_eq!(
@@ -277,22 +235,47 @@ async fn sdp_declaration_restoration_e2e() {
         "zk_id should be preserved after restart"
     );
 
-    let logs = read_manual_node_logs(cluster_harness.scenario_base_dir(), &node0_name);
-    assert!(
-        logs.contains("Loaded declaration from ledger"),
-        "SDP service should log that it loaded declaration from ledger"
+    let restarted_node0 = cluster_harness
+        .cluster()
+        .node_client(&node0_name)
+        .expect("restarted node client should be available");
+    let restored_declaration_id =
+        wait_for_blend_declaration_id(&restarted_node0, Duration::from_mins(1))
+            .await
+            .expect("node should find its declaration after restart");
+    assert_eq!(
+        restored_declaration_id, declaration_id,
+        "node should find the same declaration after restart"
     );
 }
 
-async fn get_declaration(
+/// The ID of the node's declaration in its Blend status, once it is there.
+async fn wait_for_blend_declaration_id(
     node: &NodeHttpClient,
-    provider_id: &ProviderId,
+    duration: Duration,
+) -> Option<serde_json::Value> {
+    timeout(duration, async {
+        loop {
+            if let Ok(status) = node.get_blend_status().await
+                && let Some(id) = status
+                    .pointer("/sdp/declaration/id")
+                    .filter(|id| !id.is_null())
+            {
+                break id.clone();
+            }
+
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+async fn get_declaration_by_id(
+    node: &NodeHttpClient,
+    declaration_id: &DeclarationId,
 ) -> Result<Option<Declaration>, Error> {
-    Ok(node
-        .get_sdp_declarations()
-        .await?
-        .into_values()
-        .find(|declaration| &declaration.provider_id == provider_id))
+    Ok(node.get_sdp_declarations().await?.remove(declaration_id))
 }
 
 async fn wait_for_sdp_declarations(
@@ -322,15 +305,13 @@ async fn start_sdp_manual_cluster(
     LocalManualClusterHarnessBase,
     String,
     NodeHttpClient,
-    Vec<Utxo>,
-    WalletAccount,
-    ZkKey,
-    NoteId,
+    Value,
     u64,
 ) {
     let slots_per_epoch = Arc::new(AtomicU64::new(0));
-    let funding_wallet =
-        WalletAccount::deterministic(0, 2_000_000, false).expect("funding wallet should build");
+    let min_stake = Arc::new(AtomicU64::new(0));
+    let funding_wallet = WalletAccount::deterministic(0, 2_000_000 * LEPTA_PER_LOGOS, false)
+        .expect("funding wallet should build");
 
     let spare_wallet = WalletAccount::deterministic(1, 100, false)
         .expect("spare service-note wallet should build");
@@ -357,14 +338,26 @@ async fn start_sdp_manual_cluster(
                 .with_persist_dir(node0_persist_dir)
                 .create_patch({
                     let slots_per_epoch = Arc::clone(&slots_per_epoch);
-                    move |config| {
-                        let config = patch_sdp_manual_cluster_config(config);
+                    let min_stake = Arc::clone(&min_stake);
+                    move |mut config: LbcNodeConfig| {
+                        config.run_config = patch_sdp_manual_cluster_config(config.run_config);
                         slots_per_epoch.store(
                             config
                                 .deployment
                                 .genesis_era_parameters()
                                 .cryptarchia
-                                .slots_per_epoch(),
+                                .slots_per_epoch()
+                                .get(),
+                            Ordering::Relaxed,
+                        );
+                        min_stake.store(
+                            config
+                                .deployment
+                                .genesis_era_parameters()
+                                .cryptarchia
+                                .sdp_config
+                                .min_stake
+                                .threshold,
                             Ordering::Relaxed,
                         );
                         Ok::<_, DynError>(config)
@@ -384,15 +377,6 @@ async fn start_sdp_manual_cluster(
         .await
         .expect("node-0 should produce the first block");
 
-    let genesis_utxos = genesis_wallet_utxos(&cluster_harness.deployment().config);
-
-    let spare_note_id = genesis_utxos
-        .iter()
-        .copied()
-        .find(|utxo| utxo.note.pk == spare_wallet.public_key())
-        .expect("wallet-backed spare note should exist at genesis")
-        .id();
-
     let node0_name = node0.name;
     let node0_client = node0.client;
 
@@ -400,10 +384,7 @@ async fn start_sdp_manual_cluster(
         cluster_harness,
         node0_name,
         node0_client,
-        genesis_utxos,
-        funding_wallet,
-        spare_wallet.secret_key,
-        spare_note_id,
+        min_stake.load(Ordering::Relaxed),
         slots_per_epoch.load(Ordering::Relaxed),
     )
 }
@@ -421,7 +402,7 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // The widest uncle reference window k allows, ⌊0.6k⌋.
@@ -431,20 +412,23 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
                 epoch_period_nonce_stabilization: 1.try_into().unwrap(),
             };
-            parameters.cryptarchia.learning_rate = 0.5.try_into().unwrap();
+            parameters.cryptarchia.learning_rate =
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
+                    .try_into()
+                    .unwrap();
 
             let service_params = &mut parameters.cryptarchia.sdp_config.service_params
                 [ServiceType::BlendNetwork as usize];
             service_params.inactivity_period = 10.try_into().unwrap();
 
             parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
-            parameters.blend.common.minimum_network_size = MinimumNetworkSize::try_new(2).unwrap();
+            parameters.blend.common.minimum_network_size = MinimumNetworkSize::new(2).unwrap();
             parameters
                 .blend
                 .core
                 .scheduler
                 .delayer
-                .maximum_release_delay_in_rounds = 1.try_into().unwrap();
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
         })
         .expect("The changed deployment must be valid.");
 

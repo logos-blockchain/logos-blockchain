@@ -1,7 +1,12 @@
 use core::fmt::{self, Debug};
-use std::{collections::HashSet, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet, VecDeque},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, stream::FuturesUnordered};
 use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode};
 use lb_core::{
     era::ForkDigest,
@@ -61,7 +66,7 @@ where
         + Serialize
         + DeserializeOwned
         + BinaryEncode
-        + BinaryDecode<Context = ()>
+        + BinaryDecode<Context = u32>
         + Send
         + Sync
         + Unpin
@@ -80,12 +85,15 @@ where
         chain_online_notifier: ChainOnlineNotifier,
         current_slot: Slot,
         storage_blocks_to_remove: HashSet<HeaderId>,
+        immutable_blocks_to_index: BTreeMap<Slot, HeaderId>,
         relays: CryptarchiaConsensusRelays<Tx>,
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
         state_recording_timer: tokio::time::Interval,
         prolonged_bootstrap_period: Duration,
     ) -> Self {
+        let StartingState::Genesis { genesis_block } = &starting_state;
+        let genesis_block = genesis_block.clone();
         Self {
             phase: AwaitingGenesisTime {
                 genesis_timer: create_genesis_timer(starting_state),
@@ -99,12 +107,17 @@ where
             chain_online_notifier,
             current_slot,
             storage_blocks_to_remove,
+            immutable_blocks_to_index,
             relays,
             sync_blocks_provider,
             slot_timer,
             state_recording_timer,
             prolonged_bootstrap_period,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
+            genesis_block,
+            job_underway: None,
+            queued_jobs: VecDeque::new(),
+            pending_queries: FuturesUnordered::new(),
         }
     }
 
@@ -133,9 +146,9 @@ where
                     info!(target: LOG_TARGET, "genesis time reached: finishing {:?} phase", self.phase);
                     return ibd_skipped;
                 }
-                Some(msg) = self.inbound_relay.next() => match msg {
+                Some(msg) = self.inbound_relay.next(), if self.takes_messages() => match msg {
                     ConsensusMsg::Query(query) => {
-                        self.process_query(query).await;
+                        self.process_query(query);
                     }
                     ConsensusMsg::ApplyBlock { reply_channel, .. } => {
                         self.reject_apply_block_msg(reply_channel);
@@ -146,6 +159,7 @@ where
                         ibd_skipped = true;
                     }
                 },
+                Some(()) = self.pending_queries.next() => {}
                 Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
                 _ = self.state_recording_timer.tick() => self.record_recovery_state(),
             }

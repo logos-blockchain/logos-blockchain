@@ -43,7 +43,7 @@ pub enum Error {
 /// A signed transaction: the fork digest it is signed under, then each of its
 /// operations with its proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedOps<State: VerificationState, Mode: VerificationMode> {
+pub struct SignedOps<State, Mode> {
     pub(crate) fork_digest: ForkDigest,
     pub(crate) ops: TxList<SignedOp<State, Mode>>,
 }
@@ -133,7 +133,7 @@ impl SignedOps<Unverified, StandardMode> {
     /// - `ops` and `proofs` have the same length
     /// - Each operation has a corresponding proof of the correct type
     /// - [`InscriptionOp`](crate::mantle::ops::channel::inscribe::InscriptionOp)
-    ///   and [`LeaderClaimOp`](crate::mantle::ops::leader_claim::LeaderClaimOp) have valid signatures/proofs.
+    ///   has a valid signature.
     pub fn preverify(self) -> Result<SignedOps<Preverified, StandardMode>, VerificationError> {
         let tx_hash_view = TxHashView::new(self.hash());
         let fork_digest = self.fork_digest;
@@ -178,7 +178,7 @@ impl SignedOps<Preverified, StandardMode> {
     }
 }
 
-impl<State: VerificationState, Mode: VerificationMode> SignedOps<State, Mode> {
+impl<State, Mode: VerificationMode> SignedOps<State, Mode> {
     #[must_use]
     pub fn op_refs(&self) -> OpRefs<'_> {
         OpRefs::new(
@@ -223,7 +223,7 @@ impl<State: VerificationState, Mode: VerificationMode> SignedOps<State, Mode> {
     }
 }
 
-impl<State: VerificationState, Mode: VerificationMode> Deref for SignedOps<State, Mode> {
+impl<State, Mode> Deref for SignedOps<State, Mode> {
     type Target = TxList<SignedOp<State, Mode>>;
 
     fn deref(&self) -> &Self::Target {
@@ -231,7 +231,7 @@ impl<State: VerificationState, Mode: VerificationMode> Deref for SignedOps<State
     }
 }
 
-impl<State: VerificationState, Mode: VerificationMode> IntoIterator for SignedOps<State, Mode> {
+impl<State, Mode> IntoIterator for SignedOps<State, Mode> {
     type Item = SignedOp<State, Mode>;
     type IntoIter = <TxList<SignedOp<State, Mode>> as IntoIterator>::IntoIter;
 
@@ -263,13 +263,15 @@ impl<State: VerificationState, Mode: VerificationMode> BinaryEncode for SignedOp
 }
 
 impl<Mode: VerificationMode> BinaryDecode for SignedOps<Unverified, Mode> {
-    type Context = ();
+    /// The most bytes of data an Operation may carry in the era the transaction
+    /// is decoded under.
+    type Context = u32;
 
     fn decode<'input>(
         input: &'input [u8],
-        _context: &Self::Context,
+        max_op_data_size: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
-        let (remaining_input, ops) = Ops::decode(input, &())?;
+        let (remaining_input, ops) = Ops::decode(input, max_op_data_size)?;
         let (remaining_input, proofs) = OpProofs::decode_with_ops(remaining_input, &ops)?;
 
         let signed_ops = Self::from_parts(ops, proofs).map_err(|error| {
@@ -282,14 +284,16 @@ impl<Mode: VerificationMode> BinaryDecode for SignedOps<Unverified, Mode> {
 
 // Decoded unverified, then preverified, as its serde form is.
 impl BinaryDecode for SignedOps<Preverified, StandardMode> {
-    type Context = ();
+    /// The most bytes of data an Operation may carry in the era the transaction
+    /// is decoded under.
+    type Context = u32;
 
     fn decode<'input>(
         input: &'input [u8],
-        (): &Self::Context,
+        max_op_data_size: &Self::Context,
     ) -> Result<(&'input [u8], Self), DecodeError> {
         let (remaining_input, signed_ops) =
-            SignedOps::<Unverified, StandardMode>::decode(input, &())?;
+            SignedOps::<Unverified, StandardMode>::decode(input, max_op_data_size)?;
         let signed_ops = signed_ops.preverify().map_err(|error| {
             DecodeError::custom(format!("Failed to preverify SignedOps: {error}"))
         })?;
@@ -299,8 +303,8 @@ impl BinaryDecode for SignedOps<Preverified, StandardMode> {
 }
 
 impl<State: VerificationState, Mode: VerificationMode> Hashable for SignedOps<State, Mode> {
-    //noinspection RsTypeCheck: The type is correct, but the linter is confused by
-    // the closure.
+    //noinspection RsTypeCheck: The type is correct, but the linter is confused
+    // by the closure.
     const HASHER: hashable::Hasher<Self> = tx_hasher;
     type Hash = TxHash;
 
@@ -373,7 +377,7 @@ mod mantle_spec {
     //! [fork digest][count][ops...][proofs...]
     //! ```
 
-    use lb_binary_codec::canonical::{BinaryDecodeExt as _, BinaryEncode as _};
+    use lb_binary_codec::canonical::{BinaryDecode as _, BinaryEncode as _};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     use crate::mantle::{
@@ -391,9 +395,7 @@ mod mantle_spec {
         ops_proofs: OpProofRefs<'a>,
     }
 
-    impl<'a, State: VerificationState, Mode: VerificationMode> From<&'a SignedOps<State, Mode>>
-        for SignedOpsSerde<'a>
-    {
+    impl<'a, State, Mode: VerificationMode> From<&'a SignedOps<State, Mode>> for SignedOpsSerde<'a> {
         fn from(signed_ops: &'a SignedOps<State, Mode>) -> Self {
             Self {
                 op_refs: signed_ops.op_refs(),
@@ -432,7 +434,7 @@ mod mantle_spec {
                 Self::from_parts(helper.ops, helper.ops_proofs).map_err(serde::de::Error::custom)
             } else {
                 let bytes: Vec<u8> = Deserialize::deserialize(deserializer)?;
-                Self::decode_all(bytes.as_slice()).map_err(serde::de::Error::custom)
+                Self::decode_all(bytes.as_slice(), &u32::MAX).map_err(serde::de::Error::custom)
             }
         }
     }
@@ -456,20 +458,19 @@ pub mod test_utils {
     use std::sync::Arc;
 
     use lb_cryptarchia_engine::Slot;
-    use lb_groth16::Fr;
+    use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::Ed25519Key;
 
     use crate::mantle::{
-        NoteId, Op, OpProof,
-        channel::{ChannelState, SlotTimeframe, SlotTimeout},
+        Op,
+        channel::{ChannelData, SlotTimeframe, SlotTimeout, ZkChannelData},
         fixtures::ops::op_values::FORK_DIGEST,
-        ledger::{BoundedInputs, Inputs, verification_mode::StandardMode},
         ops::channel::{
-            ChannelId, ChannelKeyIndex, MsgId, UnverifiedChannelKeys, inscribe::InscriptionOp,
-            verification::test_utils::create_channel_multi_sig_proof, withdraw::ChannelWithdrawOp,
+            MsgId, UnverifiedChannelKeys,
+            inscribe::{Inscription, InscriptionOp, MiniBlocks},
         },
-        traits::Hashable as _,
-        transactions::{OpProofs, Ops, SignedOps, TxList, states::Preverified},
+        transactions::{Ops, TxList},
+        zk_channel::{ZkChannelKey, ZkData, test_utils::sample_key},
     };
 
     #[must_use]
@@ -481,26 +482,24 @@ pub mod test_utils {
     pub fn create_test_inscribe_op(signing_key: &Ed25519Key) -> InscriptionOp {
         InscriptionOp {
             channel_id: [0; 32].into(),
-            inscription: [1, 2, 3].into(),
+            inscription: Inscription::new_unchecked(vec![1, 2, 3]),
             parent: [0; 32].into(),
             signer: signing_key.public_key().into_unverified(),
+            mini_blocks: MiniBlocks::default(),
         }
     }
 
-    // TODO: The generated channels are bare. We should add more realistic channel
-    // states for testing.
+    // TODO: The generated channels are bare. We should add more realistic
+    // channel states for testing.
     #[must_use]
-    pub fn make_channel_state(
-        transfer_threshold: ChannelKeyIndex,
-        accredited_keys: Option<UnverifiedChannelKeys>,
-    ) -> ChannelState {
+    pub fn make_channel_state(accredited_keys: Option<UnverifiedChannelKeys>) -> ChannelData {
         let keys = accredited_keys.unwrap_or_else(|| {
             [Ed25519Key::from_bytes(&[0; 32])
                 .public_key()
                 .into_unverified()]
             .into()
         });
-        ChannelState {
+        ChannelData {
             accredited_keys: Arc::new(keys),
             configuration_threshold: 0,
 
@@ -512,37 +511,20 @@ pub mod test_utils {
 
             posting_timeframe: SlotTimeframe::from(0),
             posting_timeout: SlotTimeout::from(0),
-
-            transfer_threshold,
         }
     }
 
+    /// A ZK channel of the sample key, with `base` as what every channel keeps.
     #[must_use]
-    pub fn create_withdraw_tx(
-        channel_id: ChannelId,
-        signing_keys: &[&Ed25519Key],
-        inputs: Option<Inputs>,
-    ) -> SignedOps<Preverified, StandardMode> {
-        let inputs = inputs.unwrap_or_else(|| BoundedInputs::from(NoteId(Fr::from(0u64))).into());
-        let mantle_tx = create_test_mantle_tx(vec![Op::ChannelWithdraw(ChannelWithdrawOp {
-            channel_id,
-            inputs,
-        })]);
-
-        let tx_hash = mantle_tx.hash();
-        let proof = create_channel_multi_sig_proof(&tx_hash, signing_keys);
-        let op_proofs = OpProofs::from([OpProof::ChannelMultiSigProof(proof)]);
-
-        let signed_ops = SignedOps::from_parts(mantle_tx, op_proofs)
-            .unwrap()
-            .preverify()
-            .unwrap();
-        assert_eq!(
-            signed_ops.inner().len(),
-            1,
-            "The tests that rely on this function assume that the transaction has exactly one operation."
-        );
-        signed_ops
+    pub fn make_zk_channel_state(base: ChannelData) -> ZkChannelData {
+        ZkChannelData {
+            base,
+            zk_state: ZkData::new(
+                ZkChannelKey::new(sample_key()).expect("the sample key is valid"),
+                Fr::ZERO,
+                Fr::ZERO,
+            ),
+        }
     }
 }
 
@@ -554,27 +536,32 @@ mod tests {
         bincode::{DeserializeOp as _, SerializeOp as _},
         canonical::BinaryEncode as _,
     };
-    use lb_groth16::Fr;
-    use lb_key_management_system_keys::keys::{Ed25519Key, ZkKey};
-    use num_bigint::BigUint;
+    use lb_groth16::{AdditiveGroup as _, Fr};
+    use lb_key_management_system_keys::keys::Ed25519Key;
 
     use crate::mantle::{
-        Note, NoteId, Op, OpProof, SignedOps, Utxo, VerificationError,
-        channel::{Channels, Error as ChannelError},
+        Op, OpProof, SignedOps, VerificationError,
+        channel::{ChannelState, Channels, Error as ChannelError},
         fixtures::ops::op_values::FORK_DIGEST,
-        gas::{MainnetGasProfile, TxGasCalculator as _},
-        ledger::{BoundedInputs, Outputs, OutputsError, verification_mode::StandardMode},
+        gas::{TxGasCalculator as _, test_utils::GAS_PROFILE},
+        ledger::verification_mode::StandardMode,
+        notes::{NoteNullifier, OutputCommitments},
         ops::{
+            ChannelInscribeProof,
             channel::{
-                ChannelId, MsgId, config::ChannelConfigOp, deposit::DepositOp,
-                inscribe::InscriptionOp, withdraw::ChannelWithdrawOp,
+                ChannelId, MsgId,
+                config::ChannelConfigOp,
+                deposit::{DepositOp, Metadata},
+                inscribe::InscriptionOp,
+                withdraw::ChannelWithdrawOp,
             },
-            transfer::{TransferError, TransferOp},
         },
         traits::Hashable as _,
         transactions::{
             GasPrices, OpProofs, Ops,
+            codec::minimum_signed_transaction_size,
             states::{Preverified, Unverified},
+            thresholds::TxGasState,
             tx_list::{
                 ops::OpsGasContext,
                 signed_ops::{
@@ -609,7 +596,6 @@ mod tests {
             0.into(),
             0.into(),
             NonZero::<u16>::MIN,
-            NonZero::<u16>::MIN,
         )
         .unwrap()
     }
@@ -617,8 +603,11 @@ mod tests {
     fn create_deposit_op(channel_id: ChannelId) -> DepositOp {
         DepositOp {
             channel_id,
-            inputs: BoundedInputs::from(NoteId(Fr::from(0u64))).into(),
-            metadata: [].into(),
+            inputs: [NoteNullifier(Fr::ZERO)].into(),
+            commitment_merkle_root: Fr::ZERO,
+            outputs: OutputCommitments::default(),
+            excess_value: 0,
+            metadata: Metadata::empty(),
         }
     }
 
@@ -635,7 +624,9 @@ mod tests {
     fn create_withdraw_op(channel_id: ChannelId) -> ChannelWithdrawOp {
         ChannelWithdrawOp {
             channel_id,
-            inputs: BoundedInputs::from(NoteId(Fr::from(0u64))).into(),
+            inputs: [NoteNullifier(Fr::ZERO)].into(),
+            commitment_merkle_root: Fr::ZERO,
+            outputs: OutputCommitments::default(),
         }
     }
 
@@ -690,22 +681,34 @@ mod tests {
         ]);
 
         let config_threshold = 3;
-        let transfer_threshold = 2;
         let context = OpsGasContext::new(
-            [(withdraw_channel, transfer_threshold)].into(),
             [(config_channel, config_threshold)].into(),
             GasPrices::new(1, 0),
+            GAS_PROFILE,
         );
 
         let gas = mantle_tx
             .by_ref()
-            .execution_gas_consumption::<MainnetGasProfile>(&context)
+            .execution_gas_consumption(&context)
             .unwrap();
 
-        let expected_config_gas = u64::from(config_threshold) * 56;
-        let expected_deposit_gas = 590;
-        let expected_withdraw_gas = u64::from(transfer_threshold) * 56;
-        let expected_total_gas = expected_config_gas + expected_deposit_gas + expected_withdraw_gas;
+        let expected_config_gas = 24 + u64::from(config_threshold) * 557;
+        // 1 input, no output, nothing buffered
+        let expected_deposit_gas = 26 + 4177 + 1758;
+        // The withdrawal also pays the update of its channel set on release.
+        let expected_withdraw_gas = 33 + 8961 + 4177 + 1758;
+        // The bytes of the transaction alone: the deposit, with no output, adds
+        // nothing to its channel set, and the withdrawal changes its channel
+        // set only when it is released.
+        let expected_terms = GAS_PROFILE
+            .tx_terms_gas(
+                minimum_signed_transaction_size(&mantle_tx.by_ref(), &context),
+                0,
+            )
+            .unwrap()
+            .into_inner();
+        let expected_total_gas =
+            expected_config_gas + expected_deposit_gas + expected_withdraw_gas + expected_terms;
 
         assert_eq!(gas.into_inner(), expected_total_gas);
     }
@@ -718,50 +721,54 @@ mod tests {
         let deposit_channel = ChannelId::from([7; 32]);
         let withdraw_channel = ChannelId::from([8; 32]);
 
-        let mut config_state = make_channel_state(1, None);
+        let mut config_state = make_channel_state(None);
         config_state.configuration_threshold = 3;
 
         let mut channels = Channels::new();
         channels.channels = channels
             .channels
-            .insert(config_channel, config_state)
-            .insert(withdraw_channel, make_channel_state(2, None));
+            .insert(config_channel, ChannelState::Channel(config_state))
+            .insert(
+                withdraw_channel,
+                ChannelState::Channel(make_channel_state(None)),
+            );
 
         let config_op = Op::ChannelConfig(create_config_op(config_channel, &signing_key));
         let deposit_op = Op::ChannelDeposit(create_deposit_op(deposit_channel));
         let withdraw_op = Op::ChannelWithdraw(create_withdraw_op(withdraw_channel));
 
+        let state = TxGasState::new(&channels);
         let config_gas = config_op
             .by_ref()
-            .execution_gas::<MainnetGasProfile>(&channels)
+            .execution_gas(&GAS_PROFILE, &state)
             .unwrap();
         let deposit_gas = deposit_op
             .by_ref()
-            .execution_gas::<MainnetGasProfile>(&channels)
+            .execution_gas(&GAS_PROFILE, &state)
             .unwrap();
         let withdraw_gas = withdraw_op
             .by_ref()
-            .execution_gas::<MainnetGasProfile>(&channels)
+            .execution_gas(&GAS_PROFILE, &state)
             .unwrap();
 
-        assert_eq!(config_gas.into_inner(), 3 * 56);
-        assert_eq!(deposit_gas.into_inner(), 590);
-        assert_eq!(withdraw_gas.into_inner(), 2 * 56);
+        assert_eq!(config_gas.into_inner(), 24 + 3 * 557);
+        assert_eq!(deposit_gas.into_inner(), 26 + 4177 + 1758);
+        assert_eq!(withdraw_gas.into_inner(), 33 + 8961 + 4177 + 1758);
     }
 
     // A config creating a channel is verified against a threshold of 0, so it
-    // verifies no signature and consumes no execution gas.
+    // verifies no signature and consumes only its base execution gas.
     #[test]
-    fn execution_gas_of_a_channel_creating_config_is_zero() {
+    fn execution_gas_of_a_channel_creating_config_is_its_base_cost() {
         let signing_key = Ed25519Key::from_bytes(&[1; 32]);
         let config_op = Op::ChannelConfig(create_config_op(ChannelId::from([9; 32]), &signing_key));
 
         let gas = config_op
             .by_ref()
-            .execution_gas::<MainnetGasProfile>(&Channels::new())
+            .execution_gas(&GAS_PROFILE, &TxGasState::new(Channels::new()))
             .unwrap();
 
-        assert_eq!(gas.into_inner(), 0);
+        assert_eq!(gas.into_inner(), 24);
     }
 
     #[test]
@@ -774,7 +781,9 @@ mod tests {
         let tx_hash = mantle_tx.hash();
         let signature = signing_key.sign_payload(tx_hash.as_signing_bytes());
 
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(signature)]);
+        let op_proofs = OpProofs::from([OpProof::ChannelInscribe(
+            ChannelInscribeProof::without_steps(signature),
+        )]);
         let result = SignedOps::<_, StandardMode>::from_parts(mantle_tx, op_proofs)
             .unwrap()
             .preverify();
@@ -793,7 +802,9 @@ mod tests {
         let tx_hash = mantle_tx.hash();
         let signature = wrong_signing_key.sign_payload(tx_hash.as_signing_bytes());
 
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(signature)]);
+        let op_proofs = OpProofs::from([OpProof::ChannelInscribe(
+            ChannelInscribeProof::without_steps(signature),
+        )]);
         let result = SignedOps::<_, StandardMode>::from_parts(mantle_tx, op_proofs)
             .unwrap()
             .preverify();
@@ -823,7 +834,10 @@ mod tests {
         let sig1 = signing_key1.sign_payload(tx_hash.as_signing_bytes());
         let sig2 = signing_key2.sign_payload(tx_hash.as_signing_bytes());
 
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(sig1), OpProof::Ed25519Sig(sig2)]);
+        let op_proofs = OpProofs::from([
+            OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(sig1)),
+            OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(sig2)),
+        ]);
         let result = SignedOps::<_, StandardMode>::from_parts(mantle_tx, op_proofs)
             .unwrap()
             .preverify();
@@ -849,7 +863,10 @@ mod tests {
         let sig1 = signing_key1.sign_payload(tx_hash.as_signing_bytes());
         let sig2 = wrong_key.sign_payload(tx_hash.as_signing_bytes()); // Wrong signature
 
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(sig1), OpProof::Ed25519Sig(sig2)]);
+        let op_proofs = OpProofs::from([
+            OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(sig1)),
+            OpProof::ChannelInscribe(ChannelInscribeProof::without_steps(sig2)),
+        ]);
         let result = SignedOps::<_, StandardMode>::from_parts(mantle_tx, op_proofs)
             .unwrap()
             .preverify();
@@ -863,43 +880,16 @@ mod tests {
     }
 
     #[test]
-    fn test_signed_mantle_tx_new_rejects_zero_value_transfer_output() {
-        let input_sk = ZkKey::from(BigUint::from(1u8));
-        let input_utxo = Utxo {
-            op_id: [1u8; 32],
-            output_index: 0,
-            note: Note::new(10000, input_sk.to_public_key()),
-        };
-
-        let transfer_op = TransferOp::new(
-            BoundedInputs::from(input_utxo.id()).into(),
-            Outputs::new([Note::new(0, Fr::from(BigUint::from(2u8)).into())]),
-        );
-        let mantle_tx = create_test_mantle_tx(vec![Op::Transfer(transfer_op)]);
-        let transfer_sig = ZkKey::multi_sign(&[input_sk], &mantle_tx.hash().to_fr())
-            .expect("Signing should succeed");
-        let op_proofs = OpProofs::from([OpProof::ZkSig(transfer_sig)]);
-        let result = SignedOps::<_, StandardMode>::from_parts(mantle_tx, op_proofs)
-            .unwrap()
-            .preverify();
-
-        assert_eq!(
-            result,
-            Err(VerificationError::TransferVerificationError(
-                TransferError::Outputs(OutputsError::ZeroValueNote)
-            ))
-        );
-    }
-
-    #[test]
     fn trusted_constructor_skips_preverification() {
         let signing_key = Ed25519Key::from_bytes(&[1; 32]);
         let wrong_key = Ed25519Key::from_bytes(&[2; 32]);
         let ops = create_test_mantle_tx(vec![Op::ChannelInscribe(create_test_inscribe_op(
             &signing_key,
         ))]);
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(
-            wrong_key.sign_payload(ops.hash().as_signing_bytes().as_ref()),
+        let op_proofs = OpProofs::from([OpProof::ChannelInscribe(
+            ChannelInscribeProof::without_steps(
+                wrong_key.sign_payload(ops.hash().as_signing_bytes().as_ref()),
+            ),
         )]);
 
         assert!(
@@ -933,15 +923,19 @@ mod tests {
 
         let signed = SignedOps::<Unverified, StandardMode>::from_parts(
             ops.clone(),
-            OpProofs::from([OpProof::Ed25519Sig(
-                signing_key.sign_payload(tx_hash.as_signing_bytes().as_ref()),
+            OpProofs::from([OpProof::ChannelInscribe(
+                ChannelInscribeProof::without_steps(
+                    signing_key.sign_payload(tx_hash.as_signing_bytes().as_ref()),
+                ),
             )]),
         )
         .expect("the proof matches the op");
         let resigned = SignedOps::<Unverified, StandardMode>::from_parts(
             ops,
-            OpProofs::from([OpProof::Ed25519Sig(
-                other_key.sign_payload(tx_hash.as_signing_bytes().as_ref()),
+            OpProofs::from([OpProof::ChannelInscribe(
+                ChannelInscribeProof::without_steps(
+                    other_key.sign_payload(tx_hash.as_signing_bytes().as_ref()),
+                ),
             )]),
         )
         .expect("the proof matches the op");
@@ -1018,7 +1012,9 @@ mod tests {
         let tx_hash = mantle_tx.hash();
         let signature = signing_key.sign_payload(tx_hash.as_signing_bytes());
 
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(signature)]);
+        let op_proofs = OpProofs::from([OpProof::ChannelInscribe(
+            ChannelInscribeProof::without_steps(signature),
+        )]);
         let signed_ops = SignedOps::<_, StandardMode>::from_parts(mantle_tx, op_proofs)
             .unwrap()
             .preverify()
@@ -1041,7 +1037,9 @@ mod tests {
         let tx_hash = mantle_tx.hash();
         let signature = signing_key.sign_payload(tx_hash.as_signing_bytes());
 
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(signature)]);
+        let op_proofs = OpProofs::from([OpProof::ChannelInscribe(
+            ChannelInscribeProof::without_steps(signature),
+        )]);
         let valid =
             SignedOps::<Unverified, StandardMode>::from_parts(mantle_tx, op_proofs).unwrap();
 
@@ -1074,18 +1072,20 @@ mod tests {
         let tx_hash = mantle_tx.hash();
         let wrong_signature = wrong_key.sign_payload(tx_hash.as_signing_bytes());
 
-        let op_proofs = OpProofs::from([OpProof::Ed25519Sig(wrong_signature)]);
+        let op_proofs = OpProofs::from([OpProof::ChannelInscribe(
+            ChannelInscribeProof::without_steps(wrong_signature),
+        )]);
         let helper = SignedOps::<_, StandardMode>::from_parts(mantle_tx, op_proofs).unwrap();
 
         let serialized = serde_json::to_string(&helper).unwrap();
 
-        // Deserialization into `SignedMantleTx<Unverified>` should succeed, even with
-        // invalid signature.
+        // Deserialization into `SignedMantleTx<Unverified>` should succeed,
+        // even with invalid signature.
         serde_json::from_str::<SignedOps<Unverified, StandardMode>>(&serialized)
             .expect("Unverified deserialization should succeed");
 
-        // Deserialization into `SignedMantleTx<Preverified>` should fail due to invalid
-        // signature.
+        // Deserialization into `SignedMantleTx<Preverified>` should fail due to
+        // invalid signature.
         let deserialized: Result<SignedOps<Preverified, StandardMode>, _> =
             serde_json::from_str(&serialized);
 

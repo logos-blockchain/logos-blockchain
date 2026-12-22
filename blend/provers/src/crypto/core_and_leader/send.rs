@@ -1,5 +1,5 @@
-use core::{hash::Hash, marker::PhantomData, mem};
-use std::{num::NonZeroU64, sync::Arc};
+use core::{hash::Hash, marker::PhantomData, mem, num::NonZeroUsize};
+use std::sync::Arc;
 
 use lb_blend_membership::Membership;
 use lb_blend_message::{
@@ -29,6 +29,7 @@ const LOG_TARGET: &str = blend::processor::core_and_leader::SEND;
 pub struct EpochCryptographicProcessor<NodeId, CorePoQGenerator, ProofsGenerator> {
     message_layout: MessageLayout,
     membership: Membership<NodeId>,
+    membership_size: NonZeroUsize,
     proofs_generator: ProofsGenerator,
     partial_draws: PartialDraws,
     _phantom: PhantomData<CorePoQGenerator>,
@@ -70,7 +71,7 @@ impl<NodeId, CorePoQGenerator, ProofsGenerator>
 {
     /// `ß_max`: how many layer proofs one encapsulation draws from the
     /// generator, and therefore how much quota it spends.
-    pub const fn num_blend_layers(&self) -> NonZeroU64 {
+    pub const fn num_blend_layers(&self) -> NonZeroUsize {
         self.message_layout.num_blend_layers
     }
 
@@ -105,9 +106,12 @@ where
             "Creating epoch cryptographic processor with public info {public_info:?} and epoch {epoch:?}, resuming core key indices from {spent_core_quota}"
         );
 
+        let membership_size = NonZeroUsize::new(membership.size()).expect(
+            "Blend builds a processor only for a membership of at least the minimum network size, which is not zero.",
+        );
         let generator_settings = ProofsGeneratorSettings {
             local_node_index: membership.local_index(),
-            membership_size: membership.size(),
+            membership_size,
             public_inputs: public_info,
             encapsulation_layers: message_layout.num_blend_layers,
             epoch,
@@ -116,6 +120,7 @@ where
         Self {
             message_layout,
             membership,
+            membership_size,
             proofs_generator: ProofsGenerator::new(
                 generator_settings,
                 // Spent core quota == starting key index
@@ -140,7 +145,7 @@ where
 impl<NodeId, CorePoQGenerator, ProofsGenerator>
     EpochCryptographicProcessor<NodeId, CorePoQGenerator, ProofsGenerator>
 where
-    NodeId: Eq + Hash + 'static,
+    NodeId: Eq + Hash,
     ProofsGenerator: CoreLeaderAndPowProofsGenerator<CorePoQGenerator>,
 {
     pub async fn encapsulate_cover_payload(
@@ -173,9 +178,9 @@ where
     ) -> Result<EncapsulatedMessageWithVerifiedPublicHeader, Error> {
         // Refuse a payload that could never fit before spending anything on it.
         // Only the length check has to happen this early; padding it — an
-        // allocation of the whole body size with a random tail — waits until the
-        // proofs are in hand, so an attempt that comes up short or is cancelled
-        // costs nothing.
+        // allocation of the whole body size with a random tail — waits until
+        // the proofs are in hand, so an attempt that comes up short or
+        // is cancelled costs nothing.
         let body_size = self.message_layout.payload_body_size;
         if payload.len() > usize::from(body_size) {
             return Err(Error::PayloadTooLarge);
@@ -205,7 +210,7 @@ where
     /// layers without telling anyone it did. Returns `None` only when not one
     /// proof is available, which is the one case with nothing to send.
     async fn next_proofs_for(&mut self, payload_type: PayloadType) -> Option<Vec<BlendLayerProof>> {
-        let encapsulations = self.message_layout.num_blend_layers.get() as usize;
+        let encapsulations = self.message_layout.num_blend_layers.get();
         while self.partial_draws.for_type(payload_type).len() < encapsulations
             && let Some(layer_proof) = self.next_proof_for(payload_type).await
         {
@@ -233,15 +238,13 @@ where
         validated_payload: PaddedPayloadBody,
         proofs: Vec<BlendLayerProof>,
     ) -> EncapsulatedMessageWithVerifiedPublicHeader {
-        let membership_size = self.membership.size();
         let proofs_and_signing_keys = proofs
             .into_iter()
             // Collect remote (or local) index info for each PoSel.
             .map(|proof| {
                 let expected_index = proof
                     .proof_of_selection
-                    .expected_index(membership_size)
-                    .expect("Node index should exist.");
+                    .expected_index(self.membership_size);
                 (proof, expected_index)
             })
             // Map retrieved indices to the nodes' public keys.
@@ -275,7 +278,7 @@ where
             &inputs,
             payload_type,
             validated_payload,
-            self.message_layout.num_blend_layers.get() as usize,
+            self.message_layout.num_blend_layers,
         )
         .expect("Number of encapsulation inputs is in `1..=num_blend_layers`.")
     }
@@ -327,9 +330,11 @@ mod test {
         let leader_inputs = LeaderInputs {
             message_quota: Quota::ONE,
             pol_epoch_nonce: ZkHash::ZERO,
-            pol_ledger_aged: ZkHash::ZERO,
+            pol_eligible_aged: ZkHash::ZERO,
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
+            pol_window_first_slot: 0,
+            pol_window_last_slot: 0,
         };
         let mut processor =
             EpochCryptographicProcessor::<_, _, TestEpochChangeCoreAndLeaderProofsGenerator>::new(
@@ -355,25 +360,29 @@ mod test {
             );
 
         let new_private_inputs = ProofOfLeadershipQuotaInputs {
-            aged_path_and_selectors: [(ZkHash::ONE, true); _],
-            note_value: 2,
-            output_number: 2,
             slot: 2,
-            secret_key: ZkHash::ONE,
-            transaction_hash: ZkHash::ONE,
+            note_value: 2,
+            note_nonce: ZkHash::ONE,
+            commitment_aged_path_and_selectors: [(ZkHash::ONE, true); _],
+            low_leaf_aged_nullifier: ZkHash::ONE,
+            low_leaf_aged_next_nullifier: ZkHash::ONE,
+            low_leaf_aged_path_and_selectors: [(ZkHash::ONE, true); _],
+            set_aged_path_and_selectors: [(ZkHash::ONE, true); _],
+            nullifier_key: ZkHash::ONE,
+            staking_secret_key: ZkHash::ONE,
         };
 
         processor.set_epoch_private(Box::pin(repeat(new_private_inputs.clone())), Epoch::new(1));
 
-        // The generator now stores the winning-slot stream; pulling its first item
-        // yields the inputs we provided.
+        // The generator now stores the winning-slot stream; pulling its first
+        // item yields the inputs we provided.
         let first_slot = processor.proofs_generator.0.as_mut().unwrap().next().await;
         assert!(first_slot == Some(new_private_inputs));
     }
 
     /// A processor whose core branch is under the test's control.
     fn rationed_processor(
-        layers: u64,
+        layers: usize,
     ) -> EpochCryptographicProcessor<PeerId, MockCorePoQGenerator, RationedCoreProofsGenerator>
     {
         EpochCryptographicProcessor::new(
@@ -394,9 +403,11 @@ mod test {
                 leader: LeaderInputs {
                     message_quota: Quota::ONE,
                     pol_epoch_nonce: ZkHash::ZERO,
-                    pol_ledger_aged: ZkHash::ZERO,
+                    pol_eligible_aged: ZkHash::ZERO,
                     lottery_0: Fr::ZERO,
                     lottery_1: Fr::ZERO,
+                    pol_window_first_slot: 0,
+                    pol_window_last_slot: 0,
                 },
                 pow: PowInputs {
                     pow_quota: Quota::ONE,

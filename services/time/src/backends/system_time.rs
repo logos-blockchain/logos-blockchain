@@ -43,7 +43,8 @@ mod test {
     #[tokio::test]
     async fn test_stream() {
         const SAMPLE_SIZE: u64 = 5;
-        // The initial slot is 0 but we expect the stream starts from the next slot (1).
+        // The initial slot is 0 but we expect the stream starts from the next
+        // slot (1).
         let expected: Vec<_> = (1..=SAMPLE_SIZE).map(Slot::from).collect();
         let era_schedule = EraSchedule::new(
             OffsetDateTime::now_utc(),
@@ -58,7 +59,7 @@ mod test {
         let (current_slot_tick, stream) = backend.tick_stream();
         assert_eq!(current_slot_tick.slot, 0.into());
         let result: Vec<_> = stream
-            .take(SAMPLE_SIZE as usize)
+            .take(expected.len())
             .map(|slot_tick| slot_tick.slot)
             .collect()
             .await;

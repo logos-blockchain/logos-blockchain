@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use futures::{TryStreamExt as _, stream::BoxStream};
+use lb_binary_codec::canonical::BinaryEncode;
 use lb_log_targets::cryptarchia;
 use libp2p::{PeerId, Stream as Libp2pStream};
-use serde::Serialize;
 use tokio::{sync::mpsc, time};
 use tracing::{debug, error};
 
@@ -14,7 +14,7 @@ use crate::{
         errors::{ChainSyncError, ChainSyncErrorKind},
         messages::{BlocksResponse, RequestMessage},
         packing::unpack_from_reader,
-        utils::{close_stream, send_message, send_message_up_to},
+        utils::{close_stream, send_message},
     },
     messages::{SerialisedBlock, TipResponse, TipResponseFailureReason},
 };
@@ -38,10 +38,13 @@ impl Provider {
         mut stream: Libp2pStream,
         timeout: Duration,
     ) -> Result<ReceivedRequest, ChainSyncError> {
-        let request: RequestMessage = time::timeout(timeout, unpack_from_reader(&mut stream))
-            .await
-            .map_err(|e| ChainSyncError::from((peer_id, e)))?
-            .map_err(|e| ChainSyncError::from((peer_id, e)))?;
+        let request: RequestMessage = time::timeout(
+            timeout,
+            unpack_from_reader(&mut stream, RequestMessage::MAX_ENCODED_SIZE),
+        )
+        .await
+        .map_err(|e| ChainSyncError::from((peer_id, e)))?
+        .map_err(|e| ChainSyncError::from((peer_id, e)))?;
 
         Ok(ReceivedRequest {
             peer_id,
@@ -64,11 +67,23 @@ impl Provider {
 
         let send_result = match response {
             ProviderResponse::Available(tip) => {
-                send_message(peer_id, &mut libp2p_stream, &tip).await
+                send_message(
+                    peer_id,
+                    &mut libp2p_stream,
+                    &tip,
+                    TipResponse::MAX_ENCODED_SIZE,
+                )
+                .await
             }
             ProviderResponse::Unavailable { reason } => {
                 let response = TipResponse::Failure(reason);
-                send_message(peer_id, &mut libp2p_stream, &response).await
+                send_message(
+                    peer_id,
+                    &mut libp2p_stream,
+                    &response,
+                    TipResponse::MAX_ENCODED_SIZE,
+                )
+                .await
             }
         };
 
@@ -131,8 +146,7 @@ impl Provider {
             }
             ProviderResponse::Unavailable { reason } => {
                 let response = BlocksResponse::Failure(reason);
-                send_message_up_to(peer_id, &mut libp2p_stream, &response, max_response_size)
-                    .await?;
+                send_message(peer_id, &mut libp2p_stream, &response, max_response_size).await?;
                 drop(close_stream(peer_id, libp2p_stream).await);
                 Ok(())
             }
@@ -207,17 +221,17 @@ impl Provider {
 }
 
 /// Sends a message of at most `max_bytes` bytes, giving up after `timeout`.
-async fn send_message_with_timeout<M: Serialize + Sync>(
+async fn send_message_with_timeout<M>(
     peer_id: PeerId,
     stream: &mut Libp2pStream,
     message: &M,
     max_bytes: usize,
     timeout: Duration,
-) -> Result<(), ChainSyncError> {
-    time::timeout(
-        timeout,
-        send_message_up_to(peer_id, stream, message, max_bytes),
-    )
-    .await
-    .map_err(|e| ChainSyncError::from((peer_id, e)))?
+) -> Result<(), ChainSyncError>
+where
+    M: BinaryEncode + Sync,
+{
+    time::timeout(timeout, send_message(peer_id, stream, message, max_bytes))
+        .await
+        .map_err(|e| ChainSyncError::from((peer_id, e)))?
 }
