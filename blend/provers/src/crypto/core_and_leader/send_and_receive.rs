@@ -143,7 +143,7 @@ mod test {
     use lb_core::crypto::ZkHash;
     use lb_cryptarchia_engine::Epoch;
     use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
-    use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+    use lb_key_management_system_keys::keys::Ed25519Key;
     use multiaddr::{Multiaddr, PeerId};
     use rayon::ThreadPoolBuilder;
 
@@ -184,7 +184,7 @@ mod test {
             Membership::new_without_local(&[Node {
                 address: Multiaddr::empty(),
                 id: PeerId::random(),
-                public_key: Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+                public_key: Ed25519Key::from_bytes(&[1; _]).public_key(),
             }]),
             PoQVerificationInputsMinusSigningKey {
                 core: CoreInputs {

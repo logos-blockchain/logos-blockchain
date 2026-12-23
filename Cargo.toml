@@ -17,6 +17,10 @@ debug = "line-tables-only"
 # Backtraces through crates outside the workspace show function names only.
 debug = false
 
+[profile.dev.package.curve25519-dalek]
+# Debug builds check every Ed25519 public key for torsion, a curve operation too slow unoptimized.
+opt-level = 3
+
 [profile.release]
 codegen-units = 1     # (Much) slower build time, much better performances
 lto           = "fat" # Same as above

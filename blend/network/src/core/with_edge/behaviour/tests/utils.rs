@@ -12,7 +12,7 @@ use futures::StreamExt as _;
 use lb_blend_membership::{Membership, Node};
 use lb_blend_message::encap::MessageLayout;
 use lb_blend_primitives::time::RoundClock;
-use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+use lb_key_management_system_keys::keys::Ed25519Key;
 use lb_libp2p::SwarmEvent;
 use libp2p::{Multiaddr, PeerId, Stream, Swarm};
 use libp2p_stream::Behaviour as StreamBehaviour;
@@ -96,8 +96,7 @@ impl BehaviourBuilder {
                 .map(|edge_peer_id| Node {
                     address: Multiaddr::empty(),
                     id: edge_peer_id,
-                    public_key: Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE])
-                        .unwrap(),
+                    public_key: Ed25519Key::from_bytes(&[1; _]).public_key(),
                 })
                 .collect::<Vec<_>>()
                 .as_ref(),

@@ -12,7 +12,7 @@ use lb_blend_proofs::quota::{
     },
 };
 use lb_core::crypto::ZkHash;
-use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519PublicKey};
 
 use crate::CoreProofOfQuotaGenerator;
 
@@ -39,9 +39,7 @@ pub fn valid_proof_of_quota_inputs(
         },
         private_inputs,
     ) = valid_proof_of_core_quota_inputs(
-        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE])
-            .unwrap()
-            .into_inner(),
+        Ed25519Key::from_bytes(&[1; _]).public_key().into_inner(),
         core_quota,
     );
     (
@@ -62,9 +60,7 @@ pub fn valid_proof_of_leader_inputs(
         },
         private_inputs,
     ) = valid_proof_of_leadership_quota_inputs(
-        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE])
-            .unwrap()
-            .into_inner(),
+        Ed25519Key::from_bytes(&[1; _]).public_key().into_inner(),
         leader_quota,
     );
     (
@@ -80,9 +76,7 @@ pub fn valid_proof_of_work_inputs(pow_quota: Quota) -> PoQVerificationInputsMinu
         },
         _,
     ) = valid_proof_of_work_quota_inputs(
-        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE])
-            .unwrap()
-            .into_inner(),
+        Ed25519Key::from_bytes(&[1; _]).public_key().into_inner(),
         pow_quota,
     );
     PoQVerificationInputsMinusSigningKey { core, leader, pow }

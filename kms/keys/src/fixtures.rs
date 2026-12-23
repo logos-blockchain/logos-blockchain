@@ -1,7 +1,9 @@
 use lb_binary_codec::canonical::codec_fixtures;
 use lb_groth16::Fr;
 
-use crate::keys::{Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey, ZkPublicKey};
+use crate::keys::{
+    Ed25519Key, Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey, ZkPublicKey,
+};
 
 codec_fixtures!(
     UnverifiedEd25519PublicKey,
@@ -10,7 +12,7 @@ codec_fixtures!(
 
 codec_fixtures!(
     Ed25519PublicKey,
-    Self::from_bytes(&[1u8; _]).unwrap() => "0101010101010101010101010101010101010101010101010101010101010101"
+    Ed25519Key::from_bytes(&[1u8; _]).public_key() => "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
 );
 
 codec_fixtures!(

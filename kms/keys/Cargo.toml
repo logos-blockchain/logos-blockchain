@@ -37,6 +37,7 @@ zeroize                         = { workspace = true }
 
 [dev-dependencies]
 curve25519-dalek = { workspace = true }
+ed25519-dalek    = { features = ["digest", "hazmat"], workspace = true }
 lb-zktransfer    = { features = ["test-utils"], workspace = true }
 rand             = { features = ["thread_rng"], workspace = true }
 serde_json       = { workspace = true }
