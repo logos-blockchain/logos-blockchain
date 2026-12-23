@@ -217,6 +217,11 @@ Feature: Transactions
       | 1             | 1           | 100000       |
       | 2             | 1           | 100000       |
     And I have a cluster with capacity of 2 nodes
+    # Split outputs and change need four more blocks before they can be spent.
+    # Allow more frequent blocks and release queued Blend messages every round.
+    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "1"
+    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.denominator" as "8"
+    And I have deployment config override "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds" as "1"
     And I start nodes with wallet resources:
       | node_name | account_index | wallet_name | connected_to |
       | NODE_1    | 1             | WALLET_1A   |              |
