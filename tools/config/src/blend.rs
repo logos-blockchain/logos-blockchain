@@ -5,7 +5,7 @@ use lb_libp2p::Multiaddr;
 use lb_node::config::blend::serde as blend;
 use num_bigint::BigUint;
 
-use crate::kms::key_id_for_preload_backend;
+use crate::kms::{BLEND_SIGNING_KEY_ID, BLEND_ZK_KEY_ID};
 
 pub type GeneralBlendConfig = (blend::Config, Ed25519Key, ZkKey);
 
@@ -27,10 +27,8 @@ pub fn create_blend_configs_with_listening_host(
         .map(|(id, port)| {
             let (private_key, secret_zk_key) = keys_from_id(id);
             let mut base_config = blend::Config::with_required_values(blend::RequiredValues {
-                non_ephemeral_signing_key_id: key_id_for_preload_backend(
-                    &private_key.clone().into(),
-                ),
-                secret_key_kms_id: key_id_for_preload_backend(&secret_zk_key.clone().into()),
+                non_ephemeral_signing_key_id: BLEND_SIGNING_KEY_ID.to_owned(),
+                secret_key_kms_id: BLEND_ZK_KEY_ID.to_owned(),
             });
             base_config.core.backend.listening_address = listening_address(host, *port);
             (base_config, private_key, secret_zk_key)

@@ -4543,7 +4543,6 @@ dependencies = [
 name = "logos-blockchain-config"
 version = "0.0.0"
 dependencies = [
- "hex",
  "logos-blockchain-binary-codec",
  "logos-blockchain-blend-primitives",
  "logos-blockchain-core",
@@ -4781,6 +4780,8 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "hex",
+ "logos-blockchain-groth16",
  "logos-blockchain-key-management-system-keys",
  "logos-blockchain-key-management-system-operators",
  "logos-blockchain-log-targets",

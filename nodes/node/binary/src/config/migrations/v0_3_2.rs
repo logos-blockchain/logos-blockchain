@@ -26,12 +26,12 @@
 //! unchanged; everything the steps don't name passes through untouched.
 
 use core::{mem, time::Duration};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context as _, Result, anyhow};
 use jiff::fmt::friendly::SpanPrinter;
 use lb_key_management_system_service::{
-    backend::preload::KeyId,
+    backend::preload::{KeyId, PreloadKeyId as _},
     keys::{Key, kdf_public_key},
 };
 use lb_tracing::filter::envfilter::default_envfilter_config;
@@ -195,7 +195,8 @@ pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
         drop_built_in_log_filter(config);
         drop_generated_log_prefix(config);
     }
-    rederive_note_public_keys(config, keystore)
+    rederive_note_public_keys(config, keystore)?;
+    translate_keys(config, keystore)
 }
 
 /// Replaces the public key every ZK secret key of the config and of `keystore`
@@ -247,6 +248,49 @@ fn replace_public_keys(value: &mut Value, rederived: &HashMap<Value, Value>) {
             }
         }
     }
+}
+
+fn translate_keys(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
+    let mut titles = BTreeMap::new();
+    for (title, key) in keystore.into_iter().flat_map(Keystore::get_all) {
+        let entry = titles.entry(key.key_id()).or_insert_with(|| title.clone());
+        *entry = title.min(entry.clone());
+    }
+    if let Some(kms_keys) = mapping_at(config, &["kms", "backend", "keys"]) {
+        for (id, value) in mem::take(kms_keys) {
+            let key = Key::deserialize(value.clone()).context("reading `kms.backend.keys`")?;
+            let id = KeyId::deserialize(id).context("reading `kms.backend.keys`")?;
+            if id != key.key_id() || !titles.contains_key(&id) {
+                kms_keys.insert(id.into(), value);
+            }
+        }
+    }
+
+    for (section, field) in [
+        (&["blend"][..], "non_ephemeral_signing_key_id"),
+        (&["blend", "core", "zk"], "secret_key_kms_id"),
+        (&["wallet"], "voucher_master_key_id"),
+    ] {
+        if let Some(section) = mapping_at(config, section)
+            && let Some(title) = section
+                .get(field)
+                .and_then(Value::as_str)
+                .and_then(|id| titles.get(id))
+        {
+            section.insert(field.into(), title.clone().into());
+        }
+    }
+
+    if let Some(known_keys) = mapping_at(config, &["wallet", "known_keys"]) {
+        *known_keys = mem::take(known_keys)
+            .into_iter()
+            .map(|(id, pk)| {
+                let title = id.as_str().and_then(|id| titles.get(id)).cloned();
+                (title.map_or(id, Value::from), pk)
+            })
+            .collect();
+    }
+    Ok(())
 }
 
 fn mapping_at<'a>(config: &'a mut Value, path: &[&str]) -> Option<&'a mut Mapping> {
@@ -324,9 +368,13 @@ fn drop_built_in_log_filter(config: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+    use lb_key_management_system_service::keys::ZkKey;
+    use num_bigint::BigUint;
+    use serde::Serialize;
     use serde_yaml::value::{Tag, TaggedValue};
 
     use super::*;
+    use crate::config::keystore::KeyTitle;
 
     fn yaml(yaml: &str) -> Value {
         serde_yaml::from_str(yaml).unwrap()
@@ -405,5 +453,71 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
         );
         migrate(&mut config, None).unwrap();
         assert_eq!(config, yaml("network: {backend: {swarm: {gossipsub: {}}}}"));
+    }
+
+    fn text(value: impl Serialize) -> String {
+        match to_value(value).unwrap() {
+            Value::Tagged(tagged) => tagged.value.as_str().unwrap().to_owned(),
+            value => value.as_str().unwrap().to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_kms_key_id_that_is_not_a_string_is_an_error() {
+        let mut config = yaml(&format!(
+            "kms: {{backend: {{keys: {{1: !Zk {key}}}}}}}",
+            key = text(Key::Zk(ZkKey::from(BigUint::from(5u8)))),
+        ));
+        assert!(migrate(&mut config, None).is_err());
+    }
+
+    #[test]
+    fn keys_become_keystore_titles_or_kms_key_ids() {
+        let keystore = Keystore::default();
+        let zk_pk = |title| keystore.get_zk(title).unwrap().1.to_public_key();
+        let extra_sk = ZkKey::from(BigUint::from(5u8));
+        let extra_pk = extra_sk.to_public_key();
+        let extra = Key::Zk(extra_sk);
+        let extra_id = extra.key_id();
+        let (_, leader) = keystore.get(KeyTitle::LEADER_FUNDING).unwrap();
+        let leader_id = leader.key_id();
+        let mut config = yaml(&format!(
+            "
+blend: {{non_ephemeral_signing_key_id: {extra_id}, core: {{zk: {{secret_key_kms_id: {leader_id}}}}}}}
+kms: {{backend: {{keys: {{{extra_id}: !Zk {extra}, {leader_id}: !Zk {leader}, copy: !Zk {leader}}}}}}}
+wallet:
+  voucher_master_key_id: copy
+  known_keys: {{{extra_id}: {extra_pk}, {leader_id}: {leader_pk}, copy: {leader_pk}}}
+",
+            extra = text(&extra),
+            leader = text(leader),
+            extra_pk = text(extra_pk),
+            leader_pk = text(zk_pk(KeyTitle::LEADER_FUNDING)),
+        ));
+        let original = config.clone();
+        migrate(&mut config, Some(&keystore)).unwrap();
+        assert_eq!(
+            config,
+            yaml(&format!(
+                "
+blend: {{non_ephemeral_signing_key_id: {extra_id}, core: {{zk: {{secret_key_kms_id: LeaderFunding}}}}}}
+kms: {{backend: {{keys: {{{extra_id}: !Zk {extra}, copy: !Zk {leader}}}}}}}
+wallet:
+  voucher_master_key_id: copy
+  known_keys: {{{extra_id}: {extra_pk}, LeaderFunding: {leader_pk}, copy: {leader_pk}}}
+",
+                extra = text(&extra),
+                leader = text(leader),
+                extra_pk = text(extra_pk),
+                leader_pk = text(zk_pk(KeyTitle::LEADER_FUNDING)),
+            ))
+        );
+        let upgraded = config.clone();
+        migrate(&mut config, Some(&keystore)).unwrap();
+        assert_eq!(config, upgraded);
+
+        let mut config = original.clone();
+        migrate(&mut config, None).unwrap();
+        assert_eq!(config, original);
     }
 }

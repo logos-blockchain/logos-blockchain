@@ -137,7 +137,7 @@ pub fn run_node_from_config(
 
     report_unused_state(&config.user);
     // Read before the user settings are consumed piecewise below.
-    let provider_identity = config.user.blend_provider_identity()?;
+    let keys = config.user.resolve_keys()?;
     let storage_config = StorageConfig {
         user: config.user.storage,
     }
@@ -197,7 +197,7 @@ pub fn run_node_from_config(
     let sdp_config = SdpConfig {
         user: config.user.sdp,
     }
-    .into_sdp_service_settings(provider_identity, recovery_data.clone());
+    .into_sdp_service_settings(keys.provider_identity, recovery_data.clone());
 
     let pow_config = PoWConfig {
         user: config.user.pow,

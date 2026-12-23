@@ -51,7 +51,10 @@ use lb_cryptarchia_engine::Epoch;
 use lb_groth16::Fr;
 use lb_key_management_system_service::{
     api::{KmsServiceApi, KmsServiceData},
-    backend::{KMSBackend, preload::PreloadKMSBackend},
+    backend::{
+        KMSBackend,
+        preload::{PreloadKMSBackend, PreloadKeyId},
+    },
     keys::{
         ED25519_PUBLIC_KEY_SIZE, Ed25519Key, Ed25519PublicKey, Ed25519Signature, Key, KeyOperators,
         PayloadEncoding, SignatureEncoding, ZkKey, ZkPublicKey, secured_key::SecuredKey,
@@ -1461,12 +1464,7 @@ where
         witness: OpWitness,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
     ) -> Result<ZkTransferProof, WalletServiceError> {
-        // Use hex-encoded public key as key_id for now
-        let key_ids = witness
-            .signers
-            .iter()
-            .map(|pk| hex::encode(lb_groth16::fr_to_bytes(pk.as_fr())))
-            .collect();
+        let key_ids = witness.signers.iter().map(PreloadKeyId::key_id).collect();
 
         // Pinned to keep the future off the stack: a KMS message can carry a
         // ZkTransfer witness.
@@ -1537,8 +1535,7 @@ where
         pk: <Ed25519Key as SecuredKey>::PublicKey,
         kms: &KmsServiceApi<Kms, RuntimeServiceId>,
     ) -> Result<<Ed25519Key as SecuredKey>::Signature, WalletServiceError> {
-        // Use hex-encoded public key as key_id for now
-        let key_id = hex::encode(pk.as_bytes());
+        let key_id = pk.key_id();
 
         let payload = PayloadEncoding::Ed25519(Bytes::copy_from_slice(tx_hash.as_signing_bytes()));
         // Pinned to keep the future off the stack: a KMS message can carry a
@@ -1635,7 +1632,7 @@ where
     ) -> Result<ZkPublicKey, WalletServiceError> {
         let key = ZkKey::new(Self::derive_voucher_from_kms(kms, master_key_id, index).await?);
         let pk = key.to_public_key();
-        let key_id = hex::encode(lb_groth16::fr_to_bytes(pk.as_fr()));
+        let key_id = pk.key_id();
         // Pinned to keep the futures off the stack: a KMS message can carry a
         // ZkTransfer witness.
         if let Err(error) = Box::pin(kms.register(key_id.clone(), Key::Zk(key))).await {
