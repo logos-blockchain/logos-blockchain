@@ -4,7 +4,7 @@ use lb_core::{self, header::HeaderId};
 use lb_cryptarchia_engine::time::EraSchedule;
 use lb_libp2p::{
     ChainSyncSettings, IdentifySettings, KademliaSettings, SwarmConfig, config::CachingSettings,
-    protocol_name::ProtocolScope,
+    ed25519::SecretKey, protocol_name::ProtocolScope,
 };
 use lb_network_service::{
     backends::libp2p::config::{Libp2pConfig, Libp2pEraConfig},
@@ -23,6 +23,7 @@ pub mod serde;
 /// protocol names derived from the deployment.
 pub struct ServiceConfig {
     pub user: Config,
+    pub node_key: SecretKey,
 }
 
 impl ServiceConfig {
@@ -43,7 +44,7 @@ impl ServiceConfig {
                 inner: SwarmConfig {
                     host: user.backend.swarm.host,
                     port: user.backend.swarm.port,
-                    node_key: user.backend.swarm.node_key,
+                    node_key: self.node_key,
                     kad_protocol_name: chain.to_stream_protocol_with_name("kad"),
                     identify_protocol_name: chain.to_stream_protocol_with_name("identify"),
                     gossipsub_config: user.backend.swarm.gossipsub.into(),

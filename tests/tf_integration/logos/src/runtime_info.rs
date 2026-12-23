@@ -5,7 +5,6 @@ use blockchain_test_support::runtime_info::{
 };
 use hex::ToHex as _;
 use lb_binary_codec::bincode::SerializeOp as _;
-use lb_libp2p::identity::{Keypair, ed25519};
 use lb_node::UserConfig;
 use testing_framework_core::scenario::DynError;
 
@@ -13,12 +12,10 @@ use crate::{LbcEnv, LbcNodeConfig};
 
 impl NodeRuntimeInfoProvider for LbcEnv {
     fn runtime_info(config: &LbcNodeConfig) -> Result<NodeRuntimeInfo, DynError> {
-        let key = Keypair::from(ed25519::Keypair::from(
-            config.user.network.backend.swarm.node_key.clone(),
-        ));
+        let peer_id = config.user.network.backend.swarm.peer_id()?;
 
         Ok(NodeRuntimeInfo {
-            peer_id: key.public().to_peer_id(),
+            peer_id,
             slots_per_epoch: config
                 .deployment
                 .genesis_era_parameters()

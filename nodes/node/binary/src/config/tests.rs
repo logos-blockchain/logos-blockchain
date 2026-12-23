@@ -6,7 +6,14 @@ use std::{
 
 use bytes::Bytes;
 use lb_core::sdp::{ProviderId, ServiceType};
-use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key};
+use lb_key_management_system_service::{
+    backend::preload::PreloadKeyId as _,
+    keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key},
+};
+use lb_libp2p::{
+    PeerId,
+    identity::{Keypair, ed25519},
+};
 use lb_sdp_service::ProviderIdentity;
 use lb_services_utils::overwatch::RecoveryData;
 use lb_tracing::logging::local::TextKind;
@@ -492,17 +499,14 @@ fn init_config_writes_only_overrides_and_load_fills_them_from_the_keystore() {
     );
 
     let keystore = Keystore::load(&dir.path().join("keystore.yaml")).unwrap();
-    let (_, node_key) = keystore.get_ed25519(KeyTitle::NETWORK_SWARM).unwrap();
+    let (node_key_id, _) = keystore.get_ed25519(KeyTitle::NETWORK_SWARM).unwrap();
     let config = UserConfig::load(&config_path).unwrap();
     assert_eq!(config.network.backend.swarm.port, 4000);
     assert_eq!(
         config.tracing.logger.file.unwrap().directory,
         Path::new("/logs")
     );
-    assert_eq!(
-        config.network.backend.swarm.node_key.as_ref(),
-        node_key.as_bytes()
-    );
+    assert_eq!(config.network.backend.swarm.node_key_id, node_key_id);
     assert_eq!(config.kms.backend.keys.len(), keystore.get_all().count());
 
     std::fs::write(&config_path, "").unwrap();
@@ -530,8 +534,24 @@ fn redacted_config_hides_the_keys_and_the_otlp_authorization_headers() {
 
     let redacted = serde_yaml::to_string(&config.redacted().unwrap()).unwrap();
     assert!(!redacted.contains("Bearer"));
-    assert!(!redacted.contains(&hex::encode(config.network.backend.swarm.node_key.as_ref())));
-    assert_eq!(redacted.matches("<secret>").count(), 5);
+    assert_eq!(redacted.matches("<secret>").count(), 4);
+}
+
+#[test]
+fn the_node_key_is_the_ed25519_key_its_public_key_names() {
+    let mut config = minimal_user_config();
+    let key = Key::Ed25519(Ed25519Key::from_bytes(&[1; 32]));
+    config.network.backend.swarm.node_key_id = key.key_id();
+    let error = config.node_key().unwrap_err();
+    assert!(error.contains("names no Ed25519 key in KMS"), "{error}");
+
+    config.kms.backend.keys.insert(key.key_id(), key);
+    let node_key = config.node_key().unwrap();
+    assert_eq!(node_key.as_ref(), &[1; 32]);
+    assert_eq!(
+        config.network.backend.swarm.peer_id().unwrap(),
+        PeerId::from(Keypair::from(ed25519::Keypair::from(node_key)).public())
+    );
 }
 
 #[test]

@@ -428,7 +428,7 @@ mod test {
 
         let config: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("Config should be YAML");
         let swarm = &config["network"]["backend"]["swarm"];
-        assert_eq!(swarm["node_key"], "<secret>");
+        assert!(swarm["node_public_key"].is_string());
         assert_eq!(config["kms"]["backend"]["keys"], "<secret>");
         assert!(swarm["port"].is_u64());
         assert!(config["pow"]["auto_claim"]["targets"].is_sequence());

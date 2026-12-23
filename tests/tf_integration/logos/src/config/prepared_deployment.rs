@@ -25,7 +25,7 @@ impl PreparedDeployment {
             .map(|(index, id)| {
                 let key = self.config().node_config_override(index).map_or_else(
                     || ed25519::SecretKey::try_from_bytes(*id).expect("32-byte node identity"),
-                    |config| config.user.network.backend.swarm.node_key.clone(),
+                    |config| config.user.node_key().expect("the node key in the KMS"),
                 );
                 Keypair::from(ed25519::Keypair::from(key))
             })
@@ -164,8 +164,7 @@ mod tests {
 
         for (i, node) in plan.nodes().iter().enumerate() {
             let config = build_node_run_config(&plan, node, None).unwrap();
-            let expected =
-                ed25519::Keypair::from(config.user.network.backend.swarm.node_key.clone());
+            let expected = ed25519::Keypair::from(config.user.node_key().unwrap());
             assert_eq!(
                 shared.network_key(i).unwrap().public(),
                 expected.public().into()

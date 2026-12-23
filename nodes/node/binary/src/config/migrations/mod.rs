@@ -190,6 +190,11 @@ mod tests {
             config
         );
         let swarm = &loaded.network.backend.swarm;
+        assert_eq!(
+            swarm.node_key_id,
+            "9a78d8133b2c1e7b64c6b9c1427c015cd507406f6afa1c301916c95b7ad808bf"
+        );
+        assert!(loaded.node_key().is_ok());
         assert_eq!(swarm.kademlia.cache_size, Some(1));
         assert_eq!(
             swarm.chain_sync.peer_response_timeout,

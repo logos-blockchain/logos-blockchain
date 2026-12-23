@@ -138,6 +138,7 @@ pub fn run_node_from_config(
     report_unused_state(&config.user);
     // Read before the user settings are consumed piecewise below.
     let provider_identity = config.user.blend_provider_identity()?;
+    let node_key = config.user.node_key()?;
     let storage_config = StorageConfig {
         user: config.user.storage,
     }
@@ -181,6 +182,7 @@ pub fn run_node_from_config(
 
     let network_service_config = NetworkConfig {
         user: config.user.network,
+        node_key,
     }
     .into_network_service_settings(config.deployment.genesis_id(), eras);
 
