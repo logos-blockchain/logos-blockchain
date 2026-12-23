@@ -32,8 +32,9 @@ where
 {
     #[must_use]
     pub fn new(settings: &MempoolSettings) -> Self {
-        let mut policies: Vec<Box<dyn EvictionPolicy<Tx, BlockId>>> =
-            vec![Box::new(TtlPolicy::new(settings.ttl.clone()))];
+        let mut policies: Vec<Box<dyn EvictionPolicy<Tx, BlockId>>> = vec![Box::new(
+            TtlPolicy::new(settings.lifetime.map(|era| era.parameters.ttl)),
+        )];
         if let Some(pow_claim) = &settings.pow_claim {
             policies.push(Box::new(PowClaimPolicy::new(pow_claim.clone())));
         }

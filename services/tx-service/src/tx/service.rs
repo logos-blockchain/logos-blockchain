@@ -445,7 +445,14 @@ where
                 ancestor_hint,
                 reply_channel,
             } => {
-                Self::handle_view_message(pool, ancestor_hint, reply_channel).await;
+                Self::handle_view_message(pool, ancestor_hint, false, reply_channel).await;
+                false
+            }
+            MempoolMsg::BlockBuildingView {
+                ancestor_hint,
+                reply_channel,
+            } => {
+                Self::handle_view_message(pool, ancestor_hint, true, reply_channel).await;
                 false
             }
             MempoolMsg::GetTransactionsByPrefixes {
@@ -559,18 +566,28 @@ where
         }
     }
 
+    /// Replies with the pending items, or with only the mature ones if
+    /// `block_building`.
     async fn handle_view_message(
         pool: &Pool,
         ancestor_hint: Pool::BlockId,
+        block_building: bool,
         reply_channel: oneshot::Sender<Pin<Box<dyn futures::Stream<Item = Pool::Item> + Send>>>,
     ) {
         let pending_items = pool.pending_item_count();
-        tracing::trace!(target: LOG_TARGET, pending_items, "Handling mempool View message");
+        tracing::trace!(
+            target: LOG_TARGET,
+            pending_items,
+            block_building,
+            "Handling mempool View message"
+        );
 
-        let items = pool
-            .view(ancestor_hint)
-            .await
-            .unwrap_or_else(|_| Box::pin(futures::stream::iter(Vec::new())));
+        let items = if block_building {
+            pool.block_building_view(ancestor_hint).await
+        } else {
+            pool.view(ancestor_hint).await
+        }
+        .unwrap_or_else(|_| Box::pin(futures::stream::iter(Vec::new())));
 
         if let Err(_e) = reply_channel.send(Box::pin(items)) {
             tracing::debug!(target: LOG_TARGET, "Failed to send view reply");
