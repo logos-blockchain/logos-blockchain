@@ -4543,7 +4543,6 @@ dependencies = [
 name = "logos-blockchain-config"
 version = "0.0.0"
 dependencies = [
- "hex",
  "logos-blockchain-binary-codec",
  "logos-blockchain-blend-primitives",
  "logos-blockchain-core",

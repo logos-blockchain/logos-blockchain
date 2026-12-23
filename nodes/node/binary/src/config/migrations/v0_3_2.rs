@@ -53,6 +53,13 @@ const RENAMED_KEYS: &[(&[&str], &str, &str)] = &[
         "max_ihave_messages_heartbeat",
     ),
     (GOSSIPSUB, "max_messages_per_rpc", "max_publish_messages"),
+    (
+        &["blend"],
+        "non_ephemeral_signing_key_id",
+        "non_ephemeral_signing_key",
+    ),
+    (&["blend", "core", "zk"], "secret_key_kms_id", "public_key"),
+    (&["wallet"], "voucher_master_key_id", "voucher_master_key"),
 ];
 
 /// Durations 0.3.2 wrote as bare integers: their section, their key then and
@@ -405,5 +412,25 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
         );
         migrate(&mut config, None).unwrap();
         assert_eq!(config, yaml("network: {backend: {swarm: {gossipsub: {}}}}"));
+    }
+
+    #[test]
+    fn key_ids_become_public_keys() {
+        let mut config = yaml(
+            "
+blend: {non_ephemeral_signing_key_id: aa, core: {zk: {secret_key_kms_id: bb}}}
+wallet: {voucher_master_key_id: cc}
+",
+        );
+        let upgraded = yaml(
+            "
+blend: {non_ephemeral_signing_key: aa, core: {zk: {public_key: bb}}}
+wallet: {voucher_master_key: cc}
+",
+        );
+        migrate(&mut config, None).unwrap();
+        assert_eq!(config, upgraded);
+        migrate(&mut config, None).unwrap();
+        assert_eq!(config, upgraded);
     }
 }

@@ -74,13 +74,13 @@ network:
         max_incoming_per_ip: 8
     initial_peers: [ ]
 blend:
-  non_ephemeral_signing_key_id: aa70aafc48536ae13168ed4845981a40cbd2dc1c38df88d04c46250e9ad65ce0
+  non_ephemeral_signing_key: aa70aafc48536ae13168ed4845981a40cbd2dc1c38df88d04c46250e9ad65ce0
   core:
     backend:
       listening_address: /ip4/0.0.0.0/udp/3400/quic-v1
       max_dial_attempts_per_peer: 3
     zk:
-      secret_key_kms_id: 625099cbe028cd9eef5777118fb09da02392c26e9efb301ab852c1681fa53b1d
+      public_key: 625099cbe028cd9eef5777118fb09da02392c26e9efb301ab852c1681fa53b1d
   edge:
     backend:
       max_dial_attempts_per_peer_per_message: 1
@@ -161,7 +161,7 @@ wallet:
     625099cbe028cd9eef5777118fb09da02392c26e9efb301ab852c1681fa53b1d: 625099cbe028cd9eef5777118fb09da02392c26e9efb301ab852c1681fa53b1d
     2e0f03612d30b47427a9bb98fb041d781ffc7429e7aecfde7df5c9ba184c1b1c: 2e0f03612d30b47427a9bb98fb041d781ffc7429e7aecfde7df5c9ba184c1b1c
     bb03240553c9f1572c98f99ddda9a9f9d3a2c8e5637ccab72bb679d2e5d7ef09: bb03240553c9f1572c98f99ddda9a9f9d3a2c8e5637ccab72bb679d2e5d7ef09
-  voucher_master_key_id: c552888bf83ed3a9c4d7c49f58f572733222e073df718024fa64a27b3b51541b
+  voucher_master_key: c552888bf83ed3a9c4d7c49f58f572733222e073df718024fa64a27b3b51541b
 pow:
   auto_claim:
     # How often to try claiming: `seconds` paces off the wall clock, `slots`

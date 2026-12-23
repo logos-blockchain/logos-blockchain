@@ -3,8 +3,33 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lb_key_management_system_service::{backend::preload::KeyId, keys::Key};
-use serde::{Deserialize, Serialize};
+use lb_key_management_system_service::{
+    backend::preload::{KeyId, PreloadKeyId},
+    keys::Key,
+};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+
+pub fn public_key<'de, P, D>(deserializer: D) -> Result<KeyId, D::Error>
+where
+    P: Deserialize<'de> + PreloadKeyId,
+    D: Deserializer<'de>,
+{
+    P::deserialize(deserializer).map(|key| key.key_id())
+}
+
+pub fn by_public_key<'de, V, D>(deserializer: D) -> Result<HashMap<KeyId, V>, D::Error>
+where
+    V: Deserialize<'de> + PreloadKeyId,
+    D: Deserializer<'de>,
+{
+    let map = HashMap::<KeyId, V>::deserialize(deserializer)?;
+    if let Some((id, _)) = map.iter().find(|(id, value)| **id != value.key_id()) {
+        return Err(D::Error::custom(format!(
+            "`{id}` is not the public key of the key it names"
+        )));
+    }
+    Ok(map)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,12 +64,16 @@ impl Default for Config {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PreloadKmsBackendSettings {
+    #[serde(deserialize_with = "by_public_key")]
     pub keys: HashMap<KeyId, Key>,
 }
 
 #[cfg(test)]
 mod tests {
-    use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey};
+    use lb_key_management_system_service::{
+        backend::preload::PreloadKeyId as _,
+        keys::{Ed25519Key, Key, ZkKey},
+    };
     use num_bigint::BigUint;
     use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
@@ -54,15 +83,10 @@ mod tests {
     fn serde_keys_from_yaml() {
         let preloaded_keys = PreloadKmsBackendSettings {
             keys: [
-                (
-                    "test1".into(),
-                    Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng))),
-                ),
-                (
-                    "test2".into(),
-                    Key::Zk(ZkKey::new(BigUint::from_bytes_le(&[1u8; 32]).into())),
-                ),
+                Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng))),
+                Key::Zk(ZkKey::new(BigUint::from_bytes_le(&[1u8; 32]).into())),
             ]
+            .map(|key| (key.key_id(), key))
             .into(),
         };
 
@@ -75,5 +99,15 @@ mod tests {
         assert_eq!(preloaded_keys.keys.len(), deserialized_keys.keys.len());
         let original_key = preloaded_keys.keys.keys().next().unwrap();
         assert!(deserialized_keys.keys.contains_key(original_key));
+    }
+
+    #[test]
+    fn a_key_is_named_by_its_public_key() {
+        let error = serde_yaml::from_str::<PreloadKmsBackendSettings>(
+            "keys: {aa: !Zk 1a66f6ab42521b1ac82784e2e2d3abd2fb49e5e3312a2b5fc2ef9d3ecf365c16}",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("`aa` is not the public key"), "{error}");
     }
 }

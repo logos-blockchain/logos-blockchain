@@ -1,10 +1,13 @@
-use lb_key_management_system_service::backend::preload::KeyId;
+use lb_key_management_system_service::{backend::preload::KeyId, keys::Ed25519PublicKey};
 use lb_libp2p::Multiaddr;
 use serde::{Deserialize, Serialize};
 
-use crate::config::blend::serde::{
-    core::{BackendConfig, Config as CoreConfig, ZkSettings},
-    edge::Config as EdgeConfig,
+use crate::config::{
+    blend::serde::{
+        core::{BackendConfig, Config as CoreConfig, ZkSettings},
+        edge::Config as EdgeConfig,
+    },
+    kms::serde::public_key,
 };
 
 pub mod core;
@@ -18,6 +21,10 @@ pub mod edge;
 pub struct Config {
     /// The non-ephemeral signing key (NSK) ID corresponding to the public key
     /// registered in the membership (SDP).
+    #[serde(
+        rename = "non_ephemeral_signing_key",
+        deserialize_with = "public_key::<Ed25519PublicKey, _>"
+    )]
     pub non_ephemeral_signing_key_id: KeyId,
     pub core: CoreConfig,
     #[serde(default)]

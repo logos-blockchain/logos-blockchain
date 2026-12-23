@@ -182,10 +182,15 @@ impl UserConfig {
     /// The path of the keystore of the config at `path`, and the keystore when
     /// it exists.
     fn keystore(path: &Path, overrides: &Value) -> Result<(PathBuf, Option<Keystore>)> {
-        let kms = overrides
-            .get("kms")
-            .cloned()
-            .map_or_else(|| Ok(KmsConfig::default()), serde_yaml::from_value)?;
+        let kms = match overrides.get("kms").cloned() {
+            Some(mut kms) => {
+                if let Some(kms) = kms.as_mapping_mut() {
+                    kms.remove("backend");
+                }
+                serde_yaml::from_value(kms)?
+            }
+            None => KmsConfig::default(),
+        };
         let keystore_path = kms.keystore_path(path);
         let keystore = keystore_path
             .is_file()
