@@ -4781,6 +4781,8 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "bytes",
+ "hex",
+ "logos-blockchain-groth16",
  "logos-blockchain-key-management-system-keys",
  "logos-blockchain-key-management-system-operators",
  "logos-blockchain-log-targets",

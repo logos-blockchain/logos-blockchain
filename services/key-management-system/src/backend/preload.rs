@@ -1,15 +1,41 @@
 //! This module contains a simple implementation of [`KMSBackend`] where keys
 //! are preloaded from config file.
-use std::collections::HashMap;
+use std::{collections::HashMap, hash::BuildHasher};
 
+use lb_groth16::fr_to_bytes;
 use lb_key_management_system_keys::keys::{
-    Key, KeyOperators, errors::KeyError, secured_key::SecuredKey,
+    Ed25519PublicKey, Key, KeyOperators, ZkPublicKey, errors::KeyError, secured_key::SecuredKey,
 };
 use serde::Deserialize;
 
 use crate::backend::KMSBackend;
 
 pub type KeyId = String;
+
+pub trait PreloadKeyId {
+    fn key_id(&self) -> KeyId;
+}
+
+impl PreloadKeyId for Ed25519PublicKey {
+    fn key_id(&self) -> KeyId {
+        hex::encode(self.to_bytes())
+    }
+}
+
+impl PreloadKeyId for ZkPublicKey {
+    fn key_id(&self) -> KeyId {
+        hex::encode(fr_to_bytes(self.as_fr()))
+    }
+}
+
+impl PreloadKeyId for Key {
+    fn key_id(&self) -> KeyId {
+        match self {
+            Self::Ed25519(key) => key.as_public_key().key_id(),
+            Self::Zk(key) => key.as_public_key().key_id(),
+        }
+    }
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum PreloadBackendError {
@@ -26,6 +52,14 @@ pub struct PreloadKMSBackend {
     keys: HashMap<KeyId, Key>,
 }
 
+pub fn key_of<'a, S: BuildHasher>(
+    keys: &'a HashMap<KeyId, Key, S>,
+    key_id: &str,
+) -> Option<&'a Key> {
+    keys.get(key_id)
+        .or_else(|| keys.values().find(|key| key.key_id() == key_id))
+}
+
 /// This setting contains all [`Key`]s to be loaded into the
 /// [`PreloadKMSBackend`]. This implements [`serde::Serialize`] for users to
 /// populate the settings from bytes.
@@ -33,6 +67,13 @@ pub struct PreloadKMSBackend {
 #[cfg_attr(any(test, feature = "unsafe"), derive(serde::Serialize))]
 pub struct PreloadKMSBackendSettings {
     pub keys: HashMap<KeyId, Key>,
+}
+
+impl PreloadKMSBackend {
+    fn key(&self, key_id: &KeyId) -> Result<&Key, PreloadBackendError> {
+        key_of(&self.keys, key_id)
+            .ok_or_else(|| PreloadBackendError::NotRegisteredKeyId(key_id.to_owned()))
+    }
 }
 
 #[async_trait::async_trait]
@@ -64,11 +105,7 @@ impl KMSBackend for PreloadKMSBackend {
         &self,
         key_id: &Self::KeyId,
     ) -> Result<<Self::Key as SecuredKey>::PublicKey, Self::Error> {
-        Ok(self
-            .keys
-            .get(key_id)
-            .ok_or_else(|| PreloadBackendError::NotRegisteredKeyId(key_id.to_owned()))?
-            .as_public_key())
+        Ok(self.key(key_id)?.as_public_key())
     }
 
     fn sign(
@@ -76,11 +113,7 @@ impl KMSBackend for PreloadKMSBackend {
         key_id: &Self::KeyId,
         payload: <Self::Key as SecuredKey>::Payload,
     ) -> Result<<Self::Key as SecuredKey>::Signature, Self::Error> {
-        Ok(self
-            .keys
-            .get(key_id)
-            .ok_or_else(|| PreloadBackendError::NotRegisteredKeyId(key_id.to_owned()))?
-            .sign(&payload)?)
+        Ok(self.key(key_id)?.sign(&payload)?)
     }
 
     fn sign_multiple(
@@ -90,11 +123,7 @@ impl KMSBackend for PreloadKMSBackend {
     ) -> Result<<Self::Key as SecuredKey>::Signature, Self::Error> {
         let keys = key_ids
             .iter()
-            .map(|key_id| {
-                self.keys
-                    .get(key_id)
-                    .ok_or_else(|| PreloadBackendError::NotRegisteredKeyId(key_id.to_owned()))
-            })
+            .map(|key_id| self.key(key_id))
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(Self::Key::sign_multiple(&keys, &payload)?)
@@ -105,10 +134,7 @@ impl KMSBackend for PreloadKMSBackend {
         key_id: &Self::KeyId,
         operator: Self::KeyOperations,
     ) -> Result<(), Self::Error> {
-        let key = self
-            .keys
-            .get(key_id)
-            .ok_or_else(|| PreloadBackendError::NotRegisteredKeyId(key_id.to_owned()))?;
+        let key = self.key(key_id)?;
 
         key.execute(operator)
             .await
@@ -186,8 +212,10 @@ mod tests {
 
         let payload = PayloadEncoding::Ed25519(Bytes::from("data"));
         let signature = key.sign(&payload).unwrap();
-        let backend_signature = backend.sign(&key_id, payload).unwrap();
+        let backend_signature = backend.sign(&key_id, payload.clone()).unwrap();
         assert_eq!(backend_signature, signature);
+
+        assert_eq!(backend.sign(&key.key_id(), payload).unwrap(), signature);
 
         // Check if the execute function works as expected
         backend
