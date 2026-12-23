@@ -59,7 +59,8 @@ pub fn create_general_configs_from_prepared_network(
     let tracing_configs = tracing::create_tracing_configs(ids);
     let time_config = set_time_config();
     let sdp_configs = create_sdp_configs(prepared.genesis.genesis_tx(), n_nodes);
-    let kms_configs = create_kms_configs(&blend_configs, &consensus_configs, Some(wallet_keys));
+    let kms_configs =
+        create_kms_configs(ids, &blend_configs, &consensus_configs, Some(wallet_keys));
 
     (0..n_nodes)
         .map(|i| GeneralConfig {

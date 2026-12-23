@@ -62,7 +62,7 @@ pub fn create_node_config_for_node(
         .next()
         .ok_or(DynamicConfigBuildError::Tracing)?;
 
-    let kms_config = build_kms_config_for_node(&blend_config, &consensus_config);
+    let kms_config = build_kms_config_for_node(&id, &blend_config, &consensus_config);
 
     Ok(Config {
         consensus_config,
@@ -91,14 +91,17 @@ fn build_consensus_config_for_node(
 }
 
 fn build_kms_config_for_node(
+    id: &[u8; 32],
     blend_config: &GeneralBlendConfig,
     consensus_config: &GeneralConsensusConfig,
 ) -> KmsConfig {
     let (blend_conf, private_key, secret_zk_key) = blend_config;
+    let node_key = node_configs::network::node_key(id);
 
     KmsConfig {
         backend: lb_node::config::kms::serde::PreloadKmsBackendSettings {
             keys: [
+                (key_id_for_preload_backend(&node_key), node_key),
                 (
                     blend_conf.non_ephemeral_signing_key_id.clone(),
                     Key::Ed25519(private_key.clone()),

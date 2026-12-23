@@ -1,7 +1,6 @@
 use std::path::Path;
 
-use anyhow::Result;
-use lb_libp2p::ed25519;
+use anyhow::{Result, anyhow};
 use libp2p::PeerId;
 
 use super::GetPeerIdArgs;
@@ -12,10 +11,12 @@ use crate::UserConfig;
 pub fn peer_id_from_config(config_path: &Path) -> Result<PeerId> {
     let user_config = UserConfig::load(config_path)?;
 
-    let node_key = user_config.network.backend.swarm.node_key;
-    let keypair = libp2p::identity::Keypair::from(ed25519::Keypair::from(node_key));
-
-    Ok(PeerId::from(keypair.public()))
+    user_config
+        .network
+        .backend
+        .swarm
+        .peer_id()
+        .map_err(|e| anyhow!(e))
 }
 
 pub fn run(args: &GetPeerIdArgs) -> Result<()> {

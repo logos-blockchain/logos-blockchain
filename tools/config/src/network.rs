@@ -1,6 +1,10 @@
 use std::{net::Ipv4Addr, time::Duration};
 
-use lb_libp2p::{Multiaddr, ed25519, multiaddr};
+use lb_key_management_system_service::{
+    backend::preload::PreloadKeyId as _,
+    keys::{Ed25519Key, Key},
+};
+use lb_libp2p::{Multiaddr, multiaddr};
 use lb_node::config::network::serde as network;
 
 use crate::unique::get_reserved_available_udp_port;
@@ -27,26 +31,25 @@ fn default_swarm_config() -> network::SwarmConfig {
 }
 
 #[must_use]
+pub fn node_key(id: &[u8; 32]) -> Key {
+    Key::Ed25519(Ed25519Key::from_bytes(id))
+}
+
+#[must_use]
 pub fn create_network_configs(
     ids: &[[u8; 32]],
     network_params: &NetworkParams,
 ) -> Vec<GeneralNetworkConfig> {
     let swarm_configs: Vec<network::SwarmConfig> = ids
         .iter()
-        .map(|id| {
-            let mut node_key_bytes = *id;
-            let node_key = ed25519::SecretKey::try_from_bytes(&mut node_key_bytes)
-                .expect("Failed to generate secret key from bytes");
-
-            network::SwarmConfig {
-                node_key,
-                port: get_reserved_available_udp_port().unwrap(),
-                chain_sync: network::chainsync::Config {
-                    peer_response_timeout: CHAIN_SYNC_PEER_RESPONSE_TIMEOUT,
-                    ..Default::default()
-                },
-                ..default_swarm_config()
-            }
+        .map(|id| network::SwarmConfig {
+            node_key_id: node_key(id).key_id(),
+            port: get_reserved_available_udp_port().unwrap(),
+            chain_sync: network::chainsync::Config {
+                peer_response_timeout: CHAIN_SYNC_PEER_RESPONSE_TIMEOUT,
+                ..Default::default()
+            },
+            ..default_swarm_config()
         })
         .collect();
 

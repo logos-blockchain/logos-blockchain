@@ -920,10 +920,10 @@ mod tests {
         set_user_config_override(
             &mut world,
             "test-step",
-            "network.backend.swarm.node_key",
-            "hex(0101010101010101010101010101010101010101010101010101010101010101)",
+            "network.backend.swarm.node_public_key",
+            "hex(dc4aec617a8889e651c88997f2c4ba7e606cc553434a526f73109d26aa9d69ac)",
         )
-        .expect("node_key hex string override");
+        .expect("node_public_key hex string override");
 
         apply_user_config_overrides(&mut config, &world.startup.user_config_overrides)
             .expect("apply user overrides");

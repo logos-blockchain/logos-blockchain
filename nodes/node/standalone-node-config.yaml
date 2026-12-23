@@ -3,7 +3,7 @@ network:
     swarm:
       host: 0.0.0.0
       port: 3000
-      node_key: e01039077e592ce1c454c5e8ffe2f571f6fad6106ff0e1895c9a403c126ba80f
+      node_public_key: dc4aec617a8889e651c88997f2c4ba7e606cc553434a526f73109d26aa9d69ac
       gossipsub:
         history_length: 5
         history_gossip: 3

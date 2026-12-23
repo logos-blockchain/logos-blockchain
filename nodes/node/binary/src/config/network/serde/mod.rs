@@ -1,7 +1,10 @@
 use core::net::Ipv4Addr;
 
-use lb_libp2p::{Multiaddr, ed25519::SecretKey};
+use lb_key_management_system_service::{backend::preload::KeyId, keys::Ed25519PublicKey};
+use lb_libp2p::{Multiaddr, PeerId, ed25519::PublicKey};
 use serde::{Deserialize, Serialize};
+
+use crate::config::kms::serde::public_key;
 
 pub mod chainsync;
 pub mod connection_limits;
@@ -36,9 +39,11 @@ pub struct SwarmConfig {
     /// UDP/QUIC listening port. Use 0 for random.
     #[serde(default = "SwarmConfig::default_port")]
     pub port: u16,
-    /// Ed25519 private key in hex format.
-    #[serde(with = "lb_libp2p::secret_key_serde")]
-    pub node_key: SecretKey,
+    #[serde(
+        rename = "node_public_key",
+        deserialize_with = "public_key::<Ed25519PublicKey, _>"
+    )]
+    pub node_key_id: KeyId,
 
     /// Gossipsub config
     #[serde(default)]
@@ -73,6 +78,14 @@ impl SwarmConfig {
     pub const fn default_port() -> u16 {
         3000
     }
+
+    pub fn peer_id(&self) -> Result<PeerId, String> {
+        hex::decode(&self.node_key_id)
+            .ok()
+            .and_then(|bytes| PublicKey::try_from_bytes(&bytes).ok())
+            .map(|key| PeerId::from_public_key(&key.into()))
+            .ok_or_else(|| format!("`{}` is not an Ed25519 public key", self.node_key_id))
+    }
 }
 
 impl Default for SwarmConfig {
@@ -80,7 +93,7 @@ impl Default for SwarmConfig {
         Self {
             host: Self::default_host(),
             port: Self::default_port(),
-            node_key: SecretKey::generate(),
+            node_key_id: KeyId::new(),
             gossipsub: gossipsub::Config::default(),
             kademlia: kademlia::Config::default(),
             identify: identify::Config::default(),

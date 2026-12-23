@@ -31,16 +31,25 @@ use std::collections::HashMap;
 use anyhow::{Context as _, Result, anyhow};
 use jiff::fmt::friendly::SpanPrinter;
 use lb_key_management_system_service::{
-    backend::preload::KeyId,
-    keys::{Key, kdf_public_key},
+    backend::preload::{KeyId, PreloadKeyId as _},
+    keys::{Ed25519Key, Key, kdf_public_key},
 };
 use lb_tracing::filter::envfilter::default_envfilter_config;
+use lb_utils::yaml::merge;
 use serde::Deserialize;
-use serde_yaml::{Mapping, Value, to_value};
+use serde_yaml::{
+    Mapping, Value, to_value,
+    value::{Tag, TaggedValue},
+};
 use tracing::Level;
 
-use crate::config::{TracingConfig, keystore::Keystore, tracing::serde::filter::Layer};
+use crate::config::{
+    TracingConfig,
+    keystore::{Keystore, nested},
+    tracing::serde::filter::Layer,
+};
 
+const SWARM: &[&str] = &["network", "backend", "swarm"];
 const KADEMLIA: &[&str] = &["network", "backend", "swarm", "kademlia"];
 const CHAIN_SYNC: &[&str] = &["network", "backend", "swarm", "chain_sync"];
 const GOSSIPSUB: &[&str] = &["network", "backend", "swarm", "gossipsub"];
@@ -197,6 +206,18 @@ pub fn migrate(config: &mut Value, keystore: Option<&Keystore>) -> Result<()> {
             section.insert((*new).into(), value);
         }
     }
+    if let Some(swarm) = mapping_at(config, SWARM)
+        && let Some(secret) = swarm.remove("node_key")
+    {
+        let key = Ed25519Key::deserialize(&secret).context("reading `node_key`")?;
+        let key_id = key.public_key().key_id();
+        swarm.insert("node_public_key".into(), key_id.clone().into());
+        let key = Value::Tagged(Box::new(TaggedValue {
+            tag: Tag::new("Ed25519"),
+            value: secret,
+        }));
+        merge(config, nested(&format!("kms.backend.keys.{key_id}"), key));
+    }
     // Only alongside other changes: a current config may have them on purpose.
     if *config != original {
         drop_built_in_log_filter(config);
@@ -331,8 +352,6 @@ fn drop_built_in_log_filter(config: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use serde_yaml::value::{Tag, TaggedValue};
-
     use super::*;
 
     fn yaml(yaml: &str) -> Value {
@@ -428,6 +447,25 @@ blend: {non_ephemeral_signing_key: aa, core: {zk: {public_key: bb}}}
 wallet: {voucher_master_key: cc}
 ",
         );
+        migrate(&mut config, None).unwrap();
+        assert_eq!(config, upgraded);
+        migrate(&mut config, None).unwrap();
+        assert_eq!(config, upgraded);
+    }
+
+    #[test]
+    fn the_node_key_moves_to_the_kms() {
+        let secret = "d6b953f42ff459a4d35019fb2ca592f1075531cdad2d16e28a59636dcd62619d";
+        let public = "9a78d8133b2c1e7b64c6b9c1427c015cd507406f6afa1c301916c95b7ad808bf";
+        let mut config = yaml(&format!(
+            "network: {{backend: {{swarm: {{node_key: {secret}}}}}}}"
+        ));
+        let upgraded = yaml(&format!(
+            "
+network: {{backend: {{swarm: {{node_public_key: {public}}}}}}}
+kms: {{backend: {{keys: {{{public}: !Ed25519 {secret}}}}}}}
+"
+        ));
         migrate(&mut config, None).unwrap();
         assert_eq!(config, upgraded);
         migrate(&mut config, None).unwrap();

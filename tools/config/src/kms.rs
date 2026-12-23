@@ -4,7 +4,7 @@ use lb_key_management_system_service::{
 };
 use lb_node::config::{KmsConfig, kms::serde::PreloadKmsBackendSettings};
 
-use crate::{blend::GeneralBlendConfig, consensus::GeneralConsensusConfig};
+use crate::{blend::GeneralBlendConfig, consensus::GeneralConsensusConfig, network::node_key};
 
 #[must_use]
 pub fn key_id_for_preload_backend(key: &Key) -> KeyId {
@@ -13,6 +13,7 @@ pub fn key_id_for_preload_backend(key: &Key) -> KeyId {
 
 #[must_use]
 pub fn create_kms_configs(
+    ids: &[[u8; 32]],
     blend_configs: &[GeneralBlendConfig],
     consensus_configs: &[GeneralConsensusConfig],
     shared_keys: Option<&[Key]>,
@@ -23,6 +24,7 @@ pub fn create_kms_configs(
         .map(|(i, (blend_conf, private_key, zk_secret_key))| KmsConfig {
             backend: PreloadKmsBackendSettings {
                 keys: [
+                    (node_key(&ids[i]).key_id(), node_key(&ids[i])),
                     (
                         blend_conf.non_ephemeral_signing_key_id.clone(),
                         private_key.clone().into(),

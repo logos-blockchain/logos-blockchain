@@ -12,7 +12,7 @@ use lb_core::{
     sdp::Locator,
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
-use lb_libp2p::{PeerId, identity, identity::ed25519};
+use lb_libp2p::PeerId;
 use lb_node::UserConfig;
 use lb_testing_framework::ScenarioBuilder;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -179,11 +179,12 @@ macro_rules! add_strings {
 pub fn peer_id_from_node_yaml(path: &Path) -> Result<PeerId, StepError> {
     let config = user_config_from_node_yaml(path)?;
 
-    let node_key = config.network.backend.swarm.node_key;
-
-    let keypair = identity::Keypair::from(ed25519::Keypair::from(node_key));
-
-    Ok(PeerId::from(keypair.public()))
+    config
+        .network
+        .backend
+        .swarm
+        .peer_id()
+        .map_err(StepError::UserConfigError)
 }
 
 pub(crate) fn user_config_from_node_yaml(path: &Path) -> Result<UserConfig, StepError> {

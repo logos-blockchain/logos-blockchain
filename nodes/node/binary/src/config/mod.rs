@@ -304,7 +304,7 @@ impl UserConfig {
     /// The config as YAML with every secret replaced by `<secret>`: the node
     /// key, the KMS keys and the OTLP authorization headers.
     pub fn redacted(&self) -> serde_yaml::Result<Value> {
-        const SECRET_FIELDS: [&str; 2] = ["node_key", "authorization_header"];
+        const SECRET_FIELDS: [&str; 1] = ["authorization_header"];
 
         fn redact(value: &mut Value) {
             match value {
@@ -370,6 +370,17 @@ impl UserConfig {
             return Err(format!("Blend ZK key '{key_id}' not found in KMS"));
         };
         Ok(kdf_public_key(secret_key.as_fr()))
+    }
+
+    pub fn node_key(&self) -> Result<SecretKey, String> {
+        let key_id = &self.network.backend.swarm.node_key_id;
+        let Some(Key::Ed25519(key)) = self.kms.backend.keys.get(key_id) else {
+            return Err(format!(
+                "Node public key '{key_id}' names no Ed25519 key in KMS"
+            ));
+        };
+        SecretKey::try_from_bytes(&mut *key.clone().into_unsecured().to_bytes())
+            .map_err(|e| format!("Node key '{key_id}' is invalid: {e}"))
     }
 }
 
@@ -486,9 +497,12 @@ pub struct NetworkArgs {
     #[clap(long = "net-port", env = "NET_PORT")]
     pub port: Option<u16>,
 
-    // TODO: Use either the raw bytes or the key type directly to delegate error handling to clap
-    #[clap(long = "net-node-key", env = "NET_NODE_KEY", value_parser = parse_hex_ed25519_key)]
-    pub node_key: Option<SecretKey>,
+    #[clap(
+        long = "net-node-key",
+        env = "NET_NODE_KEY",
+        value_parser = parse_public_key::<Ed25519PublicKey>
+    )]
+    pub node_key: Option<KeyId>,
 
     /// External address for nodes with a known public IP (disables NAT
     /// traversal). Format: /ip4/<public-ip>/udp/<port>/quic-v1
@@ -712,7 +726,7 @@ pub fn update_network(network: &mut NetworkConfig, network_args: NetworkArgs) ->
     }
 
     if let Some(node_key) = node_key {
-        network.backend.swarm.node_key = node_key;
+        network.backend.swarm.node_key_id = node_key;
     }
 
     if let Some(external_address) = external_address {

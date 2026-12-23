@@ -185,7 +185,7 @@ impl Keystore {
     /// config mapping: the node identity, the key ids and public keys the
     /// services need, and every key for the KMS.
     pub fn config_values(&self) -> Result<Value> {
-        let (_, node_key) = self.get_ed25519(KeyTitle::NETWORK_SWARM)?;
+        let (node_key_id, _) = self.get_ed25519(KeyTitle::NETWORK_SWARM)?;
         let (blend_signing_key_id, _) = self.get_required(KeyTitle::BLEND_SIGNING)?;
         let (blend_zk_key_id, _) = self.get_required(KeyTitle::BLEND_ZK)?;
         let (_, leader_funding_key) = self.get_zk(KeyTitle::LEADER_FUNDING)?;
@@ -195,8 +195,8 @@ impl Keystore {
 
         let values = [
             (
-                "network.backend.swarm.node_key",
-                to_value(hex::encode(node_key.as_bytes()))?,
+                "network.backend.swarm.node_public_key",
+                to_value(node_key_id)?,
             ),
             (
                 "blend.non_ephemeral_signing_key",
@@ -357,7 +357,7 @@ impl Default for Keystore {
     }
 }
 
-fn nested(path: &str, value: Value) -> Value {
+pub(crate) fn nested(path: &str, value: Value) -> Value {
     path.rsplit('.').fold(value, |value, key| {
         Value::Mapping(Mapping::from_iter([(key.into(), value)]))
     })
