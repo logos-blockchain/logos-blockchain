@@ -2227,7 +2227,7 @@ mod test {
         let indexes = [
             NoteSetIndex::Ledger,
             NoteSetIndex::Sdp,
-            NoteSetIndex::Channel(channel_id(0xab)),
+            NoteSetIndex::Channel(channel_id(0xAB)),
         ];
         let map: HashMap<NoteSetIndex, u8> = indexes.iter().copied().zip(0..).collect();
         let json = serde_json::to_string(&map).unwrap();

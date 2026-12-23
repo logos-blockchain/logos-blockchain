@@ -538,12 +538,12 @@ mod tests {
     };
 
     const INSCRIPTION: Hash = [0x56; 32];
-    const DEPOSIT: Hash = [0x4d; 32];
+    const DEPOSIT: Hash = [0x4D; 32];
     const INSCRIPTION_SLOT: u64 = 5;
     const BLOCK_SLOT: u64 = 9;
 
     fn zk_channel_id() -> ChannelId {
-        ChannelId::from([0x4c; 32])
+        ChannelId::from([0x4C; 32])
     }
 
     fn keys() -> (Groth16VerificationKey, TestProvingKey) {

@@ -268,7 +268,7 @@ mod tests {
         response.payload.internal_port.set(8080);
         response.payload.assigned_external_port.set(8081);
         response.payload.assigned_external_address =
-            Ipv4MappedIpv6([0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+            Ipv4MappedIpv6([0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
 
         let result = Mapping::from_map_response(
             &response,

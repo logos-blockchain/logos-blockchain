@@ -254,11 +254,11 @@ mod tests {
 
     #[test]
     fn digests_serialize_as_hex() {
-        let json = serde_json::to_string(&ForkDigest::from([0xabu8; 32])).unwrap();
+        let json = serde_json::to_string(&ForkDigest::from([0xABu8; 32])).unwrap();
         assert_eq!(json, format!("\"{}\"", "ab".repeat(32)));
         assert_eq!(
             serde_json::from_str::<ForkDigest>(&json).unwrap(),
-            ForkDigest::from([0xabu8; 32])
+            ForkDigest::from([0xABu8; 32])
         );
     }
 }

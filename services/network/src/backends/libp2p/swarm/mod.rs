@@ -1149,7 +1149,7 @@ mod tests {
     #[tokio::test]
     async fn only_fork_digests_of_no_scheduled_era_are_unknown() {
         let handler = create_handler_with_eras(two_eras());
-        let unknown_fork_digest = ForkDigest::from([0xff; 32]);
+        let unknown_fork_digest = ForkDigest::from([0xFF; 32]);
         let protocols = handler
             .era_schedule
             .iter()
@@ -1173,7 +1173,7 @@ mod tests {
     #[tokio::test]
     async fn fork_digests_of_a_peer_of_another_chain_are_not_checked() {
         let handler = create_handler_with_eras(two_eras());
-        let protocols = HashSet::from([ProtocolScope::Fork(ForkDigest::from([0xff; 32]))
+        let protocols = HashSet::from([ProtocolScope::Fork(ForkDigest::from([0xFF; 32]))
             .to_stream_protocol_with_name("chainsync")
             .into_inner()]);
 
@@ -1190,7 +1190,7 @@ mod tests {
     #[tokio::test]
     async fn the_kademlia_protocol_carries_no_fork_digest() {
         let mut handler = create_handler_with_eras(two_eras());
-        let kademlia_protocol = ProtocolScope::Chain(HeaderId::from([0xcd; 32]))
+        let kademlia_protocol = ProtocolScope::Chain(HeaderId::from([0xCD; 32]))
             .to_stream_protocol_with_name("kad")
             .into_inner();
         handler.protocol_contract.kademlia_protocol = kademlia_protocol.clone();

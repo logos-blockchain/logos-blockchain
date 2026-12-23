@@ -303,8 +303,8 @@ mod tests {
             inputs: [NoteNullifier(Fr::from(2u64))].into(),
             commitment_merkle_root: state().1.ledger().commitment_root(),
             excess_value: 0x49,
-            value: 0x4a,
-            intent: Fr::from(0x4bu64),
+            value: 0x4A,
+            intent: Fr::from(0x4Bu64),
             inscription: Inscription::new_unchecked(b"zone-deposit-inscription".to_vec()),
         }
     }

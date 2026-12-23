@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_name_carries_the_fork_digest_or_the_genesis_block_id_it_is_bound_to() {
-        let fork = ProtocolScope::Fork(ForkDigest::from([0xab; 32]));
+        let fork = ProtocolScope::Fork(ForkDigest::from([0xAB; 32]));
         assert_eq!(
             fork.to_string_with_name("mempool"),
             format!("/logos-blockchain/{}/mempool", "ab".repeat(32))
@@ -151,7 +151,7 @@ mod tests {
             format!("/logos-blockchain/{}/blend", "ab".repeat(32))
         );
         assert_eq!(
-            ProtocolScope::Chain(HeaderId::from([0xcd; 32]))
+            ProtocolScope::Chain(HeaderId::from([0xCD; 32]))
                 .to_stream_protocol_with_name("kad")
                 .as_ref(),
             format!("/logos-blockchain/{}/kad", "cd".repeat(32))
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn the_fork_digest_is_read_back_from_a_name_bound_to_its_fork() {
-        let fork_digest = ForkDigest::from([0xab; 32]);
+        let fork_digest = ForkDigest::from([0xAB; 32]);
         assert_eq!(
             ProtocolScope::fork_digest_in(
                 &ProtocolScope::Fork(fork_digest).to_string_with_name("chainsync")
