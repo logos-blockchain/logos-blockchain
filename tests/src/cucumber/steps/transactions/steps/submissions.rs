@@ -22,17 +22,19 @@ async fn step_send_multiple_transactions_to_single_wallet(
     let sender_wallet = world.resolve_wallet(&sender_wallet_name).inspect_err(|e| {
         warn!(target: TARGET, "Step `{}` error: {e}", step.value);
     })?;
+
     let receiver = world.resolve_recipient(&receiver_wallet_name)?;
     let receiver_wallet_pk = receiver.public_key;
 
     let mut available_utxos = WalletUtxos::new();
+
     let best_node_info = wait_wallet_send_ready(
         world,
         &step.value,
         &sender_wallet_name,
         180,
         number_of_transactions as u64 * output_value,
-        WalletSendReadiness::TotalValueOnly,
+        WalletSendReadiness::for_transactions(number_of_transactions, output_value),
         &mut available_utxos,
         &HashSet::new(),
     )

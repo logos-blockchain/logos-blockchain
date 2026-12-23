@@ -391,30 +391,32 @@ where
 {
     let start = tokio::time::Instant::now();
 
-    let mut last_available_value = 0u64;
-    let mut last_available_outputs = 0usize;
-    let mut last_eligible_value = 0u64;
-    let mut last_eligible_outputs = 0usize;
-
     let (min_required_outputs, min_value_per_transaction) = readiness.get_minimums();
     let mut last_msg = String::new();
 
     // A node wallet is not scanned: its node selects the inputs, so readiness
     // is its node's balance.
     let wallet = world.resolve_wallet(wallet_name)?;
+
     if wallet.is_node_wallet() {
+        let mut last_available_value = 0u64;
+
         while start.elapsed() < Duration::from_secs(timeout_seconds) {
             let best_node_info =
                 get_best_node_info(world, wallet_name, Some(&mut last_msg)).await?;
+
             last_available_value =
                 current_wallet_output_balance(world, step, &wallet, WalletOutputState::OnChain)
                     .await?
                     .value;
+
             if last_available_value >= required_available {
                 return Ok(best_node_info);
             }
+
             sleep(Duration::from_millis(300)).await;
         }
+
         return Err(StepError::StepFail {
             message: format!(
                 "Timed out waiting for node wallet '{wallet_name}' to hold {required_available}, \
@@ -423,124 +425,90 @@ where
         });
     }
 
+    // Observe the sender and its fee sponsor at the same scanner height.
+    let mut wallet_keys = build_tracked_wallet_keys(world, step, std::slice::from_ref(&wallet))?;
+    add_scenario_fee_wallet_keys(world, &mut wallet_keys);
+
+    let source = wallet_feed_source_id(world, &wallet.node_name);
+    let fee_wallet_name = world
+        .wallet_registry
+        .fee_state
+        .wallet_account
+        .as_ref()
+        .map(|_| ScenarioFeeState::wallet_name_for_group(source));
+
+    let mut available = WalletBalance::default();
+    let mut eligible = WalletBalance::default();
+    let mut sponsor_outputs = None;
+
     while start.elapsed() < Duration::from_secs(timeout_seconds) {
         before_poll(world)?;
 
-        // Ensure we have a converged majority before proceeding
         let best_node_info = get_best_node_info(world, wallet_name, Some(&mut last_msg)).await?;
-        let fresh_wallet_state = current_wallet_state(world, step, wallet_name).await?;
-        let available = fresh_wallet_state.balance(WalletOutputState::Available);
+        let mut fresh =
+            current_available_utxos_for_wallet_keys_with_requirements(world, &wallet_keys).await?;
 
-        let raw_available_utxos = fresh_wallet_state.into_available_utxos();
-        let filtered_count = raw_available_utxos
-            .iter()
-            .filter(|utxo| used_input_note_ids.contains(&utxo.nullifier))
-            .count();
+        if let Some(name) = &fee_wallet_name {
+            let fee_notes = fresh
+                .get(name.as_str())
+                .ok_or_else(|| StepError::LogicalError {
+                    message: format!("Scenario fee account `{name}` missing from wallet scan"),
+                })?;
+
+            sponsor_outputs = Some(fee_notes.len());
+        }
+
+        let notes = fresh.get_mut(wallet_name).ok_or(StepError::MissingWallet)?;
+        let available_count = notes.len();
+
+        notes.retain(|utxo| !used_input_note_ids.contains(&utxo.nullifier));
+        let filtered_count = available_count - notes.len();
+
         if filtered_count > 0 {
             warn!(
                 target: TARGET,
                 "Wallet '{wallet_name}' readiness filtered {filtered_count} previously used UTXO(s) \
-                from {} available candidate(s)", available.output_count
+                from {available_count} available candidate(s)"
             );
         }
-        let mut fresh_available_utxos = raw_available_utxos
-            .into_iter()
-            .filter(|utxo| !used_input_note_ids.contains(&utxo.nullifier))
-            .collect::<Vec<_>>();
 
-        // Prefer smaller UTXOs first. The transaction builder selects
-        // sufficient inputs, so this helps consume smaller/dustier
-        // outputs before large change-like outputs.
-        fresh_available_utxos.sort_by_key(|utxo| utxo.note.value);
+        notes.sort_by_key(|utxo| utxo.note.value);
 
-        last_available_outputs = fresh_available_utxos.len();
-        last_available_value = fresh_available_utxos
-            .iter()
-            .map(|utxo| utxo.note.value)
-            .sum();
+        available = WalletBalance::from_utxos(notes);
+        eligible = readiness.eligible_balance(notes.iter().map(|utxo| utxo.note.value));
 
-        let mut eligible_outputs = 0usize;
-        let mut eligible_value = 0u64;
-
-        // Largest first, so a readiness that only counts the inputs of one
-        // transaction counts the notes that transaction would spend.
-        for utxo in fresh_available_utxos
-            .iter()
-            .rev()
-            .filter(|utxo| utxo.note.value >= min_value_per_transaction)
-            .take(readiness.max_inputs())
-        {
-            eligible_outputs += 1;
-            eligible_value += utxo.note.value;
-        }
-
-        let is_ready =
-            eligible_outputs >= min_required_outputs && eligible_value >= required_available;
-
-        if is_ready {
-            available_utxos.insert(wallet_name.to_owned().into(), fresh_available_utxos);
-
-            update_fee_wallet_cache(world, step, wallet_name, available_utxos).await?;
-            log_available_utxos(available_utxos, wallet_name);
+        if readiness.is_ready(eligible, required_available, sponsor_outputs) {
+            log_available_utxos(&fresh);
+            available_utxos.extend(fresh);
 
             return Ok(best_node_info);
         }
 
-        last_eligible_value = eligible_value;
-        last_eligible_outputs = eligible_outputs;
-
         sleep(Duration::from_millis(300)).await;
     }
+
+    let sponsor =
+        sponsor_outputs.map_or_else(String::new, |count| format!(", sponsor outputs={count}"));
 
     Err(StepError::StepFail {
         message: format!(
             "Timed out waiting for wallet '{wallet_name}' send readiness: \
             required {min_required_outputs} eligible UTXO(s) with value >= \
             {min_value_per_transaction} and eligible value >= {required_available}; \
-            last observed: available={last_available_outputs}/{last_available_value}, \
-            eligible={last_eligible_outputs}/{last_eligible_value}"
+            last observed: available={}/{}, eligible={}/{}{sponsor}",
+            available.output_count, available.value, eligible.output_count, eligible.value
         ),
     })
 }
 
-async fn update_fee_wallet_cache(
-    world: &mut CucumberWorld,
-    step: &str,
-    wallet_name: &str,
-    available_utxos: &mut WalletUtxos,
-) -> Result<(), StepError> {
-    if world.wallet_registry.fee_state.wallet_account.is_some() {
-        let wallet = world.resolve_wallet(wallet_name)?;
-        let group_key = world
-            .fork_groups
-            .mapping()
-            .get(&wallet.node_name)
-            .cloned()
-            .unwrap_or_default();
-        let fee_wallet_name = ScenarioFeeState::wallet_name_for_group(&group_key);
-        let fresh_available_utxos = current_available_utxos_for_user_wallets(world, step).await?;
-        let fee_wallet_utxos = fresh_available_utxos.get(fee_wallet_name.as_str()).cloned().ok_or_else(|| {
-            StepError::LogicalError {
-                message: format!(
-                    "Scenario fee account state for wallet '{wallet_name}' is invalid: \
-                            scenario fee account state `{fee_wallet_name}` not found in grouped scan"
-                ),
-            }
-        })?;
-        available_utxos.insert(fee_wallet_name.clone().into(), fee_wallet_utxos);
-        log_available_utxos(available_utxos, &fee_wallet_name);
-    }
-    Ok(())
-}
+fn log_available_utxos(available_utxos: &WalletUtxos) {
+    for (name, utxos) in available_utxos {
+        let balance = WalletBalance::from_utxos(utxos);
 
-fn log_available_utxos(available_utxos: &WalletUtxos, wallet_name: &str) {
-    if let Some(wallet_available) = available_utxos.get(wallet_name) {
         info!(
             target: TARGET,
-            "Wallet `{wallet_name}` has {} available UTXOs with total value of {} units",
-            wallet_available.len(), wallet_available.iter()
-                .map(|utxo| utxo.note.value)
-                .sum::<u64>()
+            "Wallet `{}` has {} available UTXOs with total value of {} units",
+            name.as_str(), balance.output_count, balance.value
         );
     }
 }
@@ -562,6 +530,54 @@ pub enum WalletSendReadiness {
 }
 
 impl WalletSendReadiness {
+    /// A single transfer may combine notes. A batch spends from one snapshot,
+    /// so the next transaction cannot use the previous transaction's change.
+    pub(crate) const fn for_transactions(count: usize, value: u64) -> Self {
+        if count > 1 {
+            Self::EligibleUtxoBatch {
+                min_required_outputs: count,
+                min_value_per_transaction: value,
+            }
+        } else {
+            Self::SingleTransaction
+        }
+    }
+
+    fn eligible_balance(
+        &self,
+        sorted_values: impl DoubleEndedIterator<Item = u64>,
+    ) -> WalletBalance {
+        let (_, minimum) = self.get_minimums();
+        let mut balance = WalletBalance::default();
+
+        // Count the largest inputs first, as for a single transaction.
+        for value in sorted_values
+            .rev()
+            .take_while(|value| *value >= minimum)
+            .take(self.max_inputs())
+        {
+            balance.output_count += 1;
+            balance.value += value;
+        }
+
+        balance
+    }
+
+    fn is_ready(
+        &self,
+        eligible: WalletBalance,
+        required: u64,
+        sponsor_outputs: Option<usize>,
+    ) -> bool {
+        let (count, _) = self.get_minimums();
+
+        // A sponsored batch also consumes a separate fee input per transaction.
+        // The builder still checks the actual fees.
+        eligible.output_count >= count
+            && eligible.value >= required
+            && sponsor_outputs.is_none_or(|outputs| outputs >= count)
+    }
+
     /// Helper function to destructure minimum readiness requirements
     #[must_use]
     pub const fn get_minimums(&self) -> (usize, u64) {
@@ -582,5 +598,39 @@ impl WalletSendReadiness {
             Self::EligibleUtxoBatch { .. } | Self::TotalValueOnly => usize::MAX,
             Self::SingleTransaction => MAX_INPUTS,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WalletSendReadiness;
+
+    fn ready(count: usize, value: u64, available: &[u64], sponsor_outputs: Option<usize>) -> bool {
+        let readiness = WalletSendReadiness::for_transactions(count, value);
+        let eligible = readiness.eligible_balance(available.iter().copied());
+
+        readiness.is_ready(eligible, count as u64 * value, sponsor_outputs)
+    }
+
+    #[test]
+    fn batch_waits_for_the_second_spendable_note() {
+        // The change from the first send is still pending.
+        assert!(!ready(2, 250, &[500], Some(2)));
+        assert!(!ready(2, 250, &[249, 500], Some(2)));
+
+        assert!(ready(2, 250, &[250, 500], Some(2)));
+    }
+
+    #[test]
+    fn sponsored_batch_needs_a_fee_note_per_send() {
+        assert!(!ready(2, 250, &[500, 500], Some(1)));
+        assert!(ready(2, 250, &[500, 500], Some(2)));
+
+        assert!(ready(2, 250, &[500, 500], None));
+    }
+
+    #[test]
+    fn single_payment_can_join_smaller_notes() {
+        assert!(ready(1, 3000, &[1000, 1000, 1000], Some(1)));
     }
 }
