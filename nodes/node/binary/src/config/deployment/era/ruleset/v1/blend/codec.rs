@@ -9,6 +9,7 @@ use lb_utils::math::PositiveU32Ratio;
 use super::{
     CommonSettings, CoreSettings, CoverReplicationFactor, CoverTrafficSettings,
     MessageDelayerSettings, MinimumNetworkSize, SchedulerSettings, Settings, TargetPeeringDegree,
+    VerificationRate,
 };
 
 pub const fn fixture_settings() -> Settings {
@@ -35,7 +36,7 @@ const fn fixture_core_settings() -> CoreSettings {
     CoreSettings {
         scheduler: scheduler_settings(),
         target_peering_degree: fixture_target_peering_degree(),
-        verification_rate_per_second: NonZeroUsize::new(8).unwrap(),
+        verification_rate_per_second: fixture_verification_rate(),
         edge_node_send_deadline_in_rounds: RoundCount::new(NonZeroU64::new(9).unwrap()),
         core_handshake_deadline_in_rounds: RoundCount::new(NonZeroU64::new(10).unwrap()),
         expected_deliveries_per_observation_window: NonZeroUsize::new(11).unwrap(),
@@ -45,6 +46,10 @@ const fn fixture_core_settings() -> CoreSettings {
 
 const fn fixture_target_peering_degree() -> TargetPeeringDegree {
     TargetPeeringDegree::new(4).unwrap()
+}
+
+const fn fixture_verification_rate() -> VerificationRate {
+    VerificationRate::new(8).unwrap()
 }
 
 const fn scheduler_settings() -> SchedulerSettings {
@@ -91,6 +96,7 @@ codec_fixtures!(CommonSettings, encode_only, fixture_common_settings() => COMMON
 codec_fixtures!(MinimumNetworkSize, encode_only, fixture_minimum_network_size() => "0200000000000000");
 codec_fixtures!(CoreSettings, encode_only, fixture_core_settings() => CORE_SETTINGS_HEX);
 codec_fixtures!(TargetPeeringDegree, encode_only, fixture_target_peering_degree() => "0400000000000000");
+codec_fixtures!(VerificationRate, encode_only, fixture_verification_rate() => "0800000000000000");
 codec_fixtures!(SchedulerSettings, encode_only, scheduler_settings() => SCHEDULER_SETTINGS_HEX);
 codec_fixtures!(CoverTrafficSettings, encode_only, cover_traffic_settings() => "050000000d0000000000000000000000");
 codec_fixtures!(CoverReplicationFactor, encode_only, fixture_cover_replication_factor() => "0000000000000000");

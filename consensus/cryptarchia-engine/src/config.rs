@@ -1,79 +1,8 @@
-use core::{
-    num::{NonZero, NonZeroU32, NonZeroU64},
-    ops::Deref,
-};
+use core::num::{NonZero, NonZeroU32, NonZeroU64};
 
-use lb_binary_codec::canonical::{BinaryEncode, codec_fixtures};
 use lb_pol::LotteryConstants;
-use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
-
-/// `f`, the slot activation coefficient.
-///
-/// Above 0, so that some slots are occupied, and below 1, so that the lottery's
-/// `ln(1 - f)` is finite. A consensus config also keeps it below `1 - 1/e`
-/// (see [`InvalidConsensusConfig::LotteryOutOfField`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, BinaryEncode)]
-#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
-pub struct SlotActivationCoeff(ProperU32Fraction);
-
-impl SlotActivationCoeff {
-    /// `numerator / denominator`, if it lies strictly between 0 and 1.
-    #[must_use]
-    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
-        match ProperU32Fraction::new(numerator, denominator) {
-            Some(fraction) => Some(Self(fraction)),
-            None => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn get(self) -> ProperU32Fraction {
-        self.0
-    }
-
-    /// The numerator and the denominator of `f`.
-    #[must_use]
-    pub const fn ratio(self) -> NonNegativeU32Ratio {
-        self.0.get()
-    }
-}
-
-impl Deref for SlotActivationCoeff {
-    type Target = ProperU32Fraction;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl TryFrom<NonNegativeU32Ratio> for SlotActivationCoeff {
-    type Error = String;
-
-    fn try_from(coeff: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
-        let NonNegativeU32Ratio {
-            numerator,
-            denominator,
-        } = coeff;
-        Self::new(numerator, denominator).ok_or_else(|| {
-            format!(
-                "The slot activation coefficient {numerator}/{denominator} must be above 0 and \
-                 below 1."
-            )
-        })
-    }
-}
-
-impl From<SlotActivationCoeff> for NonNegativeU32Ratio {
-    fn from(coeff: SlotActivationCoeff) -> Self {
-        coeff.ratio()
-    }
-}
-
-codec_fixtures!(
-    SlotActivationCoeff,
-    encode_only,
-    SlotActivationCoeff::new(16, NonZeroU32::new(17).unwrap()).unwrap() => "1000000011000000"
-);
+pub use lb_pol::SlotActivationCoeff;
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
 /// Why [`Config::new`] refuses a consensus config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -102,18 +31,6 @@ pub enum InvalidConsensusConfig {
         security_param: NonZeroU32,
         slot_activation_coeff: SlotActivationCoeff,
     },
-    /// `f` is `1 - 1/e`, about 0.632, or more: at an inferred total stake of
-    /// 1, the leadership lottery's `t₀ = ⌊-p·ln(1 - f)⌋` is then no element of
-    /// the scalar field.
-    #[error(
-        "The leadership lottery's `t₀ = ⌊-p·ln(1 - f)⌋` at an inferred total stake of 1 does not \
-         fit the scalar field at f = {}/{}: f must be below 1 - 1/e, about 0.632.",
-        slot_activation_coeff.ratio().numerator,
-        slot_activation_coeff.ratio().denominator
-    )]
-    LotteryOutOfField {
-        slot_activation_coeff: SlotActivationCoeff,
-    },
 }
 
 /// The base periods of the finalization window, `s = 3⌊k/f⌋`.
@@ -129,7 +46,7 @@ pub struct Config {
     /// `f`, the rate of occupied slots
     slot_activation_coeff: SlotActivationCoeff,
     /// `β`, the learning rate of the total stake inference.
-    stake_inference_learning_rate: PositiveU32Ratio,
+    stake_inference_learning_rate: ProperU32Fraction,
     /// `W`, the width of the uncle reference window in expected
     /// block-intervals.
     uncle_reference_window_in_block: u32,
@@ -155,7 +72,7 @@ impl<'de> serde::Deserialize<'de> for Config {
         struct RawConfig {
             security_param: NonZeroU32,
             slot_activation_coeff: SlotActivationCoeff,
-            stake_inference_learning_rate: PositiveU32Ratio,
+            stake_inference_learning_rate: ProperU32Fraction,
             uncle_reference_window_in_block: u32,
             max_uncles: u8,
         }
@@ -175,12 +92,11 @@ impl<'de> serde::Deserialize<'de> for Config {
 impl Config {
     /// The consensus config of `k`, `f`, the learning rate, `W` and the most
     /// uncles a block may reference, unless its Genesis density window holds no
-    /// slot, its finalization window does not fit a `u64`, or its lottery
-    /// values do not fit the scalar field.
+    /// slot or its finalization window does not fit a `u64`.
     pub fn new(
         security_param: NonZeroU32,
         slot_activation_coeff: SlotActivationCoeff,
-        stake_inference_learning_rate: PositiveU32Ratio,
+        stake_inference_learning_rate: ProperU32Fraction,
         uncle_reference_window_in_block: u32,
         max_uncles: u8,
     ) -> Result<Self, InvalidConsensusConfig> {
@@ -198,11 +114,6 @@ impl Config {
             security_param,
             slot_activation_coeff,
         })?;
-        let lottery_constants = LotteryConstants::new(slot_activation_coeff.get()).ok_or(
-            InvalidConsensusConfig::LotteryOutOfField {
-                slot_activation_coeff,
-            },
-        )?;
         Ok(Self {
             security_param,
             slot_activation_coeff,
@@ -211,7 +122,7 @@ impl Config {
             max_uncles,
             slot_security_param,
             s_gen,
-            lottery_constants,
+            lottery_constants: LotteryConstants::new(slot_activation_coeff),
         })
     }
 
@@ -261,7 +172,7 @@ impl Config {
     }
 
     #[must_use]
-    pub const fn stake_inference_learning_rate(&self) -> PositiveU32Ratio {
+    pub const fn stake_inference_learning_rate(&self) -> ProperU32Fraction {
         self.stake_inference_learning_rate
     }
 
@@ -343,8 +254,8 @@ const fn slots_for_blocks(num_blocks: u32, slot_activation_coeff: SlotActivation
 mod tests {
     use super::*;
 
-    const LEARNING_RATE: PositiveU32Ratio =
-        PositiveU32Ratio::new(1, NonZero::new(10).unwrap()).unwrap();
+    const LEARNING_RATE: ProperU32Fraction =
+        ProperU32Fraction::new(1, NonZero::new(10).unwrap()).unwrap();
 
     fn coeff(numerator: u32, denominator: u32) -> SlotActivationCoeff {
         SlotActivationCoeff::new(numerator, denominator.try_into().unwrap()).unwrap()
@@ -426,29 +337,6 @@ mod tests {
                 slot_activation_coeff: coeff(1, u32::MAX),
             })
         );
-    }
-
-    /// The bounds of `f`: above 0 and below 1.
-    #[test]
-    fn the_slot_activation_coeff_is_bounded() {
-        for (numerator, denominator) in [(0, 1), (1, 1), (2, 1), (u32::MAX, u32::MAX)] {
-            assert!(
-                SlotActivationCoeff::new(numerator, denominator.try_into().unwrap()).is_none(),
-                "{numerator}/{denominator}"
-            );
-        }
-        for (numerator, denominator) in [
-            (1, 2),
-            (1, 1001),
-            (999, 1000),
-            (1, u32::MAX),
-            (u32::MAX - 1, u32::MAX),
-        ] {
-            assert!(
-                SlotActivationCoeff::new(numerator, denominator.try_into().unwrap()).is_some(),
-                "{numerator}/{denominator}"
-            );
-        }
     }
 
     /// The widest `k` and the lowest `f`: `⌊k/f⌋` takes its largest value,

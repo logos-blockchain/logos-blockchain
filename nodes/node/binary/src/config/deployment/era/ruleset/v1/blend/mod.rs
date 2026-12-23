@@ -51,17 +51,12 @@ impl Settings {
         slots_per_block: u64,
         slot_duration_in_seconds: NonZeroU64,
     ) -> Result<DerivedSettings, InvalidDeployment> {
-        let rate = self.core.verification_rate_per_second.get();
-        ensure!(
-            rate <= MAXIMUM_VERIFICATION_RATE,
-            "The Blend verification rate, {rate}, must be at most {MAXIMUM_VERIFICATION_RATE}."
-        );
         // `r₁ = ⌊(2V/3) / (Φ_CC + 1)⌋`: the messages a core connection may
         // carry in one round, in each direction. Two thirds of the
         // verification rate is what a node at its peering degree reads,
         // divided evenly between the connections it may hold and the edge
         // nodes it serves.
-        let readable_per_round = rate.strict_mul(2) / 3;
+        let readable_per_round = self.core.verification_rate_per_second.get().strict_mul(2) / 3;
         let shares = self
             .core
             .target_peering_degree
@@ -431,7 +426,7 @@ pub struct CoreSettings {
     /// `V`: the messages per second the slowest node the protocol targets can
     /// verify the public header of. Every admission share is sized so that what
     /// a node reads in a round stays within it.
-    pub verification_rate_per_second: NonZeroUsize,
+    pub verification_rate_per_second: VerificationRate,
     /// `T_E`: the rounds an edge node is given to send its message, counted
     /// from the moment its connection is accepted.
     pub edge_node_send_deadline_in_rounds: RoundCount,
@@ -490,6 +485,47 @@ impl TryFrom<usize> for TargetPeeringDegree {
 impl From<TargetPeeringDegree> for usize {
     fn from(degree: TargetPeeringDegree) -> Self {
         degree.0.get()
+    }
+}
+
+/// `V`, in messages per second: at least 1, and at most half of [`usize::MAX`],
+/// as the admission shares start from `2V`.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
+#[serde(try_from = "usize", into = "usize")]
+pub struct VerificationRate(NonZeroUsize);
+
+impl VerificationRate {
+    /// `rate`, if it is at least 1 and at most half of [`usize::MAX`].
+    #[must_use]
+    pub const fn new(rate: usize) -> Option<Self> {
+        match NonZeroUsize::new(rate) {
+            Some(rate) if rate.get() <= MAXIMUM_VERIFICATION_RATE => Some(Self(rate)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+}
+
+impl TryFrom<usize> for VerificationRate {
+    type Error = String;
+
+    fn try_from(rate: usize) -> Result<Self, Self::Error> {
+        Self::new(rate).ok_or_else(|| {
+            format!(
+                "The Blend verification rate, {rate}, must be at least 1 and at most \
+                 {MAXIMUM_VERIFICATION_RATE}."
+            )
+        })
+    }
+}
+
+impl From<VerificationRate> for usize {
+    fn from(rate: VerificationRate) -> Self {
+        rate.0.get()
     }
 }
 

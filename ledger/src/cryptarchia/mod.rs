@@ -1333,7 +1333,7 @@ pub mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             12,
             4,
         )
@@ -1387,8 +1387,9 @@ pub mod tests {
                     max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
                     min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
                     stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_target: PositiveU32Ratio::ONE,
+                    stake_deviation_weight: PositiveU32Ratio::new(1, 4.try_into().unwrap())
+                        .unwrap(),
                     pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
                     blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
@@ -1401,7 +1402,7 @@ pub mod tests {
             gas_profile: GAS_PROFILE,
             pow_config: crate::config::PoWConfig {
                 blend: crate::config::BlendPoWConfig {
-                    base_difficulty: ModulusShift::new::<234>(),
+                    base_difficulty: ModulusShift::new::<234>().try_into().unwrap(),
                     target_transactions_per_block: NonZeroU64::new(10).unwrap(),
                     max_step: NonZeroU64::new(4).unwrap(),
                     damping_num: NonZeroU32::new(1).unwrap(),
@@ -2487,7 +2488,7 @@ pub mod tests {
 
     /// Era 0 runs the test config: k = 1 and f = 1/10, so epochs of 100
     /// slots whose block density is measured over the first 60, and a learning
-    /// rate of 1. Era 1, from epoch 2: k = 4, f = 1/5 and a learning rate of
+    /// rate of 9/10. Era 1, from epoch 2: k = 4, f = 1/5 and a learning rate of
     /// 1/2, so epochs of 200 slots whose density is measured over the first
     /// 120. Returns the config of era 1 and the schedule.
     fn two_eras() -> (Config, EraScheduledConfig) {
@@ -2496,7 +2497,7 @@ pub mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(4).unwrap(),
                 lb_cryptarchia_engine::SlotActivationCoeff::new(1, 5.try_into().unwrap()).unwrap(),
-                PositiveU32Ratio::new(1, 2.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
                 12,
                 4,
             )
@@ -2585,7 +2586,7 @@ pub mod tests {
         // The stake of epoch 2 is inferred from epoch 1 as when no epoch is
         // skipped, 7500. Epoch 2, without a block, is measured under era 1, and
         // the stake of epoch 3 corrected with the learning rate of 1/2 of era
-        // 1, which halves it instead of dropping it to the minimum.
+        // 1, which halves it, where the 9/10 of era 0 would leave a tenth.
         assert_eq!(state.epoch_state.total_stake.get(), 3_750);
         assert_eq!(
             (state.epoch_state.lottery_0, state.epoch_state.lottery_1),
@@ -2638,14 +2639,15 @@ pub mod tests {
             )
             .expect("Should return epoch state for next epoch");
         assert_eq!(epoch_1_state.epoch, 1);
-        // With 0 density and LEARNING_RATE=1, total stake drops to minimum (1)
+        // With 0 density, a learning rate of 9/10 leaves a tenth of the total
+        // stake
         assert_eq!(
-            epoch_1_state.total_stake,
-            NonZeroU64::MIN,
-            "Total stake should drop to minimum for empty epochs"
+            epoch_1_state.total_stake.get(),
+            initial_total_stake.get() / 10,
+            "Total stake should drop to a tenth in an empty epoch"
         );
 
-        // Query for epoch 3 (multiple skipped epochs) - stake stays at minimum
+        // Query for epoch 2 (a skipped epoch) - stake drops to a tenth again
         let epoch_2_slot: Slot = (2 * epoch_length + 1).into();
         let epoch_2_state = ledger_state
             .epoch_state_for_slot::<HeaderId>(
@@ -2657,9 +2659,9 @@ pub mod tests {
             .expect("Should synthesize epoch state for skipped epoch");
         assert_eq!(epoch_2_state.epoch, 2);
         assert_eq!(
-            epoch_2_state.total_stake,
-            NonZeroU64::MIN,
-            "Total stake should remain at minimum"
+            epoch_2_state.total_stake.get(),
+            initial_total_stake.get() / 100,
+            "Total stake should drop to a tenth in every empty epoch"
         );
 
         // Verify nonce and note sets are preserved from current state

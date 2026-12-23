@@ -39,7 +39,7 @@ use lb_core::{
 use lb_cryptarchia_engine::{Branch, Cryptarchia, Slot, State, UncleSlots};
 use lb_groth16::{AdditiveGroup as _, Fr, fr_random};
 use lb_key_management_system_keys::keys::ZkKey;
-use lb_utils::math::PositiveU32Ratio;
+use lb_utils::math::ProperU32Fraction;
 use num_bigint::BigUint;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
 
@@ -203,7 +203,7 @@ fn simulation_config() -> Config {
             NonZero::new(SLOT_ACTIVATION_COEFF.1).unwrap(),
         )
         .unwrap(),
-        PositiveU32Ratio::ONE,
+        ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
         UNCLE_REFERENCE_WINDOW_IN_BLOCK,
         4,
     )

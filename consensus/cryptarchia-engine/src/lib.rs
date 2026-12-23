@@ -1034,7 +1034,7 @@ pub mod tests {
     };
 
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
-    use lb_utils::{math::PositiveU32Ratio, num::LosslessFrom as _};
+    use lb_utils::{math::ProperU32Fraction, num::LosslessFrom as _};
 
     use super::{Cryptarchia, Error, Slot, UncleSlots, maxvalid_bg};
     use crate::{Config, EraSchedule, ReorgedBlocks, SlotActivationCoeff, State};
@@ -1091,7 +1091,7 @@ pub mod tests {
         Config::new(
             NonZero::new(security_param).unwrap(),
             SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             12,
             TEST_MAX_UNCLES,
         )
@@ -1932,7 +1932,7 @@ mod uncle_tests {
         sync::Arc,
     };
 
-    use lb_utils::math::PositiveU32Ratio;
+    use lb_utils::math::ProperU32Fraction;
 
     use crate::{
         Branch, Config, Cryptarchia, EraSchedule, Slot, SlotActivationCoeff, State, UncleSlots,
@@ -2324,8 +2324,8 @@ mod uncle_tests {
 
     fn config_with_max_uncles(uncle_reference_window_in_slot: u32, max_uncles: u8) -> Config {
         // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
-        // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
-        // allows. A window of no slots is one of no blocks.
+        // slots, at an `f` of at most 3/5, below its bound of `1 - 1/e`. A
+        // window of no slots is one of no blocks.
         let uncle_reference_window_in_block = uncle_reference_window_in_slot.min(1);
         let f_denominator = NonZeroU32::new(
             uncle_reference_window_in_slot
@@ -2338,7 +2338,7 @@ mod uncle_tests {
         Config::new(
             NonZero::new(10).unwrap(),
             SlotActivationCoeff::new(3, f_denominator).unwrap(),
-            PositiveU32Ratio::ONE,
+            ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             uncle_reference_window_in_block,
             max_uncles,
         )

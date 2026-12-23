@@ -11,6 +11,7 @@ version     = { workspace = true }
 
 [dependencies]
 astro-float        = { workspace = true }
+lb-binary-codec    = { workspace = true }
 lb-circuits-prover = { workspace = true }
 lb-groth16         = { workspace = true }
 lb-log-targets     = { workspace = true }

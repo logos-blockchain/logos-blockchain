@@ -1,10 +1,16 @@
-use std::{num::NonZeroU64, sync::LazyLock};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    ops::Deref,
+    sync::LazyLock,
+};
 
 use astro_float::{BigFloat, Consts, Radix, RoundingMode, Sign};
+use lb_binary_codec::canonical::{BinaryEncode, codec_fixtures};
 use lb_groth16::Fr;
-use lb_utils::math::ProperU32Fraction;
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 use num_bigint::BigUint;
 use num_traits::{CheckedSub as _, Num as _};
+use serde::{Deserialize, Serialize};
 
 /// The BN254 scalar field order,
 ///
@@ -17,11 +23,85 @@ pub static P: LazyLock<BigUint> = LazyLock::new(|| {
     .expect("P constant should parse")
 });
 
+/// `⌊(1 - 1/e) · 2^96⌋`.
+const ONE_MINUS_INVERSE_E: u128 = 0xa1d2_a727_4c43_20e5_4521_387d;
+
+/// `f`, the slot activation coefficient.
+///
+/// Above 0, so that some slots are occupied, and below `1 - 1/e`, about 0.632,
+/// so that the lottery values of every inferred total stake are elements of the
+/// scalar field (see [`LotteryConstants::new`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BinaryEncode)]
+#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
+pub struct SlotActivationCoeff(ProperU32Fraction);
+
+impl SlotActivationCoeff {
+    /// `numerator / denominator`, if it lies above 0 and below `1 - 1/e`.
+    #[must_use]
+    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
+        // No fraction of two `u32`s lies within `2^-64` of `1 - 1/e`, so its 96
+        // bits decide exactly.
+        let below_bound =
+            (numerator as u128) << 96 < (denominator.get() as u128).strict_mul(ONE_MINUS_INVERSE_E);
+        match ProperU32Fraction::new(numerator, denominator) {
+            Some(fraction) if below_bound => Some(Self(fraction)),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> ProperU32Fraction {
+        self.0
+    }
+
+    /// The numerator and the denominator of `f`.
+    #[must_use]
+    pub const fn ratio(self) -> NonNegativeU32Ratio {
+        self.0.get()
+    }
+}
+
+impl Deref for SlotActivationCoeff {
+    type Target = ProperU32Fraction;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl TryFrom<NonNegativeU32Ratio> for SlotActivationCoeff {
+    type Error = String;
+
+    fn try_from(coeff: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU32Ratio {
+            numerator,
+            denominator,
+        } = coeff;
+        Self::new(numerator, denominator).ok_or_else(|| {
+            format!(
+                "The slot activation coefficient {numerator}/{denominator} must be above 0 and \
+                 below 1 - 1/e, about 0.632."
+            )
+        })
+    }
+}
+
+impl From<SlotActivationCoeff> for NonNegativeU32Ratio {
+    fn from(coeff: SlotActivationCoeff) -> Self {
+        coeff.ratio()
+    }
+}
+
+codec_fixtures!(
+    SlotActivationCoeff,
+    encode_only,
+    SlotActivationCoeff::new(16, NonZeroU32::new(30).unwrap()).unwrap() => "100000001e000000"
+);
+
 /// Lottery approximation constants used for computing t₀ and t₁.
 ///
-/// Built only by [`Self::new`], which keeps `t₀_constant`, and so
-/// `t₁_constant`, below `p`: the lottery values of every inferred total stake
-/// are then field elements.
+/// `f` keeps `t₀_constant`, and so `t₁_constant`, below `p`: the lottery values
+/// of every inferred total stake are then field elements.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct LotteryConstants {
     t0_constant: BigUint,
@@ -32,16 +112,14 @@ impl LotteryConstants {
     const PRECISION: usize = 512;
     const ROUNDING_MODE: RoundingMode = RoundingMode::ToEven;
 
-    /// Computes the lottery approximation constants with 512 bits of precision,
-    /// unless `f` is `1 - 1/e`, about 0.632, or more.
+    /// Computes the lottery approximation constants with 512 bits of precision.
     ///
     /// Formulas:
     /// - t₀_constant = floor(p * (-ln(1-f)))
     /// - t₁_constant = floor(p * ln²(1-f) / 2)
     ///
     /// Where `p` is the BN254 scalar field order and `f` is the slot activation
-    /// coefficient, which lies strictly between 0 and 1, so `ln(1-f)` is
-    /// defined and non-zero.
+    /// coefficient.
     ///
     /// At an inferred total stake of 1, the least there is, `t₀` is
     /// `t₀_constant` itself, which must then be below `p`: `-ln(1-f)` below 1,
@@ -51,7 +129,7 @@ impl LotteryConstants {
     /// The calculations are defined in the [Proof of Leadership spec](https://lip.logos.co/blockchain/raw/cryptarchia-proof-of-leadership.html).
     #[expect(clippy::doc_markdown, reason = "math formulas")]
     #[must_use]
-    pub fn new(f: ProperU32Fraction) -> Option<Self> {
+    pub fn new(f: SlotActivationCoeff) -> Self {
         let mut cc = Consts::new().expect("memory allocation should succeed");
 
         let p = Self::p_as_bigfloat(&mut cc);
@@ -72,9 +150,6 @@ impl LotteryConstants {
             &p.mul(&neg_ln, Self::PRECISION, Self::ROUNDING_MODE),
             &mut cc,
         );
-        if t0_constant >= *P {
-            return None;
-        }
 
         // ln²(1-f)
         let ln_sq = ln_one_minus_f.mul(&ln_one_minus_f, Self::PRECISION, Self::ROUNDING_MODE);
@@ -89,10 +164,10 @@ impl LotteryConstants {
             &mut cc,
         );
 
-        Some(Self {
+        Self {
             t0_constant,
             t1_constant,
-        })
+        }
     }
 
     /// Convert [`P`] (BN254 field order) to [`BigFloat`].
@@ -149,7 +224,7 @@ impl LotteryConstants {
         let lottery_0 = &self.t0_constant / &total_stake;
         let lottery_1 = P
             .checked_sub(&(&self.t1_constant / &total_stake.pow(2)))
-            .expect("t1_constant is below p, as new() keeps t0_constant below p.");
+            .expect("t1_constant is below p, as f is below 1 - 1/e.");
         (lottery_0.into(), lottery_1.into())
     }
 }
@@ -158,11 +233,48 @@ impl LotteryConstants {
 mod tests {
     use super::*;
 
+    fn coeff(numerator: u32, denominator: u32) -> SlotActivationCoeff {
+        SlotActivationCoeff::new(numerator, denominator.try_into().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_slot_activation_coeff_is_above_0_and_below_1_minus_1_over_e() {
+        for (numerator, denominator) in [(0, 1), (633, 1000), (1, 1), (2, 1), (u32::MAX, u32::MAX)]
+        {
+            assert_eq!(
+                SlotActivationCoeff::new(numerator, denominator.try_into().unwrap()),
+                None,
+                "{numerator}/{denominator}"
+            );
+        }
+        for (numerator, denominator) in [(1, u32::MAX), (1, 30), (632, 1000)] {
+            assert!(
+                SlotActivationCoeff::new(numerator, denominator.try_into().unwrap()).is_some(),
+                "{numerator}/{denominator}"
+            );
+        }
+    }
+
+    /// The closest fractions of two `u32`s to `1 - 1/e`. At the one below it,
+    /// the lottery values of an inferred total stake of 1 are the constants,
+    /// unreduced. The one above it is refused: its `t₀_constant` is at least
+    /// `p`.
+    #[test]
+    fn the_lottery_leaves_the_field_at_the_bound_of_f() {
+        let constants = LotteryConstants::new(coeff(536_326_704, 848_456_353));
+        let (lottery_0, lottery_1) = constants.compute_lottery_values(NonZeroU64::MIN);
+        assert_eq!(BigUint::from(lottery_0), constants.t0_constant);
+        assert_eq!(BigUint::from(lottery_1), &*P - &constants.t1_constant);
+
+        let (numerator, denominator) = (2_422_397_521, 3_832_176_453.try_into().unwrap());
+        assert_eq!(SlotActivationCoeff::new(numerator, denominator), None);
+        let above = SlotActivationCoeff(ProperU32Fraction::new(numerator, denominator).unwrap());
+        assert!(LotteryConstants::new(above).t0_constant >= *P);
+    }
+
     #[test]
     fn test_compute_lottery_constants() {
-        let constants =
-            LotteryConstants::new(ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap())
-                .unwrap();
+        let constants = LotteryConstants::new(coeff(1, 30));
         assert_eq!(
             constants.t0_constant,
             BigUint::from_str_radix(
@@ -180,9 +292,7 @@ mod tests {
             .unwrap()
         );
 
-        let constants =
-            LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
-                .unwrap();
+        let constants = LotteryConstants::new(coeff(1, 10));
         assert_eq!(
             constants.t0_constant,
             BigUint::from_str_radix(
@@ -203,9 +313,7 @@ mod tests {
 
     #[test]
     fn test_compute_lottery_values() {
-        let constants =
-            LotteryConstants::new(ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap())
-                .unwrap();
+        let constants = LotteryConstants::new(coeff(1, 30));
         let (lottery_0, lottery_1) =
             constants.compute_lottery_values(NonZeroU64::new(1000).unwrap());
 
@@ -227,30 +335,6 @@ mod tests {
             .unwrap()
             .into(),
         );
-    }
-
-    /// `1 - 1/e` is about 0.63212. At 632/1000, the largest `f` of a
-    /// denominator of 1000 below it, the lottery values of an inferred total
-    /// stake of 1 are the constants, unreduced. At 633/1000, and at the 4/5
-    /// whose `t₁_constant` is above `p`, there are no constants.
-    #[test]
-    fn f_must_be_below_1_minus_1_over_e() {
-        let constants =
-            LotteryConstants::new(ProperU32Fraction::new(632, 1000.try_into().unwrap()).unwrap())
-                .unwrap();
-        let (lottery_0, lottery_1) = constants.compute_lottery_values(NonZeroU64::MIN);
-        assert_eq!(BigUint::from(lottery_0), constants.t0_constant);
-        assert_eq!(BigUint::from(lottery_1), &*P - &constants.t1_constant);
-
-        for (numerator, denominator) in [(633, 1000), (4, 5)] {
-            assert_eq!(
-                LotteryConstants::new(
-                    ProperU32Fraction::new(numerator, denominator.try_into().unwrap()).unwrap()
-                ),
-                None,
-                "f = {numerator}/{denominator}"
-            );
-        }
     }
 
     #[test]

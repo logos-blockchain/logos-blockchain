@@ -17,16 +17,15 @@ ignored = ["logos-blockchain-utils"]
 workspace = true
 
 [dependencies]
-lb-binary-codec = { workspace = true }
-lb-log-targets  = { workspace = true }
-lb-pol          = { workspace = true }
-lb-time         = { workspace = true }
-lb-utils        = { workspace = true }
-rpds            = { workspace = true }
-serde           = { workspace = true }
-thiserror       = { workspace = true }
-tracing         = { workspace = true }
-utoipa          = { features = ["macros"], optional = true, workspace = true }
+lb-log-targets = { workspace = true }
+lb-pol         = { workspace = true }
+lb-time        = { workspace = true }
+lb-utils       = { workspace = true }
+rpds           = { workspace = true }
+serde          = { workspace = true }
+thiserror      = { workspace = true }
+tracing        = { workspace = true }
+utoipa         = { features = ["macros"], optional = true, workspace = true }
 
 [dev-dependencies]
 time = { workspace = true }

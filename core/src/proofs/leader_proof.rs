@@ -507,8 +507,7 @@ pub mod test_utils {
     use std::num::NonZeroU64;
 
     use lb_key_management_system_keys::keys::UnsecuredZkKey;
-    use lb_pol::LotteryConstants;
-    use lb_utils::math::ProperU32Fraction;
+    use lb_pol::{LotteryConstants, SlotActivationCoeff};
 
     use super::*;
     use crate::mantle::{
@@ -555,8 +554,7 @@ pub mod test_utils {
 
         let eligible = sets.eligible_root();
         let (lottery_0, lottery_1) =
-            LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
-                .unwrap()
+            LotteryConstants::new(SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap())
                 .compute_lottery_values(
                     NonZeroU64::new(value).expect("a note of value 0 never wins the lottery"),
                 );
@@ -605,8 +603,8 @@ mod tests {
 
     use ark_ff::Field as _;
     use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
-    use lb_pol::LotteryConstants;
-    use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
+    use lb_pol::{LotteryConstants, SlotActivationCoeff};
+    use lb_utils::math::NonNegativeU32Ratio;
     use rand::Rng as _;
 
     use super::*;
@@ -746,11 +744,11 @@ mod tests {
 
     #[test]
     fn test_check_winning() {
-        let slot_activation_coeff = ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap();
-        let constants = LotteryConstants::new(slot_activation_coeff).unwrap();
+        let slot_activation_coeff = SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap();
+        let constants = LotteryConstants::new(slot_activation_coeff);
 
         // winning rate of all the stake should be ~ active slot coeff
-        check_prob(slot_activation_coeff.get(), || {
+        check_prob(slot_activation_coeff.ratio(), || {
             let (public, note_id, sk) = rand_inputs(&constants);
             public.check_winning(1, note_id, sk)
         });
