@@ -5,6 +5,10 @@ use blockchain_test_support::runtime_info::{
 };
 use hex::ToHex as _;
 use lb_binary_codec::bincode::SerializeOp as _;
+use lb_key_management_system_service::{
+    backend::preload::key_of,
+    keys::{Key, PublicKeyEncoding, secured_key::SecuredKey as _},
+};
 use lb_libp2p::identity::{Keypair, ed25519};
 use lb_node::UserConfig;
 use testing_framework_core::scenario::DynError;
@@ -43,17 +47,21 @@ impl NodeRuntimeInfoProvider for LbcEnv {
 fn node_wallet_keys_from_config(config: &UserConfig) -> Result<Vec<NodeWalletKey>, DynError> {
     let cryptarchia_funding_pk = config.cryptarchia.leader.wallet.funding_pk;
     let sdp_funding_pk = config.sdp.wallet.funding_pk;
-    let voucher_master_key_id = config.wallet.voucher_master_key_id.clone();
-    let blend_zk_key_id = config.blend.core.zk.secret_key_kms_id.clone();
+    let voucher_master_pk = key_of(
+        &config.kms.backend.keys,
+        &config.wallet.voucher_master_key_id,
+    )
+    .map(Key::as_public_key);
+    let blend_zk_pk = config.blend_zk_key()?;
     let mut keys_by_public_key = BTreeMap::<String, NodeWalletKey>::new();
 
-    for (key_id, public_key) in &config.wallet.known_keys {
+    for public_key in config.wallet.known_keys.values() {
         let wallet_pk = public_key.to_bytes()?.encode_hex::<String>();
         let role = if *public_key == cryptarchia_funding_pk || *public_key == sdp_funding_pk {
             NodeWalletKeyRole::Funding
-        } else if key_id == &voucher_master_key_id {
+        } else if voucher_master_pk == Some(PublicKeyEncoding::Zk(*public_key)) {
             NodeWalletKeyRole::VoucherMaster
-        } else if key_id == &blend_zk_key_id {
+        } else if *public_key == blend_zk_pk {
             NodeWalletKeyRole::BlendZk
         } else {
             NodeWalletKeyRole::General

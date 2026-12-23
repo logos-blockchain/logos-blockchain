@@ -6,11 +6,15 @@ use std::{
 
 use bytes::Bytes;
 use lb_core::sdp::{ProviderId, ServiceType};
-use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key};
+use lb_key_management_system_service::{
+    backend::preload::{KeyId, PreloadKeyId as _},
+    keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key},
+};
 use lb_sdp_service::ProviderIdentity;
 use lb_services_utils::overwatch::RecoveryData;
 use lb_tracing::logging::local::TextKind;
 use lb_utils::yaml::{OnUnknownKeys, deserialize_from_value, deserialize_value_at_path};
+use num_bigint::BigUint;
 use tracing::Level;
 
 use crate::{
@@ -216,6 +220,18 @@ fn a_pow_claim_target_the_wallet_does_not_track_is_refused() {
     let error = check_pow_claim_targets(&config).unwrap_err().to_string();
     assert!(error.contains("pow.auto_claim.targets"), "{error}");
     assert!(error.contains(&"0".repeat(64)), "{error}");
+}
+
+fn minimal_user_config_with_keys() -> UserConfig {
+    let mut config = minimal_user_config();
+    let ed25519 = |byte| Key::from(Ed25519Key::from_bytes(&[byte; 32]));
+    let zk = |n: u8| Key::from(ZkKey::from(BigUint::from(n)));
+    config.kms.backend.keys.extend([
+        ("non_ephemeral_signing_key_id".into(), ed25519(2)),
+        ("secret_key_kms_id".into(), zk(1)),
+        ("voucher_master_key_id".into(), zk(4)),
+    ]);
+    config
 }
 
 /// Environment variables applied on top of the YAML config must reach the
@@ -484,6 +500,16 @@ fn init_config_writes_only_overrides_and_load_fills_them_from_the_keystore() {
     let keystore = Keystore::load(&dir.path().join("keystore.yaml")).unwrap();
     let (_, node_key) = keystore.get_ed25519(KeyTitle::NETWORK_SWARM).unwrap();
     let config = UserConfig::load(&config_path).unwrap();
+    assert_eq!(
+        config.blend.non_ephemeral_signing_key_id,
+        KeyTitle::BLEND_SIGNING
+    );
+    assert_eq!(config.blend.core.zk.secret_key_kms_id, KeyTitle::BLEND_ZK);
+    assert_eq!(
+        config.wallet.voucher_master_key_id,
+        KeyTitle::VOUCHER_MASTER
+    );
+    assert!(config.resolve_keys().is_ok());
     assert_eq!(config.network.backend.swarm.port, 4000);
     assert_eq!(
         config.tracing.logger.file.unwrap().directory,
@@ -522,6 +548,65 @@ fn redacted_config_hides_the_keys_and_the_otlp_authorization_headers() {
     assert!(!redacted.contains("Bearer"));
     assert!(!redacted.contains(&hex::encode(config.network.backend.swarm.node_key.as_ref())));
     assert_eq!(redacted.matches("<secret>").count(), 5);
+}
+
+#[test]
+fn resolve_keys_checks_every_key_id() {
+    type Field = fn(&mut UserConfig) -> &mut KeyId;
+    let fields: [(Field, &str, &str); 3] = [
+        (
+            |c| &mut c.blend.non_ephemeral_signing_key_id,
+            "Blend non-ephemeral signing key",
+            "Ed25519",
+        ),
+        (
+            |c| &mut c.blend.core.zk.secret_key_kms_id,
+            "Blend ZK signing key",
+            "Zk",
+        ),
+        (
+            |c| &mut c.wallet.voucher_master_key_id,
+            "Voucher master key",
+            "Zk",
+        ),
+    ];
+    for (field, name, kind) in fields {
+        let mut config = minimal_user_config_with_keys();
+        let alias = field(&mut config).clone();
+        *field(&mut config) = config.kms.backend.keys[&alias].key_id();
+        config.resolve_keys().unwrap();
+
+        let other_kind = if kind == "Zk" {
+            "non_ephemeral_signing_key_id"
+        } else {
+            "secret_key_kms_id"
+        };
+        for (id, error) in [
+            (other_kind, format!("{name} '{other_kind}' must be {kind}")),
+            ("missing", format!("{name} 'missing' not found in KMS")),
+        ] {
+            *field(&mut config) = id.into();
+            let resolved = config.resolve_keys().err().unwrap();
+            assert!(resolved.contains(&error), "{resolved}");
+        }
+    }
+}
+
+#[test]
+fn a_kms_key_id_cannot_be_the_public_key_of_another_key() {
+    let mut config = minimal_user_config_with_keys();
+    let a = Key::from(ZkKey::from(BigUint::from(11u8)));
+    let b = Key::from(ZkKey::from(BigUint::from(12u8)));
+    let keys = &mut config.kms.backend.keys;
+    keys.insert(a.key_id(), a.clone());
+    keys.insert("b".into(), b.clone());
+    config.resolve_keys().unwrap();
+    config.kms.backend.keys.insert(b.key_id(), a);
+    let error = config.resolve_keys().err().unwrap();
+    assert!(
+        error.contains("is the public key of another key"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -662,13 +747,17 @@ fn load_brings_the_public_keys_of_a_0_3_2_keystore_up_to_date() {
         let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
         let (before, after) = load_with_keystore(config, keystore, mode);
         let keystore: Keystore = serde_yaml::from_str(&after).unwrap();
+        let before = before.replace("VaucherMaster", KeyTitle::VOUCHER_MASTER);
         let before: serde_yaml::Value = serde_yaml::from_str(&before).unwrap();
         let after: serde_yaml::Value = serde_yaml::from_str(&after).unwrap();
 
         assert_eq!(after["secret_keys"], before["secret_keys"]);
         for title in KeyTitle::PREDEFINED_ZK {
             let public_key = &after["public_keys"][title];
-            assert_eq!(public_key.as_str(), Some(&*keystore.get(title).unwrap().0));
+            assert_eq!(
+                public_key.as_str(),
+                Some(&*keystore.get(title).unwrap().1.key_id())
+            );
             assert_ne!(public_key, &before["public_keys"][title]);
         }
         for title in KeyTitle::PREDEFINED_ED25519 {

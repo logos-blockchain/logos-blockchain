@@ -15,7 +15,11 @@ use lb_node::{
     },
 };
 
-use crate::{GeneralConfig, consensus::GeneralConsensusConfig, kms::key_id_for_preload_backend};
+use crate::{
+    GeneralConfig,
+    consensus::GeneralConsensusConfig,
+    kms::{VOUCHER_MASTER_KEY_ID, key_id_for_preload_backend},
+};
 
 /// Builds the node user configuration from generated deployment material.
 ///
@@ -103,7 +107,7 @@ fn create_wallet_config(
     .collect();
 
     let mut config = WalletConfig::with_required_values(WalletConfigRequiredValues {
-        voucher_master_key_id: key_id_for_preload_backend(&Key::Zk(consensus.known_key.clone())),
+        voucher_master_key_id: VOUCHER_MASTER_KEY_ID.to_owned(),
     });
     config.known_keys = known_keys;
     config

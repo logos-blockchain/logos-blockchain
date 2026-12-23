@@ -356,7 +356,7 @@ mod test {
             .to_str()
             .expect("Key id should be valid UTF-8")
             .to_owned();
-        assert_ne!(key_id, "");
+        assert_eq!(key_id, "GeneratedKey");
         assert!(unsafe { free_cstring(result.value) }.is_ok());
 
         // add-key

@@ -7,12 +7,9 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use lb_groth16::fr_to_bytes;
 use lb_key_management_system_service::{
-    backend::preload::KeyId,
-    keys::{
-        Ed25519Key, Key, UnsecuredEd25519Key, UnsecuredZkKey, ZkKey, secured_key::SecuredKey as _,
-    },
+    backend::preload::{KeyId, PreloadKeyId as _},
+    keys::{Ed25519Key, Key, UnsecuredEd25519Key, UnsecuredZkKey, ZkKey},
 };
 use lb_utils::yaml::merge;
 use num_bigint::BigUint;
@@ -38,7 +35,8 @@ impl KeyTitle {
     pub const NETWORK_SWARM: &str = "NetworkSwarm";
     pub const POW_CLAIM: &str = "PoWClaim";
     pub const SDP_FUNDING: &str = "SdpFunding";
-    pub const VAUCHER_MASTER: &str = "VaucherMaster";
+    pub const VOUCHER_MASTER: &str = "VoucherMaster";
+    const LEGACY_VOUCHER_MASTER: &str = "VaucherMaster";
     pub const STAKE: &str = "Stake";
 
     pub const PREDEFINED_ED25519: [&'static str; 2] = [Self::BLEND_SIGNING, Self::NETWORK_SWARM];
@@ -47,7 +45,7 @@ impl KeyTitle {
         Self::LEADER_FUNDING,
         Self::POW_CLAIM,
         Self::SDP_FUNDING,
-        Self::VAUCHER_MASTER,
+        Self::VOUCHER_MASTER,
         Self::STAKE,
     ];
 }
@@ -98,7 +96,11 @@ impl Keystore {
             );
         }
         let yaml = std::io::read_to_string(&file).map_err(read_error)?;
-        Ok(serde_yaml::from_str(&yaml)?)
+        let mut keystore: Self = serde_yaml::from_str(&yaml)?;
+        if let Some((_, key)) = keystore.remove(KeyTitle::LEGACY_VOUCHER_MASTER) {
+            keystore.set(KeyTitle::VOUCHER_MASTER, key);
+        }
+        Ok(keystore)
     }
 
     /// Writes the keystore to `path`. A new keystore is created for its owner
@@ -119,7 +121,7 @@ impl Keystore {
     fn derive_public_keys(&self) -> HashMap<KeyTitle, KeyId> {
         self.secret_keys
             .iter()
-            .map(|(title, key)| (title.clone(), key_id(key)))
+            .map(|(title, key)| (title.clone(), key.key_id()))
             .collect()
     }
 
@@ -193,7 +195,7 @@ impl Keystore {
         let (blend_zk_key_id, _) = self.get_required(KeyTitle::BLEND_ZK)?;
         let (_, leader_funding_key) = self.get_zk(KeyTitle::LEADER_FUNDING)?;
         let (_, sdp_funding_key) = self.get_zk(KeyTitle::SDP_FUNDING)?;
-        let (voucher_master_key_id, _) = self.get_required(KeyTitle::VAUCHER_MASTER)?;
+        let (voucher_master_key_id, _) = self.get_required(KeyTitle::VOUCHER_MASTER)?;
         let (_, pow_claim_key) = self.get_zk(KeyTitle::POW_CLAIM)?;
 
         let values = [
@@ -251,7 +253,7 @@ impl Keystore {
 
     pub fn set(&mut self, name: impl Into<KeyTitle>, key: Key) {
         let key_name = name.into();
-        self.public_keys.insert(key_name.clone(), key_id(&key));
+        self.public_keys.insert(key_name.clone(), key.key_id());
         self.secret_keys.insert(key_name, key);
     }
 
@@ -259,7 +261,7 @@ impl Keystore {
     pub fn get(&self, name: impl Into<KeyTitle>) -> Option<(KeyId, &Key)> {
         self.secret_keys
             .get_key_value(&name.into())
-            .map(|(_, v)| (key_id(v), v))
+            .map(|(title, v)| (title.0.clone(), v))
     }
 
     fn get_required(&self, title: &str) -> Result<(KeyId, &Key), KeystoreError> {
@@ -272,7 +274,9 @@ impl Keystore {
     }
 
     pub fn get_all(&self) -> impl Iterator<Item = (KeyId, &Key)> {
-        self.secret_keys.values().map(|key| (key_id(key), key))
+        self.secret_keys
+            .iter()
+            .map(|(title, key)| (title.0.clone(), key))
     }
 
     pub fn get_ed25519(
@@ -307,12 +311,11 @@ impl Keystore {
 
     pub fn get_all_zk(&self) -> impl Iterator<Item = (KeyId, UnsecuredZkKey)> + '_ {
         self.secret_keys
-            .values()
-            .filter_map(|generic_key| match generic_key {
+            .iter()
+            .filter_map(|(title, generic_key)| match generic_key {
                 Key::Zk(inner_key) => {
-                    let id = key_id(generic_key);
                     let unsecured = inner_key.clone().into_unsecured();
-                    Some((id, unsecured))
+                    Some((title.0.clone(), unsecured))
                 }
                 Key::Ed25519(_) => None,
             })
@@ -324,7 +327,7 @@ impl Keystore {
         let unsecured = secure_key.clone().into_unsecured();
 
         self.set(title.clone(), Key::Ed25519(secure_key));
-        (key_id(&self.secret_keys[&title]), unsecured)
+        (title.0, unsecured)
     }
 
     pub fn generate_zk(&mut self, title: impl Into<KeyTitle>) -> (KeyId, UnsecuredZkKey) {
@@ -333,13 +336,13 @@ impl Keystore {
         let unsecured = secure_key.clone().into_unsecured();
 
         self.set(title.clone(), Key::Zk(secure_key));
-        (key_id(&self.secret_keys[&title]), unsecured)
+        (title.0, unsecured)
     }
 
     pub fn remove(&mut self, title: impl Into<KeyTitle>) -> Option<(KeyId, Key)> {
         let title = title.into();
         self.public_keys.remove(&title);
-        self.secret_keys.remove(&title).map(|v| (key_id(&v), v))
+        self.secret_keys.remove(&title).map(|v| (title.0, v))
     }
 }
 
@@ -369,14 +372,6 @@ fn nested(path: &str, value: Value) -> Value {
     })
 }
 
-fn key_id(key: &Key) -> KeyId {
-    let key_id_bytes = match key {
-        Key::Ed25519(ed25519_secret_key) => ed25519_secret_key.as_public_key().to_bytes(),
-        Key::Zk(zk_secret_key) => fr_to_bytes(zk_secret_key.as_public_key().as_fr()),
-    };
-    hex::encode(key_id_bytes)
-}
-
 fn generate_zk_key_from_random_bytes() -> ZkKey {
     let mut bytes = [0u8; 32];
     rand::Rng::fill_bytes(&mut UnwrapErr(SysRng), &mut bytes);
@@ -397,6 +392,21 @@ mod tests {
         let mode = Mode::from_raw_mode(rustix::fs::stat(&path).unwrap().st_mode);
         assert_eq!(mode, Mode::RUSR | Mode::WUSR);
         Keystore::load(&path).unwrap();
+    }
+
+    #[test]
+    fn load_renames_the_misspelt_voucher_master_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keystore.yaml");
+        let mut keystore = Keystore::default();
+        let (_, voucher_master) = keystore.remove(KeyTitle::VOUCHER_MASTER).unwrap();
+        keystore.set(KeyTitle::LEGACY_VOUCHER_MASTER, voucher_master.clone());
+        keystore.save(&path).unwrap();
+
+        let loaded = Keystore::load(&path).unwrap();
+        let (_, key) = loaded.get(KeyTitle::VOUCHER_MASTER).unwrap();
+        assert_eq!(key.key_id(), voucher_master.key_id());
+        assert!(loaded.get(KeyTitle::LEGACY_VOUCHER_MASTER).is_none());
     }
 
     #[test]
@@ -448,7 +458,7 @@ mod tests {
 
         assert_eq!(public_keys.len(), keystore.secret_keys.len());
         for (title, key) in &keystore.secret_keys {
-            assert_eq!(public_keys.get(title), Some(&key_id(key)));
+            assert_eq!(public_keys.get(title), Some(&key.key_id()));
         }
     }
 

@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use clap::{Parser, Subcommand};
 use lb_utils::yaml::{OnUnknownKeys, deserialize_value_at_path};
 use libp2p::Multiaddr;
@@ -284,6 +284,7 @@ pub fn build_run_config(user_config: UserConfig, args: CliArgs) -> Result<RunCon
     let run_config = apply_cli_args(user_config, args)?;
     check_leader_funding_key(&run_config.user)?;
     check_pow_claim_targets(&run_config.user)?;
+    run_config.user.resolve_keys().map_err(|e| anyhow!(e))?;
     Ok(run_config)
 }
 

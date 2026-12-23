@@ -154,10 +154,14 @@ mod tests {
     use core::time::Duration;
 
     use ConfigVersion::{Master, Release};
+    use lb_key_management_system_service::{
+        backend::preload::PreloadKeyId as _,
+        keys::{Key, kdf_public_key},
+    };
     use rustix::fs::Mode;
 
     use super::*;
-    use crate::UserConfig;
+    use crate::{UserConfig, config::keystore::KeyTitle};
 
     /// The config and the keystore the 0.3.2 release's `init-config -p
     /// <peer>` wrote, as two documents.
@@ -201,6 +205,27 @@ mod tests {
         );
         assert_eq!(loaded.api.backend.timeout, Duration::from_secs(30));
         assert_eq!(loaded.tracing.logger.file.unwrap().prefix, None);
+
+        assert_eq!(
+            loaded.wallet.voucher_master_key_id,
+            KeyTitle::VOUCHER_MASTER
+        );
+        let keystore = Keystore::load(&keystore_path).unwrap();
+        let Some((_, Key::Zk(voucher_master))) = keystore.get(KeyTitle::VOUCHER_MASTER) else {
+            panic!("no voucher master key");
+        };
+        assert_eq!(
+            kdf_public_key(voucher_master.as_fr()).key_id(),
+            "84b8b3ca0aeccd66c797d53e0605c4460f248a43ca3de5e91e588984153d4f1c"
+        );
+        assert!(keystore.get("VaucherMaster").is_none());
+        assert!(
+            loaded
+                .kms
+                .backend
+                .keys
+                .contains_key(KeyTitle::VOUCHER_MASTER)
+        );
 
         // Upgraded, it loads as it is.
         UserConfig::load(&path).unwrap();

@@ -1,13 +1,10 @@
-use lb_config::kms::key_id_for_preload_backend;
+use lb_config::kms::create_kms_config;
 use lb_core::mantle::GenesisTime;
-use lb_key_management_system_service::keys::Key;
 use lb_libp2p::Multiaddr;
-use lb_node::config::KmsConfig;
 use thiserror::Error;
 
 use super::node_configs::{
     self, GeneralConfig as Config,
-    blend::GeneralBlendConfig,
     consensus::{GeneralConsensusConfig, SHORT_PROLONGED_BOOTSTRAP_PERIOD},
     network::NetworkParams,
     sdp::GeneralSdpConfig,
@@ -62,7 +59,7 @@ pub fn create_node_config_for_node(
         .next()
         .ok_or(DynamicConfigBuildError::Tracing)?;
 
-    let kms_config = build_kms_config_for_node(&blend_config, &consensus_config);
+    let kms_config = create_kms_config(&blend_config, &consensus_config);
 
     Ok(Config {
         consensus_config,
@@ -88,36 +85,4 @@ fn build_consensus_config_for_node(
         genesis_time,
     );
     configs.pop().ok_or(DynamicConfigBuildError::Consensus)
-}
-
-fn build_kms_config_for_node(
-    blend_config: &GeneralBlendConfig,
-    consensus_config: &GeneralConsensusConfig,
-) -> KmsConfig {
-    let (blend_conf, private_key, secret_zk_key) = blend_config;
-
-    KmsConfig {
-        backend: lb_node::config::kms::serde::PreloadKmsBackendSettings {
-            keys: [
-                (
-                    blend_conf.non_ephemeral_signing_key_id.clone(),
-                    Key::Ed25519(private_key.clone()),
-                ),
-                (
-                    blend_conf.core.zk.secret_key_kms_id.clone(),
-                    Key::Zk(secret_zk_key.clone()),
-                ),
-                (
-                    key_id_for_preload_backend(&Key::Zk(consensus_config.known_key.clone())),
-                    Key::Zk(consensus_config.known_key.clone()),
-                ),
-                (
-                    key_id_for_preload_backend(&Key::Zk(consensus_config.funding_sk.clone())),
-                    Key::Zk(consensus_config.funding_sk.clone()),
-                ),
-            ]
-            .into(),
-        },
-        ..KmsConfig::default()
-    }
 }

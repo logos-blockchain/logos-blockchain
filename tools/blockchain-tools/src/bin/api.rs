@@ -163,19 +163,17 @@ async fn validate_config_values(
 }
 
 fn extract_blend_zk_key(config: &UserConfig) -> Result<ZkPublicKey> {
-    let (zk_public_key_id, zk_public_key) = config
+    let zk_public_key = config
         .blend_zk_key()
         .map_err(|e| anyhow!(e))
         .with_context(|| "Failed to extract zk ID from provided config.")?;
-    let Some(wallet_key) = config.wallet.known_keys.get(&zk_public_key_id) else {
-        bail!(
-            "ZK ID '{zk_public_key_id}' extracted from config was not found in wallet known keys"
-        );
-    };
-    if wallet_key != &zk_public_key {
-        bail!(
-            "ZK ID '{zk_public_key_id}' extracted from config does not match the corresponding public key in wallet known keys"
-        );
+    if !config
+        .wallet
+        .known_keys
+        .values()
+        .any(|pk| *pk == zk_public_key)
+    {
+        bail!("The blend ZK key of the config was not found in wallet known keys");
     }
     Ok(zk_public_key)
 }

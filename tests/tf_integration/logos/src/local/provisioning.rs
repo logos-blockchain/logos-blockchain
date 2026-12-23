@@ -10,7 +10,7 @@ use std::{
 use async_trait::async_trait;
 use config::{api, mempool, sdp, state, storage, wallet};
 use flate2::read::GzDecoder;
-use lb_config::kms::key_id_for_preload_backend;
+use lb_config::kms::{VOUCHER_MASTER_KEY_ID, key_id_for_preload_backend};
 use lb_core::mantle;
 use lb_key_management_system_service::keys::{Key, secured_key::SecuredKey as _};
 use lb_libp2p::Multiaddr;
@@ -773,9 +773,7 @@ fn build_run_config(config: Config, deployment_settings: &DeploymentSettings) ->
             wallet::serde::Config {
                 known_keys,
                 ..wallet::serde::Config::with_required_values(wallet::serde::RequiredValues {
-                    voucher_master_key_id: key_id_for_preload_backend(&Key::Zk(
-                        config.consensus_config.known_key.clone(),
-                    )),
+                    voucher_master_key_id: VOUCHER_MASTER_KEY_ID.to_owned(),
                 })
             }
         },

@@ -8,8 +8,8 @@ use clap::{Parser, ValueEnum, builder::OsStr};
 use lb_core::sdp::{ProviderId, ServiceType};
 use lb_groth16::fr_from_bytes;
 use lb_key_management_system_service::{
-    backend::preload::KeyId,
-    keys::{Key, UnsecuredZkKey, ZkPublicKey, kdf_public_key},
+    backend::preload::{KeyId, PreloadKeyId as _, key_of},
+    keys::{Ed25519Key, Key, UnsecuredZkKey, ZkKey, ZkPublicKey, kdf_public_key},
 };
 use lb_libp2p::{Multiaddr, ed25519::SecretKey};
 use lb_sdp_service::ProviderIdentity;
@@ -326,15 +326,8 @@ impl UserConfig {
 
     pub fn blend_provider_id(&self) -> Result<ProviderId, String> {
         let key_id = &self.blend.non_ephemeral_signing_key_id;
-        let Some(key) = self.kms.backend.keys.get(key_id) else {
-            return Err(format!(
-                "Blend non-ephemeral signing key '{key_id}' not found in KMS"
-            ));
-        };
-        let Key::Ed25519(secret_key) = key else {
-            return Err("Blend non-ephemeral signing key must be Ed25519".to_owned());
-        };
-        Ok(ProviderId(secret_key.public_key()))
+        let key = self.kms_ed25519_key(key_id, "Blend non-ephemeral signing key")?;
+        Ok(ProviderId(key.public_key()))
     }
 
     pub fn blend_provider_identity(&self) -> Result<ProviderIdentity, String> {
@@ -345,15 +338,11 @@ impl UserConfig {
         })
     }
 
-    pub fn blend_zk_key(&self) -> Result<(String, ZkPublicKey), String> {
-        let key_id = &self.blend.core.zk.secret_key_kms_id;
-        let Some(key) = self.kms.backend.keys.get(key_id) else {
-            return Err(format!("Blend ZK signing key '{key_id}' not found in KMS"));
-        };
-        let Key::Zk(secret_key) = key else {
-            return Err("Blend ZK signing key must be Zk".to_owned());
-        };
-        Ok((key_id.to_owned(), secret_key.to_public_key()))
+    pub fn blend_zk_key(&self) -> Result<ZkPublicKey, String> {
+        self.kms_zk_public_key(
+            &self.blend.core.zk.secret_key_kms_id,
+            "Blend ZK signing key",
+        )
     }
 
     /// The `zk_id` of the Blend key, `zkhash(KDF, core_sk)`, which the node
@@ -361,11 +350,51 @@ impl UserConfig {
     /// the notes of the key, which `blend_zk_key` gives.
     pub fn blend_zk_id(&self) -> Result<ZkPublicKey, String> {
         let key_id = &self.blend.core.zk.secret_key_kms_id;
-        let Some(Key::Zk(secret_key)) = self.kms.backend.keys.get(key_id) else {
-            return Err(format!("Blend ZK key '{key_id}' not found in KMS"));
-        };
-        Ok(kdf_public_key(secret_key.as_fr()))
+        self.kms_zk_key(key_id, "Blend ZK signing key")
+            .map(|key| kdf_public_key(key.as_fr()))
     }
+
+    pub fn resolve_keys(&self) -> Result<ResolvedKeys, String> {
+        let keys = &self.kms.backend.keys;
+        if let Some((id, _)) = keys.iter().find(|(id, key)| {
+            key.key_id() != **id && keys.values().any(|other| other.key_id() == **id)
+        }) {
+            return Err(format!(
+                "KMS key id '{id}' is the public key of another key"
+            ));
+        }
+        self.kms_zk_public_key(&self.wallet.voucher_master_key_id, "Voucher master key")?;
+        Ok(ResolvedKeys {
+            provider_identity: self.blend_provider_identity()?,
+        })
+    }
+
+    fn kms_key(&self, key_id: &str, name: &str) -> Result<&Key, String> {
+        key_of(&self.kms.backend.keys, key_id)
+            .ok_or_else(|| format!("{name} '{key_id}' not found in KMS"))
+    }
+
+    fn kms_zk_public_key(&self, key_id: &str, name: &str) -> Result<ZkPublicKey, String> {
+        self.kms_zk_key(key_id, name).map(ZkKey::to_public_key)
+    }
+
+    fn kms_zk_key(&self, key_id: &str, name: &str) -> Result<&ZkKey, String> {
+        match self.kms_key(key_id, name)? {
+            Key::Zk(key) => Ok(key),
+            Key::Ed25519(_) => Err(format!("{name} '{key_id}' must be Zk")),
+        }
+    }
+
+    fn kms_ed25519_key(&self, key_id: &str, name: &str) -> Result<&Ed25519Key, String> {
+        match self.kms_key(key_id, name)? {
+            Key::Ed25519(key) => Ok(key),
+            Key::Zk(_) => Err(format!("{name} '{key_id}' must be Ed25519")),
+        }
+    }
+}
+
+pub struct ResolvedKeys {
+    pub provider_identity: ProviderIdentity,
 }
 
 #[derive(ValueEnum, Clone, Debug, Default)]
