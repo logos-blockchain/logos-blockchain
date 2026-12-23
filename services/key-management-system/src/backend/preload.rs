@@ -2,14 +2,40 @@
 //! are preloaded from config file.
 use std::collections::HashMap;
 
+use lb_groth16::fr_to_bytes;
 use lb_key_management_system_keys::keys::{
-    Key, KeyOperators, errors::KeyError, secured_key::SecuredKey,
+    Ed25519PublicKey, Key, KeyOperators, ZkPublicKey, errors::KeyError, secured_key::SecuredKey,
 };
 use serde::Deserialize;
 
 use crate::backend::KMSBackend;
 
 pub type KeyId = String;
+
+pub trait PreloadKeyId {
+    fn key_id(&self) -> KeyId;
+}
+
+impl PreloadKeyId for Ed25519PublicKey {
+    fn key_id(&self) -> KeyId {
+        hex::encode(self.to_bytes())
+    }
+}
+
+impl PreloadKeyId for ZkPublicKey {
+    fn key_id(&self) -> KeyId {
+        hex::encode(fr_to_bytes(self.as_fr()))
+    }
+}
+
+impl PreloadKeyId for Key {
+    fn key_id(&self) -> KeyId {
+        match self {
+            Self::Ed25519(key) => key.as_public_key().key_id(),
+            Self::Zk(key) => key.as_public_key().key_id(),
+        }
+    }
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum PreloadBackendError {
