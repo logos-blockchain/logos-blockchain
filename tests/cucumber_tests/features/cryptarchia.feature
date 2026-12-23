@@ -7,7 +7,7 @@ Feature: Cryptarchia
     Then all nodes have at least 5 blocks and converged to within 1 blocks in 300 seconds
     Then I stop all nodes
 
-  @cryptarchia_ci
+  @cryptarchia_ci @gate_ci
   Scenario: Two nodes happy path
     Given I have a cluster with capacity of 2 nodes
     And I start node "NODE_1"
@@ -28,7 +28,7 @@ Feature: Cryptarchia
     Then all nodes have at least 2 blocks and converged to within 0 blocks in 300 seconds
     Then I stop all nodes
 
-  @cryptarchia_ci
+  @cryptarchia_ci @gate_ci
   Scenario: IBD staggered start
     Given I have a cluster with capacity of 5 nodes
     And no nodes are declared as blend providers
@@ -70,7 +70,7 @@ Feature: Cryptarchia
     Then all nodes share the same LIB at or above height 5 in 300 seconds
     Then I stop all nodes
 
-  @cryptarchia_ci @cryptarchia_recovery
+  @cryptarchia_ci @cryptarchia_recovery @gate_ci
   Scenario: A node recovers the canonical history after switching forks
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |

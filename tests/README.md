@@ -34,7 +34,12 @@ gh workflow run end-to-end-integration-tests.yml --ref "$(git branch --show-curr
 
 Check the run's commit SHA. Request a new run after pushing changes. **Cucumber manual result**
 and **E2E manual result** pass when one OS completes the suite. Check the individual jobs for
-OS-specific results. The merge queue still runs both suites on the merge commit.
+OS-specific results. On the merge commit the merge queue runs the E2E suite and the Cucumber
+scenarios tagged `@gate_ci`. The full Cucumber suite runs nightly on `master`. A failed night opens
+the issue `[CI GENERATED] Nightly Cucumber failed`, or comments on it while it is open.
+
+Tag a Cucumber scenario `@gate_ci` only when it is the main flow of its area. A scenario without
+the tag runs nightly and by request.
 
 ## Setup and Usage (using Docker)
 

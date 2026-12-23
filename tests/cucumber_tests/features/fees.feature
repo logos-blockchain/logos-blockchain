@@ -88,7 +88,7 @@ Feature: Fees
   # The fee rule at its exact boundary: balance == fee is included and
   # debited precisely; one unit short is never included (and today is
   # silently dropped, with no rejection signal to the user).
-  @fees_ci
+  @fees_ci @gate_ci
   Scenario: Mandatory fee is charged exactly and an underfunded transaction is never included
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
