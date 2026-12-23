@@ -152,7 +152,7 @@ async fn validate_config_values(
     node_address: Url,
     config: &UserConfig,
 ) -> Result<()> {
-    let sdp_wallet_funding_pk = config.sdp.wallet.funding_pk;
+    let sdp_wallet_funding_pk = config.sdp_funding_pk().map_err(|e| anyhow!(e))?;
     verify_sdp_wallet_funding_pk_balance(client, node_address, sdp_wallet_funding_pk)
         .await
         .context("Failed to verify balance for SDP wallet funding key")?;
@@ -163,19 +163,10 @@ async fn validate_config_values(
 }
 
 fn extract_blend_zk_key(config: &UserConfig) -> Result<ZkPublicKey> {
-    let zk_public_key = config
+    config
         .blend_zk_key()
         .map_err(|e| anyhow!(e))
-        .with_context(|| "Failed to extract zk ID from provided config.")?;
-    if !config
-        .wallet
-        .known_keys
-        .values()
-        .any(|pk| *pk == zk_public_key)
-    {
-        bail!("The blend ZK key of the config was not found in wallet known keys");
-    }
-    Ok(zk_public_key)
+        .with_context(|| "Failed to extract zk ID from provided config.")
 }
 
 async fn verify_sdp_wallet_funding_pk_balance(

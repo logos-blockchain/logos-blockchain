@@ -428,8 +428,8 @@ where
         let key = hex::encode(fr_to_bytes(note_pk.as_fr()));
         return Err(SdpError::Other(
             format!(
-                "Blend note key {key} is missing from the node wallet. Add it to \
-                 `wallet.known_keys` before joining as core."
+                "Blend note key {key} is missing from the node wallet. Add its secret key \
+                 to `kms.backend.keys` before joining as core."
             )
             .into(),
         ));

@@ -1,3 +1,4 @@
+use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_sdp_service::{
     ActiveMessageTrackerConfig, ProviderIdentity, SdpSettings, wallet::SdpWalletConfig,
 };
@@ -16,12 +17,13 @@ impl ServiceConfig {
     pub fn into_sdp_service_settings(
         self,
         provider_identity: ProviderIdentity,
+        funding_pk: ZkPublicKey,
         recovery_data: RecoveryData,
     ) -> SdpSettings {
         SdpSettings {
             provider_identity,
             wallet_config: SdpWalletConfig {
-                funding_pk: self.user.wallet.funding_pk,
+                funding_pk,
                 max_tx_fee: self.user.wallet.max_tx_fee,
             },
             active_message_tracker: ActiveMessageTrackerConfig {

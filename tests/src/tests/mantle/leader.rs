@@ -3,9 +3,12 @@ use std::{num::NonZero, path::PathBuf, time::Duration};
 use lb_api_common::bodies::wallet::{
     balance::WalletBalanceResponseBody, transfer_funds::WalletTransferFundsRequestBody,
 };
-use lb_config::consensus::LEPTA_PER_LOGOS;
+use lb_config::{consensus::LEPTA_PER_LOGOS, kms::key_id_for_preload_backend};
 use lb_groth16::fr_to_bytes;
-use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_key_management_system_service::{
+    backend::preload::KeyId,
+    keys::{ZkKey, ZkPublicKey},
+};
 use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
 use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, NodeHttpClient, TopologyConfig as TfTopologyConfig,
@@ -118,7 +121,7 @@ async fn wait_for_balance_above(
     .unwrap_or_else(|_| panic!("the leader's wallet balance should grow above {before}"));
 }
 
-fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConfig {
+fn test_config(mut config: RunConfig, leader_funding_key_id: KeyId) -> RunConfig {
     config
         .deployment
         .update_genesis_era_parameters(|parameters| {
@@ -137,7 +140,7 @@ fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConf
             parameters.cryptarchia.uncle_reference_window_in_block = 1;
         })
         .expect("The changed deployment must be valid.");
-    config.user.cryptarchia.leader.wallet.funding_pk = leader_funding_pk;
+    config.user.cryptarchia.leader.wallet.funding_key_id = leader_funding_key_id;
 
     config
 }
@@ -150,7 +153,9 @@ async fn setup_test_nodes(
     ZkPublicKey,
     ZkPublicKey,
 ) {
-    let (wallet_config, leader_funding_pk, payer_pk) = leader_funding_wallet_config();
+    let (wallet_config, leader_funding_sk, payer_pk) = leader_funding_wallet_config();
+    let leader_funding_pk = leader_funding_sk.to_public_key();
+    let leader_funding_key_id = key_id_for_preload_backend(&leader_funding_sk.into());
     let (base, nodes) = start_local_manual_cluster_with_layout(
         "leader-claim",
         "mantle-leader",
@@ -162,7 +167,7 @@ async fn setup_test_nodes(
         .with_wallet_config(wallet_config),
         NODE_COUNT,
         ManualNodeLayout::SelectNodeSeed(0),
-        move |config| Ok::<_, DynError>(test_config(config, leader_funding_pk)),
+        move |config| Ok::<_, DynError>(test_config(config, leader_funding_key_id.clone())),
         Some(PathBuf::from(E2E_ARTIFACTS_DIR)),
     )
     .await;
@@ -170,10 +175,9 @@ async fn setup_test_nodes(
     (base, nodes, leader_funding_pk, payer_pk)
 }
 
-fn leader_funding_wallet_config() -> (WalletConfig, ZkPublicKey, ZkPublicKey) {
+fn leader_funding_wallet_config() -> (WalletConfig, ZkKey, ZkPublicKey) {
     let account = WalletAccount::deterministic(42, 100_000 * LEPTA_PER_LOGOS, false)
         .expect("leader funding account should be valid");
-    let funding_pk = account.public_key();
     let payer = WalletAccount::deterministic(43, 100_000 * LEPTA_PER_LOGOS, false)
         .expect("payer account should be valid");
     let payer_pk = payer.public_key();
@@ -190,5 +194,5 @@ fn leader_funding_wallet_config() -> (WalletConfig, ZkPublicKey, ZkPublicKey) {
         .chain([payer])
         .collect();
 
-    (WalletConfig::new(accounts), funding_pk, payer_pk)
+    (WalletConfig::new(accounts), account.secret_key, payer_pk)
 }

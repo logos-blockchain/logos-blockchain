@@ -84,9 +84,12 @@ async fn start(
 }
 
 fn paying(mut config: RunConfig, target: Option<ZkPublicKey>) -> RunConfig {
-    let public_key = target.unwrap_or(config.user.cryptarchia.leader.wallet.funding_pk);
+    let key_id = target
+        .is_none()
+        .then(|| config.user.cryptarchia.leader.wallet.funding_key_id.clone());
     config.user.pow.auto_claim.targets = vec![ClaimTarget {
-        public_key,
+        key_id,
+        public_key: target,
         threshold: 1,
     }];
     config

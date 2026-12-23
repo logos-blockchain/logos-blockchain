@@ -32,7 +32,7 @@ use anyhow::{Context as _, Result, anyhow};
 use jiff::fmt::friendly::SpanPrinter;
 use lb_key_management_system_service::{
     backend::preload::{KeyId, PreloadKeyId as _},
-    keys::{Key, kdf_public_key},
+    keys::{Key, ZkPublicKey, kdf_public_key},
 };
 use lb_tracing::filter::envfilter::default_envfilter_config;
 use lb_utils::yaml::merge;
@@ -312,14 +312,41 @@ fn translate_keys(config: &mut Value, keystore: Option<&Keystore>) -> Result<()>
         );
     }
 
-    if let Some(known_keys) = mapping_at(config, &["wallet", "known_keys"]) {
-        *known_keys = mem::take(known_keys)
-            .into_iter()
-            .map(|(id, pk)| {
-                let title = id.as_str().and_then(|id| titles.get(id)).cloned();
-                (title.map_or(id, Value::from), pk)
-            })
-            .collect();
+    let id_of = |pk: Value| -> Result<Option<String>> {
+        let pk = ZkPublicKey::deserialize(pk)?.key_id();
+        Ok(titles.get(&pk).or_else(|| kms_ids.get(&pk)).cloned())
+    };
+    for section in [&["cryptarchia", "leader", "wallet"][..], &["sdp", "wallet"]] {
+        if let Some(wallet) = mapping_at(config, section)
+            && let Some(pk) = wallet.remove("funding_pk")
+        {
+            let field = format!("{}.funding_pk", section.join("."));
+            let id = id_of(pk)
+                .with_context(|| format!("reading `{field}`"))?
+                .ok_or_else(|| {
+                    anyhow!("`{field}` is not a key of the keystore or of `kms.backend.keys`")
+                })?;
+            wallet.insert("funding_key_id".into(), id.into());
+        }
+    }
+    if let Some(wallet) = mapping_at(config, &["wallet"]) {
+        wallet.remove("known_keys");
+    }
+    name_claim_targets(config, &titles)
+}
+
+fn name_claim_targets(config: &mut Value, titles: &BTreeMap<String, String>) -> Result<()> {
+    if let Some(Value::Sequence(targets)) = mapping_at(config, &["pow", "auto_claim"])
+        .and_then(|auto_claim| auto_claim.get_mut("targets"))
+    {
+        for target in targets.iter_mut().filter_map(Value::as_mapping_mut) {
+            if let Some(pk) = target.get("public_key")
+                && let Some(title) = titles.get(&ZkPublicKey::deserialize(pk.clone())?.key_id())
+            {
+                target.remove("public_key");
+                target.insert("key_id".into(), title.clone().into());
+            }
+        }
     }
     Ok(())
 }
@@ -406,6 +433,7 @@ fn drop_built_in_log_filter(config: &mut Value) {
 
 #[cfg(test)]
 mod tests {
+    use lb_groth16::Fr;
     use lb_key_management_system_service::keys::{Ed25519Key, ZkKey};
     use num_bigint::BigUint;
     use serde::Serialize;
@@ -517,47 +545,64 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
         let extra_pk = extra_sk.to_public_key();
         let extra = Key::Zk(extra_sk);
         let extra_id = extra.key_id();
+        let watched = ZkPublicKey::new(Fr::from(9u64));
         let (_, leader) = keystore.get(KeyTitle::LEADER_FUNDING).unwrap();
         let leader_id = leader.key_id();
         let mut config = yaml(&format!(
             "
 network: {{backend: {{swarm: {{node_key: {node_key}}}}}}}
-blend: {{non_ephemeral_signing_key_id: {extra_id}, core: {{zk: {{secret_key_kms_id: {leader_id}}}}}}}
+blend: {{core: {{zk: {{secret_key_kms_id: {leader_id}}}}}}}
 kms: {{backend: {{keys: {{{extra_id}: !Zk {extra}, {leader_id}: !Zk {leader}, copy: !Zk {leader}}}}}}}
+cryptarchia: {{leader: {{wallet: {{funding_pk: {extra_pk}}}}}}}
+sdp: {{wallet: {{funding_pk: {sdp_pk}}}}}
 wallet:
   voucher_master_key_id: copy
-  known_keys: {{{extra_id}: {extra_pk}, {leader_id}: {leader_pk}, copy: {leader_pk}}}
+  known_keys: {{{extra_id}: {extra_pk}, copy: {leader_pk}, gone: {watched}}}
+pow: {{auto_claim: {{targets: [{{public_key: {watched}, threshold: 1}}, {{public_key: {pow_pk}}}]}}}}
 ",
             node_key = text(Key::Ed25519(Ed25519Key::from_bytes(network_key.as_bytes()))),
             extra = text(&extra),
             leader = text(leader),
             extra_pk = text(extra_pk),
+            sdp_pk = text(zk_pk(KeyTitle::SDP_FUNDING)),
             leader_pk = text(zk_pk(KeyTitle::LEADER_FUNDING)),
+            watched = text(watched),
+            pow_pk = text(zk_pk(KeyTitle::POW_CLAIM)),
         ));
-        let original = config.clone();
         migrate(&mut config, Some(&keystore)).unwrap();
         assert_eq!(
             config,
             yaml(&format!(
                 "
 network: {{backend: {{swarm: {{node_key_id: NetworkSwarm}}}}}}
-blend: {{non_ephemeral_signing_key_id: {extra_id}, core: {{zk: {{secret_key_kms_id: LeaderFunding}}}}}}
+blend: {{core: {{zk: {{secret_key_kms_id: LeaderFunding}}}}}}
 kms: {{backend: {{keys: {{{extra_id}: !Zk {extra}, copy: !Zk {leader}}}}}}}
+cryptarchia: {{leader: {{wallet: {{funding_key_id: {extra_id}}}}}}}
+sdp: {{wallet: {{funding_key_id: SdpFunding}}}}
 wallet:
   voucher_master_key_id: copy
-  known_keys: {{{extra_id}: {extra_pk}, LeaderFunding: {leader_pk}, copy: {leader_pk}}}
+pow: {{auto_claim: {{targets: [{{public_key: {watched}, threshold: 1}}, {{key_id: PoWClaim}}]}}}}
 ",
                 extra = text(&extra),
                 leader = text(leader),
-                extra_pk = text(extra_pk),
-                leader_pk = text(zk_pk(KeyTitle::LEADER_FUNDING)),
+                watched = text(watched),
             ))
         );
         let upgraded = config.clone();
         migrate(&mut config, Some(&keystore)).unwrap();
         assert_eq!(config, upgraded);
 
-        let mut config = original.clone();
+        let mut config = yaml(&format!(
+            "
+network: {{backend: {{swarm: {{node_key: {node_key}}}}}}}
+blend: {{non_ephemeral_signing_key_id: {extra_id}}}
+kms: {{backend: {{keys: {{{extra_id}: !Zk {extra}}}}}}}
+wallet: {{known_keys: {{{extra_id}: {extra_pk}}}}}
+",
+            node_key = text(Key::Ed25519(Ed25519Key::from_bytes(network_key.as_bytes()))),
+            extra = text(&extra),
+            extra_pk = text(extra_pk),
+        ));
         migrate(&mut config, None).unwrap();
         let network_key = Key::Ed25519(Ed25519Key::from_bytes(network_key.as_bytes()));
         let network_id = network_key.key_id();
@@ -569,8 +614,42 @@ wallet:
             config["kms"]["backend"]["keys"][network_id.as_str()],
             to_value(&network_key).unwrap()
         );
-        assert_eq!(config["blend"], original["blend"]);
-        assert_eq!(config["wallet"], original["wallet"]);
+        assert_eq!(
+            config["blend"]["non_ephemeral_signing_key_id"],
+            extra_id.as_str()
+        );
+        assert_eq!(config["wallet"], yaml("{}"));
+    }
+
+    #[test]
+    fn a_funding_key_held_under_an_alias_is_named_by_it() {
+        let key = ZkKey::from(BigUint::from(5u8));
+        let funding_pk = text(key.to_public_key());
+        let mut config = yaml(&format!(
+            "
+sdp: {{wallet: {{funding_pk: {funding_pk}}}}}
+kms: {{backend: {{keys: {{my-funds: !Zk {key}}}}}}}
+",
+            key = text(Key::Zk(key)),
+        ));
+        migrate(&mut config, Some(&Keystore::default())).unwrap();
+        assert_eq!(config["sdp"], yaml("wallet: {funding_key_id: my-funds}"));
+    }
+
+    #[test]
+    fn a_funding_key_the_node_does_not_hold_is_an_error() {
+        let keystore = Keystore::default();
+        let unknown = text(ZkPublicKey::new(Fr::from(9u64)));
+        for section in ["cryptarchia: {leader: {wallet: ", "sdp: {wallet: "] {
+            let closing = "}".repeat(section.matches('{').count());
+            let mut config = yaml(&format!("{section}{{funding_pk: {unknown}}}{closing}"));
+            let error = migrate(&mut config, Some(&keystore)).unwrap_err();
+            assert!(
+                format!("{error:?}")
+                    .contains("is not a key of the keystore or of `kms.backend.keys`"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

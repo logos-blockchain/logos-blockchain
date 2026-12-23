@@ -440,6 +440,17 @@ fn set_at_path(
     let rest = &path[1..];
     let is_last = rest.is_empty();
 
+    if segment == "-" && is_last {
+        if current.is_null() {
+            *current = YamlValue::Sequence(Vec::new());
+        }
+        let sequence = current
+            .as_sequence_mut()
+            .ok_or_else(|| invalid_path(full_path, "segment '-' expects a YAML sequence"))?;
+        sequence.push(value);
+        return Ok(());
+    }
+
     // A number indexes a sequence, unless it lands on a mapping, where it can
     // name an integer key (the first epoch in `eras.0.time`).
     if let Ok(index) = segment.parse::<usize>()
@@ -912,10 +923,10 @@ mod tests {
         set_user_config_override(
             &mut world,
             "test-step",
-            "cryptarchia.leader.wallet.funding_pk",
-            "hex(0000000000000000000000000000000000000000000000000000000000000000)",
+            "cryptarchia.leader.wallet.funding_key_id",
+            "custom-funding-key",
         )
-        .expect("zkpk hex string override");
+        .expect("funding_key_id string override");
 
         set_user_config_override(
             &mut world,
@@ -963,8 +974,8 @@ mod tests {
                 .expect("multiaddr"),
         );
         assert_eq!(
-            config.user.cryptarchia.leader.wallet.funding_pk,
-            lb_key_management_system_service::keys::ZkPublicKey::zero(),
+            config.user.cryptarchia.leader.wallet.funding_key_id,
+            "custom-funding-key",
         );
     }
 
@@ -1020,27 +1031,27 @@ mod tests {
 mod auto_claim_override_tests {
     use std::num::NonZeroU64;
 
-    use lb_node::config::UserConfig;
-    use lb_pow_service::{AutoClaimSettings, AutoClaimTick, ClaimTarget};
+    use lb_node::config::{
+        UserConfig,
+        pow::serde::{AutoClaimConfig, AutoClaimTick, ClaimTarget, TickUnit},
+    };
     use lb_testing_framework::configs::wallet::WalletAccount;
 
     use super::{ConfigOverride, apply_overrides};
 
-    /// The auto-claim configuration step stages a `pow.auto_claim` override
-    /// built from [`AutoClaimSettings`]. Patching it into a real user config
-    /// has to survive the YAML round-trip the override machinery performs,
-    /// so this pins the serialized shape against the config the node
-    /// actually parses — a mismatch here would only otherwise surface as a
-    /// node that fails to boot midway through the (slow) cucumber scenario.
     #[test]
     fn staged_auto_claim_override_round_trips_into_a_user_config() {
         let account = WalletAccount::deterministic(1, 0, true).expect("deterministic account");
-        let settings = AutoClaimSettings {
+        let settings = AutoClaimConfig {
             targets: vec![ClaimTarget {
-                public_key: account.public_key(),
+                key_id: None,
+                public_key: Some(account.public_key()),
                 threshold: 1_000_000_000,
             }],
-            tick: AutoClaimTick::Slots(NonZeroU64::new(1).expect("1 is non-zero")),
+            tick: AutoClaimTick {
+                unit: TickUnit::Slots,
+                value: NonZeroU64::new(1).expect("1 is non-zero"),
+            },
         };
         let value = serde_yaml::to_value(&settings).expect("settings should serialize");
 
@@ -1062,8 +1073,10 @@ mod auto_claim_override_tests {
         )
         .expect("auto-claim override should apply");
 
-        let applied: AutoClaimSettings = config.pow.auto_claim.into();
-        assert_eq!(applied.targets, settings.targets);
-        assert_eq!(applied.tick, settings.tick);
+        let targets = config.pow_claim_targets().expect("targets should resolve");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].public_key, account.public_key());
+        assert_eq!(targets[0].threshold, 1_000_000_000);
+        assert!(matches!(config.pow.auto_claim.tick.unit, TickUnit::Slots));
     }
 }

@@ -5,6 +5,7 @@ use lb_chain_network_service::network::adapters::libp2p::{
 };
 use lb_core::{block::genesis::GenesisBlock, sdp::ServiceParameters};
 use lb_cryptarchia_engine::{EpochConfig, EraSchedule};
+use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_kv_store::KvStoreSettings;
 use lb_ledger::mantle::sdp::ServiceRewardsParameters;
 use lb_libp2p::{PeerId, protocol_name::ProtocolScope};
@@ -99,6 +100,7 @@ impl ServiceConfig {
     /// checks of the deployment rule out.
     pub fn into_cryptarchia_services_settings(
         self,
+        funding_pk: ZkPublicKey,
         eras: &EraSchedule<EraDefinition>,
         genesis_block: &GenesisBlock,
         recovery_data: &RecoveryData,
@@ -146,9 +148,7 @@ impl ServiceConfig {
         let chain_leader_settings = lb_chain_leader_service::LeaderSettings {
             era_schedule,
             fork_fingerprints: eras.map(|era| era.parameters.fork_digest.fingerprint()),
-            wallet_config: lb_chain_leader_service::LeaderWalletConfig {
-                funding_pk: user.leader.wallet.funding_pk,
-            },
+            wallet_config: lb_chain_leader_service::LeaderWalletConfig { funding_pk },
             recovery_data: recovery_data.clone(),
         };
         Ok((chain_service_settings, chain_leader_settings))

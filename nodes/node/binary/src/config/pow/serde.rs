@@ -1,8 +1,8 @@
 use core::num::{NonZeroU64, NonZeroUsize};
 
 use lb_core::mantle::Value;
-use lb_key_management_system_service::keys::ZkPublicKey;
-use lb_pow_service::{AutoClaimSettings, PoWMiningSettings};
+use lb_key_management_system_service::{backend::preload::KeyId, keys::ZkPublicKey};
+use lb_pow_service::{AutoClaimTick as ServiceAutoClaimTick, PoWMiningSettings};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -75,9 +75,12 @@ pub struct AutoClaimConfig {
     pub tick: AutoClaimTick,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ClaimTarget {
-    pub public_key: ZkPublicKey,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<KeyId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<ZkPublicKey>,
     /// Balance, in tokens, this key should reach.
     #[serde(default = "default_claim_threshold")]
     pub threshold: Value,
@@ -112,25 +115,11 @@ impl Default for AutoClaimTick {
     }
 }
 
-impl From<AutoClaimConfig> for AutoClaimSettings {
-    fn from(AutoClaimConfig { targets, tick }: AutoClaimConfig) -> Self {
-        Self {
-            targets: targets
-                .into_iter()
-                .map(
-                    |ClaimTarget {
-                         public_key,
-                         threshold,
-                     }| lb_pow_service::ClaimTarget {
-                        public_key,
-                        threshold,
-                    },
-                )
-                .collect(),
-            tick: match tick.unit {
-                TickUnit::Seconds => lb_pow_service::AutoClaimTick::Seconds(tick.value),
-                TickUnit::Slots => lb_pow_service::AutoClaimTick::Slots(tick.value),
-            },
+impl From<AutoClaimTick> for ServiceAutoClaimTick {
+    fn from(tick: AutoClaimTick) -> Self {
+        match tick.unit {
+            TickUnit::Seconds => Self::Seconds(tick.value),
+            TickUnit::Slots => Self::Slots(tick.value),
         }
     }
 }

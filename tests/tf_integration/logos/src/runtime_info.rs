@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::HashSet;
 
 use blockchain_test_support::runtime_info::{
     NodeRuntimeInfo, NodeRuntimeInfoProvider, NodeWalletKey, NodeWalletKeyRole,
@@ -43,51 +43,32 @@ impl NodeRuntimeInfoProvider for LbcEnv {
 /// Every public key is returned once even if more than one configured key id
 /// points to it.
 fn node_wallet_keys_from_config(config: &UserConfig) -> Result<Vec<NodeWalletKey>, DynError> {
-    let cryptarchia_funding_pk = config.cryptarchia.leader.wallet.funding_pk;
-    let sdp_funding_pk = config.sdp.wallet.funding_pk;
+    let funding_pks = [config.cryptarchia_funding_pk()?, config.sdp_funding_pk()?];
     let voucher_master_pk = key_of(
         &config.kms.backend.keys,
         &config.wallet.voucher_master_key_id,
     )
     .map(Key::as_public_key);
     let blend_zk_pk = config.blend_zk_key()?;
-    let mut keys_by_public_key = BTreeMap::<String, NodeWalletKey>::new();
 
-    for public_key in config.wallet.known_keys.values() {
-        let wallet_pk = public_key.to_bytes()?.encode_hex::<String>();
-        let role = if *public_key == cryptarchia_funding_pk || *public_key == sdp_funding_pk {
+    let mut node_wallet_keys = Vec::new();
+    let public_keys = config
+        .wallet_known_keys()
+        .into_values()
+        .collect::<HashSet<_>>();
+    for public_key in public_keys {
+        let role = if funding_pks.contains(&public_key) {
             NodeWalletKeyRole::Funding
-        } else if voucher_master_pk == Some(PublicKeyEncoding::Zk(*public_key)) {
+        } else if voucher_master_pk == Some(PublicKeyEncoding::Zk(public_key)) {
             NodeWalletKeyRole::VoucherMaster
-        } else if *public_key == blend_zk_pk {
+        } else if public_key == blend_zk_pk {
             NodeWalletKeyRole::BlendZk
         } else {
             NodeWalletKeyRole::General
         };
-
-        match keys_by_public_key.entry(wallet_pk.clone()) {
-            Entry::Vacant(entry) => {
-                entry.insert(NodeWalletKey { wallet_pk, role });
-            }
-            Entry::Occupied(mut entry) => {
-                let existing = entry.get_mut();
-                if existing.role == role || role == NodeWalletKeyRole::General {
-                    continue;
-                }
-                if existing.role == NodeWalletKeyRole::General {
-                    existing.role = role;
-                    continue;
-                }
-                return Err(format!(
-                    "Node wallet public key '{}' has conflicting roles {:?} and {role:?}",
-                    existing.wallet_pk, existing.role,
-                )
-                .into());
-            }
-        }
+        let wallet_pk = public_key.to_bytes()?.encode_hex::<String>();
+        node_wallet_keys.push(NodeWalletKey { wallet_pk, role });
     }
-
-    let mut node_wallet_keys = keys_by_public_key.into_values().collect::<Vec<_>>();
     for role in [
         NodeWalletKeyRole::Funding,
         NodeWalletKeyRole::VoucherMaster,
