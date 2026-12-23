@@ -77,6 +77,8 @@ jobs:
         run: scripts/check-workspace-dependency-policies.sh
       - name: Check that no crate builds for targets that are not 64-bit
         run: scripts/check-target-guard.sh
+      - name: Check that Cargo and Nix use the same circuits and rapidsnark
+        run: scripts/check-flake-pins.sh
 
   zizmor:
     name: Check workflows with zizmor
