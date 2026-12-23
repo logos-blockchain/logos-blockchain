@@ -265,7 +265,7 @@ where
             .get(&parent)
             .ok_or(Error::ParentMissing(parent))?;
 
-        if parent_branch.slot > slot {
+        if parent_branch.slot >= slot {
             return Err(Error::InvalidSlot(parent));
         }
 
@@ -448,7 +448,7 @@ pub enum Error<Id> {
     ParentMissing(Id),
     #[error("Orphan proof has was not found in the ledger: {0:?}, can't import it")]
     OrphanMissing(Id),
-    #[error("Invalid slot for block {0:?}, parent slot is greater than child slot")]
+    #[error("Invalid slot for block {0:?}, child slot must be after parent slot")]
     InvalidSlot(Id),
 }
 
@@ -1154,6 +1154,10 @@ pub mod tests {
             branches.apply_header(child, parent, 1.into(), UncleSlots::default()),
             Err(Error::InvalidSlot(_))
         ));
+        assert!(matches!(
+            branches.apply_header(child, parent, 2.into(), UncleSlots::default()),
+            Err(Error::InvalidSlot(_))
+        ));
     }
 
     #[test]
@@ -1311,13 +1315,15 @@ pub mod tests {
             // a new denser chain will be selected as the main tip
             let mut parent = orig_engine.tip();
             let tip_height = engine.tip_branch().length;
-            for slot in initial_height..=tip_height {
-                let new_block = hash(&format!("dense-{slot}"));
+            for height in initial_height..=tip_height {
+                let new_block = hash(&format!("dense-{height}"));
+                // The fork starts right after the original tip's slot.
+                let slot = height + 1;
                 let (_, reorged_blocks) = engine
                     .receive_block(new_block, parent, Slot::new(slot), UncleSlots::default())
                     .unwrap();
 
-                if slot < tip_height {
+                if height < tip_height {
                     assert!(reorged_blocks.is_empty());
                 } else {
                     // on the last block we trigger the reorg
