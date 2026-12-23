@@ -508,6 +508,7 @@ mod tests {
             height: HEIGHT,
             tip: HeaderId::from([3; 32]),
             state: lb_chain_service::State::Online,
+            tip_ancestors: lb_chain_service::AdditionalBlocks::empty(),
         }
     }
 
@@ -519,6 +520,7 @@ mod tests {
             height: 1,
             tip: HeaderId::from([3; 32]),
             state: lb_chain_service::State::Online,
+            tip_ancestors: lb_chain_service::AdditionalBlocks::empty(),
         }
     }
 

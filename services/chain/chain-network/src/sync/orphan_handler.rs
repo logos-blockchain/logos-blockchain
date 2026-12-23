@@ -23,6 +23,10 @@ type PendingNetworkRequest<Block> =
     Pin<Box<dyn Future<Output = Result<ActiveDownload<Block>, DynError>> + Send>>;
 
 /// State of the orphan blocks downloader
+#[expect(
+    clippy::large_enum_variant,
+    reason = "A downloader holds one state, so the size of `Downloading` is not worth an allocation per download."
+)]
 pub enum DownloaderState<Block> {
     /// No active download, no pending request
     Idle,
@@ -67,6 +71,8 @@ pub struct OrphanInfo {
     tip: HeaderId,
     /// The latest immutable block
     lib: HeaderId,
+    /// The ancestors of the local tip that the first request lists as known
+    tip_ancestors: AdditionalBlocks,
 }
 
 impl OrphanInfo {
@@ -75,12 +81,14 @@ impl OrphanInfo {
         parent_id: Option<HeaderId>,
         local_tip: HeaderId,
         lib: HeaderId,
+        tip_ancestors: AdditionalBlocks,
     ) -> Self {
         Self {
             orphan_id: block_id,
             parent_id,
             tip: local_tip,
             lib,
+            tip_ancestors,
         }
     }
 }
@@ -165,6 +173,7 @@ where
         parent_id: Option<HeaderId>, // `None` if the caller knows only `block_id`
         current_tip: HeaderId,
         lib: HeaderId,
+        tip_ancestors: AdditionalBlocks,
     ) -> Result<(), OrphanEnqueueError> {
         if self
             .rejected_blocks
@@ -223,7 +232,7 @@ where
 
         self.pending_orphans_queue.insert(
             block_id,
-            OrphanInfo::new(block_id, parent_id, current_tip, lib),
+            OrphanInfo::new(block_id, parent_id, current_tip, lib, tip_ancestors),
         );
         debug!(
             target: LOG_TARGET,
@@ -333,8 +342,10 @@ where
             return Some((orphan_info, AdditionalBlocks::from(last_block_id)));
         }
 
-        self.dequeue_next_orphan()
-            .map(|orphan_info| (orphan_info, AdditionalBlocks::empty()))
+        self.dequeue_next_orphan().map(|orphan_info| {
+            let tip_ancestors = orphan_info.tip_ancestors.clone();
+            (orphan_info, tip_ancestors)
+        })
     }
 }
 
@@ -754,7 +765,13 @@ mod tests {
         // Even though we just "inserted", the disabled cache should not block
         // the enqueue.
         downloader
-            .enqueue_orphan(block, None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                block,
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         assert!(downloader.pending_orphans_queue.contains_key(&block));
     }
@@ -767,7 +784,13 @@ mod tests {
         downloader.insert_rejected_block(block);
 
         assert!(matches!(
-            downloader.enqueue_orphan(block, None, TEST_TIP.into(), TEST_LIB.into()),
+            downloader.enqueue_orphan(
+                block,
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty()
+            ),
             Err(OrphanEnqueueError::Rejected)
         ));
         assert!(downloader.pending_orphans_queue.is_empty());
@@ -782,7 +805,13 @@ mod tests {
         downloader.insert_rejected_block(parent);
 
         assert!(matches!(
-            downloader.enqueue_orphan(child, Some(parent), TEST_TIP.into(), TEST_LIB.into()),
+            downloader.enqueue_orphan(
+                child,
+                Some(parent),
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty()
+            ),
             Err(OrphanEnqueueError::Rejected)
         ));
         assert!(downloader.pending_orphans_queue.is_empty());
@@ -797,15 +826,33 @@ mod tests {
         let mut downloader =
             create_downloader_with_responses(&chain, vec![(3, vec![vec![0, 1, 2, 3]])]);
         downloader
-            .enqueue_orphan(chain[0], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[0],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         downloader.insert_rejected_block(chain[0]);
         downloader
-            .enqueue_orphan(chain[1], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[1],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         downloader.insert_rejected_block(chain[1]);
         downloader
-            .enqueue_orphan(chain[3], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[3],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);
@@ -837,7 +884,13 @@ mod tests {
         {
             let orphan = [i; 32].into();
             downloader
-                .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
+                .enqueue_orphan(
+                    orphan,
+                    None,
+                    TEST_TIP.into(),
+                    TEST_LIB.into(),
+                    AdditionalBlocks::empty(),
+                )
                 .unwrap();
             added_orphans.push(orphan);
         }
@@ -853,7 +906,13 @@ mod tests {
 
         let extra_orphan = [255u8; 32].into();
         assert!(matches!(
-            downloader.enqueue_orphan(extra_orphan, None, TEST_TIP.into(), TEST_LIB.into()),
+            downloader.enqueue_orphan(
+                extra_orphan,
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty()
+            ),
             Err(OrphanEnqueueError::QueueFull { .. })
         ));
 
@@ -878,12 +937,24 @@ mod tests {
         let child: HeaderId = [2u8; 32].into();
 
         downloader
-            .enqueue_orphan(parent, None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                parent,
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         assert!(downloader.pending_orphans_queue.contains_key(&parent));
 
         downloader
-            .enqueue_orphan(child, Some(parent), TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                child,
+                Some(parent),
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         assert!(!downloader.pending_orphans_queue.contains_key(&parent));
@@ -902,7 +973,13 @@ mod tests {
         {
             let orphan: HeaderId = [i; 32].into();
             downloader
-                .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
+                .enqueue_orphan(
+                    orphan,
+                    None,
+                    TEST_TIP.into(),
+                    TEST_LIB.into(),
+                    AdditionalBlocks::empty(),
+                )
                 .unwrap();
             added_orphans.push(orphan);
         }
@@ -916,6 +993,7 @@ mod tests {
                 Some(parent_in_queue),
                 TEST_TIP.into(),
                 TEST_LIB.into(),
+                AdditionalBlocks::empty(),
             )
             .unwrap();
 
@@ -940,11 +1018,23 @@ mod tests {
         let absent_parent: HeaderId = [99u8; 32].into();
 
         downloader
-            .enqueue_orphan(other, None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                other,
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         downloader
-            .enqueue_orphan(child, Some(absent_parent), TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                child,
+                Some(absent_parent),
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         assert!(downloader.pending_orphans_queue.contains_key(&other));
@@ -973,7 +1063,13 @@ mod tests {
         downloader
             .as_mut()
             .get_mut()
-            .enqueue_orphan(parent, None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                parent,
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         // Drive one poll: `ancestor` is yielded, `parent`'s download is active.
@@ -988,7 +1084,13 @@ mod tests {
         downloader
             .as_mut()
             .get_mut()
-            .enqueue_orphan(descendant, Some(parent), TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                descendant,
+                Some(parent),
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let downloader_ref = downloader.as_mut().get_mut();
@@ -1033,10 +1135,22 @@ mod tests {
             ],
         );
         downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[2],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         downloader
-            .enqueue_orphan(chain[6], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[6],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);
@@ -1063,10 +1177,22 @@ mod tests {
         );
 
         downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[2],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         downloader
-            .enqueue_orphan(chain[7], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[7],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);
@@ -1091,13 +1217,70 @@ mod tests {
             create_downloader_with_responses(&chain, vec![(4, vec![vec![0, 1, 2], vec![3, 4]])]);
 
         downloader
-            .enqueue_orphan(chain[4], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[4],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);
         let received_blocks = collect_next_blocks(&mut downloader, 5).await;
 
         assert_eq!(&received_blocks, &chain);
+    }
+
+    #[tokio::test]
+    async fn test_first_request_lists_tip_ancestors() {
+        let chain = create_chain(5);
+        let ancestor: HeaderId = [20u8; 32].into();
+        let tip_ancestors =
+            AdditionalBlocks::try_from([ancestor, [21u8; 32].into()]).expect("two ancestors fit");
+
+        let network = MockNetworkAdapter::new()
+            .with_stream(
+                chain[4],
+                Some(ancestor),
+                vec![Ok(chain[0]), Ok(chain[1]), Ok(chain[2])],
+            )
+            .with_stream(chain[4], Some(chain[2]), vec![Ok(chain[3]), Ok(chain[4])]);
+        let mut downloader: OrphanBlocksDownloader<_, usize> =
+            OrphanBlocksDownloader::new(network, ORPHAN_CACHE_SIZE, REJECTED_CACHE_SIZE);
+
+        downloader
+            .enqueue_orphan(
+                chain[4],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                tip_ancestors.clone(),
+            )
+            .unwrap();
+
+        let mut downloader = pin::pin!(downloader);
+        let received_blocks = collect_next_blocks(&mut downloader, 5).await;
+        assert_eq!(&received_blocks, &chain);
+
+        // The first request lists the tip ancestors, the next one the latest
+        // downloaded block.
+        let requests = downloader
+            .as_mut()
+            .get_mut()
+            .network_adapter
+            .requests
+            .lock()
+            .unwrap();
+        let additional_blocks: Vec<_> = requests
+            .iter()
+            .map(|request| request.additional_blocks.clone())
+            .collect();
+        assert_eq!(
+            additional_blocks,
+            vec![tip_ancestors, AdditionalBlocks::from(chain[2])]
+        );
+        drop(requests);
     }
 
     #[tokio::test]
@@ -1110,7 +1293,13 @@ mod tests {
         );
 
         downloader
-            .enqueue_orphan(chain[9], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[9],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);
@@ -1143,10 +1332,22 @@ mod tests {
         );
 
         downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[2],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         downloader
-            .enqueue_orphan(chain[7], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[7],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut received_blocks = Vec::new();
@@ -1187,7 +1388,13 @@ mod tests {
             create_downloader_with_responses(&chain, vec![(4, vec![vec![0, 1, 2, 3, 4]])]);
 
         downloader
-            .enqueue_orphan(chain[4], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[4],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);
@@ -1198,7 +1405,8 @@ mod tests {
                     chain[4],
                     None,
                     [20u8; 32].into(),
-                    [21u8; 32].into()
+                    [21u8; 32].into(),
+                    AdditionalBlocks::empty()
                 ),
                 Err(OrphanEnqueueError::AlreadyDownloading)
             ));
@@ -1231,10 +1439,22 @@ mod tests {
         );
 
         downloader
-            .enqueue_orphan(chain[3], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[3],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
         downloader
-            .enqueue_orphan(chain[7], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[7],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut received_blocks = Vec::new();
@@ -1270,7 +1490,13 @@ mod tests {
         );
 
         downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[2],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);
@@ -1282,7 +1508,13 @@ mod tests {
         downloader
             .as_mut()
             .get_mut()
-            .enqueue_orphan(chain[5], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[5],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let second_batch = collect_next_blocks(&mut downloader, 3).await;
@@ -1300,7 +1532,13 @@ mod tests {
             create_downloader_with_responses(&chain, vec![(2, vec![vec![0, 1, 2, 3, 4]])]);
 
         downloader
-            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
+            .enqueue_orphan(
+                chain[2],
+                None,
+                TEST_TIP.into(),
+                TEST_LIB.into(),
+                AdditionalBlocks::empty(),
+            )
             .unwrap();
 
         let mut downloader = pin::pin!(downloader);

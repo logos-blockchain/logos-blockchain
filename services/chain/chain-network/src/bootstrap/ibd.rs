@@ -358,7 +358,9 @@ fn enqueue_tips<NetAdapter, RuntimeServiceId>(
     RuntimeServiceId: Send + Sync,
 {
     for tip in tips {
-        if let Err(e) = downloader.enqueue_orphan(tip, None, info.tip, info.lib) {
+        if let Err(e) =
+            downloader.enqueue_orphan(tip, None, info.tip, info.lib, info.tip_ancestors.clone())
+        {
             debug!(target: LOG_TARGET, "failed to enqueue tip {tip:?}: {e}");
         } else {
             debug!(target: LOG_TARGET, "enqueued tip {tip:?} for download");
