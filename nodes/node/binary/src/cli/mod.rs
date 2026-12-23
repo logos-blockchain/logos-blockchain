@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 use lb_utils::yaml::{OnUnknownKeys, deserialize_value_at_path};
 use libp2p::Multiaddr;
@@ -300,6 +300,12 @@ fn apply_cli_args(mut user_config: UserConfig, args: CliArgs) -> Result<RunConfi
         state: state_args,
         ..
     } = args;
+    if std::env::var_os("NET_NODE_KEY").is_some() {
+        bail!(
+            "NET_NODE_KEY is no longer read: put the node key in `kms.backend.keys` and name it \
+             with NET_NODE_KEY_ID"
+        );
+    }
     update_tracing(&mut user_config.tracing, log_args)?;
     update_network(&mut user_config.network, network_args)?;
     update_blend(&mut user_config.blend, blend_args);

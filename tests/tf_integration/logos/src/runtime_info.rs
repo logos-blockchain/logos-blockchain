@@ -17,9 +17,7 @@ use crate::{LbcEnv, LbcNodeConfig};
 
 impl NodeRuntimeInfoProvider for LbcEnv {
     fn runtime_info(config: &LbcNodeConfig) -> Result<NodeRuntimeInfo, DynError> {
-        let key = Keypair::from(ed25519::Keypair::from(
-            config.user.network.backend.swarm.node_key.clone(),
-        ));
+        let key = Keypair::from(ed25519::Keypair::from(config.user.network_key()?));
 
         Ok(NodeRuntimeInfo {
             peer_id: key.public().to_peer_id(),

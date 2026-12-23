@@ -4,10 +4,11 @@ use lb_key_management_system_service::{
 };
 use lb_node::config::{KmsConfig, kms::serde::PreloadKmsBackendSettings};
 
-use crate::{blend::GeneralBlendConfig, consensus::GeneralConsensusConfig};
+use crate::{blend::GeneralBlendConfig, consensus::GeneralConsensusConfig, network};
 
 pub const BLEND_SIGNING_KEY_ID: &str = "blend-signing";
 pub const BLEND_ZK_KEY_ID: &str = "blend-zk";
+pub const NETWORK_KEY_ID: &str = "network";
 pub const VOUCHER_MASTER_KEY_ID: &str = "voucher-master";
 pub const FUNDING_KEY_ID: &str = "funding";
 
@@ -18,12 +19,14 @@ pub fn key_id_for_preload_backend(key: &Key) -> KeyId {
 
 #[must_use]
 pub fn create_kms_config(
+    id: &[u8; 32],
     (blend_conf, private_key, zk_secret_key): &GeneralBlendConfig,
     consensus: &GeneralConsensusConfig,
 ) -> KmsConfig {
     KmsConfig {
         backend: PreloadKmsBackendSettings {
             keys: [
+                (NETWORK_KEY_ID.to_owned(), network::node_key(id).into()),
                 (
                     blend_conf.non_ephemeral_signing_key_id.clone(),
                     private_key.clone().into(),
@@ -49,14 +52,16 @@ pub fn create_kms_config(
 
 #[must_use]
 pub fn create_kms_configs(
+    ids: &[[u8; 32]],
     blend_configs: &[GeneralBlendConfig],
     consensus_configs: &[GeneralConsensusConfig],
     shared_keys: Option<&[Key]>,
 ) -> Vec<KmsConfig> {
-    let mut kms_configs: Vec<KmsConfig> = blend_configs
+    let mut kms_configs: Vec<KmsConfig> = ids
         .iter()
+        .zip(blend_configs)
         .zip(consensus_configs)
-        .map(|(blend, consensus)| create_kms_config(blend, consensus))
+        .map(|((id, blend), consensus)| create_kms_config(id, blend, consensus))
         .collect();
 
     if let Some(shared_keys) = shared_keys {

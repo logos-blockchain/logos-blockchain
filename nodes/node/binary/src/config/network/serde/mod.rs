@@ -1,7 +1,10 @@
 use core::net::Ipv4Addr;
 
-use lb_libp2p::{Multiaddr, ed25519::SecretKey};
+use lb_key_management_system_service::backend::preload::KeyId;
+use lb_libp2p::Multiaddr;
 use serde::{Deserialize, Serialize};
+
+use crate::config::keystore::KeyTitle;
 
 pub mod chainsync;
 pub mod connection_limits;
@@ -26,8 +29,6 @@ pub struct BackendSettings {
     pub initial_peers: Vec<Multiaddr>,
 }
 
-/// Every value but the node key has a default, so a config file only has to
-/// carry the key: the node identity is never made up on load.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SwarmConfig {
     /// Listening IPv4 address
@@ -36,9 +37,8 @@ pub struct SwarmConfig {
     /// UDP/QUIC listening port. Use 0 for random.
     #[serde(default = "SwarmConfig::default_port")]
     pub port: u16,
-    /// Ed25519 private key in hex format.
-    #[serde(with = "lb_libp2p::secret_key_serde")]
-    pub node_key: SecretKey,
+    #[serde(default = "SwarmConfig::default_node_key_id")]
+    pub node_key_id: KeyId,
 
     /// Gossipsub config
     #[serde(default)]
@@ -73,6 +73,11 @@ impl SwarmConfig {
     pub const fn default_port() -> u16 {
         3000
     }
+
+    #[must_use]
+    pub fn default_node_key_id() -> KeyId {
+        KeyTitle::NETWORK_SWARM.to_owned()
+    }
 }
 
 impl Default for SwarmConfig {
@@ -80,7 +85,7 @@ impl Default for SwarmConfig {
         Self {
             host: Self::default_host(),
             port: Self::default_port(),
-            node_key: SecretKey::generate(),
+            node_key_id: Self::default_node_key_id(),
             gossipsub: gossipsub::Config::default(),
             kademlia: kademlia::Config::default(),
             identify: identify::Config::default(),

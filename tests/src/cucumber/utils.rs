@@ -179,7 +179,7 @@ macro_rules! add_strings {
 pub fn peer_id_from_node_yaml(path: &Path) -> Result<PeerId, StepError> {
     let config = user_config_from_node_yaml(path)?;
 
-    let node_key = config.network.backend.swarm.node_key;
+    let node_key = config.network_key().map_err(StepError::UserConfigError)?;
 
     let keypair = identity::Keypair::from(ed25519::Keypair::from(node_key));
 

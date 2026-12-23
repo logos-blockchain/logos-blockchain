@@ -299,7 +299,7 @@ impl UserConfig {
     /// The config as YAML with every secret replaced by `<secret>`: the node
     /// key, the KMS keys and the OTLP authorization headers.
     pub fn redacted(&self) -> serde_yaml::Result<Value> {
-        const SECRET_FIELDS: [&str; 2] = ["node_key", "authorization_header"];
+        const SECRET_FIELDS: [&str; 1] = ["authorization_header"];
 
         fn redact(value: &mut Value) {
             match value {
@@ -328,6 +328,17 @@ impl UserConfig {
         let key_id = &self.blend.non_ephemeral_signing_key_id;
         let key = self.kms_ed25519_key(key_id, "Blend non-ephemeral signing key")?;
         Ok(ProviderId(key.public_key()))
+    }
+
+    pub fn network_key(&self) -> Result<SecretKey, String> {
+        let key_id = &self.network.backend.swarm.node_key_id;
+        let mut bytes = self
+            .kms_ed25519_key(key_id, "Network node key")?
+            .clone()
+            .into_unsecured()
+            .to_bytes();
+        SecretKey::try_from_bytes(bytes.as_mut_slice())
+            .map_err(|e| format!("Invalid network node key '{key_id}': {e}"))
     }
 
     pub fn blend_provider_identity(&self) -> Result<ProviderIdentity, String> {
@@ -365,6 +376,7 @@ impl UserConfig {
         }
         self.kms_zk_public_key(&self.wallet.voucher_master_key_id, "Voucher master key")?;
         Ok(ResolvedKeys {
+            node_key: self.network_key()?,
             provider_identity: self.blend_provider_identity()?,
         })
     }
@@ -394,6 +406,7 @@ impl UserConfig {
 }
 
 pub struct ResolvedKeys {
+    pub node_key: SecretKey,
     pub provider_identity: ProviderIdentity,
 }
 
@@ -510,9 +523,8 @@ pub struct NetworkArgs {
     #[clap(long = "net-port", env = "NET_PORT")]
     pub port: Option<u16>,
 
-    // TODO: Use either the raw bytes or the key type directly to delegate error handling to clap
-    #[clap(long = "net-node-key", env = "NET_NODE_KEY", value_parser = parse_hex_ed25519_key)]
-    pub node_key: Option<SecretKey>,
+    #[clap(long = "net-node-key-id", env = "NET_NODE_KEY_ID")]
+    pub node_key_id: Option<KeyId>,
 
     /// External address for nodes with a known public IP (disables NAT
     /// traversal). Format: /ip4/<public-ip>/udp/<port>/quic-v1
@@ -720,7 +732,7 @@ pub fn update_network(network: &mut NetworkConfig, network_args: NetworkArgs) ->
     let NetworkArgs {
         host,
         port,
-        node_key,
+        node_key_id,
         external_address,
         initial_peers,
     } = network_args;
@@ -735,8 +747,8 @@ pub fn update_network(network: &mut NetworkConfig, network_args: NetworkArgs) ->
         network.backend.swarm.port = port;
     }
 
-    if let Some(node_key) = node_key {
-        network.backend.swarm.node_key = node_key;
+    if let Some(node_key_id) = node_key_id {
+        network.backend.swarm.node_key_id = node_key_id;
     }
 
     if let Some(external_address) = external_address {
