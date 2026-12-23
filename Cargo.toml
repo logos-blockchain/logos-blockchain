@@ -372,7 +372,6 @@ exhaustive_structs                = { level = "allow" }
 exit                              = { level = "allow" }
 expect_used                       = { level = "allow" }
 field_scoped_visibility_modifiers = { level = "allow" }
-float_arithmetic                  = { level = "allow" }
 get_unwrap                        = { level = "allow" }
 implicit_return                   = { level = "allow" }
 integer_division                  = { level = "allow" }

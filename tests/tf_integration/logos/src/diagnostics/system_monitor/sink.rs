@@ -116,7 +116,6 @@ mod tests {
                 load1: Some(8.0),
                 load5: Some(7.0),
                 load15: Some(6.0),
-                norm_load1: Some(1.0),
                 memory_used_bytes: Some(100),
                 memory_total_bytes: Some(200),
                 swap_used_bytes: Some(10),
@@ -138,7 +137,7 @@ mod tests {
 
         assert!(ndjson.contains("\"record_type\":\"sample\""));
         assert!(csv.starts_with("ts_unix,os,logical_cpus"));
-        assert!(csv.contains("\n42,linux,8,42,128,75.5,8,7,6,1,100,200,10,,"));
+        assert!(csv.contains("\n42,linux,8,42,128,75.5,8,7,6,100,200,10,,"));
     }
 
     #[test]

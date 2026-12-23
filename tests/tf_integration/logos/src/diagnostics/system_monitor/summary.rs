@@ -1,5 +1,3 @@
-use lb_utils::num::RoundingFrom as _;
-
 use super::{
     records::{DiskSnapshot, NodeProcessSummary, ProcessSnapshot, SystemEvent, SystemSample},
     state::MonitorSnapshot,
@@ -11,7 +9,7 @@ pub(super) struct SystemSummary {
     sample_count: usize,
     interval_secs: u64,
     latest: SystemSample,
-    recent_norm_load1: Option<String>,
+    recent_load1: Option<String>,
     recent_cpu_used_pct: Option<String>,
     recent_events: Option<String>,
 }
@@ -25,7 +23,7 @@ impl SystemSummary {
             sample_count: snapshot.samples.len(),
             interval_secs,
             latest,
-            recent_norm_load1: snapshot.samples.norm_load_history(),
+            recent_load1: snapshot.samples.load1_history(),
             recent_cpu_used_pct: snapshot.samples.cpu_history(),
             recent_events: snapshot.events.recent_summary(),
         })
@@ -57,8 +55,8 @@ impl SystemSummary {
             lines.push(line);
         }
 
-        if let Some(history) = self.recent_norm_load1 {
-            lines.push(format!("  recent norm_load1=[{history}]"));
+        if let Some(history) = self.recent_load1 {
+            lines.push(format!("  recent load1=[{history}]"));
         }
 
         if let Some(history) = self.recent_cpu_used_pct {
@@ -79,15 +77,14 @@ pub(super) fn render_event_summary_item(event: &SystemEvent) -> String {
 
 pub(super) fn render_host_summary_line(sample: &SystemSample) -> String {
     format!(
-        "  latest ts_unix={} os={} cpus={} procs={} threads={} cpu_used_pct={} load1={} norm_load1={} mem={} swap={}",
+        "  latest ts_unix={} os={} cpus={} procs={} threads={} cpu_used_pct={} load1={} mem={} swap={}",
         sample.ts_unix,
         sample.os,
         sample.host.logical_cpus,
         sample.host.process_count,
         format_opt_usize(sample.host.thread_count),
         format_sample_cpu_used_pct(sample),
-        format_opt_f64(sample.host.load1),
-        format_sample_norm_load1(sample),
+        format_sample_load1(sample),
         format_bytes_pair(
             sample.host.memory_used_bytes,
             sample.host.memory_total_bytes
@@ -164,8 +161,8 @@ pub(super) fn format_sample_cpu_used_pct(sample: &SystemSample) -> String {
     format!("{:.1}", sample.host.cpu_usage_percent)
 }
 
-pub(super) fn format_sample_norm_load1(sample: &SystemSample) -> String {
-    format_opt_f64(sample.host.norm_load1)
+pub(super) fn format_sample_load1(sample: &SystemSample) -> String {
+    format_opt_f64(sample.host.load1)
 }
 
 fn format_opt_f64(value: Option<f64>) -> String {
@@ -193,25 +190,29 @@ fn format_bytes(value: u64) -> String {
     const GIB: u64 = MIB * 1024;
 
     if value >= GIB {
-        return format!(
-            "{:.1}GiB",
-            f64::rounding_from(value) / f64::rounding_from(GIB)
-        );
+        return format_scaled_bytes(value, GIB, "GiB");
     }
 
     if value >= MIB {
-        return format!(
-            "{:.1}MiB",
-            f64::rounding_from(value) / f64::rounding_from(MIB)
-        );
+        return format_scaled_bytes(value, MIB, "MiB");
     }
 
     if value >= KIB {
-        return format!(
-            "{:.1}KiB",
-            f64::rounding_from(value) / f64::rounding_from(KIB)
-        );
+        return format_scaled_bytes(value, KIB, "KiB");
     }
 
     format!("{value}B")
+}
+
+/// Formats `value / unit` with one decimal, rounding half to even as `{:.1}`
+/// does for floats.
+fn format_scaled_bytes(value: u64, unit: u64, suffix: &str) -> String {
+    let scaled = u128::from(value).strict_mul(10);
+    let unit = u128::from(unit);
+    let mut tenths = scaled.strict_div(unit);
+    let twice_remainder = scaled.strict_rem(unit).strict_mul(2);
+    if twice_remainder > unit || (twice_remainder == unit && !tenths.is_multiple_of(2)) {
+        tenths = tenths.strict_add(1);
+    }
+    format!("{}.{}{suffix}", tenths / 10, tenths % 10)
 }

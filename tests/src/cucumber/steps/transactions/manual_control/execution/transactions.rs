@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use lb_config::deployment::GAS_PROFILE;
 use lb_core::mantle::{
@@ -9,7 +12,6 @@ use lb_core::mantle::{
     },
 };
 use lb_groth16::Fr;
-use lb_utils::num::RoundingFrom as _;
 
 use super::{
     BTreeMap, BestNodeInfo, CucumberWorld, GasPrices, HashSet, ManualCommand, NonZero,
@@ -428,6 +430,15 @@ pub(super) async fn execute_send(
     Ok(())
 }
 
+/// Transactions per second over `elapsed`, rounded down, and zero when no time
+/// elapsed.
+pub(super) fn transactions_per_second(transactions: usize, elapsed: Duration) -> u128 {
+    (transactions as u128)
+        .strict_mul(Duration::from_secs(1).as_nanos())
+        .checked_div(elapsed.as_nanos())
+        .unwrap_or(0)
+}
+
 #[expect(clippy::too_many_arguments, reason = "Transaction preparation inputs")]
 pub(super) async fn prepare_ring_send_round_send_with_utxo_cache(
     world: &mut CucumberWorld,
@@ -496,11 +507,7 @@ pub(super) async fn prepare_ring_send_round_send_with_utxo_cache(
             .await?;
     let finalization_duration = finalization_started.elapsed();
     let total_duration = preparation_started.elapsed();
-    let transactions_per_second = if total_duration.is_zero() {
-        0.0
-    } else {
-        f64::rounding_from(transactions) / total_duration.as_secs_f64()
-    };
+    let transactions_per_second = transactions_per_second(transactions, total_duration);
     tracing::info!(
         target: super::TARGET,
         sender = from,
