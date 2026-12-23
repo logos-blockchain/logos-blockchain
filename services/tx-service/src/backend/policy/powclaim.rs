@@ -50,8 +50,16 @@ impl PowClaimEvictionSettings {
 /// anchors of incoming claims from memory instead of storage. A block is
 /// forgotten once a claim anchored to it would be expired anyway.
 ///
+/// A claim whose anchor is unknown is not left to wait for the TTL either: it
+/// was solved against a block that already existed, so its anchor's slot is no
+/// later than the slot in progress when the claim arrived, and its deadline no
+/// later than the deadline of a claim anchored at that slot. The claim is
+/// tracked with that deadline, and only an anchor seen in time brings it
+/// forward. See [`Self::latest_possible_anchor_slot`].
+///
 /// The policy keeps no persistent state: it learns about transactions as the
-/// pool admits them, so claims pending across a restart are left to the TTL.
+/// pool admits them, and the pool adds the ones it recovers after a restart
+/// again, bounding unknown anchors from the time of the restart.
 pub struct PowClaimPolicy<Key, BlockId> {
     settings: EraSchedule<PowClaimEvictionSettings>,
     /// Eviction slot of every tracked transaction.
@@ -124,6 +132,19 @@ where
             .saturating_add(1)
             .saturating_add(settings.grace_slots())
             .into()
+    }
+
+    /// The latest slot the anchor of a claim arriving at `clock` can be at:
+    /// the slot in progress, or the highest slot of any processed block if
+    /// that is later, plus a margin of the acceptance window of that slot's
+    /// era. A node only processes blocks up to its own current slot, but the
+    /// peer that mined against the anchor may have a clock somewhat ahead of
+    /// this node's, and the margin covers that drift. `None` if neither the
+    /// time nor any processed block gives a slot.
+    fn latest_possible_anchor_slot(&self, clock: &PolicyClock) -> Option<Slot> {
+        let latest = clock.slot_in_progress.max(clock.slot)?;
+        let margin = self.settings.at_slot(latest).parameters.slot_window.get();
+        Some(u64::from(latest).saturating_add(margin).into())
     }
 
     /// Tracked keys whose deadline the chain reached at `clock`.
@@ -216,22 +237,32 @@ where
         })
     }
 
+    /// Claims with a known anchor are tracked with their deadline. Claims
+    /// with an unknown anchor are parked until the anchor is processed, and
+    /// tracked meanwhile with the deadline of the latest slot their anchor can
+    /// be at, so a claim whose anchor never shows up is not kept past the
+    /// point it would be expired anyway.
     fn on_add(
         &mut self,
         key: &Tx::Hash,
         tx: &Tx,
-        _clock: &PolicyClock,
+        clock: &PolicyClock,
         block_slots: &BlockSlots<BlockId>,
     ) {
+        let mut parked = false;
         for claim in tx.pow_reward_claims() {
             let anchor = BlockId::from(claim.block_hash);
-            match block_slots.get(&anchor) {
-                Some(&anchor_slot) => {
-                    let deadline = self.deadline_for(anchor_slot);
-                    self.track(key.clone(), deadline);
-                }
-                None => self.park(key.clone(), anchor),
+            if let Some(&anchor_slot) = block_slots.get(&anchor) {
+                let deadline = self.deadline_for(anchor_slot);
+                self.track(key.clone(), deadline);
+            } else {
+                self.park(key.clone(), anchor);
+                parked = true;
             }
+        }
+        if parked && let Some(latest_anchor_slot) = self.latest_possible_anchor_slot(clock) {
+            let deadline = self.deadline_for(latest_anchor_slot);
+            self.track(key.clone(), deadline);
         }
     }
 
@@ -345,11 +376,29 @@ mod tests {
     }
 
     fn clock(slot: Option<u64>) -> PolicyClock {
+        clock_at(slot, None)
+    }
+
+    /// A clock with `slot` the highest processed slot and `slot_in_progress`
+    /// the slot the wall-clock time is in.
+    fn clock_at(slot: Option<u64>, slot_in_progress: Option<u64>) -> PolicyClock {
         PolicyClock {
             now_millis: 0,
             era: lb_time::Era::genesis(),
             slot: slot.map(Slot::from),
+            slot_in_progress: slot_in_progress.map(Slot::from),
         }
+    }
+
+    fn add_at(
+        policy: &mut Policy,
+        tx: &Ops,
+        clock: &PolicyClock,
+        block_slots: &BlockSlots<HeaderId>,
+    ) -> TxHash {
+        let key = tx.hash();
+        EvictionPolicy::<Ops, HeaderId>::on_add(policy, &key, tx, clock, block_slots);
+        key
     }
 
     fn known(blocks: &[([u8; 32], u64)]) -> BlockSlots<HeaderId> {
@@ -636,5 +685,77 @@ mod tests {
             policy.recent_blocks_by_deadline.values().flatten().count(),
             1
         );
+    }
+
+    #[test]
+    fn unknown_anchor_is_evicted_once_any_anchor_would_be_expired() {
+        let mut policy = policy();
+        let tx = Ops::new(FORK_DIGEST, [claim([1u8; 32])]);
+        // Arriving in slot 100, the anchor is at most at slot 100 plus the
+        // window of drift, 110, whose claims are evicted from 141.
+        let key = add_at(&mut policy, &tx, &clock_at(None, Some(100)), &known(&[]));
+
+        assert_eq!(select(&policy, 140), NONE);
+        assert_eq!(select(&policy, 141), vec![key]);
+        // Still parked until released.
+        assert_eq!(policy.parked_by_key.len(), 1);
+        EvictionPolicy::<Ops, HeaderId>::on_release(&mut policy, &key);
+        assert!(policy.parked_by_key.is_empty());
+        assert!(policy.parked_by_block.is_empty());
+        assert!(policy.keys_by_deadline.is_empty());
+    }
+
+    #[test]
+    fn unknown_anchor_bound_uses_the_later_of_the_time_and_the_chain() {
+        let tx = Ops::new(FORK_DIGEST, [claim([1u8; 32])]);
+
+        // The chain is ahead of the local clock: its slot bounds the anchor.
+        let mut policy = policy();
+        let key = add_at(
+            &mut policy,
+            &tx,
+            &clock_at(Some(200), Some(100)),
+            &known(&[]),
+        );
+        assert_eq!(select(&policy, 240), NONE);
+        assert_eq!(select(&policy, 241), vec![key]);
+
+        // Without the time, the chain alone bounds it.
+        let mut policy = Policy::new(schedule(&[WINDOW]));
+        let key = add_at(&mut policy, &tx, &clock_at(Some(100), None), &known(&[]));
+        assert_eq!(select(&policy, 140), NONE);
+        assert_eq!(select(&policy, 141), vec![key]);
+    }
+
+    #[test]
+    fn anchor_seen_in_time_brings_the_deadline_forward() {
+        let anchor = [1u8; 32];
+        let mut policy = policy();
+        let tx = Ops::new(FORK_DIGEST, [claim(anchor)]);
+        let key = add_at(&mut policy, &tx, &clock_at(None, Some(100)), &known(&[]));
+
+        // The anchor turns out to be at slot 90: evicted from 121, not 141.
+        processed(&mut policy, anchor, 90);
+        assert_eq!(select(&policy, 120), NONE);
+        assert_eq!(select(&policy, 121), vec![key]);
+        assert!(policy.parked_by_key.is_empty());
+    }
+
+    #[test]
+    fn known_anchor_ignores_the_unknown_anchor_bound() {
+        let known_anchor = [1u8; 32];
+        let mut policy = policy();
+        let tx = Ops::new(FORK_DIGEST, [claim(known_anchor)]);
+        let key = add_at(
+            &mut policy,
+            &tx,
+            &clock_at(None, Some(100)),
+            &known(&[(known_anchor, 100)]),
+        );
+
+        // Nothing is parked, so only the anchor's own deadline counts.
+        assert!(policy.parked_by_key.is_empty());
+        assert_eq!(select(&policy, 130), NONE);
+        assert_eq!(select(&policy, 131), vec![key]);
     }
 }

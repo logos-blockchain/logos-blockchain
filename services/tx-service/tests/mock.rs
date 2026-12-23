@@ -2211,6 +2211,68 @@ async fn expired_anchor_behind_unknown_ones_is_found() {
     assert_eq!(storage.block_lookups(), anchors.len());
 }
 
+/// A claim whose anchor never shows up is evicted once a claim anchored at
+/// the latest slot its anchor can be at would be: here the chain's slot,
+/// since the pool has no slot timing, plus the window as drift margin.
+#[tokio::test]
+async fn claim_with_an_anchor_that_never_shows_up_is_evicted() {
+    let mut pool = InMemoryPool::new(
+        pow_claim_settings(),
+        Era::genesis(),
+        InMemoryStorageAdapter::default(),
+    );
+    processed_block(&mut pool, 100).await;
+
+    let claim = claim_tx(HeaderId::from([1u8; 32]));
+    let claim_id = claim.hash();
+    pool.add_item(claim_id, claim)
+        .await
+        .expect("claim tx should be added");
+
+    // The anchor is at most at slot 110, whose claims are evicted from 141.
+    processed_block(&mut pool, 140).await;
+    assert_eq!(pool.status(&[claim_id]), vec![Status::Pending]);
+    processed_block(&mut pool, 141).await;
+    assert_eq!(pool.status(&[claim_id]), vec![Status::Unknown]);
+    assert_eq!(keys_with_prefix(&pool, claim_id), vec![]);
+    assert_eq!(stored_items(&pool, claim_id).await, vec![]);
+}
+
+/// With the slot timing known, the slot in progress bounds the anchor of a
+/// claim even before the chain processed any block.
+#[tokio::test]
+async fn slot_in_progress_bounds_an_unknown_anchor() {
+    let mut pool = InMemoryPool::new(
+        MempoolSettings {
+            era_timing: Some(era_schedule()),
+            ..pow_claim_settings()
+        },
+        Era::genesis(),
+        InMemoryStorageAdapter::default(),
+    );
+    let slot_now = || {
+        era_schedule()
+            .slot_at(OffsetDateTime::now_utc())
+            .expect("now is after genesis")
+            .into_inner()
+    };
+
+    let claim = claim_tx(HeaderId::from([1u8; 32]));
+    let claim_id = claim.hash();
+    let before = slot_now();
+    pool.add_item(claim_id, claim)
+        .await
+        .expect("claim tx should be added");
+    let after = slot_now();
+
+    // Admitted in a slot between `before` and `after`, so its anchor is at
+    // most 10 slots later and its claims are evicted 31 slots after that.
+    processed_block(&mut pool, before + 40).await;
+    assert_eq!(pool.status(&[claim_id]), vec![Status::Pending]);
+    processed_block(&mut pool, after + 41).await;
+    assert_eq!(pool.status(&[claim_id]), vec![Status::Unknown]);
+}
+
 /// A failed anchor lookup is logged and the claim parked, so the claims
 /// whose anchors did resolve are still tracked and the failed one still
 /// resolves once its block is reported processed.
