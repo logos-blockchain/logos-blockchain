@@ -3,7 +3,7 @@
 //!
 //! The values are the same reference vectors used by the `poq` crate tests.
 
-use std::str::FromStr as _;
+use std::{num::NonZeroU64, str::FromStr as _};
 
 use lb_pol::LotteryConstants;
 use lb_utils::math::ProperU32Fraction;
@@ -22,7 +22,7 @@ const QUOTA: Quota = Quota::new::<64>();
 fn lottery() -> (lb_groth16::Fr, lb_groth16::Fr) {
     LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
         .unwrap()
-        .compute_lottery_values(5000)
+        .compute_lottery_values(NonZeroU64::new(5000).unwrap())
 }
 
 fn common_data(selector: PoQSelector, key_index: KeyIndex) -> PoQCommonInputsData {

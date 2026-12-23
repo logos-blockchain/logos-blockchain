@@ -504,6 +504,8 @@ mod proof_serde {
 
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils {
+    use std::num::NonZeroU64;
+
     use lb_key_management_system_keys::keys::UnsecuredZkKey;
     use lb_pol::LotteryConstants;
     use lb_utils::math::ProperU32Fraction;
@@ -555,7 +557,9 @@ pub mod test_utils {
         let (lottery_0, lottery_1) =
             LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
                 .unwrap()
-                .compute_lottery_values(value);
+                .compute_lottery_values(
+                    NonZeroU64::new(value).expect("a note of value 0 never wins the lottery"),
+                );
         let public = (0..10_000u64)
             .map(|epoch_nonce| {
                 LeaderPublic::new(
@@ -594,7 +598,7 @@ pub mod test_utils {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr as _;
+    use std::{num::NonZeroU64, str::FromStr as _};
 
     use ark_ff::Field as _;
     use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
@@ -668,7 +672,7 @@ mod tests {
     }
 
     fn rand_inputs(lottery_constants: &LotteryConstants) -> (LeaderPublic, Fr, Fr) {
-        let (lottery_0, lottery_1) = lottery_constants.compute_lottery_values(1);
+        let (lottery_0, lottery_1) = lottery_constants.compute_lottery_values(NonZeroU64::MIN);
         let mut rng = rand::rng();
         let public = LeaderPublic::new(
             Fr::ZERO,

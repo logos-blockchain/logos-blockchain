@@ -598,7 +598,7 @@ mod pol_tests {
             .latest_note_sets()
             .clone();
 
-        let total_stake = note.value;
+        let total_stake = NonZero::new(note.value).unwrap();
         let (lottery_0, lottery_1) = config
             .lottery_constants()
             .compute_lottery_values(total_stake);

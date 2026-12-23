@@ -4,7 +4,7 @@ mod stake;
 mod test;
 
 use std::{
-    num::{NonZeroU32, NonZeroU128},
+    num::{NonZeroU32, NonZeroU64, NonZeroU128},
     sync::{Arc, LazyLock},
 };
 
@@ -34,6 +34,7 @@ use lb_cryptarchia_engine::{Epoch, Slot, UncleSlots};
 use lb_groth16::{Fr, fr_from_bytes};
 use lb_log_targets::ledger;
 use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
+use num_bigint::BigUint;
 
 use crate::{
     block_rewards::{BlockRewards, BlockRewardsError},
@@ -71,7 +72,7 @@ pub struct EpochState {
     pub blend_pow_difficulty: PowTarget,
     /// the note sets at the stake distribution snapshot
     pub note_sets: NoteSets,
-    pub total_stake: Value,
+    pub total_stake: NonZeroU64,
     /// Lottery values computed based on `total_stake`
     #[serde(with = "lb_groth16::serde::serde_fr")]
     pub lottery_0: Fr,
@@ -174,7 +175,7 @@ impl EpochState {
     }
 
     #[must_use]
-    pub const fn total_stake(&self) -> Value {
+    pub const fn total_stake(&self) -> NonZeroU64 {
         self.total_stake
     }
 
@@ -460,14 +461,23 @@ impl LedgerState {
         let new_average_execution_gas: Gas = average_value(avg_numerator / q_denominator).into();
 
         // Then update the `execution_base_fee` using the new average:
-        // `b[s + 1] = b[s]·(1 + φ·(G_avg[s] - G_target) / G_target)`.
+        // `b[s + 1] = ⌈b[s]·((φ_den - φ_num)·T + φ_num·G_avg[s]) / (φ_den·T)⌉`,
+        // with `T` the target. The numerator is a `u64` base fee times up to
+        // `φ_den · G_max`, so it reaches 2^160: it is computed in unbounded
+        // integers, as the reference computes it. `φ` is a proper fraction, so
+        // `φ_den - φ_num` does not underflow, and the denominator, `φ_den`
+        // times the target that `MaxGasPerBlock` keeps at least 1, is
+        // not zero.
         let (phi_numerator, phi_denominator) = ratio_parts(market.fee_adjustment_rate);
-        let target = u128::from(market.max_gas_per_block.target().into_inner());
-        let fee_numerator = u128::from(self.execution_base_fee.into_inner())
-            * ((phi_denominator.get() - phi_numerator) * target
-                + phi_numerator * u128::from(new_average_execution_gas.into_inner()));
-        let new_base_fee =
-            saturating_value(fee_numerator.div_ceil(phi_denominator.get() * target)).into();
+        let target = BigUint::from(market.max_gas_per_block.target().into_inner());
+        let new_base_fee = {
+            let numerator = BigUint::from(self.execution_base_fee.into_inner())
+                * (BigUint::from(phi_denominator.get().strict_sub(phi_numerator)) * &target
+                    + BigUint::from(phi_numerator) * new_average_execution_gas.into_inner());
+            let denominator = BigUint::from(phi_denominator.get()) * target;
+            (numerator + &denominator - 1u32) / denominator
+        };
+        let new_base_fee = Value::try_from(&new_base_fee).unwrap_or(Value::MAX).into();
 
         Self {
             average_execution_gas: new_average_execution_gas,
@@ -654,14 +664,14 @@ impl LedgerState {
     pub fn genesis_total_stake<Id>(
         distributed: impl IntoIterator<Item = Value>,
         declared_amounts: impl IntoIterator<Item = Value>,
-    ) -> Result<Value, LedgerError<Id>> {
+    ) -> Result<NonZeroU64, LedgerError<Id>> {
         // Initial Epoch State item 3: D is the total tokens distributed at
         // genesis, the amounts of the SDP_DECLARE Operations included.
         distributed
             .into_iter()
             .chain(declared_amounts)
             .try_fold(0, |sum: Value, value| sum.checked_add(value))
-            .map(|stake| stake.max(1)) // TODO: Change total_stake to NonZeroU64: https://github.com/logos-blockchain/logos-blockchain/issues/2166
+            .map(|stake| NonZeroU64::new(stake).unwrap_or(NonZeroU64::MIN))
             .ok_or(LedgerError::BalanceOverflow)
     }
 
@@ -680,7 +690,7 @@ impl LedgerState {
     ) -> Result<(Self, Value, Value), LedgerError<Id>> {
         let (block_rewards, shares) = self.block_rewards.distribute_block_reward(
             pooled_fees,
-            self.epoch_state.total_stake,
+            self.epoch_state.total_stake.get(),
             config,
         )?;
         let leader_reward = shares
@@ -847,7 +857,7 @@ impl LedgerState {
     #[must_use]
     pub fn from_genesis_notes(
         initial_notes: &[notes::Note],
-        total_stake: Value,
+        total_stake: NonZeroU64,
         config: &Config,
         parameters: &GenesisParameters,
     ) -> Self {
@@ -865,7 +875,8 @@ impl LedgerState {
         parameters: &GenesisParameters,
     ) -> Self {
         let notes = notes.into_iter().collect::<Vec<_>>();
-        let total_stake = notes.iter().map(|note| note.value).sum::<Value>().max(1); // TODO: Change total_stake to NonZeroU64: https://github.com/logos-blockchain/logos-blockchain/issues/2166
+        let total_stake = NonZeroU64::new(notes.iter().map(|note| note.value).sum::<Value>())
+            .unwrap_or(NonZeroU64::MIN);
         Self::from_commitments(
             notes.iter().map(notes::Note::commitment),
             total_stake,
@@ -876,7 +887,7 @@ impl LedgerState {
 
     fn from_commitments(
         commitments: impl IntoIterator<Item = NoteCommitment>,
-        total_stake: Value,
+        total_stake: NonZeroU64,
         config: &Config,
         parameters: &GenesisParameters,
     ) -> Self {
@@ -1022,7 +1033,7 @@ impl core::fmt::Debug for LedgerState {
 
 #[cfg(test)]
 pub mod tests {
-    use std::num::{NonZero, NonZeroU64, NonZeroUsize};
+    use std::num::{NonZero, NonZeroUsize};
 
     use lb_blend_primitives::time::RoundCount;
     use lb_core::{
@@ -1045,7 +1056,6 @@ pub mod tests {
         Ed25519Key, Ed25519Signature, ZkKey, ZkPublicKey, kdf_public_key,
     };
     use lb_utils::math::PositiveU32Ratio;
-    use num_bigint::BigUint;
     use rand::Rng as _;
 
     use super::*;
@@ -2058,7 +2068,7 @@ pub mod tests {
             .cryptarchia_ledger
             .epoch_state
             .total_stake;
-        assert_eq!(ts_genesis, 10_000);
+        assert_eq!(ts_genesis.get(), 10_000);
 
         // Epoch 0 ----------------------------------
         // Produce 3 blocks in the slot window [0, 59]
@@ -2217,7 +2227,7 @@ pub mod tests {
             state.latest_note_sets().ledger().commitment_root(),
             expected
         );
-        assert_eq!(state.epoch_state().total_stake(), 300);
+        assert_eq!(state.epoch_state().total_stake().get(), 300);
         assert_eq!(state.aged_note_sets(), state.latest_note_sets());
         assert_eq!(
             &state.next_epoch_state().note_sets,
@@ -2429,8 +2439,12 @@ pub mod tests {
     #[test]
     fn genesis_notes_enter_the_ledger_set() {
         let notes = [note(), note()];
-        let state =
-            LedgerState::from_genesis_notes(&notes, 3_000, &config(), &genesis_parameters());
+        let state = LedgerState::from_genesis_notes(
+            &notes,
+            NonZeroU64::new(3_000).unwrap(),
+            &config(),
+            &genesis_parameters(),
+        );
         let expected = CommitmentMmr::new()
             .push(notes[0].commitment())
             .unwrap()
@@ -2439,7 +2453,7 @@ pub mod tests {
             .frontier_root();
         let ledger_set = state.latest_note_sets().ledger();
         assert_eq!(ledger_set.commitment_root(), expected);
-        assert_eq!(state.epoch_state().total_stake(), 3_000);
+        assert_eq!(state.epoch_state().total_stake().get(), 3_000);
     }
 
     /// Era 0 runs the test config: k = 1 and f = 1/10, so epochs of 100
@@ -2478,7 +2492,7 @@ pub mod tests {
             .update_epoch_state::<HeaderId>(Slot::new(100), &sdp, &pow_state(), eras)
             .unwrap();
         assert_eq!(state.epoch_state.epoch, 1);
-        assert_eq!(state.epoch_state.total_stake, 10_000);
+        assert_eq!(state.epoch_state.total_stake.get(), 10_000);
         for slot in [100, 110, 120] {
             state = state.mark_occupied_slots(Slot::new(slot), &UncleSlots::default());
         }
@@ -2504,7 +2518,7 @@ pub mod tests {
         // its 60 slots are expected to hold at f = 1/10, and the stake of epoch
         // 2 corrected with the learning rate of 1/2 of era 1:
         // 10000 - 1/2 * 10000 * (6 - 3) / 6.
-        assert_eq!(state.epoch_state.total_stake, 7_500);
+        assert_eq!(state.epoch_state.total_stake.get(), 7_500);
         // The lottery values of epoch 2 follow f of era 1.
         assert_eq!(
             (state.epoch_state.lottery_0, state.epoch_state.lottery_1),
@@ -2543,7 +2557,7 @@ pub mod tests {
         // skipped, 7500. Epoch 2, without a block, is measured under era 1, and
         // the stake of epoch 3 corrected with the learning rate of 1/2 of era
         // 1, which halves it instead of dropping it to the minimum.
-        assert_eq!(state.epoch_state.total_stake, 3_750);
+        assert_eq!(state.epoch_state.total_stake.get(), 3_750);
         assert_eq!(
             (state.epoch_state.lottery_0, state.epoch_state.lottery_1),
             era_1
@@ -2597,7 +2611,8 @@ pub mod tests {
         assert_eq!(epoch_1_state.epoch, 1);
         // With 0 density and LEARNING_RATE=1, total stake drops to minimum (1)
         assert_eq!(
-            epoch_1_state.total_stake, 1,
+            epoch_1_state.total_stake,
+            NonZeroU64::MIN,
             "Total stake should drop to minimum for empty epochs"
         );
 
@@ -2613,7 +2628,8 @@ pub mod tests {
             .expect("Should synthesize epoch state for skipped epoch");
         assert_eq!(epoch_2_state.epoch, 2);
         assert_eq!(
-            epoch_2_state.total_stake, 1,
+            epoch_2_state.total_stake,
+            NonZeroU64::MIN,
             "Total stake should remain at minimum"
         );
 
@@ -2855,6 +2871,28 @@ pub mod tests {
                 1000.into(),
                 &config().storage_market
             )
+        );
+    }
+
+    /// The update stays exact where `b · φ_den · G_max` passes 2^128.
+    #[test]
+    fn execution_market_update_is_exact_for_the_widest_parameters() {
+        let market = ExecutionMarketConfig {
+            max_gas_per_block: crate::config::MaxGasPerBlock::new(u64::MAX).unwrap(),
+            fee_adjustment_rate: ProperU32Fraction::new(1, u32::MAX.try_into().unwrap()).unwrap(),
+            ..config().execution_market
+        };
+        let mut ledger = LedgerState::from_notes([], &config(), &genesis_parameters());
+        ledger.execution_base_fee = (1 << 63).into();
+        ledger.average_execution_gas = u64::MAX.into();
+
+        // G_avg = G_max, and the numerator takes 158 bits:
+        // ceil(2^63 · ((φ_den - 1) · T + G_max) / (φ_den · T)), with
+        // T = (2^64 - 1) / 2 and φ_den = 2^32 - 1.
+        ledger = ledger.update_execution_market(u64::MAX.into(), &market);
+        assert_eq!(
+            (ledger.execution_base_fee, ledger.average_execution_gas),
+            (9_223_372_039_002_259_457.into(), u64::MAX.into())
         );
     }
 

@@ -45,9 +45,9 @@ impl StakeInference {
     /// signed integers.
     pub fn total_stake_inference(
         &self,
-        total_stake_estimate: u64,
+        total_stake_estimate: NonZeroU64,
         measured_block_density: u64,
-    ) -> u64 {
+    ) -> NonZeroU64 {
         let NonNegativeU32Ratio {
             numerator: beta_num,
             denominator: beta_den,
@@ -59,7 +59,7 @@ impl StakeInference {
         let (beta_num, beta_den) = (BigInt::from(beta_num), BigInt::from(beta_den.get()));
         // `f_num · T`: the period scaled by the numerator of `f`.
         let scaled_period = BigInt::from(f_num) * self.period.get();
-        let numerator = BigInt::from(total_stake_estimate)
+        let numerator = BigInt::from(total_stake_estimate.get())
             * ((&beta_den - &beta_num) * &scaled_period
                 + &beta_num * f_den.get() * measured_block_density);
         let denominator = beta_den * scaled_period;
@@ -67,9 +67,9 @@ impl StakeInference {
         // truncating division gives the same estimate as flooring it.
         let quotient = numerator / denominator;
         let new_total_stake_estimate = match u64::try_from(&quotient) {
-            Ok(estimate) => estimate.max(1),
-            Err(_) if quotient.sign() == Sign::Minus => 1,
-            Err(_) => u64::MAX,
+            Ok(estimate) => NonZeroU64::new(estimate).unwrap_or(NonZeroU64::MIN),
+            Err(_) if quotient.sign() == Sign::Minus => NonZeroU64::MIN,
+            Err(_) => NonZeroU64::MAX,
         };
 
         tracing::trace!(
@@ -114,7 +114,7 @@ mod tests {
     const EXPECTED_DENSITY: u64 = 12_960;
     /// An estimate large enough that a correction of it is not lost to the
     /// final division.
-    const ESTIMATE: u64 = 3_000_000_000_000_000_000;
+    const ESTIMATE: NonZeroU64 = NonZeroU64::new(3_000_000_000_000_000_000).unwrap();
 
     /// The period and the density it expects, which the cases below are
     /// written against.
@@ -144,8 +144,10 @@ mod tests {
         let inference = inference(rate(1, 1));
 
         assert_eq!(
-            inference.total_stake_inference(ESTIMATE, EXPECTED_DENSITY * 2),
-            ESTIMATE * 2
+            inference
+                .total_stake_inference(ESTIMATE, EXPECTED_DENSITY * 2)
+                .get(),
+            ESTIMATE.get() * 2
         );
     }
 
@@ -155,7 +157,10 @@ mod tests {
     fn an_empty_period_drops_the_estimate_to_one() {
         let inference = inference(rate(1, 1));
 
-        assert_eq!(inference.total_stake_inference(ESTIMATE, 0), 1);
+        assert_eq!(
+            inference.total_stake_inference(ESTIMATE, 0),
+            NonZeroU64::MIN
+        );
     }
 
     /// A learning rate of 1/2 applies half of each correction.
@@ -163,7 +168,10 @@ mod tests {
     fn an_empty_period_halves_the_estimate_at_half_a_learning_rate() {
         let inference = inference(rate(1, 2));
 
-        assert_eq!(inference.total_stake_inference(ESTIMATE, 0), ESTIMATE / 2);
+        assert_eq!(
+            inference.total_stake_inference(ESTIMATE, 0).get(),
+            ESTIMATE.get() / 2
+        );
     }
 
     /// A learning rate of 2 doubles each correction, which an empty period
@@ -172,7 +180,10 @@ mod tests {
     fn an_empty_period_drops_the_estimate_to_one_at_the_largest_learning_rate() {
         let inference = inference(rate(2, 1));
 
-        assert_eq!(inference.total_stake_inference(u64::MAX, 0), 1);
+        assert_eq!(
+            inference.total_stake_inference(NonZeroU64::MAX, 0),
+            NonZeroU64::MIN
+        );
     }
 
     /// `u64::MAX · 12,961 / 12,960` exceeds a `u64`.
@@ -181,8 +192,8 @@ mod tests {
         let inference = inference(rate(1, 1));
 
         assert_eq!(
-            inference.total_stake_inference(u64::MAX, EXPECTED_DENSITY + 1),
-            u64::MAX
+            inference.total_stake_inference(NonZeroU64::MAX, EXPECTED_DENSITY + 1),
+            NonZeroU64::MAX
         );
     }
 
@@ -194,8 +205,8 @@ mod tests {
         let inference = inference(rate(1, 1001));
 
         assert_eq!(
-            u128::from(inference.total_stake_inference(ESTIMATE, 0)),
-            u128::from(ESTIMATE) * 1000 / 1001
+            inference.total_stake_inference(ESTIMATE, 0).get(),
+            u64::try_from(u128::from(ESTIMATE.get()) * 1000 / 1001).unwrap()
         );
     }
 
