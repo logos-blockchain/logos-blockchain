@@ -48,6 +48,7 @@ use crate::{
         unregister_system_monitor_output_file,
     },
     env as tf_env,
+    http_client::PROVING_REQUEST_TIMEOUT,
     snapshot::NODE_DB_FOLDER,
 };
 
@@ -717,6 +718,7 @@ fn build_run_config(config: Config, deployment_settings: &DeploymentSettings) ->
         api: api::serde::Config {
             backend: api::serde::AxumBackendSettings {
                 listen_address: config.api_config.address,
+                timeout: PROVING_REQUEST_TIMEOUT,
                 max_concurrent_requests: 1000,
                 ..Default::default()
             },
