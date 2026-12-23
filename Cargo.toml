@@ -360,6 +360,7 @@ restriction = { level = "warn", priority = -1 }
 
 absolute_paths                    = { level = "allow" }
 arbitrary_source_item_ordering    = { level = "allow" }
+as_conversions                    = { level = "allow" }
 big_endian_bytes                  = { level = "allow" }
 blanket_clippy_restriction_lints  = { level = "allow" }
 decimal_literal_representation    = { level = "allow" }
@@ -374,6 +375,7 @@ field_scoped_visibility_modifiers = { level = "allow" }
 float_arithmetic                  = { level = "allow" }
 get_unwrap                        = { level = "allow" }
 implicit_return                   = { level = "allow" }
+integer_division                  = { level = "allow" }
 integer_division_remainder_used   = { level = "allow" }
 iter_over_hash_type               = { level = "allow" }
 let_underscore_must_use           = { level = "allow" }
@@ -409,7 +411,6 @@ wildcard_enum_match_arm           = { level = "allow" }
 
 # TODO: Address these lints at some point. To allow them, move them to the section where they belong (e.g., pedantic), and keep allowing them. To enforce them, since all lints are "warn" by default, just remove them from this list.
 arithmetic_side_effects            = { level = "allow" }
-as_conversions                     = { level = "allow" }
 assertions_on_result_states        = { level = "allow" }
 definition_in_module_root          = { level = "allow" }
 doc_paragraphs_missing_punctuation = { level = "allow" }
@@ -418,7 +419,6 @@ impl_trait_in_params               = { level = "allow" }
 indexing_slicing                   = { level = "allow" }
 inline_modules                     = { level = "allow" }
 inline_trait_bounds                = { level = "allow" }
-integer_division                   = { level = "allow" }
 missing_errors_doc                 = { level = "allow" }
 missing_panics_doc                 = { level = "allow" }
 pattern_type_mismatch              = { level = "allow" }
