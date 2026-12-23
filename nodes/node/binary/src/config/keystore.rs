@@ -7,12 +7,9 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use lb_groth16::fr_to_bytes;
 use lb_key_management_system_service::{
-    backend::preload::KeyId,
-    keys::{
-        Ed25519Key, Key, UnsecuredEd25519Key, UnsecuredZkKey, ZkKey, secured_key::SecuredKey as _,
-    },
+    backend::preload::{KeyId, PreloadKeyId as _},
+    keys::{Ed25519Key, Key, UnsecuredEd25519Key, UnsecuredZkKey, ZkKey},
 };
 use lb_utils::yaml::merge;
 use num_bigint::BigUint;
@@ -202,13 +199,10 @@ impl Keystore {
                 to_value(hex::encode(node_key.as_bytes()))?,
             ),
             (
-                "blend.non_ephemeral_signing_key_id",
+                "blend.non_ephemeral_signing_key",
                 to_value(blend_signing_key_id)?,
             ),
-            (
-                "blend.core.zk.secret_key_kms_id",
-                to_value(blend_zk_key_id)?,
-            ),
+            ("blend.core.zk.public_key", to_value(blend_zk_key_id)?),
             (
                 "cryptarchia.leader.wallet.funding_pk",
                 to_value(leader_funding_key.to_public_key())?,
@@ -218,7 +212,7 @@ impl Keystore {
                 to_value(sdp_funding_key.to_public_key())?,
             ),
             (
-                "wallet.voucher_master_key_id",
+                "wallet.voucher_master_key",
                 to_value(voucher_master_key_id)?,
             ),
             (
@@ -370,11 +364,7 @@ fn nested(path: &str, value: Value) -> Value {
 }
 
 fn key_id(key: &Key) -> KeyId {
-    let key_id_bytes = match key {
-        Key::Ed25519(ed25519_secret_key) => ed25519_secret_key.as_public_key().to_bytes(),
-        Key::Zk(zk_secret_key) => fr_to_bytes(zk_secret_key.as_public_key().as_fr()),
-    };
-    hex::encode(key_id_bytes)
+    key.key_id()
 }
 
 fn generate_zk_key_from_random_bytes() -> ZkKey {

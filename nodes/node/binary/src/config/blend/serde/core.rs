@@ -1,9 +1,11 @@
 use core::{num::NonZeroUsize, time::Duration};
 
-use lb_key_management_system_service::backend::preload::KeyId;
+use lb_key_management_system_service::{backend::preload::KeyId, keys::ZkPublicKey};
 use lb_libp2p::Multiaddr;
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
+
+use crate::config::kms::serde::public_key;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
@@ -56,5 +58,9 @@ impl Default for BackendConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ZkSettings {
+    #[serde(
+        rename = "public_key",
+        deserialize_with = "public_key::<ZkPublicKey, _>"
+    )]
     pub secret_key_kms_id: KeyId,
 }

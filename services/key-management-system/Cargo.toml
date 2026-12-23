@@ -14,6 +14,8 @@ workspace = true
 
 [dependencies]
 async-trait                        = { workspace = true }
+hex                                = { workspace = true }
+lb-groth16                         = { workspace = true }
 lb-key-management-system-keys      = { workspace = true }
 lb-key-management-system-operators = { workspace = true }
 lb-log-targets                     = { workspace = true }
