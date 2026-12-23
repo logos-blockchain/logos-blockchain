@@ -156,21 +156,17 @@ pub fn verify(
 pub fn batch_verify(
     proofs_and_inputs: &[(ZkTransferProof, ZkTransferVerifierInput)],
 ) -> Result<bool, VerifyError> {
-    let inputs: Vec<Vec<_>> = proofs_and_inputs
-        .iter()
-        .map(|(_, pi)| pi.to_inputs().to_vec())
-        .collect();
-
-    let expanded_proofs: Vec<Groth16Proof> = proofs_and_inputs
+    let batch: Vec<(Groth16Proof, Vec<_>)> = proofs_and_inputs
         .par_iter()
-        .map(|(p, _)| Groth16Proof::try_from(p))
+        .map(|(proof, inputs)| {
+            Groth16Proof::try_from(proof).map(|expanded| (expanded, inputs.to_inputs().to_vec()))
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| VerifyError::Expansion)?; // short-circuits on first failure
 
     Ok(groth16_batch_verify(
         verification_key::ZKTRANSFER_VK.as_ref(),
-        &expanded_proofs,
-        &inputs,
+        &batch,
     ))
 }
 

@@ -4690,6 +4690,7 @@ dependencies = [
  "hex",
  "logos-blockchain-utils",
  "num-bigint",
+ "rand_core 0.10.1",
  "rayon",
  "serde",
  "serde_json",

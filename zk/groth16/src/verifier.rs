@@ -1,6 +1,7 @@
 use core::fmt::{Display, Formatter};
 use std::{error::Error, fmt, ops::Mul as _};
 
+use ark_bn254::{Bn254, Fq12, Fr, G1Affine, G1Projective};
 use ark_ec::{
     VariableBaseMSM as _,
     pairing::{MillerLoopOutput, Pairing},
@@ -63,67 +64,90 @@ fn batch_coefficients<F: PrimeField>(count: usize) -> Vec<F> {
 /// gives the pool fewer tasks to balance.
 const PROOFS_PER_MILLER_LOOP: usize = 4;
 
-/// Verifies `proofs` as one batch, on the threads of the global `rayon` pool.
+/// Verifies BN254 proofs, each with its public inputs, as one batch, on the
+/// threads of the global `rayon` pool.
 ///
 /// The work that grows with the number of proofs is split over the threads:
 /// a scalar multiplication and a Miller loop for each proof. Their products
 /// are combined into the single final exponentiation of the batch.
-pub fn groth16_batch_verify<E: Pairing>(
-    vk: &PreparedVerificationKey<E>,
-    proofs: &[Proof<E>],
-    public_inputs: &[Vec<E::ScalarField>],
+#[must_use]
+pub fn groth16_batch_verify(
+    vk: &PreparedVerificationKey<Bn254>,
+    proofs_and_inputs: &[(Proof<Bn254>, Vec<Fr>)],
 ) -> bool {
-    let ri: Vec<E::ScalarField> = batch_coefficients(proofs.len());
-    let r_sum: E::ScalarField = ri.iter().sum();
+    // A verification key holds a point for the constant term and one for each
+    // public input, so each proof needs exactly one input fewer than the key
+    // has points.
+    let Some(inputs_per_proof) = vk.gamma_abc_g1().len().checked_sub(1) else {
+        return false;
+    };
+    if proofs_and_inputs
+        .iter()
+        .any(|(_, inputs)| inputs.len() != inputs_per_proof)
+    {
+        return false;
+    }
 
-    let pis_c: Vec<E::G1Affine> = proofs.iter().map(|proof| proof.pi_c).collect();
+    let ri: Vec<Fr> = batch_coefficients(proofs_and_inputs.len());
+    let r_sum: Fr = ri.iter().sum();
 
-    let batched_public_inputs: Vec<E::ScalarField> = std::iter::once(r_sum)
-        .chain((0..vk.gamma_abc_g1().len() - 1).map(|i| {
+    let pis_c: Vec<G1Affine> = proofs_and_inputs
+        .iter()
+        .map(|(proof, _)| proof.pi_c)
+        .collect();
+
+    let batched_public_inputs: Vec<Fr> = std::iter::once(r_sum)
+        .chain((0..inputs_per_proof).map(|i| {
             ri.iter()
-                .zip(public_inputs.iter())
-                .map(|(r, pi)| *r * pi[i])
+                .zip(proofs_and_inputs.iter())
+                .map(|(r, (_, inputs))| *r * inputs[i])
                 .sum()
         }))
         .collect();
 
     let (proofs_loop, vk_loop) = rayon::join(
         || {
-            proofs
+            proofs_and_inputs
                 .par_chunks(PROOFS_PER_MILLER_LOOP)
                 .zip(ri.par_chunks(PROOFS_PER_MILLER_LOOP))
-                .map(|(proofs, ri)| {
-                    let (g1_terms, g2_terms): (Vec<E::G1Prepared>, Vec<E::G2Prepared>) = proofs
+                .map(|(chunk, ri)| {
+                    let (g1_terms, g2_terms): (
+                        Vec<<Bn254 as Pairing>::G1Prepared>,
+                        Vec<<Bn254 as Pairing>::G2Prepared>,
+                    ) = chunk
                         .iter()
                         .zip(ri)
-                        .map(|(proof, r)| {
-                            (E::G1Prepared::from(proof.pi_a.mul(*r)), proof.pi_b.into())
+                        .map(|((proof, _), r)| {
+                            (
+                                <Bn254 as Pairing>::G1Prepared::from(proof.pi_a.mul(*r)),
+                                proof.pi_b.into(),
+                            )
                         })
                         .unzip();
-                    E::multi_miller_loop(g1_terms, g2_terms).0
+                    Bn254::multi_miller_loop(g1_terms, g2_terms).0
                 })
-                .reduce(E::TargetField::one, |a, b| a * b)
+                .reduce(Fq12::one, |a, b| a * b)
         },
         || {
             let batched_pi_c =
-                E::G1::msm(&pis_c, &ri).expect("msm fails only when slice length differ");
-            let batched_ic = E::G1::msm(vk.gamma_abc_g1(), &batched_public_inputs)
+                G1Projective::msm(&pis_c, &ri).expect("msm fails only when slice length differ");
+            let batched_ic = G1Projective::msm(vk.gamma_abc_g1(), &batched_public_inputs)
                 .expect("msm fails only when slice length differ");
-            let g1_terms: [E::G1Prepared; 3] = [
-                E::G1Prepared::from(-vk.alpha_g1().mul(r_sum)),
-                E::G1Prepared::from(batched_ic),
-                E::G1Prepared::from(batched_pi_c),
+            let g1_terms: [<Bn254 as Pairing>::G1Prepared; 3] = [
+                <Bn254 as Pairing>::G1Prepared::from(-vk.alpha_g1().mul(r_sum)),
+                <Bn254 as Pairing>::G1Prepared::from(batched_ic),
+                <Bn254 as Pairing>::G1Prepared::from(batched_pi_c),
             ];
-            let g2_terms: [E::G2Prepared; 3] = [
+            let g2_terms: [<Bn254 as Pairing>::G2Prepared; 3] = [
                 vk.beta_g2().into(),
                 vk.gamma_g2_neg_pc().clone(),
                 vk.delta_g2_neg_pc().clone(),
             ];
-            E::multi_miller_loop(g1_terms, g2_terms).0
+            Bn254::multi_miller_loop(g1_terms, g2_terms).0
         },
     );
 
-    E::final_exponentiation(MillerLoopOutput(proofs_loop * vk_loop))
+    Bn254::final_exponentiation(MillerLoopOutput(proofs_loop * vk_loop))
         .is_some_and(|check| check.is_zero())
 }
 
@@ -135,7 +159,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        Bn254, Fr, Groth16Input, Groth16InputDeser, Groth16Proof, Groth16ProofJsonDeser,
+        Groth16Input, Groth16InputDeser, Groth16Proof, Groth16ProofJsonDeser,
         Groth16VerificationKey, Groth16VerificationKeyJsonDeser,
     };
 
@@ -357,19 +381,34 @@ mod tests {
     #[test]
     fn test_batch_verify_one_proof() {
         let (pvk, proof, pi) = fixtures();
-        assert!(groth16_batch_verify(&pvk, &[proof], &[pi]));
+        assert!(groth16_batch_verify(&pvk, &[(proof, pi)]));
     }
 
     #[test]
     fn test_batch_verify_over_several_miller_loops() {
         let (pvk, proof, pi) = fixtures();
         let count = 2 * PROOFS_PER_MILLER_LOOP + 1;
-        let proofs = vec![proof; count];
-        let mut pis = vec![pi; count];
-        assert!(groth16_batch_verify(&pvk, &proofs, &pis));
+        let mut proofs_and_inputs = vec![(proof, pi); count];
+        assert!(groth16_batch_verify(&pvk, &proofs_and_inputs));
 
         // A wrong public input in the last, partial chunk fails the batch.
-        pis[count - 1][0] += Fr::one();
-        assert!(!groth16_batch_verify(&pvk, &proofs, &pis));
+        proofs_and_inputs[count - 1].1[0] += Fr::one();
+        assert!(!groth16_batch_verify(&pvk, &proofs_and_inputs));
+    }
+
+    #[test]
+    fn test_batch_verify_refuses_inputs_the_key_does_not_fit() {
+        let (pvk, proof, pi) = fixtures();
+
+        let mut longer = pi.clone();
+        longer.push(Fr::one());
+        assert!(!groth16_batch_verify(
+            &pvk,
+            &[(proof, pi.clone()), (proof, longer)]
+        ));
+        assert!(!groth16_batch_verify(
+            &pvk,
+            &[(proof, pi.clone()), (proof, pi[1..].to_vec())]
+        ));
     }
 }

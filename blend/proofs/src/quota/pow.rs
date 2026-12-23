@@ -22,7 +22,7 @@
 
 use core::num::NonZeroU64;
 
-use lb_groth16::{AdditiveGroup as _, Fr, fr_from_bytes};
+use lb_groth16::{AdditiveGroup as _, Fr, fr_random};
 
 use crate::{ZkHash, ZkHashExt as _, quota::inputs::prove::private::ProofOfWorkQuotaInputs};
 
@@ -73,43 +73,11 @@ where
     }
 
     (0..attempts.get()).find_map(|_| {
-        let pow_nonce = random_nonce(rng);
+        let pow_nonce = fr_random(rng);
         PowTicket::derive(epoch_nonce, pow_nonce)
             .satisfies(difficulty)
             .then_some(ProofOfWorkQuotaInputs { pow_nonce })
     })
-}
-
-/// A field element sampled uniformly from `[0, p-1]`.
-///
-/// Reducing 256 random bits modulo `p` would not be uniform: `2^256` is `5p`
-/// plus a remainder, so the residues inside that remainder have six preimages
-/// against the other five and would come up a fifth more often. Resampling
-/// instead of reducing removes the bias, and masking the draw first is what
-/// makes that cheap: `p` lies between `2^253` and `2^254`, so a full-width draw
-/// lands below `p` only 19% of the time — over five draws per nonce — whereas
-/// clearing the two bits above `2^254` excludes no value of the field and
-/// raises that to 76%, about a third of an extra draw. This runs once per
-/// mining candidate, so the difference is the search's throughput.
-fn random_nonce<Rng>(rng: &mut Rng) -> ZkHash
-where
-    Rng: rand::Rng + ?Sized,
-{
-    /// Clears the two bits above the 254 the modulus fits in.
-    const TOP_BYTE_MASK: u8 = 0b0011_1111;
-
-    loop {
-        let mut bytes = [0u8; size_of::<ZkHash>()];
-        rng.fill_bytes(&mut bytes);
-        *bytes
-            .last_mut()
-            .expect("A nonce is wider than a single byte.") &= TOP_BYTE_MASK;
-        // `fr_from_bytes` rejects anything at or above the modulus, which is
-        // exactly the rejection this sampling needs.
-        if let Ok(nonce) = fr_from_bytes(&bytes) {
-            return nonce;
-        }
-    }
 }
 
 #[cfg(test)]

@@ -201,21 +201,18 @@ fn poc_cpu_cycles() {
     println!("proof-of-claim-cycles-count: {cycles} cpu cycles");
 
     for batch_size in 1..10 {
-        let proofs_batch: Vec<Groth16Proof> = std::iter::repeat_with(|| {
+        let batch: Vec<(Groth16Proof, Vec<_>)> = std::iter::repeat_with(|| {
             serde_json::from_value::<Groth16ProofJsonDeser>(PROOF.deref().clone())
                 .unwrap()
                 .try_into()
                 .unwrap()
         })
+        .zip(std::iter::repeat_with(|| pi.clone()))
         .take(batch_size)
         .collect();
-
-        let pi_batch: Vec<Vec<_>> = std::iter::repeat_with(|| pi.clone())
-            .take(batch_size)
-            .collect();
         let pre = unsafe { core::arch::x86_64::_rdtsc() };
         for _ in 0..iters {
-            let _ = black_box(groth16_batch_verify(&pvk, &proofs_batch, &pi_batch));
+            let _ = black_box(groth16_batch_verify(&pvk, &batch));
         }
         let post = unsafe { core::arch::x86_64::_rdtsc() };
         let cycles = (post - pre) / iters;
@@ -224,21 +221,18 @@ fn poc_cpu_cycles() {
         );
     }
     for batch_size in (10..201).step_by(10) {
-        let proofs_batch: Vec<Groth16Proof> = std::iter::repeat_with(|| {
+        let batch: Vec<(Groth16Proof, Vec<_>)> = std::iter::repeat_with(|| {
             serde_json::from_value::<Groth16ProofJsonDeser>(PROOF.deref().clone())
                 .unwrap()
                 .try_into()
                 .unwrap()
         })
+        .zip(std::iter::repeat_with(|| pi.clone()))
         .take(batch_size)
         .collect();
-
-        let pi_batch: Vec<Vec<_>> = std::iter::repeat_with(|| pi.clone())
-            .take(batch_size)
-            .collect();
         let pre = unsafe { core::arch::x86_64::_rdtsc() };
         for _ in 0..iters {
-            let _ = black_box(groth16_batch_verify(&pvk, &proofs_batch, &pi_batch));
+            let _ = black_box(groth16_batch_verify(&pvk, &batch));
         }
         let post = unsafe { core::arch::x86_64::_rdtsc() };
         let cycles = (post - pre) / iters;

@@ -43,7 +43,7 @@ use lb_core::{
         },
     },
 };
-use lb_groth16::{AdditiveGroup as _, COMPRESSED_PROOF_SIZE, Fr, fr_from_mod_bytes};
+use lb_groth16::{AdditiveGroup as _, COMPRESSED_PROOF_SIZE, Fr, fr_random};
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_ledger::LedgerState;
 use lb_log_targets::pow;
@@ -1917,10 +1917,9 @@ where
         nullifiers.push(known.nullifier);
     }
     // One fresh nonce for the change note of each transfer group.
-    let change_nonces: Vec<Fr> =
-        std::iter::repeat_with(|| fr_from_mod_bytes(&rand::random::<[u8; 32]>()))
-            .take(claims.len().div_ceil(MAX_TRANSFER_INPUTS))
-            .collect();
+    let change_nonces: Vec<Fr> = std::iter::repeat_with(|| fr_random(&mut rand::rng()))
+        .take(claims.len().div_ceil(MAX_TRANSFER_INPUTS))
+        .collect();
     let ledger_root = wallet_api.spend_root(Some(tip)).await?.response;
     let (tx_builder, change_notes) = build_reward_claim_tx_inner(
         claim_address,

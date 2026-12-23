@@ -96,19 +96,69 @@ pub fn fr_from_biguint_saturating(value: BigUint) -> Fr {
     value.min(max).into()
 }
 
-/// To be used only in cases where a random or pseudo-random `Fr` value is
-/// needed.
+/// Reduces the little-endian integer `fr` modulo `p`, as [`fr_from_mod_bytes`]
+/// does. To draw a random value, use [`fr_random`].
 #[must_use]
 pub fn fr_from_bytes_unchecked(fr: &[u8]) -> Fr {
     BigUint::from_bytes_le(fr).into()
 }
 
+/// A field element sampled uniformly from `[0, p-1]`.
+///
+/// Reducing 256 random bits modulo `p` would not be uniform: `2^256` is `5p`
+/// plus a remainder, so the residues inside that remainder, 29% of the field,
+/// have six preimages against the other five and would come up a fifth more
+/// often. Resampling instead of reducing removes the bias, and masking the draw
+/// first is what makes that cheap: `p` lies between `2^253` and `2^254`, so a
+/// full-width draw lands below `p` only 19% of the time — over five draws per
+/// value — whereas clearing the two bits above `2^254` excludes no value of the
+/// field and raises that to 76%, about a third of an extra draw.
+#[must_use]
+pub fn fr_random<Rng>(rng: &mut Rng) -> Fr
+where
+    Rng: rand_core::Rng + ?Sized,
+{
+    loop {
+        let mut bytes = [0u8; FR_BYTES_SIZE];
+        rng.fill_bytes(&mut bytes);
+        // `from_random_bytes` clears the two bits above the 254 the modulus
+        // fits in, and rejects anything at or above the modulus.
+        if let Some(value) = Fr::from_random_bytes(&bytes) {
+            return value;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use ark_bn254::Fr;
-    use num_bigint::BigUint;
+    use core::convert::Infallible;
 
-    use crate::{fr_from_bytes, fr_to_bytes};
+    use ark_bn254::Fr;
+    use ark_ff::{BigInteger as _, Field as _, PrimeField as _};
+    use num_bigint::BigUint;
+    use rand_core::TryRng;
+
+    use crate::{FR_BYTES_SIZE, FrBytes, fr_from_bytes, fr_random, fr_to_bytes};
+
+    /// Hands out the given draws in order.
+    struct ScriptedRng(std::vec::IntoIter<FrBytes>);
+
+    impl TryRng for ScriptedRng {
+        type Error = Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            panic!("the sampler only fills bytes");
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            panic!("the sampler only fills bytes");
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            dst.copy_from_slice(&self.0.next().expect("the test scripts every draw"));
+            Ok(())
+        }
+    }
 
     #[test]
     fn fr_to_from_bytes() {
@@ -116,5 +166,30 @@ mod tests {
         let bytes = fr_to_bytes(&value);
         let value2 = fr_from_bytes(&bytes).unwrap();
         assert_eq!(value, value2);
+    }
+
+    #[test]
+    fn fr_random_draws_until_a_masked_draw_is_below_the_modulus() {
+        let modulus: FrBytes = Fr::MODULUS.to_bytes_le().try_into().unwrap();
+        let mut largest_with_top_bits = fr_to_bytes(&-Fr::ONE);
+        *largest_with_top_bits.last_mut().unwrap() |= 0b1100_0000;
+        let mut rng = ScriptedRng(
+            vec![
+                // Masked to `2^254 - 1`, which is above the modulus.
+                [0xFF; FR_BYTES_SIZE],
+                // The modulus itself.
+                modulus,
+                // Masked to `p - 1`, the largest field element.
+                largest_with_top_bits,
+            ]
+            .into_iter(),
+        );
+
+        assert_eq!(
+            fr_random(&mut rng),
+            -Fr::ONE,
+            "the first draw below the modulus after masking must be returned"
+        );
+        assert!(rng.0.next().is_none(), "every draw must have been taken");
     }
 }
