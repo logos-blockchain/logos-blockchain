@@ -330,7 +330,7 @@ where
         )
         .await?;
 
-        notify_mempool_of_highest_block::<_, Mempool>(
+        notify_mempool_of_recent_blocks::<_, Mempool>(
             relays.cryptarchia(),
             relays.mempool_adapter(),
         )
@@ -766,8 +766,17 @@ const fn is_recoverable_apply_error(err: &Error) -> bool {
     )
 }
 
-/// Pass the highest slot of the block tree to the mempool service.
-async fn notify_mempool_of_highest_block<Cryptarchia, Mempool>(
+/// How many blocks of the local chain [`notify_mempool_of_recent_blocks`]
+/// passes to the mempool on startup. The mempool resolves the anchors of
+/// incoming `PoW` reward claims from the blocks it was told about, so it needs
+/// every block a claim can still be anchored to without being expired: at the
+/// era-0 parameters, about 900 slots or 30 blocks. Anything older is dropped
+/// by the mempool, and anything missing falls back to a storage read.
+const RECENT_BLOCKS_FOR_MEMPOOL: usize = 256;
+
+/// Pass the highest slot of the block tree, and the recent blocks of the
+/// local chain, to the mempool service, as if it had just processed them.
+async fn notify_mempool_of_recent_blocks<Cryptarchia, Mempool>(
     cryptarchia: &CryptarchiaServiceApi<Cryptarchia>,
     mempool: &MempoolAdapter<Mempool::Item>,
 ) where
@@ -775,18 +784,26 @@ async fn notify_mempool_of_highest_block<Cryptarchia, Mempool>(
     Mempool:
         RecoverableMempool<BlockId = HeaderId, Key = TxHash, Item = Cryptarchia::Tx> + Send + Sync,
 {
+    // The highest block first, so the mempool knows the current slot and
+    // drops any older block that no longer matters right away.
+    let highest = cryptarchia.highest_block().await.inspect_err(|err| {
+        error!(target: LOG_TARGET, ?err, "could not read the highest block for the mempool");
+    });
+    let recent = cryptarchia
+        .recent_canonical_blocks(RECENT_BLOCKS_FOR_MEMPOOL)
+        .await
+        .inspect_err(|err| {
+            error!(target: LOG_TARGET, ?err, "could not read the recent blocks for the mempool");
+        });
+
     // The genesis slot as the LIB releases nothing.
-    match cryptarchia.highest_block().await {
-        Ok((highest_id, highest_slot)) => {
-            if let Err(err) = mempool
-                .notify_processed_block(highest_id, highest_slot, Slot::genesis())
-                .await
-            {
-                error!(target: LOG_TARGET, err, "could not give the mempool the highest block");
-            }
-        }
-        Err(err) => {
-            error!(target: LOG_TARGET, ?err, "could not read the highest block for the mempool");
+    for (block_id, slot) in highest.into_iter().chain(recent.into_iter().flatten()) {
+        if let Err(err) = mempool
+            .notify_processed_block(block_id, slot, Slot::genesis())
+            .await
+        {
+            error!(target: LOG_TARGET, err, "could not give the mempool a recent block");
+            return;
         }
     }
 }

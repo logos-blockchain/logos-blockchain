@@ -87,6 +87,14 @@ where
         }
     }
 
+    /// The slot of `block_id`, if a policy remembers the block.
+    #[must_use]
+    pub fn known_block_slot(&self, block_id: &BlockId) -> Option<Slot> {
+        self.policies
+            .iter()
+            .find_map(|policy| policy.known_block_slot(block_id))
+    }
+
     /// The chain processed `block_id` at `slot`. The slot never moves
     /// backwards: blocks off the canonical chain still count, since a block's
     /// slot does not depend on the chain it ends up on.
