@@ -14,7 +14,7 @@ repos:
           ["--locked", "--workspace", "--all-targets", "--all-features", "--config", "build.warnings='deny'"]
         pass_filenames: false
   - repo: https://github.com/EmbarkStudios/cargo-deny
-    rev: bca0dde53651ee946720e4540b5ce2610bec8f06 # 0.20.2
+    rev: ad2e4bfa0993badcdc05f40041a967f181494886 # 0.22.3
     hooks:
       - id: cargo-deny
         entry: env CARGO_BUILD_WARNINGS=deny cargo-deny
@@ -25,11 +25,17 @@ repos:
           - check
           - --hide-inclusion-graph
           - --show-stats
+          - -D
+          - warnings
   - repo: https://github.com/bnjbvr/cargo-machete
-    rev: 431e75731b681a69a4cfdeb1315b505778bb5c70 # 0.10.1
+    rev: 431e75731b681a69a4cfdeb1315b505778bb5c70 # v0.10.1
     hooks:
       - id: cargo-machete
         args: ["--with-metadata"]
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8 # v1.33.1
+    hooks:
+      - id: zizmor
   - repo: local
     hooks:
       # Taplo runs through a local script instead of `ComPWA/taplo-pre-commit` because that hook installs an outdated

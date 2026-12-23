@@ -5,7 +5,7 @@ all-features = true
 # `jf-poseidon2`, from jellyfish, requires `jf-crhf` by its `jf-crhf-v0.2.0` tag, which `required-git-spec = "rev"`
 # refuses and which we can't override from our manifests. This removes that one crate from every check below;
 # drop the entry once `jf-poseidon2` requires `jf-crhf` by commit.
-exclude     = ["jf-crhf@0.2.0"]
+exclude     = ["https://github.com/EspressoSystems/jellyfish#jf-crhf@0.2.0"]
 exclude-dev = false
 
 [advisories]
