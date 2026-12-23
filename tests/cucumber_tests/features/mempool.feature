@@ -58,7 +58,7 @@ Feature: Mempool lifecycle
       | NODE_1    |
     Then I stop all nodes
 
-  @mempool_ci @mempool_manual
+  @mempool_ci @mempool_manual @gate_ci
   Scenario: Included transaction stays absent from mempool after restart
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |

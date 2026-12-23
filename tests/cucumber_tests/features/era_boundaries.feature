@@ -21,7 +21,7 @@ Feature: Happy-path era boundaries
     And all nodes preserve the captured finalized block on their LIB ancestry after the era boundary within 120 seconds
     And I stop all nodes
 
-  @era_boundaries
+  @era_boundaries @gate_ci
   Scenario: A node joining in era 1 synchronizes historical era-0 blocks
     Given the cluster uses parameter set "cucumber_fixture"
     And no nodes are declared as blend providers

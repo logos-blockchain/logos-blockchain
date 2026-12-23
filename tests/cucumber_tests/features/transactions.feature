@@ -88,7 +88,7 @@ Feature: Transactions
     Then transaction "INSCRIPTION_896K" is included on node "NODE_1" in 120 seconds
     Then I stop all nodes
 
-  @transactions_ci
+  @transactions_ci @gate_ci
   Scenario: Two nodes two wallets multiple transactions
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |

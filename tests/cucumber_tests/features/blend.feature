@@ -36,7 +36,7 @@ Feature: Blend
     And all nodes agree on LIB in 300 seconds
     Then I stop all nodes
 
-  @blend_ci
+  @blend_ci @gate_ci
   Scenario: Join Blend via API declaration
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |
@@ -80,7 +80,7 @@ Feature: Blend
     And blend core SDP declaration for node "NODE_1" is included on node "NODE_1"
     And I stop all nodes
 
-  @blend_ci
+  @blend_ci @gate_ci
   Scenario: Transactions submitted through Blend come back through the mempool
     Given the genesis block has the following wallet resources:
       | account_index | token_count | token_amount |

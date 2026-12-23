@@ -1,9 +1,13 @@
-# PRs report the lightweight required check. Run the full suite on the chosen
-# branch by request and always on the merge queue's own commit.
+# PRs report the lightweight required check. The merge queue runs the gate
+# scenarios (`@gate_ci`) on its own commit. The full suite runs nightly on the
+# default branch and by request on the chosen branch.
 on:
   pull_request:
   merge_group:
     types: [ checks_requested ]
+  schedule:
+    # Finishes before the nightly cluster fork detector starts on the Linux runner.
+    - cron: "0 22 * * *"
   workflow_dispatch:
 
 name: Cucumber integration tests
@@ -20,7 +24,7 @@ jobs:
   tests:
     name: Run cucumber integration tests (${{ matrix.platform.label }})
     if: &run_suite >-
-      ${{ github.event_name == 'merge_group' ||
+      ${{ github.event_name == 'merge_group' || github.event_name == 'schedule' ||
           (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
            github.ref_name != github.event.repository.default_branch &&
            !startsWith(github.ref_name, 'gh-readonly-queue/')) }}
@@ -88,7 +92,8 @@ jobs:
       # remaining expensive work and proceeds to cleanup.
       - &check_peer_success
         name: Stop if another Cucumber OS has already passed
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' }}
+        # The nightly run finishes both OS lanes, so it never stops for the other one.
+        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && github.event_name != 'schedule' }}
         # Peer coordination is best-effort. If it is unavailable, this lane
         # must continue and establish its own test result.
         continue-on-error: true
@@ -138,6 +143,36 @@ jobs:
 
       - *check_peer_success
 
+      # The merge queue runs only the scenarios tagged `@gate_ci`: the main flow of each area. Every other scenario
+      # runs in the full suites below, nightly and by request. A new scenario joins the gate only when it gets the tag.
+      - name: Run cucumber suite - merge gate
+        if: &gate_suite >-
+          ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' &&
+              github.event_name == 'merge_group' }}
+        timeout-minutes: 60
+        uses: $/.github/actions/run-cucumber-suite
+        with:
+          suite_tag: "@gate_ci and not @era_boundaries"
+          executable: ${{ steps.runners.outputs.tests }}
+          suite_name: merge-gate
+          artifact_subdir: "*"
+          verbose_console: "true"
+          max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
+
+      # The era-boundary scenarios run one at a time, as in the full suite.
+      - name: Run cucumber suite - merge gate era boundaries
+        if: *gate_suite
+        timeout-minutes: 60
+        uses: $/.github/actions/run-cucumber-suite
+        with:
+          suite_tag: "@gate_ci and @era_boundaries"
+          executable: ${{ steps.runners.outputs.tests }}
+          suite_name: merge-gate-era-boundaries
+          artifact_subdir: "Happy-path era boundaries"
+          max_concurrent_scenarios: "1"
+
+      - *check_peer_success
+
       # Run cucumber integration tests with environment variables for binaries and test params
       # Special exclusion tags (we want to run the rest of the tests and not fail the workflow):
       # - @broken = tests that are broken and must still be fixed
@@ -145,7 +180,11 @@ jobs:
 
       # Feature: Smoke (@smoke_ci)
       - name: Run cucumber suite - smoke
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        # Nightly, a suite also runs after an earlier one failed, so the result covers every suite.
+        if: &full_suite >-
+          ${{ env.PEER_SUCCEEDED != 'true' && github.event_name != 'merge_group' &&
+              ((github.event_name == 'schedule' && !cancelled() && steps.runners.conclusion == 'success') ||
+               (success() && steps.verify_local_ntp.conclusion == 'success')) }}
         timeout-minutes: 60
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -159,7 +198,7 @@ jobs:
 
       # Feature: Cryptarchia (@cryptarchia_ci)
       - name: Run cucumber suite - cryptarchia
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *full_suite
         timeout-minutes: 60
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -173,7 +212,7 @@ jobs:
 
       # Feature: Happy-path era boundaries (@era_boundaries)
       - name: Run cucumber suite - era boundaries
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *full_suite
         timeout-minutes: 60
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -187,7 +226,7 @@ jobs:
 
       # Feature: Blend (@blend_ci)
       - name: Run cucumber suite - blend
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *full_suite
         timeout-minutes: 60
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -201,7 +240,7 @@ jobs:
 
       # Feature: Transactions (@transactions_ci)
       - name: Run cucumber suite - transactions
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *full_suite
         timeout-minutes: 120
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -216,7 +255,7 @@ jobs:
 
       # Feature: Fees (@fees_ci)
       - name: Run cucumber suite - fees
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *full_suite
         timeout-minutes: 60
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -231,7 +270,7 @@ jobs:
 
       # Feature: Mempool (@mempool_ci)
       - name: Run cucumber suite - mempool
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *full_suite
         timeout-minutes: 60
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -246,7 +285,7 @@ jobs:
 
       # Feature: CLI utility binary (@cli_ci)
       - name: Run cucumber suite - CLI utilities
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *full_suite
         timeout-minutes: 60
         uses: $/.github/actions/run-cucumber-suite
         with:
@@ -256,9 +295,12 @@ jobs:
           artifact_subdir: CLI
           max_concurrent_scenarios: ${{ matrix.platform.max_concurrent_scenarios }}
 
-      # Upload JUnit test results only for a lane that ran to completion.
+      # Upload JUnit test results only for a lane that ran to completion. Nightly, that includes a lane with failed suites.
       - name: Upload cucumber JUnit results
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: &lane_results >-
+          ${{ env.PEER_SUCCEEDED != 'true' &&
+              ((github.event_name == 'schedule' && !cancelled() && steps.runners.conclusion == 'success') ||
+               (success() && steps.verify_local_ntp.conclusion == 'success')) }}
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -268,7 +310,7 @@ jobs:
 
       # Publish a test report only for a lane that ran to completion.
       - name: Publish cucumber test report
-        if: ${{ success() && env.PEER_SUCCEEDED != 'true' && steps.verify_local_ntp.conclusion == 'success' }}
+        if: *lane_results
         continue-on-error: true
         uses: dorny/test-reporter@3eeb9fc888e82e8be2fb356bbeec2750231672bc # Tag v1: unreleased, after 1.9.1
         with:
@@ -306,9 +348,10 @@ jobs:
   # It fails once both lanes have completed without reporting success.
   #
   # On pull requests it succeeds immediately without starting self-hosted jobs.
+  # The nightly run reports through `nightly-report` instead.
   cucumber-result:
     name: ${{ github.event_name == 'workflow_dispatch' && 'Cucumber manual result' || 'Cucumber result' }}
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 230
     permissions:
@@ -336,3 +379,46 @@ jobs:
         run: |
           echo "::error::Select the PR branch instead of the default branch, a tag or a queue ref."
           exit 1
+
+  # A failed nightly run opens one issue, or comments on it while it is open.
+  nightly-report:
+    name: Report nightly failures
+    needs: [ tests ]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.tests.result != 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      # Lists this run's jobs.
+      actions: read
+      # Opens or comments on the failure issue.
+      issues: write
+    steps:
+      - name: Create or update failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          FAILED=$(gh api --paginate "/repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '
+            .jobs[]
+            | select(.name | startswith("Run cucumber integration tests"))
+            | select(.conclusion != "success")
+            | [.steps[]? | select(.conclusion == "failure") | .name | sub("^Run cucumber suite - "; "")] as $failed
+            | "- \(.name): \(if ($failed | length) == 0 then "no failed step recorded" else ($failed | join(", ")) end)"
+          ')
+
+          TITLE="[CI GENERATED] Nightly Cucumber failed"
+          BODY="The nightly Cucumber run failed:
+          $FAILED
+
+          See details: $RUN_URL"
+
+          EXISTING_ISSUE=$(gh issue list --search "\"$TITLE\" in:title" --state open --json number --jq '.[0].number // empty')
+
+          if [ -z "$EXISTING_ISSUE" ]; then
+            gh issue create --title "$TITLE" --body "$BODY"
+          else
+            gh issue comment "$EXISTING_ISSUE" --body "$BODY"
+          fi
