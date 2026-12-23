@@ -1711,11 +1711,10 @@ fn prune_claimed_tickets(
 
 /// Summarizes how long each ready ticket remains within its reward window.
 ///
-/// Callers prune expired tickets first (see [`prune_expired_tickets`]), so
-/// every ticket here is assumed to still be within its window: a ticket
-/// anchored to a block at `block_slot` has `block_slot + slot_window -
+/// A ticket anchored to a block at `block_slot` has `block_slot + slot_window -
 /// current_slot` slots of remaining lifetime, `slot_window` being the window
-/// of its era.
+/// of its era. A ticket outside its window, by [`is_within_reward_window`],
+/// is left out: callers prune those first (see [`prune_expired_tickets`]).
 fn claimable_rewards_info(
     ready_to_claim: &[WinningTicket],
     current_slot: Slot,
@@ -1724,9 +1723,12 @@ fn claimable_rewards_info(
     let current = u64::from(current_slot);
     let slots_until_expiry: Vec<Slot> = ready_to_claim
         .iter()
-        .map(|ticket| {
+        .filter_map(|ticket| {
             let slot_window = reward_window(era_schedule, ticket.block_slot);
-            Slot::new(u64::from(ticket.block_slot) + slot_window.get() - current)
+            u64::from(ticket.block_slot)
+                .checked_add(slot_window.get())?
+                .checked_sub(current)
+                .map(Slot::new)
         })
         .collect();
     ClaimableRewardsInfo {
@@ -3177,6 +3179,18 @@ mod tests {
         );
         assert_eq!(info.claimable_tickets, 1);
         assert_eq!(info.slots_until_expiry, vec![Slot::new(0)]);
+    }
+
+    #[test]
+    fn claimable_rewards_info_leaves_out_expired_tickets() {
+        // A block at slot 50 is claimable up to slot 150, so not at slot 151.
+        let info = claimable_rewards_info(
+            &[winning_ticket(50), winning_ticket(60)],
+            Slot::new(151),
+            &era_schedule(&[SLOT_WINDOW]),
+        );
+        assert_eq!(info.claimable_tickets, 1);
+        assert_eq!(info.slots_until_expiry, vec![Slot::new(9)]);
     }
 
     #[test]

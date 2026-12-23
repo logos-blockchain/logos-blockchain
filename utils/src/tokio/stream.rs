@@ -156,7 +156,7 @@ where
     WrappedStream: Stream,
 {
     stream: Fuse<WrappedStream>,
-    buffer: VecDeque<WrappedStream::Item>,
+    buffer: VecDeque<(WrappedStream::Item, usize)>,
     buffered_bytes: usize,
 }
 
@@ -197,16 +197,17 @@ where
         {
             match this.stream.poll_next_unpin(cx) {
                 Poll::Ready(Some(item)) => {
-                    this.buffered_bytes += item.buffered_bytes();
-                    this.buffer.push_back(item);
+                    let size = item.buffered_bytes();
+                    this.buffered_bytes = this.buffered_bytes.strict_add(size);
+                    this.buffer.push_back((item, size));
                 }
                 Poll::Ready(None) | Poll::Pending => break,
             }
         }
 
         match this.buffer.pop_front() {
-            Some(item) => {
-                this.buffered_bytes -= item.buffered_bytes();
+            Some((item, size)) => {
+                this.buffered_bytes = this.buffered_bytes.strict_sub(size);
                 Poll::Ready(Some(item))
             }
             None if this.stream.is_terminated() => Poll::Ready(None),
@@ -229,7 +230,7 @@ mod tests {
         time::{sleep, timeout},
     };
 
-    use crate::tokio::stream::{BufferedOrdered, BufferedUnordered, ReadAhead};
+    use crate::tokio::stream::{BufferedBytes, BufferedOrdered, BufferedUnordered, ReadAhead};
 
     const BUFFER_SIZE: usize = 5;
 
@@ -470,5 +471,30 @@ mod tests {
             .expect("Stream should end once the source ends.");
 
         assert_eq!(items, source);
+    }
+
+    /// An item that reports the size its shared cell holds when asked.
+    #[derive(Debug)]
+    struct Resizing(Arc<AtomicUsize>);
+
+    impl BufferedBytes for Resizing {
+        fn buffered_bytes(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// An item is uncounted by the size it was counted at, whatever it reports
+    /// once it leaves the buffer.
+    #[tokio::test]
+    async fn read_ahead_uncounts_the_size_an_item_was_counted_at() {
+        let size = Arc::new(AtomicUsize::new(5));
+        let source = std::iter::repeat_with(|| Resizing(Arc::clone(&size))).take(3);
+        let mut read_ahead = ReadAhead::<_, 1024, 1024>::new(stream::iter(source));
+
+        assert!(next_or_fail(&mut read_ahead).await.is_some());
+        size.store(100, Ordering::SeqCst);
+        assert!(next_or_fail(&mut read_ahead).await.is_some());
+        assert!(next_or_fail(&mut read_ahead).await.is_some());
+        assert!(next_or_fail(&mut read_ahead).await.is_none());
     }
 }
