@@ -812,20 +812,17 @@ fn remove_external_scenario_wallet_keys(
     config: &mut RunConfig,
     scenario_wallet_key_ids: &HashSet<KeyId>,
 ) {
-    remove_external_scenario_wallet_keys_from_maps(
-        &mut config.user.wallet.known_keys,
+    remove_external_scenario_wallet_keys_from_kms(
         &mut config.user.kms.backend.keys,
         scenario_wallet_key_ids,
     );
 }
 
-pub(super) fn remove_external_scenario_wallet_keys_from_maps(
-    known_keys: &mut HashMap<KeyId, lb_key_management_system_service::keys::ZkPublicKey>,
+pub(super) fn remove_external_scenario_wallet_keys_from_kms(
     kms_keys: &mut HashMap<KeyId, Key>,
     scenario_wallet_key_ids: &HashSet<KeyId>,
 ) {
     for key_id in scenario_wallet_key_ids {
-        known_keys.remove(key_id);
         kms_keys.remove(key_id);
     }
 }

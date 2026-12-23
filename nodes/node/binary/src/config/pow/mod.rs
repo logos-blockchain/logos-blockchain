@@ -1,5 +1,5 @@
 use lb_cryptarchia_engine::time::EraSchedule;
-use lb_pow_service::{PoWEraSettings, PoWServiceSettings};
+use lb_pow_service::{AutoClaimSettings, ClaimTarget, PoWEraSettings, PoWServiceSettings};
 use lb_services_utils::overwatch::RecoveryData;
 
 use crate::config::{
@@ -17,13 +17,17 @@ impl ServiceConfig {
     #[must_use]
     pub fn into_pow_service_settings(
         self,
+        claim_targets: Vec<ClaimTarget>,
         recovery_data: RecoveryData,
         eras: &EraSchedule<EraDefinition>,
     ) -> PoWServiceSettings {
         let (mining, start_on_boot) = self.user.mining.into_service_parts();
         PoWServiceSettings {
             mining,
-            auto_claim: self.user.auto_claim.into(),
+            auto_claim: AutoClaimSettings {
+                targets: claim_targets,
+                tick: self.user.auto_claim.tick.into(),
+            },
             start_on_boot,
             era_schedule: eras.map(|era| {
                 let EraRuleset::V1(parameters) = &era.parameters.ruleset;

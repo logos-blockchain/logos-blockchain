@@ -19,7 +19,9 @@ use tracing::Level;
 
 use crate::{
     UserConfig,
-    cli::{CliArgs, InitArgs, build_run_config, build_run_config_from_env},
+    cli::{
+        CliArgs, InitArgs, build_run_config, build_run_config_from_env, refuse_removed_env_vars,
+    },
     config::{
         DeploymentSettings, RequiredValues as ConfigRequiredValues,
         blend::{
@@ -154,26 +156,21 @@ fn parse_config_path() {
 
 /// Builds a minimal, valid [`UserConfig`] for override tests.
 fn minimal_user_config() -> UserConfig {
-    let mut config = UserConfig::with_required_values(ConfigRequiredValues {
+    UserConfig::with_required_values(ConfigRequiredValues {
         blend: BlendConfig::with_required_values(BlendRequiredValues {
             non_ephemeral_signing_key_id: "non_ephemeral_signing_key_id".into(),
             secret_key_kms_id: "secret_key_kms_id".into(),
         }),
         cryptarchia: CryptarchiaConfig::with_required_values(CryptarchiaRequiredValues {
-            funding_pk: ZkPublicKey::zero(),
+            funding_key_id: "leader_funding_key_id".into(),
         }),
         sdp: SdpConfig::with_required_values(SdpRequiredValues {
-            funding_pk: ZkPublicKey::zero(),
+            funding_key_id: "sdp_funding_key_id".into(),
         }),
         wallet: WalletConfig::with_required_values(WalletRequiredValues {
             voucher_master_key_id: "voucher_master_key_id".into(),
         }),
-    });
-    config
-        .wallet
-        .known_keys
-        .insert("funding_key_id".into(), ZkPublicKey::zero());
-    config
+    })
 }
 
 #[test]
@@ -196,27 +193,30 @@ fn blend_provider_identity_uses_the_quota_public_key() {
 }
 
 #[test]
-fn a_leader_funding_key_the_wallet_does_not_track_is_refused() {
-    let mut config = minimal_user_config();
+fn a_leader_funding_key_the_kms_does_not_hold_is_refused() {
+    let mut config = minimal_user_config_with_keys();
     assert!(check_leader_funding_key(&config).is_ok());
 
-    config.wallet.known_keys.clear();
+    config.kms.backend.keys.remove("leader_funding_key_id");
     let error = check_leader_funding_key(&config).unwrap_err().to_string();
-    assert!(error.contains("wallet.known_keys"), "{error}");
-    // in the hex encoding the config and the CLI use
-    assert!(error.contains(&"0".repeat(64)), "{error}");
+    assert!(
+        error.contains("'leader_funding_key_id' not found"),
+        "{error}"
+    );
 }
 
 #[test]
 fn a_pow_claim_target_the_wallet_does_not_track_is_refused() {
-    let mut config = minimal_user_config();
-    config.pow.auto_claim.targets = vec![ClaimTarget {
-        public_key: ZkPublicKey::zero(),
+    let mut config = minimal_user_config_with_keys();
+    let target = |public_key| ClaimTarget {
+        key_id: None,
+        public_key: Some(public_key),
         threshold: 1,
-    }];
+    };
+    config.pow.auto_claim.targets = vec![target(config.sdp_funding_pk().unwrap())];
     assert!(check_pow_claim_targets(&config).is_ok());
 
-    config.wallet.known_keys.clear();
+    config.pow.auto_claim.targets = vec![target(ZkPublicKey::zero())];
     let error = check_pow_claim_targets(&config).unwrap_err().to_string();
     assert!(error.contains("pow.auto_claim.targets"), "{error}");
     assert!(error.contains(&"0".repeat(64)), "{error}");
@@ -230,6 +230,8 @@ fn minimal_user_config_with_keys() -> UserConfig {
         (KeyTitle::NETWORK_SWARM.into(), ed25519(1)),
         ("non_ephemeral_signing_key_id".into(), ed25519(2)),
         ("secret_key_kms_id".into(), zk(1)),
+        ("leader_funding_key_id".into(), zk(2)),
+        ("sdp_funding_key_id".into(), zk(3)),
         ("voucher_master_key_id".into(), zk(4)),
     ]);
     config
@@ -257,7 +259,7 @@ fn build_run_config_from_env_applies_environment_overrides() {
     // SAFETY: see above.
     unsafe { std::env::set_var("LOG_LEVEL", "debug") };
 
-    let run_config = build_run_config_from_env(minimal_user_config());
+    let run_config = build_run_config_from_env(minimal_user_config_with_keys());
 
     // Clean up before asserting so a failing assertion can't leak env state.
     // SAFETY: see above.
@@ -281,6 +283,15 @@ fn build_run_config_from_env_applies_environment_overrides() {
 }
 
 #[test]
+fn removed_environment_variables_are_refused() {
+    assert!(refuse_removed_env_vars(|_| false).is_ok());
+    for removed in ["NET_NODE_KEY", "CRYPTARCHIA_FUNDING_PK", "SDP_FUNDING_PK"] {
+        let error = refuse_removed_env_vars(|name| name == removed).unwrap_err();
+        assert!(error.to_string().contains(removed), "{error}");
+    }
+}
+
+#[test]
 fn service_settings_receive_recovery_data() {
     const STATE_PATH: &str = "./state";
     let recovery_data = recovery_data_fixture();
@@ -290,10 +301,10 @@ fn service_settings_receive_recovery_data() {
         secret_key_kms_id: "secret_key_kms_id".into(),
     });
     let cryptarchia_config = CryptarchiaConfig::with_required_values(CryptarchiaRequiredValues {
-        funding_pk: ZkPublicKey::zero(),
+        funding_key_id: "leader_funding_key_id".into(),
     });
     let sdp_config = SdpConfig::with_required_values(SdpRequiredValues {
-        funding_pk: ZkPublicKey::zero(),
+        funding_key_id: "sdp_funding_key_id".into(),
     });
     let wallet_config = WalletConfig::with_required_values(WalletRequiredValues {
         voucher_master_key_id: "voucher_master_key_id".into(),
@@ -331,7 +342,11 @@ fn service_settings_receive_recovery_data() {
     let wallet_service_settings = WalletServiceConfig {
         user: user_config.wallet.clone(),
     }
-    .into_wallet_service_settings(recovery_data.clone(), deployment_settings.era_schedule());
+    .into_wallet_service_settings(
+        HashMap::new(),
+        recovery_data.clone(),
+        deployment_settings.era_schedule(),
+    );
     assert_eq!(
         wallet_service_settings
             .recovery_data
@@ -361,6 +376,7 @@ fn service_settings_receive_recovery_data() {
             provider_id: ProviderId(Ed25519Key::from_bytes(&[0; 32]).public_key()),
             zk_id: ZkPublicKey::zero(),
         },
+        ZkPublicKey::zero(),
         recovery_data,
     );
     assert_eq!(
@@ -515,6 +531,15 @@ fn init_config_writes_only_overrides_and_load_fills_them_from_the_keystore() {
         config.wallet.voucher_master_key_id,
         KeyTitle::VOUCHER_MASTER
     );
+    assert_eq!(
+        config.cryptarchia.leader.wallet.funding_key_id,
+        KeyTitle::LEADER_FUNDING
+    );
+    assert_eq!(config.sdp.wallet.funding_key_id, KeyTitle::SDP_FUNDING);
+    assert_eq!(
+        config.pow.auto_claim.targets[0].key_id.as_deref(),
+        Some(KeyTitle::POW_CLAIM)
+    );
     assert!(config.resolve_keys().is_ok());
     assert_eq!(config.network.backend.swarm.port, 4000);
     assert_eq!(
@@ -554,7 +579,7 @@ fn redacted_config_hides_the_keys_and_the_otlp_authorization_headers() {
 #[test]
 fn resolve_keys_checks_every_key_id() {
     type Field = fn(&mut UserConfig) -> &mut KeyId;
-    let fields: [(Field, &str, &str); 4] = [
+    let fields: [(Field, &str, &str); 6] = [
         (
             |c| &mut c.network.backend.swarm.node_key_id,
             "Network node key",
@@ -571,6 +596,16 @@ fn resolve_keys_checks_every_key_id() {
             "Zk",
         ),
         (
+            |c| &mut c.cryptarchia.leader.wallet.funding_key_id,
+            "Leader funding key",
+            "Zk",
+        ),
+        (
+            |c| &mut c.sdp.wallet.funding_key_id,
+            "SDP funding key",
+            "Zk",
+        ),
+        (
             |c| &mut c.wallet.voucher_master_key_id,
             "Voucher master key",
             "Zk",
@@ -580,6 +615,10 @@ fn resolve_keys_checks_every_key_id() {
     assert_eq!(
         keys.node_key.as_ref(),
         Ed25519Key::from_bytes(&[1; 32]).into_unsecured().as_bytes()
+    );
+    assert_eq!(
+        keys.leader_funding_pk,
+        ZkKey::from(BigUint::from(2u8)).to_public_key()
     );
 
     for (field, name, kind) in fields {
@@ -618,6 +657,46 @@ fn a_kms_key_id_cannot_be_the_public_key_of_another_key() {
     assert!(
         error.contains("is the public key of another key"),
         "{error}"
+    );
+}
+
+#[test]
+fn claim_targets_take_a_key_id_or_a_public_key() {
+    let mut config = minimal_user_config_with_keys();
+    let pk = config.cryptarchia_funding_pk().unwrap();
+    let other = ZkPublicKey::zero();
+    config.pow.auto_claim.targets = vec![
+        ClaimTarget {
+            key_id: Some("leader_funding_key_id".into()),
+            public_key: None,
+            threshold: 1,
+        },
+        ClaimTarget {
+            key_id: None,
+            public_key: Some(other),
+            threshold: 2,
+        },
+    ];
+    let targets = config.pow_claim_targets().unwrap();
+    assert_eq!(
+        targets.iter().map(|t| t.public_key).collect::<Vec<_>>(),
+        [pk, other]
+    );
+
+    config.pow.auto_claim.targets[1].key_id = Some("leader_funding_key_id".into());
+    assert!(
+        config
+            .pow_claim_targets()
+            .unwrap_err()
+            .contains("exactly one")
+    );
+
+    config.pow.auto_claim.targets[0].key_id = Some("missing".into());
+    assert!(
+        config
+            .pow_claim_targets()
+            .unwrap_err()
+            .contains("not found")
     );
 }
 

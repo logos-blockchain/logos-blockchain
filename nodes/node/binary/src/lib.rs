@@ -168,6 +168,7 @@ pub fn run_node_from_config(
     let chain_network_config = cryptarchia_config.into_chain_network_settings(eras);
     let (chain_service_config, chain_leader_config) = cryptarchia_config
         .into_cryptarchia_services_settings(
+            keys.leader_funding_pk,
             eras,
             config.deployment.genesis_block(),
             &recovery_data,
@@ -187,7 +188,7 @@ pub fn run_node_from_config(
     let wallet_config = WalletConfig {
         user: config.user.wallet,
     }
-    .into_wallet_service_settings(recovery_data.clone(), eras);
+    .into_wallet_service_settings(keys.known_keys, recovery_data.clone(), eras);
 
     let kms_config = KmsConfig {
         user: config.user.kms,
@@ -197,12 +198,16 @@ pub fn run_node_from_config(
     let sdp_config = SdpConfig {
         user: config.user.sdp,
     }
-    .into_sdp_service_settings(keys.provider_identity, recovery_data.clone());
+    .into_sdp_service_settings(
+        keys.provider_identity,
+        keys.sdp_funding_pk,
+        recovery_data.clone(),
+    );
 
     let pow_config = PoWConfig {
         user: config.user.pow,
     }
-    .into_pow_service_settings(recovery_data, eras);
+    .into_pow_service_settings(keys.claim_targets, recovery_data, eras);
 
     let tracing_config = config::tracing::ServiceConfig {
         user: config.user.tracing,

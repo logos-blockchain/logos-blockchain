@@ -193,10 +193,10 @@ impl Keystore {
         let (node_key_id, _) = self.get_ed25519(KeyTitle::NETWORK_SWARM)?;
         let (blend_signing_key_id, _) = self.get_required(KeyTitle::BLEND_SIGNING)?;
         let (blend_zk_key_id, _) = self.get_required(KeyTitle::BLEND_ZK)?;
-        let (_, leader_funding_key) = self.get_zk(KeyTitle::LEADER_FUNDING)?;
-        let (_, sdp_funding_key) = self.get_zk(KeyTitle::SDP_FUNDING)?;
+        let (leader_funding_key_id, _) = self.get_zk(KeyTitle::LEADER_FUNDING)?;
+        let (sdp_funding_key_id, _) = self.get_zk(KeyTitle::SDP_FUNDING)?;
         let (voucher_master_key_id, _) = self.get_required(KeyTitle::VOUCHER_MASTER)?;
-        let (_, pow_claim_key) = self.get_zk(KeyTitle::POW_CLAIM)?;
+        let (pow_claim_key_id, _) = self.get_zk(KeyTitle::POW_CLAIM)?;
 
         let values = [
             ("network.backend.swarm.node_key_id", to_value(node_key_id)?),
@@ -209,24 +209,13 @@ impl Keystore {
                 to_value(blend_zk_key_id)?,
             ),
             (
-                "cryptarchia.leader.wallet.funding_pk",
-                to_value(leader_funding_key.to_public_key())?,
+                "cryptarchia.leader.wallet.funding_key_id",
+                to_value(leader_funding_key_id)?,
             ),
-            (
-                "sdp.wallet.funding_pk",
-                to_value(sdp_funding_key.to_public_key())?,
-            ),
+            ("sdp.wallet.funding_key_id", to_value(sdp_funding_key_id)?),
             (
                 "wallet.voucher_master_key_id",
                 to_value(voucher_master_key_id)?,
-            ),
-            (
-                "wallet.known_keys",
-                to_value(
-                    self.get_all_zk()
-                        .map(|(id, key)| (id, key.to_public_key()))
-                        .collect::<HashMap<_, _>>(),
-                )?,
             ),
             (
                 "kms.backend.keys",
@@ -235,7 +224,8 @@ impl Keystore {
             (
                 "pow.auto_claim.targets",
                 to_value([ClaimTarget {
-                    public_key: pow_claim_key.to_public_key(),
+                    key_id: Some(pow_claim_key_id),
+                    public_key: None,
                     threshold: default_claim_threshold(),
                 }])?,
             ),
@@ -304,18 +294,6 @@ impl Keystore {
             Key::Zk(inner_key) => Ok((id, inner_key.clone().into_unsecured())),
             Key::Ed25519(_) => Err(KeystoreError::ZkExpected(title)),
         }
-    }
-
-    pub fn get_all_zk(&self) -> impl Iterator<Item = (KeyId, UnsecuredZkKey)> + '_ {
-        self.secret_keys
-            .iter()
-            .filter_map(|(title, generic_key)| match generic_key {
-                Key::Zk(inner_key) => {
-                    let unsecured = inner_key.clone().into_unsecured();
-                    Some((title.0.clone(), unsecured))
-                }
-                Key::Ed25519(_) => None,
-            })
     }
 
     pub fn generate_ed25519(&mut self, title: impl Into<KeyTitle>) -> (KeyId, UnsecuredEd25519Key) {

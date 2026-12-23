@@ -44,7 +44,12 @@ pub fn create_kms_config(
                     consensus.funding_sk.clone().into(),
                 ),
             ]
-            .into(),
+            .into_iter()
+            .chain(consensus.other_keys.iter().map(|sk| {
+                let key = Key::Zk(sk.clone());
+                (key_id_for_preload_backend(&key), key)
+            }))
+            .collect(),
         },
         ..KmsConfig::default()
     }

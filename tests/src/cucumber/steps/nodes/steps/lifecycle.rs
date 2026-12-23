@@ -1,8 +1,9 @@
+use lb_node::config::pow::serde::{AutoClaimConfig, AutoClaimTick, ClaimTarget, TickUnit};
+
 use super::{
-    AutoClaimSettings, AutoClaimTick, ClaimTarget, ConfigOverride, CucumberWorld, Duration,
-    GenesisTokens, HashMap, Instant, Key, ManualClusterKind, ManualClusterSpec,
-    NodesToStartUnordered, NonZeroU64, Step, StepError, StepResult, TARGET, WalletAccount,
-    assert_manual_node_has_peers, connect_manual_node_to_node,
+    ConfigOverride, CucumberWorld, Duration, GenesisTokens, HashMap, Instant, Key,
+    ManualClusterKind, ManualClusterSpec, NodesToStartUnordered, NonZeroU64, Step, StepError,
+    StepResult, TARGET, WalletAccount, assert_manual_node_has_peers, connect_manual_node_to_node,
     ensure_fee_sponsorship_and_fork_groups_are_not_mixed, given, install_local_manual_cluster,
     key_id_for_preload_backend, non_zero, parse_genesis_wallet_tokens_row,
     parse_mining_wallet_resources_table_row, parse_wallet_resources_table_row, restart_node,
@@ -181,12 +182,6 @@ fn staged_auto_claim_overrides(world: &CucumberWorld, node_name: &str) -> Vec<Co
 /// `threshold` is the balance, in LOGOS, the key should reach; auto-claim stops
 /// paying it once its balance is at or above that. `tick_slots` paces the
 /// attempts off the time service's slot clock.
-///
-/// The step also registers the account with the node's KMS and
-/// `wallet.known_keys`. Scenario wallet accounts are otherwise client-side
-/// only — the cucumber scanner tracks them, the node's wallet does not — and
-/// auto-claim refuses to start against a key its wallet cannot see a balance
-/// for.
 #[given(
     expr = "I configure PoW auto-claim on node {string} paying wallet account {int} up to {int} LOGOS every {int} slots"
 )]
@@ -216,14 +211,17 @@ fn step_configure_pow_auto_claim(
         }
     })?;
 
-    let value = serde_yaml::to_value(AutoClaimSettings {
+    let key_id = key_id_for_preload_backend(&account.secret_key.clone().into());
+    let value = serde_yaml::to_value(AutoClaimConfig {
         targets: vec![ClaimTarget {
-            public_key: account.public_key(),
+            key_id: Some(key_id),
+            public_key: None,
             threshold: logos_to_lepta(threshold),
         }],
-        tick: AutoClaimTick::Slots(
-            NonZeroU64::new(tick_slots).expect("tick_slots checked to be non-zero above"),
-        ),
+        tick: AutoClaimTick {
+            unit: TickUnit::Slots,
+            value: NonZeroU64::new(tick_slots).expect("tick_slots checked to be non-zero above"),
+        },
     })
     .map_err(|source| StepError::InvalidArgument {
         message: format!(
@@ -243,9 +241,6 @@ fn step_configure_pow_auto_claim(
     Ok(())
 }
 
-/// Makes `account` a key of the node's wallet: preloads the secret into the
-/// KMS and lists its public key under `wallet.known_keys`, keyed the same way
-/// the preload backend derives ids.
 pub(super) fn node_wallet_key_overrides(
     step: &str,
     account: &WalletAccount,
@@ -255,24 +250,11 @@ pub(super) fn node_wallet_key_overrides(
     let key_value = serde_yaml::to_value(&key).map_err(|source| StepError::InvalidArgument {
         message: format!("Step `{step}` error: failed to serialize wallet key: {source}"),
     })?;
-    let public_key_value = serde_yaml::to_value(account.public_key()).map_err(|source| {
-        StepError::InvalidArgument {
-            message: format!(
-                "Step `{step}` error: failed to serialize wallet public key: {source}"
-            ),
-        }
-    })?;
 
-    Ok(vec![
-        ConfigOverride {
-            path: format!("kms.backend.keys.{key_id}"),
-            value: key_value,
-        },
-        ConfigOverride {
-            path: format!("wallet.known_keys.{key_id}"),
-            value: public_key_value,
-        },
-    ])
+    Ok(vec![ConfigOverride {
+        path: format!("kms.backend.keys.{key_id}"),
+        value: key_value,
+    }])
 }
 
 /// Starts mining nodes, each carrying one or more wallet resources of which

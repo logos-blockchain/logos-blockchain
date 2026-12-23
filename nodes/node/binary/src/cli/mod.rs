@@ -288,6 +288,22 @@ pub fn build_run_config(user_config: UserConfig, args: CliArgs) -> Result<RunCon
     Ok(run_config)
 }
 
+pub(crate) fn refuse_removed_env_vars(is_set: impl Fn(&str) -> bool) -> Result<()> {
+    for (removed, replacement) in [
+        ("NET_NODE_KEY", "NET_NODE_KEY_ID"),
+        ("CRYPTARCHIA_FUNDING_PK", "CRYPTARCHIA_FUNDING_KEY_ID"),
+        ("SDP_FUNDING_PK", "SDP_FUNDING_KEY_ID"),
+    ] {
+        if is_set(removed) {
+            bail!(
+                "{removed} is no longer read: put the key in `kms.backend.keys` and name it with \
+                 {replacement}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn apply_cli_args(mut user_config: UserConfig, args: CliArgs) -> Result<RunConfig> {
     let CliArgs {
         log: log_args,
@@ -300,12 +316,7 @@ fn apply_cli_args(mut user_config: UserConfig, args: CliArgs) -> Result<RunConfi
         state: state_args,
         ..
     } = args;
-    if std::env::var_os("NET_NODE_KEY").is_some() {
-        bail!(
-            "NET_NODE_KEY is no longer read: put the node key in `kms.backend.keys` and name it \
-             with NET_NODE_KEY_ID"
-        );
-    }
+    refuse_removed_env_vars(|name| std::env::var_os(name).is_some())?;
     update_tracing(&mut user_config.tracing, log_args)?;
     update_network(&mut user_config.network, network_args)?;
     update_blend(&mut user_config.blend, blend_args);

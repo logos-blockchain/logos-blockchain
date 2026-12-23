@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr, ToSocketAddrs as _},
     path::{Path, PathBuf},
 };
@@ -6,7 +7,6 @@ use std::{
 use anyhow::{Result, anyhow};
 use clap::{Parser, ValueEnum, builder::OsStr};
 use lb_core::sdp::{ProviderId, ServiceType};
-use lb_groth16::fr_from_bytes;
 use lb_key_management_system_service::{
     backend::preload::{KeyId, PreloadKeyId as _, key_of},
     keys::{Ed25519Key, Key, UnsecuredZkKey, ZkKey, ZkPublicKey, kdf_public_key},
@@ -365,6 +365,55 @@ impl UserConfig {
             .map(|key| kdf_public_key(key.as_fr()))
     }
 
+    pub fn cryptarchia_funding_pk(&self) -> Result<ZkPublicKey, String> {
+        self.kms_zk_public_key(
+            &self.cryptarchia.leader.wallet.funding_key_id,
+            "Leader funding key",
+        )
+    }
+
+    pub fn sdp_funding_pk(&self) -> Result<ZkPublicKey, String> {
+        self.kms_zk_public_key(&self.sdp.wallet.funding_key_id, "SDP funding key")
+    }
+
+    pub fn pow_claim_targets(&self) -> Result<Vec<lb_pow_service::ClaimTarget>, String> {
+        self.pow
+            .auto_claim
+            .targets
+            .iter()
+            .map(|target| {
+                let public_key = match (&target.key_id, target.public_key) {
+                    (Some(key_id), None) => {
+                        self.kms_zk_public_key(key_id, "PoW auto-claim target key")?
+                    }
+                    (None, Some(public_key)) => public_key,
+                    _ => {
+                        return Err("A PoW auto-claim target needs exactly one of `key_id` \
+                                    and `public_key`"
+                            .to_owned());
+                    }
+                };
+                Ok(lb_pow_service::ClaimTarget {
+                    public_key,
+                    threshold: target.threshold,
+                })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn wallet_known_keys(&self) -> HashMap<KeyId, ZkPublicKey> {
+        self.kms
+            .backend
+            .keys
+            .iter()
+            .filter_map(|(id, key)| match key {
+                Key::Zk(key) => Some((id.clone(), key.to_public_key())),
+                Key::Ed25519(_) => None,
+            })
+            .collect()
+    }
+
     pub fn resolve_keys(&self) -> Result<ResolvedKeys, String> {
         let keys = &self.kms.backend.keys;
         if let Some((id, _)) = keys.iter().find(|(id, key)| {
@@ -378,6 +427,10 @@ impl UserConfig {
         Ok(ResolvedKeys {
             node_key: self.network_key()?,
             provider_identity: self.blend_provider_identity()?,
+            leader_funding_pk: self.cryptarchia_funding_pk()?,
+            sdp_funding_pk: self.sdp_funding_pk()?,
+            claim_targets: self.pow_claim_targets()?,
+            known_keys: self.wallet_known_keys(),
         })
     }
 
@@ -408,6 +461,10 @@ impl UserConfig {
 pub struct ResolvedKeys {
     pub node_key: SecretKey,
     pub provider_identity: ProviderIdentity,
+    pub leader_funding_pk: ZkPublicKey,
+    pub sdp_funding_pk: ZkPublicKey,
+    pub claim_targets: Vec<lb_pow_service::ClaimTarget>,
+    pub known_keys: HashMap<KeyId, ZkPublicKey>,
 }
 
 #[derive(ValueEnum, Clone, Debug, Default)]
@@ -560,14 +617,13 @@ pub struct BlendArgs {
     pub abstain_on_failure: bool,
 }
 
-#[derive(Parser, Debug, Default, Clone, Copy)]
+#[derive(Parser, Debug, Default, Clone)]
 pub struct CryptarchiaArgs {
     #[clap(
-        long = "cryptarchia-funding-pk",
-        env = "CRYPTARCHIA_FUNDING_PK",
-        value_parser = parse_hex_public_key
+        long = "cryptarchia-funding-key-id",
+        env = "CRYPTARCHIA_FUNDING_KEY_ID"
     )]
-    pub cryptarchia_funding_pk: Option<ZkPublicKey>,
+    pub cryptarchia_funding_key_id: Option<KeyId>,
 
     /// Disable Initial Block Download (IBD) by leaving the IBD peer list
     /// empty, regardless of any peers passed via `--net-initial-peers`/`-p`.
@@ -575,14 +631,10 @@ pub struct CryptarchiaArgs {
     pub skip_ibd: bool,
 }
 
-#[derive(Parser, Debug, Default, Clone, Copy)]
+#[derive(Parser, Debug, Default, Clone)]
 pub struct SdpArgs {
-    #[clap(
-        long = "sdp-funding-pk",
-        env = "SDP_FUNDING_PK",
-        value_parser = parse_hex_public_key
-    )]
-    pub sdp_funding_pk: Option<ZkPublicKey>,
+    #[clap(long = "sdp-funding-key-id", env = "SDP_FUNDING_KEY_ID")]
+    pub sdp_funding_key_id: Option<KeyId>,
 }
 
 #[derive(Parser, Debug, Default, Clone)]
@@ -787,17 +839,9 @@ pub fn update_blend(blend: &mut BlendConfig, blend_args: BlendArgs) {
     }
 }
 
-pub const fn update_cryptarchia(
-    cryptarchia: &mut CryptarchiaConfig,
-    cryptarchia_args: CryptarchiaArgs,
-) {
-    let CryptarchiaArgs {
-        cryptarchia_funding_pk: funding_pk,
-        ..
-    } = cryptarchia_args;
-
-    if let Some(pk) = funding_pk {
-        cryptarchia.set_funding_pk(pk);
+pub fn update_cryptarchia(cryptarchia: &mut CryptarchiaConfig, cryptarchia_args: CryptarchiaArgs) {
+    if let Some(key_id) = cryptarchia_args.cryptarchia_funding_key_id {
+        cryptarchia.set_funding_key_id(key_id);
     }
 }
 
@@ -808,22 +852,16 @@ pub const fn update_cryptarchia(
 /// wins. Run on the final config, so that it covers the file, the keystore, the
 /// CLI argument and the environment variable alike.
 pub fn check_leader_funding_key(user_config: &UserConfig) -> Result<()> {
-    let funding_pk = user_config.cryptarchia.leader.wallet.funding_pk;
-    if user_config
-        .wallet
-        .known_keys
-        .values()
-        .any(|known_pk| *known_pk == funding_pk)
-    {
-        return Ok(());
-    }
-    let funding_pk = serde_yaml::to_string(&funding_pk)?;
-    let funding_pk = funding_pk.trim();
-    Err(anyhow!(
-        "the leader funding key {funding_pk} (`cryptarchia.leader.wallet.funding_pk`, \
-         `--cryptarchia-funding-pk` or `CRYPTARCHIA_FUNDING_PK`) is not in `wallet.known_keys`: \
-         leader rewards are paid to it, and the node would lose every slot it wins"
-    ))
+    user_config
+        .cryptarchia_funding_pk()
+        .map(drop)
+        .map_err(|error| {
+            anyhow!(
+                "{error} (`cryptarchia.leader.wallet.funding_key_id`, \
+                 `--cryptarchia-funding-key-id` or `CRYPTARCHIA_FUNDING_KEY_ID`): leader rewards \
+                 are paid to it, and the node would lose every slot it wins"
+            )
+        })
 }
 
 /// Refuses a `PoW` auto-claim target that is not a key of the config's wallet.
@@ -834,39 +872,32 @@ pub fn check_leader_funding_key(user_config: &UserConfig) -> Result<()> {
 /// only registers at runtime, such as a reward key, is not in the config and
 /// is refused as well.
 pub fn check_pow_claim_targets(user_config: &UserConfig) -> Result<()> {
+    let known_keys = user_config
+        .wallet_known_keys()
+        .into_values()
+        .collect::<HashSet<_>>();
     let untracked = user_config
-        .pow
-        .auto_claim
-        .targets
-        .iter()
+        .pow_claim_targets()
+        .map_err(|e| anyhow!(e))?
+        .into_iter()
         .map(|target| target.public_key)
-        .filter(|public_key| {
-            !user_config
-                .wallet
-                .known_keys
-                .values()
-                .any(|known_pk| known_pk == public_key)
-        })
-        .map(|public_key| Ok(serde_yaml::to_string(&public_key)?.trim().to_owned()))
-        .collect::<Result<Vec<_>>>()?;
+        .filter(|public_key| !known_keys.contains(public_key))
+        .map(|public_key| public_key.key_id())
+        .collect::<Vec<_>>();
     if untracked.is_empty() {
         return Ok(());
     }
     Err(anyhow!(
-        "the PoW auto-claim targets {} (`pow.auto_claim.targets`) are not in \
-         `wallet.known_keys`: a target must be a wallet key of the config, since the wallet \
-         reports no balance for any other key and such a target would absorb every claim",
+        "the PoW auto-claim targets {} (`pow.auto_claim.targets`) are not in `kms.backend.keys`: \
+         a target must be a wallet key of the config, since the wallet reports no balance for any \
+         other key and such a target would absorb every claim",
         untracked.join(", ")
     ))
 }
 
-pub const fn update_sdp(sdp: &mut SdpConfig, sdp_args: SdpArgs) {
-    let SdpArgs {
-        sdp_funding_pk: funding_pk,
-    } = sdp_args;
-
-    if let Some(pk) = funding_pk {
-        sdp.set_funding_pk(pk);
+pub fn update_sdp(sdp: &mut SdpConfig, sdp_args: SdpArgs) {
+    if let Some(key_id) = sdp_args.sdp_funding_key_id {
+        sdp.set_funding_key_id(key_id);
     }
 }
 
@@ -911,15 +942,6 @@ impl From<RunConfig> for UserConfig {
     fn from(value: RunConfig) -> Self {
         value.user
     }
-}
-
-pub fn parse_hex_public_key(key: &str) -> Result<ZkPublicKey, String> {
-    let bytes = hex::decode(key).map_err(|e| format!("Failed to parse hex string: {e}"))?;
-
-    let fr =
-        fr_from_bytes(&bytes).map_err(|e| format!("Failed to deserialize Fr from bytes: {e}"))?;
-
-    Ok(ZkPublicKey::new(fr))
 }
 
 pub fn parse_hex_zk_key(s: &str) -> Result<UnsecuredZkKey, String> {

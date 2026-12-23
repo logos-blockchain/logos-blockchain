@@ -1,4 +1,4 @@
-use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_key_management_system_service::backend::preload::KeyId;
 use serde::{Deserialize, Serialize};
 
 pub mod leader;
@@ -15,22 +15,22 @@ pub struct Config {
 }
 
 pub struct RequiredValues {
-    pub funding_pk: ZkPublicKey,
+    pub funding_key_id: KeyId,
 }
 
 impl Config {
     #[must_use]
-    pub fn with_required_values(RequiredValues { funding_pk }: RequiredValues) -> Self {
+    pub fn with_required_values(RequiredValues { funding_key_id }: RequiredValues) -> Self {
         Self {
             leader: leader::Config {
-                wallet: leader::WalletConfig { funding_pk },
+                wallet: leader::WalletConfig { funding_key_id },
             },
             network: network::Config::default(),
             service: service::Config::default(),
         }
     }
 
-    pub const fn set_funding_pk(&mut self, pk: ZkPublicKey) {
-        self.leader.wallet.funding_pk = pk;
+    pub fn set_funding_key_id(&mut self, key_id: KeyId) {
+        self.leader.wallet.funding_key_id = key_id;
     }
 }

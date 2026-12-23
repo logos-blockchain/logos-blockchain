@@ -1,9 +1,5 @@
-use std::{collections::HashMap, net::SocketAddr};
+use std::net::SocketAddr;
 
-use lb_key_management_system_service::{
-    backend::preload::KeyId,
-    keys::{Key, secured_key::SecuredKey as _},
-};
 use lb_node::{
     UserConfig,
     config::{
@@ -17,8 +13,7 @@ use lb_node::{
 
 use crate::{
     GeneralConfig,
-    consensus::GeneralConsensusConfig,
-    kms::{VOUCHER_MASTER_KEY_ID, key_id_for_preload_backend},
+    kms::{FUNDING_KEY_ID, VOUCHER_MASTER_KEY_ID},
 };
 
 /// Builds the node user configuration from generated deployment material.
@@ -31,7 +26,7 @@ pub fn create_node_user_config(config: GeneralConfig) -> UserConfig {
     let api_config = create_api_config(&config);
     let mut cryptarchia_config =
         CryptarchiaConfig::with_required_values(CryptarchiaConfigRequiredValues {
-            funding_pk: config.consensus_config.funding_pk,
+            funding_key_id: FUNDING_KEY_ID.to_owned(),
         });
     cryptarchia_config
         .service
@@ -39,7 +34,7 @@ pub fn create_node_user_config(config: GeneralConfig) -> UserConfig {
         .prolonged_bootstrap_period = config.consensus_config.prolonged_bootstrap_period;
 
     let mut sdp_config = SdpConfig::with_required_values(SdpConfigRequiredValues {
-        funding_pk: config.consensus_config.funding_sk.as_public_key(),
+        funding_key_id: FUNDING_KEY_ID.to_owned(),
     });
     sdp_config.declaration = config.sdp_config.declaration.map(Into::into);
 
@@ -52,7 +47,9 @@ pub fn create_node_user_config(config: GeneralConfig) -> UserConfig {
         api: api_config,
         storage: StorageConfig::default(),
         sdp: sdp_config,
-        wallet: create_wallet_config(&config.consensus_config, &config.kms_config.backend.keys),
+        wallet: WalletConfig::with_required_values(WalletConfigRequiredValues {
+            voucher_master_key_id: VOUCHER_MASTER_KEY_ID.to_owned(),
+        }),
         // Mining defaults, auto-claim off: generated nodes mine and claim on
         // demand, naming the destination key on each claim request.
         pow: PoWConfig::default(),
@@ -74,41 +71,4 @@ fn create_axum_backend_settings(listen_address: SocketAddr) -> AxumBackendSettin
         max_concurrent_requests: 1000,
         ..Default::default()
     }
-}
-
-fn create_wallet_config(
-    consensus: &GeneralConsensusConfig,
-    kms_keys: &HashMap<KeyId, Key>,
-) -> WalletConfig {
-    let known_keys = [
-        (
-            key_id_for_preload_backend(&Key::Zk(consensus.known_key.clone())),
-            consensus.known_key.as_public_key(),
-        ),
-        (
-            key_id_for_preload_backend(&Key::Zk(consensus.funding_sk.clone())),
-            consensus.funding_sk.as_public_key(),
-        ),
-    ]
-    .into_iter()
-    .chain(consensus.other_keys.iter().map(|sk| {
-        (
-            key_id_for_preload_backend(&Key::Zk(sk.clone())),
-            sk.as_public_key(),
-        )
-    }))
-    .chain(kms_keys.values().filter_map(|key| match key {
-        Key::Zk(sk) => Some((
-            key_id_for_preload_backend(&Key::Zk(sk.clone())),
-            sk.as_public_key(),
-        )),
-        Key::Ed25519(_) => None,
-    }))
-    .collect();
-
-    let mut config = WalletConfig::with_required_values(WalletConfigRequiredValues {
-        voucher_master_key_id: VOUCHER_MASTER_KEY_ID.to_owned(),
-    });
-    config.known_keys = known_keys;
-    config
 }

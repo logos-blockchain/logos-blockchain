@@ -115,7 +115,7 @@ cryptarchia:
       max_discovered_peers_to_try_download: 16
   leader:
     wallet:
-      funding_pk: 2e0f03612d30b47427a9bb98fb041d781ffc7429e7aecfde7df5c9ba184c1b1c
+      funding_key_id: LeaderFunding
 time:
   backend:
     server: pool.ntp.org:123
@@ -128,7 +128,7 @@ sdp:
   declaration: null
   wallet:
     max_tx_fee: 18446744073709551615
-    funding_pk: bb03240553c9f1572c98f99ddda9a9f9d3a2c8e5637ccab72bb679d2e5d7ef09
+    funding_key_id: SdpFunding
   active_message_tracker:
     status_check_interval_in_tip_changes: 3
 api:
@@ -155,12 +155,6 @@ kms:
       SdpFunding: !Zk b0c674717f055cb39643adffd53447415569346021f47818af78c86812d36b13
       NetworkSwarm: !Ed25519 e01039077e592ce1c454c5e8ffe2f571f6fad6106ff0e1895c9a403c126ba80f
 wallet:
-  known_keys:
-    Stake: 1364046c5ecd9d38825c2c5f1496b53822a819da7fb11e9c3eb8e9563cc92a0b
-    VoucherMaster: c552888bf83ed3a9c4d7c49f58f572733222e073df718024fa64a27b3b51541b
-    BlendZk: 625099cbe028cd9eef5777118fb09da02392c26e9efb301ab852c1681fa53b1d
-    LeaderFunding: 2e0f03612d30b47427a9bb98fb041d781ffc7429e7aecfde7df5c9ba184c1b1c
-    SdpFunding: bb03240553c9f1572c98f99ddda9a9f9d3a2c8e5637ccab72bb679d2e5d7ef09
   voucher_master_key_id: VoucherMaster
 pow:
   auto_claim:
@@ -169,11 +163,12 @@ pow:
     tick:
       unit: seconds
       value: 10
-    # Keys mined rewards are paid to, each with the balance it should reach.
-    # Auto-claim pays whichever listed key currently holds the least while
-    # still being below its threshold, and stops once all of them are
-    # satisfied. Every key here must also appear in `wallet.known_keys`, or the
-    # node refuses to start. Empty means claims only happen on demand, through
+    # Keys mined rewards are paid to, each with the balance it should reach:
+    # `- key_id: <kms key id>` or `- public_key: <hex public key>`, plus
+    # `threshold`. Auto-claim pays whichever listed key currently holds the
+    # least while still being below its threshold, and stops once all of them
+    # are satisfied. The KMS must hold every key here, or the node refuses to
+    # start. Empty means claims only happen on demand, through
     # `POST /pow/claim`.
     targets: [ ]
 tracing:

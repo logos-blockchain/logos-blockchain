@@ -110,8 +110,8 @@ pub enum PoWError {
     #[error("the time service dropped its response about the slot clock: {0}")]
     SlotTickSubscription(#[from] RecvError),
     #[error(
-        "PoW auto-claim targets are not tracked by the wallet (add them to `wallet.known_keys`): \
-         {0:?}"
+        "PoW auto-claim targets are not tracked by the wallet (add their secret keys to \
+         `kms.backend.keys`): {0:?}"
     )]
     UntrackedClaimTargets(Vec<ZkPublicKey>),
     #[error("no claim address given and no auto-claim target is below its threshold")]
