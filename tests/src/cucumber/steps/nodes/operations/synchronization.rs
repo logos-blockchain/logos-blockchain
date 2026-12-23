@@ -178,7 +178,7 @@ fn select_majority_public_sync_target(
         })
         .map(|(stats, peer_urls)| MajorityPublicSyncTarget { peer_urls, stats })?;
 
-    if best.peer_urls.len() * 2 <= snapshots.len() {
+    if best.peer_urls.len().strict_mul(2) <= snapshots.len() {
         return None;
     }
 

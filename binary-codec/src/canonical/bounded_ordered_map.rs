@@ -35,7 +35,7 @@ where
         length_prefix_len::<MAX>()
             .checked_add(
                 self.iter()
-                    .map(|(key, value)| key.encoded_length() + value.encoded_length())
+                    .map(|(key, value)| key.encoded_length().strict_add(value.encoded_length()))
                     .sum::<usize>(),
             )
             .expect("Encoded length overflow")

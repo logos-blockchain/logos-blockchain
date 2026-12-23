@@ -212,7 +212,7 @@ static PROOFS: LazyLock<Vec<CompressedGroth16Proof>> = LazyLock::new(|| {
 
 /// A proof of valid curve points, a different one for each `index` modulo 8.
 pub fn proof(index: usize) -> CompressedGroth16Proof {
-    PROOFS[index % PROOFS.len()]
+    PROOFS[index.strict_rem(PROOFS.len())]
 }
 
 /// A `ZkTransfer` of [`proof`] `index`.
@@ -444,8 +444,8 @@ pub fn inscriptions() -> Vec<OpShape> {
     shapes.push(user_inscription_shape(
         |salt| {
             vec![vec![
-                user_step(1, 8, salt + 200),
-                user_step(1, 1, salt + 201),
+                user_step(1, 8, salt.strict_add(200)),
+                user_step(1, 1, salt.strict_add(201)),
             ]]
         },
         0,
@@ -455,8 +455,8 @@ pub fn inscriptions() -> Vec<OpShape> {
         shapes.push(user_inscription_shape(
             |salt| {
                 vec![
-                    vec![user_step(1, usize::from(buffered), salt + 200)],
-                    vec![user_step(1, 1, salt + 201)],
+                    vec![user_step(1, usize::from(buffered), salt.strict_add(200))],
+                    vec![user_step(1, 1, salt.strict_add(201))],
                 ]
             },
             buffered,
@@ -465,7 +465,7 @@ pub fn inscriptions() -> Vec<OpShape> {
     }
     for payload in [256, 1024, 4096, 16_384] {
         shapes.push(user_inscription_shape(
-            |salt| vec![vec![user_step(1, 1, salt + 300)]],
+            |salt| vec![vec![user_step(1, 1, salt.strict_add(300))]],
             0,
             payload,
         ));
@@ -477,7 +477,7 @@ pub fn user_steps_shape(user_steps: usize) -> OpShape {
     user_inscription_shape(
         |salt| {
             let steps: Vec<Step> = (0..user_steps as u64)
-                .map(|index| user_step(1, 1, salt + 100 + index))
+                .map(|index| user_step(1, 1, salt.strict_add(100).strict_add(index)))
                 .collect();
             if steps.is_empty() {
                 vec![]
@@ -556,12 +556,12 @@ pub fn config_key(index: u16) -> Ed25519Key {
 fn configs() -> Vec<OpShape> {
     let thresholds = [1u8, 2, 4, 8].map(|threshold| {
         let keys: Vec<Ed25519Key> = (0..threshold)
-            .map(|index| Ed25519Key::from_bytes(&[0x50 + index; 32]))
+            .map(|index| Ed25519Key::from_bytes(&[0x50u8.strict_add(index); 32]))
             .collect();
         config_shape(
             "op/config",
             vec![("threshold", u64::from(threshold))],
-            ChannelId::from([0x40 + threshold; 32]),
+            ChannelId::from([0x40u8.strict_add(threshold); 32]),
             &keys,
             u16::from(threshold),
         )
@@ -684,9 +684,9 @@ pub fn setup_provider_key(index: usize) -> Ed25519Key {
 pub fn setup_declaration(index: usize, commitment_merkle_root: Fr) -> SDPDeclareOp {
     declaration_of(
         &setup_provider_key(index),
-        ZkPublicKey::new(Fr::from(0x1_0000 + index as u64)),
+        ZkPublicKey::new(Fr::from(0x1_0000u64.strict_add(index as u64))),
         commitment_merkle_root,
-        0x2_0000 + index as u64,
+        0x2_0000u64.strict_add(index as u64),
     )
 }
 
@@ -757,7 +757,7 @@ pub fn sdp_declares() -> Vec<OpShape> {
                         &provider_key(),
                         ZkPublicKey::new(Fr::from(0x62u64)),
                         root,
-                        400 + salt,
+                        400u64.strict_add(salt),
                     )))
                 }),
                 deferred: Deferred::transfers(1),
@@ -784,8 +784,8 @@ pub fn sdp_withdraw() -> OpShape {
         bytes: each_round(|salt| {
             provider_signed(Op::SDPWithdraw(SDPWithdrawOp {
                 declaration_id: declare.id(),
-                service_note_nullifier: nullifiers(1, 401 + salt)[0],
-                outputs: fresh_commitments(1, 401 + salt),
+                service_note_nullifier: nullifiers(1, 401u64.strict_add(salt))[0],
+                outputs: fresh_commitments(1, 401u64.strict_add(salt)),
                 excess_value: 0,
             }))
         }),
@@ -872,7 +872,7 @@ pub fn next_epoch(
     let leader = crate::block::leadership();
     let (state, _) = state
         .try_apply_header::<HeaderId>(
-            Slot::from(epoch * crate::fixture::parameters(config).epoch_length()),
+            Slot::from(epoch.strict_mul(crate::fixture::parameters(config).epoch_length())),
             &leader.entropy(),
             &UncleSlots::default(),
             config,

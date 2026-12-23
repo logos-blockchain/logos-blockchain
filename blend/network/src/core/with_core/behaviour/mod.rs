@@ -384,7 +384,9 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
     ) -> Self {
         let current_round = round_clock.current_round();
         Self {
-            negotiated_peers: HashMap::with_capacity(core_config.target_peering_degree.get() + 1),
+            negotiated_peers: HashMap::with_capacity(
+                core_config.target_peering_degree.get().strict_add(1),
+            ),
             events: VecDeque::new(),
             waker: None,
             message_cache: MessageCache::new(),
@@ -579,7 +581,8 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
     /// `(Φ_CC + 1) - (Φ_CC - 2)`: the most connections the node accepts.
     #[must_use]
     const fn maximum_accepted_peers(&self) -> usize {
-        self.maximum_peers() - self.minimum_live_dialed_peers()
+        self.maximum_peers()
+            .strict_sub(self.minimum_live_dialed_peers())
     }
 
     fn live_peers(&self) -> impl Iterator<Item = (&PeerId, &RemotePeerConnectionDetails)> {
@@ -642,18 +645,18 @@ impl<ProofsVerifier> Behaviour<ProofsVerifier> {
         &self,
         peers_being_dialed: impl IntoIterator<Item = &'peer PeerId>,
     ) -> usize {
-        let mut total_ongoing_dials = 0;
-        let mut dials_without_negotiated_slot = 0;
+        let mut total_ongoing_dials = 0usize;
+        let mut dials_without_negotiated_slot = 0usize;
         for peer_id in peers_being_dialed {
             if self.negotiated_peers.contains_key(peer_id) {
                 continue;
             }
-            total_ongoing_dials += 1;
+            total_ongoing_dials = total_ongoing_dials.strict_add(1);
             if !self
                 .peers_with_handshake_in_progress()
                 .any(|pending| pending == peer_id)
             {
-                dials_without_negotiated_slot += 1;
+                dials_without_negotiated_slot = dials_without_negotiated_slot.strict_add(1);
             }
         }
 

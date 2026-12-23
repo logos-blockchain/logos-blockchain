@@ -1303,9 +1303,9 @@ where
             )
             .await
             .inspect_err(|error| {
-                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", applied + 1);
+                error!(target: LOG_TARGET, ?block_id, ?error, "failed to replay the stored block ({}/{n_blocks})", applied.strict_add(1));
             })?;
-            applied += 1;
+            applied = applied.strict_add(1);
             debug!(target: LOG_TARGET, "{applied}/{n_blocks} blocks applied during initialization");
             pruned_blocks.extend(&outcome.pruned_blocks);
         }

@@ -31,7 +31,7 @@ async fn step_send_multiple_transactions_to_single_wallet(
         &step.value,
         &sender_wallet_name,
         180,
-        number_of_transactions as u64 * output_value,
+        (number_of_transactions as u64).strict_mul(output_value),
         WalletSendReadiness::TotalValueOnly,
         &mut available_utxos,
         &HashSet::new(),

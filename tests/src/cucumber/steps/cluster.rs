@@ -351,7 +351,9 @@ pub async fn assert_manual_node_has_peers(
     let runtime_node_name = world
         .resolve_node_runtime_name(node_name)
         .unwrap_or_else(|_| node_name.to_owned());
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(timeout_secs))
+        .expect("deadline should not overflow");
 
     loop {
         let client = manual_node_client(world, &runtime_node_name).await?;

@@ -85,7 +85,7 @@ impl CurrentEpochTracker {
 
     pub(crate) const fn add_block_rewards(&self, block_rewards: Value) -> Self {
         Self {
-            epoch_income: self.epoch_income + block_rewards,
+            epoch_income: self.epoch_income.strict_add(block_rewards),
         }
     }
 

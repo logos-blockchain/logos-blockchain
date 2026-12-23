@@ -132,7 +132,7 @@ mod tests {
                 _ => None,
             })
             .sum::<u128>();
-        distributed + declared
+        distributed.strict_add(declared)
     }
 
     fn prepare(wallets: &[(ZkKey, u64)]) -> PreparedNetwork {

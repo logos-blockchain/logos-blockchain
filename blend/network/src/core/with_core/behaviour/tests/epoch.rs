@@ -106,7 +106,7 @@ async fn publish_message() {
     dialer.connect_and_wait_for_upgrade(&mut listener).await;
 
     // Start a new epoch before sending any message through the connection.
-    epoch = Epoch::new(epoch.into_inner() + 1);
+    epoch = Epoch::new(epoch.into_inner().strict_add(1));
     let memberships = build_memberships(&[&dialer, &listener]);
     dialer.behaviour_mut().start_new_epoch(
         (memberships[0].clone(), epoch),
@@ -269,7 +269,7 @@ async fn forward_message() {
     // Then, the topology looks like:
     // - Old epoch: sender -> forwarder -> receiver1
     // - New epoch:           forwarder -> receiver2
-    let new_epoch = Epoch::new(old_epoch.into_inner() + 1);
+    let new_epoch = Epoch::new(old_epoch.into_inner().strict_add(1));
     let memberships = build_memberships(&[&sender, &forwarder, &receiver1, &receiver2]);
     forwarder.behaviour_mut().start_new_epoch(
         (memberships[1].clone(), new_epoch),
@@ -373,7 +373,7 @@ async fn finish_epoch_transition() {
     dialer.connect_and_wait_for_upgrade(&mut listener).await;
 
     // Start a new epoch.
-    epoch = Epoch::new(epoch.into_inner() + 1);
+    epoch = Epoch::new(epoch.into_inner().strict_add(1));
     let memberships = build_memberships(&[&dialer, &listener]);
     dialer.behaviour_mut().start_new_epoch(
         (memberships[0].clone(), epoch),
@@ -428,7 +428,7 @@ async fn old_epoch_message_not_forwarded_back_to_sender() {
 
     // Forwarder starts a new epoch. Both the sender and the receiver
     // connections move into the forwarder's old epoch.
-    let new_epoch = Epoch::new(old_epoch.into_inner() + 1);
+    let new_epoch = Epoch::new(old_epoch.into_inner().strict_add(1));
     let memberships = build_memberships(&[&sender, &forwarder, &receiver]);
     forwarder.behaviour_mut().start_new_epoch(
         (memberships[1].clone(), new_epoch),
@@ -705,7 +705,7 @@ async fn finish_epoch_transition_emits_peer_disconnected_for_old_epoch_peers() {
             _ = node_c.select_next_some() => {}
             event = node_a.select_next_some() => {
                 if let SwarmEvent::ConnectionClosed { .. } = event {
-                    closed_count += 1;
+                    closed_count = closed_count.strict_add(1);
                     if closed_count >= 2 {
                         break;
                     }
@@ -822,7 +822,7 @@ async fn epoch_transition_reboots_peering_degree() {
     assert_eq!(node_a.behaviour().negotiated_peers.len(), 2);
     assert_eq!(
         node_a.behaviour().available_connection_slots(),
-        maximum_connections - 2
+        maximum_connections.strict_sub(2)
     );
 
     // Start epoch transition - all current peers move to old epoch.
@@ -863,6 +863,6 @@ async fn epoch_transition_reboots_peering_degree() {
     assert_eq!(node_a.behaviour().negotiated_peers.len(), 2);
     assert_eq!(
         node_a.behaviour().available_connection_slots(),
-        maximum_connections - 2
+        maximum_connections.strict_sub(2)
     );
 }

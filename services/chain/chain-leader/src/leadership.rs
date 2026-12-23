@@ -99,7 +99,7 @@ pub async fn find_winning_note<RuntimeServiceId>(
                     wallet_inputs,
                 });
             }
-            Ok(false) => non_winning_notes += 1,
+            Ok(false) => non_winning_notes = non_winning_notes.strict_add(1),
             Err(e) => {
                 metrics::consensus_proposals_create_failed("leadership_check");
                 tracing::error!(
@@ -442,7 +442,7 @@ fn epoch_winning_slots_stream<RuntimeServiceId>(
     let epoch_last_slot = epoch_first_slot
         .checked_add(slots_per_epoch)
         .expect("Epoch slot calculation overflow.")
-        - 1;
+        .strict_sub(1);
     // Skip slots earlier than the start slot: a mid-epoch subscriber does not
     // waste work on slots it has already passed.
     let scan_starting_slot = u64::from(start_slot).max(epoch_first_slot);

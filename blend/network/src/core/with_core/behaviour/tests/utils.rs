@@ -65,15 +65,11 @@ pub fn new_nodes_with_empty_address(
 pub const PEERING_DEGREE: NonZeroUsize = NonZeroUsize::new(4).expect("must be non-zero");
 
 /// `Φ_CC + 1`: the most connections a test behaviour holds at once.
-pub const fn maximum_peers() -> usize {
-    PEERING_DEGREE.get() + 1
-}
+pub const MAXIMUM_PEERS: usize = PEERING_DEGREE.get() + 1;
 
 /// The most connections a test behaviour accepts, which is what is left of the
 /// maximum once the dial-out floor is reserved.
-pub const fn maximum_accepted_peers() -> usize {
-    maximum_peers() - (PEERING_DEGREE.get() - 2)
-}
+pub const MAXIMUM_ACCEPTED_PEERS: usize = MAXIMUM_PEERS - (PEERING_DEGREE.get() - 2);
 
 pub struct BehaviourBuilder {
     local_public_key: ed25519::PublicKey,
@@ -230,7 +226,10 @@ impl BehaviourBuilder {
 
         for index in 0..self.handshakes_in_progress.unwrap_or(0) {
             behaviour.connections_waiting_upgrade.insert(
-                (PeerId::random(), ConnectionId::new_unchecked(2_000 + index)),
+                (
+                    PeerId::random(),
+                    ConnectionId::new_unchecked(index.strict_add(2_000)),
+                ),
                 PendingUpgrade {
                     direction: ConnectionDirection::Incoming,
                     started_at: behaviour.current_round,
@@ -249,7 +248,7 @@ impl BehaviourBuilder {
                     peer_id,
                     RemotePeerConnectionDetails {
                         direction: role,
-                        connection_id: ConnectionId::new_unchecked(1_000 + index),
+                        connection_id: ConnectionId::new_unchecked(index.strict_add(1_000)),
                     },
                 );
                 behaviour.liveness.start_or_resume_observing(peer_id);

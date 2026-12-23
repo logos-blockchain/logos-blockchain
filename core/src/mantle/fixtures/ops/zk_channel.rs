@@ -28,7 +28,7 @@ codec_fixtures!(
 
 codec_fixtures!(
     ZkChannelConfig,
-    ZK_CHANNEL_CREATE.config.clone() => ZK_CHANNEL_CREATE_PAYLOAD_HEX.get(128..ZK_CHANNEL_CREATE_PAYLOAD_HEX.len() - 64).unwrap(),
+    ZK_CHANNEL_CREATE.config.clone() => ZK_CHANNEL_CREATE_PAYLOAD_HEX.get(128..ZK_CHANNEL_CREATE_PAYLOAD_HEX.len().strict_sub(64)).unwrap(),
 );
 
 codec_fixtures!(

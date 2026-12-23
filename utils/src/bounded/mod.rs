@@ -27,7 +27,10 @@
 //! built under. [`ResizableRuntimeBounded`] also keeps that maximum, to grow
 //! within it.
 
-use core::fmt::{self, Display, Formatter};
+use core::{
+    fmt::{self, Display, Formatter},
+    num::NonZero,
+};
 
 use serde::{Serialize, Serializer};
 use thiserror::Error;
@@ -107,10 +110,9 @@ const MAX_PREALLOCATION_BYTES: usize = 1024 * 1024;
 /// [`MAX_PREALLOCATION_BYTES`]; past that the collection grows as items
 /// actually arrive. Zero-sized items need no room, so they get none.
 pub(crate) fn allocation_size_for_hint<Item>(hint: Option<usize>, max: usize) -> usize {
-    let item_size = size_of::<Item>();
-    if item_size == 0 {
+    let Some(item_size) = NonZero::new(size_of::<Item>()) else {
         return 0;
-    }
+    };
     hint.unwrap_or(0)
         .min(max)
         .min(MAX_PREALLOCATION_BYTES / item_size)

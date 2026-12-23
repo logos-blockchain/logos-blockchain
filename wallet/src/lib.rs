@@ -480,7 +480,7 @@ impl WalletState {
             )
             .collect::<Vec<_>>();
         // Consume large valued notes first to ensure we converge.
-        notes.sort_by_key(|funding| -i128::from(funding.note.value));
+        notes.sort_by_key(|funding| core::cmp::Reverse(funding.note.value));
         // A ZkTransfer spends at most four notes.
         notes.truncate(MAX_INPUTS.saturating_sub(tx_builder.funding_inputs().len()));
         let funding_root = self.ledger_root();
@@ -686,7 +686,7 @@ impl WalletState {
             })
             .collect::<Vec<_>>();
         // Consume large valued notes first to ensure we converge.
-        notes.sort_by_key(|owned| -i128::from(owned.note.value));
+        notes.sort_by_key(|owned| core::cmp::Reverse(owned.note.value));
         notes
     }
 
@@ -1095,7 +1095,8 @@ impl<KeyId> Wallet<KeyId> {
         let held = self.wallet_states.len();
         self.wallet_states.retain(|block, _| kept.contains(block));
         self.parents.retain(|block, _| kept.contains(block));
-        let removed_count = held - self.wallet_states.len();
+        // Retaining only removes states.
+        let removed_count = held.strict_sub(self.wallet_states.len());
 
         if removed_count > 0 {
             tracing::trace!(
@@ -1846,7 +1847,7 @@ mod tests {
             wallet
                 .apply_block(&block(
                     id,
-                    id - 1,
+                    id.strict_sub(1),
                     0,
                     vec![appended(NoteSetIndex::Ledger, vec![appended_note])],
                 ))

@@ -33,14 +33,14 @@ async fn edge_peer_not_supporting_blend() {
                 if let SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } = core_event {
                     assert_eq!(peer_id, *dummy_swarm.local_peer_id());
                     assert!(endpoint.is_listener());
-                    events_to_match -= 1;
+                    events_to_match = events_to_match.strict_sub(1);
                 }
             }
             dummy_event = dummy_swarm.select_next_some() => {
                 if let SwarmEvent::ConnectionClosed { peer_id, endpoint, .. } = dummy_event {
                     assert_eq!(peer_id, *blend_swarm.local_peer_id());
                     assert!(endpoint.is_dialer());
-                    events_to_match -= 1;
+                    events_to_match = events_to_match.strict_sub(1);
                 }
             }
         }

@@ -127,7 +127,7 @@ async fn the_accept_share_refills_with_the_round() {
     drive_for(
         &mut second,
         &mut core,
-        Duration::from_secs(2 * SHORT_ROUND.get()),
+        Duration::from_secs(SHORT_ROUND.get().strict_mul(2)),
     )
     .await;
 

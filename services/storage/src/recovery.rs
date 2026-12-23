@@ -27,7 +27,7 @@ const RECOVERY_PREFIX: &[u8] = b"recovery/";
 
 #[must_use]
 pub fn recovery_key(suffix: &[u8]) -> Bytes {
-    let mut key = Vec::with_capacity(RECOVERY_PREFIX.len() + suffix.len());
+    let mut key = Vec::with_capacity(RECOVERY_PREFIX.len().strict_add(suffix.len()));
     key.extend_from_slice(RECOVERY_PREFIX);
     key.extend_from_slice(suffix);
     key.into()

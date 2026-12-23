@@ -79,6 +79,7 @@ pub fn fr_from_bytes(fr: &[u8]) -> Result<Fr, impl Error + use<>> {
 #[must_use]
 pub fn fr_from_mod_bytes(bytes: &[u8]) -> Fr {
     let n = BigUint::from_bytes_le(bytes);
+    // The modulus is not zero, so the remainder cannot panic.
     let n: BigUint = n % fr_modulus();
     n.into()
 }
@@ -92,6 +93,7 @@ pub fn fr_modulus() -> BigUint {
 /// Convert into `Fr`, capping at `p - 1` instead of reducing modulo `p`.
 #[must_use]
 pub fn fr_from_biguint_saturating(value: BigUint) -> Fr {
+    // The modulus is above one, so the subtraction cannot go below zero.
     let max = fr_modulus() - 1u8;
     value.min(max).into()
 }

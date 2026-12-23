@@ -12,7 +12,7 @@ use crate::{
 /// `max_block_size` bytes.
 #[must_use]
 pub const fn max_blocks_response_size(max_block_size: usize) -> usize {
-    size_of::<u8>() + max_block_size
+    size_of::<u8>().strict_add(max_block_size)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,11 +33,10 @@ enum RequestMessageKind {
 
 impl BinaryEncode for RequestMessage {
     fn encoded_length(&self) -> usize {
-        size_of::<u8>()
-            + match self {
-                Self::Blocks(request) => request.encoded_length(),
-                Self::Tip => 0,
-            }
+        size_of::<u8>().strict_add(match self {
+            Self::Blocks(request) => request.encoded_length(),
+            Self::Tip => 0,
+        })
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
@@ -172,12 +171,11 @@ impl BlocksResponse {
 
 impl BinaryEncode for BlocksResponse {
     fn encoded_length(&self) -> usize {
-        size_of::<u8>()
-            + match self {
-                Self::Block(block) => block.len(),
-                Self::NoMoreBlocks => 0,
-                Self::Failure(reason) => reason.encoded_length(),
-            }
+        size_of::<u8>().strict_add(match self {
+            Self::Block(block) => block.len(),
+            Self::NoMoreBlocks => 0,
+            Self::Failure(reason) => reason.encoded_length(),
+        })
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

@@ -319,7 +319,8 @@ impl WalletFundingPlan {
     }
 
     fn inputs_with_ordered_prefix(&self, ordered_count: usize) -> Vec<OwnedNote> {
-        let mut selected_inputs = Vec::with_capacity(self.base_inputs.len() + ordered_count);
+        let mut selected_inputs =
+            Vec::with_capacity(self.base_inputs.len().strict_add(ordered_count));
         selected_inputs.extend_from_slice(&self.base_inputs);
         selected_inputs.extend_from_slice(&self.ordered_utxos[..ordered_count]);
         selected_inputs

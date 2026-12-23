@@ -37,6 +37,8 @@ use crate::{
 
 const BATCH_SIZES: [u64; 9] = [1, 2, 4, 8, 16, 32, 64, 128, 256];
 const BUFFERED: [u64; 11] = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512];
+/// The last and largest of [`BUFFERED`].
+const MOST_BUFFERED: u64 = BUFFERED[BUFFERED.len() - 1];
 const HASHED_BYTES: [u64; 7] = [0, 64, 256, 1024, 4096, 16384, 65536];
 const INSCRIBED_BYTES: [u64; 6] = [0, 256, 1024, 4096, 16384, 65536];
 const MMR_MERGES: [u64; 6] = [0, 1, 2, 4, 8, 12];
@@ -63,7 +65,7 @@ fn with_recent_roots(recent_roots: u64) -> (NoteSets, Vec<Fr>) {
     let mut roots = Vec::new();
     for block in 1..=recent_roots {
         let added = if block == 1 {
-            1 + ROOT_WINDOW - recent_roots
+            (ROOT_WINDOW + 1).strict_sub(recent_roots)
         } else {
             1
         };
@@ -71,11 +73,14 @@ fn with_recent_roots(recent_roots: u64) -> (NoteSets, Vec<Fr>) {
         roots.push(ledger.commitment_root());
         let ledger = ledger
             .clone()
-            .execute_adding(&commitments(usize::lossless_from(added), 0x4e00 + block))
+            .execute_adding(&commitments(
+                usize::lossless_from(added),
+                0x4e00u64.strict_add(block),
+            ))
             .expect("the commitment MMR has room");
         sets = sets
             .update_ledger(ledger)
-            .end_block(ROOT_WINDOW + block, ROOT_WINDOW)
+            .end_block(ROOT_WINDOW.strict_add(block), ROOT_WINDOW)
             .expect("the note sets live in memory, which cannot fail");
     }
     (sets, roots)
@@ -90,7 +95,7 @@ pub fn recent_roots_sets(recent_roots: u64) -> (NoteSets, Vec<Fr>, BlockNumber) 
         .position(|count| *count == recent_roots)
         .expect("a measured count of recent roots");
     let (sets, roots) = RECENT_ROOT_SETS[position].clone();
-    (sets, roots, ROOT_WINDOW + recent_roots)
+    (sets, roots, ROOT_WINDOW.strict_add(recent_roots))
 }
 
 pub fn micro_cases() -> Vec<Case> {
@@ -217,11 +222,11 @@ fn tree_cases() -> Vec<Case> {
     for merges in MMR_MERGES {
         let len = set.commitments().len();
         let missing = (0..=2usize << merges)
-            .find(|added| u64::from((len + added).trailing_ones()) == merges)
+            .find(|added| u64::from(len.strict_add(*added).trailing_ones()) == merges)
             .expect("a length has every count of trailing ones");
         let pushed = set
             .clone()
-            .execute_adding(&commitments(missing, 0x3e6 + merges))
+            .execute_adding(&commitments(missing, 0x3e6u64.strict_add(merges)))
             .expect("the commitment MMR has room");
         let commitment = commitment.clone();
         cases.push(case(
@@ -235,7 +240,7 @@ fn tree_cases() -> Vec<Case> {
     // The ledger calls the cached variant, here with the cache of a new
     // transaction, which holds nothing.
     let root = set.commitment_root();
-    let most_buffered = usize::lossless_from(BUFFERED[BUFFERED.len() - 1]);
+    let most_buffered = usize::lossless_from(MOST_BUFFERED);
     let buffer = TxBuffer::new().with(&commitments(most_buffered, 0xbf));
     for buffered in BUFFERED {
         let set = set.clone();
@@ -276,7 +281,7 @@ fn tree_cases() -> Vec<Case> {
             move || changed.clone(),
             move |note_sets: NoteSets| {
                 note_sets
-                    .end_block(last_block + 1, ROOT_WINDOW)
+                    .end_block(last_block.strict_add(1), ROOT_WINDOW)
                     .expect("the note sets live in memory, which cannot fail")
             },
         ));
@@ -534,7 +539,7 @@ fn end_block_nullifier_cases() -> Vec<Case> {
             move || changed.clone(),
             move |note_sets: NoteSets| {
                 note_sets
-                    .end_block(last_block + 1, ROOT_WINDOW)
+                    .end_block(last_block.strict_add(1), ROOT_WINDOW)
                     .expect("the note sets live in memory, which cannot fail")
             },
         ));

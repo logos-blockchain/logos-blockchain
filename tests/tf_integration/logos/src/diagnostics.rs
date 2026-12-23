@@ -578,7 +578,8 @@ impl ClusterSummary {
 
         let mut mode_counts = BTreeMap::<String, usize>::new();
         for snapshot in &consensus {
-            *mode_counts.entry(snapshot.mode.clone()).or_default() += 1;
+            let count = mode_counts.entry(snapshot.mode.clone()).or_default();
+            *count = count.strict_add(1);
         }
 
         let blend_snapshots = diagnostics

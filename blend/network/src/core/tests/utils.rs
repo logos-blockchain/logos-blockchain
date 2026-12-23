@@ -296,8 +296,7 @@ fn mock_blend_proof(epoch: Epoch, nonce: u64) -> BlendLayerProof {
     let nonce_bytes = nonce.to_le_bytes();
     let fill = |bytes: &mut [u8]| {
         bytes[..epoch_bytes.len()].copy_from_slice(&epoch_bytes);
-        bytes[epoch_bytes.len()..epoch_bytes.len() + nonce_bytes.len()]
-            .copy_from_slice(&nonce_bytes);
+        bytes[epoch_bytes.len()..][..nonce_bytes.len()].copy_from_slice(&nonce_bytes);
     };
     BlendLayerProof {
         proof_of_quota: VerifiedProofOfQuota::from_bytes_unchecked({

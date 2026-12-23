@@ -65,7 +65,10 @@ pub(crate) fn check_transition_periods(
         .zip(eras.iter().skip(1))
         .zip(eras.iter().skip(2))
     {
-        let era_slots = next.first_slot.into_inner() - era.first_slot.into_inner();
+        let era_slots = next
+            .first_slot
+            .into_inner()
+            .strict_sub(era.first_slot.into_inner());
         let transition_slots = era_settings(previous.parameters)
             .transition_period_in_slots_of(&era_settings(era.parameters))
             .unwrap_or(u64::MAX);

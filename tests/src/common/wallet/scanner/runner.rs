@@ -570,7 +570,7 @@ async fn scan_group_once(
             && block.header.parent_block != expected_parent
         {
             if !connected_to_tip {
-                skipped_unconnected_block_count += 1;
+                skipped_unconnected_block_count = skipped_unconnected_block_count.strict_add(1);
                 return Ok(());
             }
 
@@ -590,7 +590,7 @@ async fn scan_group_once(
         *applied_height = applied_height.saturating_add(1);
         *applied_tip = Some(block.header.id);
         *applied_slot = Some(u64::from(block.header.slot));
-        applied_block_count += 1;
+        applied_block_count = applied_block_count.strict_add(1);
         newly_applied_blocks.push(super::state::ScannerBlockObservation {
             height: *applied_height,
             block_id: block.header.id,
@@ -686,7 +686,10 @@ async fn scan_group_once(
     update_group_state(&config.scanner_state, &config.group_id, |group| {
         group.recent_blocks.extend(newly_applied_blocks);
         if group.recent_blocks.len() > MAX_PUBLISHED_BLOCK_OBSERVATIONS {
-            let excess = group.recent_blocks.len() - MAX_PUBLISHED_BLOCK_OBSERVATIONS;
+            let excess = group
+                .recent_blocks
+                .len()
+                .strict_sub(MAX_PUBLISHED_BLOCK_OBSERVATIONS);
             group.recent_blocks.drain(..excess);
         }
         group.applied_height = *applied_height;
@@ -909,7 +912,8 @@ fn push_checkpoint(checkpoints: &mut VecDeque<ScannerCheckpoint>, checkpoint: Sc
 /// - `applied_height / MAX_SCANNER_CHECKPOINTS + 1` (integer division),
 /// - then clamped to the configured min/max bounds.
 fn scanner_checkpoints_len(applied_height: u64) -> usize {
-    let checkpoints = usize::lossless_from(applied_height) / MAX_SCANNER_CHECKPOINTS + 1;
+    let checkpoints =
+        (usize::lossless_from(applied_height) / MAX_SCANNER_CHECKPOINTS).strict_add(1);
     checkpoints.clamp(MIN_SCANNER_CHECKPOINTS, MAX_SCANNER_CHECKPOINTS)
 }
 

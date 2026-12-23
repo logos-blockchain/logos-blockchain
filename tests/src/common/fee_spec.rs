@@ -108,9 +108,12 @@ impl ExecutionMarketReference {
     /// One block's update: EMA first, then the base fee from the new EMA,
     /// in the spec's order.
     pub fn apply_block(&mut self, block_execution_gas: u64) {
-        self.gas_ema = (u128::from(block_execution_gas) + SPEC_EMA_PREV_WEIGHT * self.gas_ema)
+        self.gas_ema = u128::from(block_execution_gas)
+            .strict_add(SPEC_EMA_PREV_WEIGHT.strict_mul(self.gas_ema))
             / SPEC_EMA_DENOMINATOR;
-        self.base_fee = (self.base_fee * (SPEC_BASE_FEE_NUMERATOR + self.gas_ema))
+        self.base_fee = self
+            .base_fee
+            .strict_mul(SPEC_BASE_FEE_NUMERATOR.strict_add(self.gas_ema))
             .div_ceil(SPEC_BASE_FEE_DENOMINATOR);
     }
 }
@@ -135,7 +138,7 @@ pub struct GasPriceRecord {
 /// Errors on any other op so the table gets extended instead of silently
 /// miscounting.
 pub fn spec_block_execution_gas(block: &ApiBlock) -> Result<u64, String> {
-    let mut total = 0;
+    let mut total = 0u64;
 
     for tx in &block.transactions {
         let mut buffered = 0u64;
@@ -150,11 +153,12 @@ pub fn spec_block_execution_gas(block: &ApiBlock) -> Result<u64, String> {
                     if buffered > 0 {
                         extended_roots.insert((transfer.commitment_merkle_root, buffered));
                     }
-                    total += SPEC_TRANSFER_GAS
-                        + SPEC_PROOF_GAS
-                        + SPEC_NULLIFIER_GAS * inputs
-                        + SPEC_COMMITMENT_GAS * outputs;
-                    buffered += outputs;
+                    total = total.strict_add(
+                        (SPEC_TRANSFER_GAS + SPEC_PROOF_GAS)
+                            .strict_add(SPEC_NULLIFIER_GAS.strict_mul(inputs))
+                            .strict_add(SPEC_COMMITMENT_GAS.strict_mul(outputs)),
+                    );
+                    buffered = buffered.strict_add(outputs);
                 }
                 other => {
                     return Err(format!(
@@ -165,13 +169,17 @@ pub fn spec_block_execution_gas(block: &ApiBlock) -> Result<u64, String> {
                 }
             }
         }
-        total += extended_roots
-            .iter()
-            .map(|(_, buffered)| SPEC_ROOT_GAS + SPEC_BUFFERED_GAS * buffered)
-            .sum::<u64>();
+        total = total.strict_add(
+            extended_roots
+                .iter()
+                .map(|(_, buffered)| {
+                    SPEC_ROOT_GAS.strict_add(SPEC_BUFFERED_GAS.strict_mul(*buffered))
+                })
+                .sum::<u64>(),
+        );
         // Transfers change no channel or SDP note set, so the transaction
         // adds only its bytes on top.
-        total += SPEC_KB_GAS * tx.encode().len() as u64 / 1000;
+        total = total.strict_add(SPEC_KB_GAS.strict_mul(tx.encode().len() as u64) / 1000);
     }
 
     Ok(total)
@@ -245,7 +253,8 @@ pub fn self_transfer_paying_fee_at(
     };
 
     let output_for_fee = |fee: i128| {
-        u64::try_from(i128::from(note.value) - fee - tip).expect("output value should be positive")
+        u64::try_from(i128::from(note.value).strict_sub(fee).strict_sub(tip))
+            .expect("output value should be positive")
     };
 
     // The fee depends on the encoded size, which depends on the output value,
@@ -373,5 +382,5 @@ pub fn fee_surplus_at<State: VerificationState, Mode: VerificationMode>(
         .total_gas_cost(&gas_context)
         .map_err(|source| format!("transaction gas cost calculation failed: {source}"))?;
 
-    Ok(i128::from(paid) - i128::from(required.into_inner()))
+    Ok(i128::from(paid).strict_sub(i128::from(required.into_inner())))
 }

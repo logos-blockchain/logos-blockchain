@@ -58,7 +58,7 @@ fn header(id: u8) -> Header {
         HeaderId::from([id; 32]),
         ContentId::from([0x22u8; 32]),
         Slot::from(42u64),
-        ForkFingerprint::new([id + 1, id + 2]),
+        ForkFingerprint::new([id.strict_add(1), id.strict_add(2)]),
         Groth16LeaderProof::from_parts(
             lb_pol::PoLProof::from_bytes(&[0x22u8; _]),
             Fr::from(0x5555u64),

@@ -1,4 +1,4 @@
-use core::num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64};
+use core::num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128};
 
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_core::{
@@ -186,7 +186,9 @@ impl Settings {
         Err(InvalidDeployment::new(format!(
             "The epoch length of {} slots must be below 2^64. It is {base_periods}·⌊k/f⌋ at k = \
              {} and f = {numerator}/{denominator}.",
-            u128::from(base_periods.get()) * u128::from(base_period.get()),
+            NonZeroU128::from(base_periods)
+                .get()
+                .strict_mul(NonZeroU128::from(base_period).get()),
             self.security_param
         )))
     }
@@ -252,9 +254,9 @@ impl Settings {
     #[must_use]
     pub const fn widest_uncle_reference_window(&self) -> u32 {
         // `⌊3k/5⌋`, as `3⌊k/5⌋ + ⌊3(k mod 5)/5⌋`, which `3k` overflowing cannot
-        // break.
+        // break: each term is at most `k` or 12, and their sum is below `k`.
         let k = self.security_param.get();
-        k / 5 * 3 + k % 5 * 3 / 5
+        (k / 5).strict_mul(3).strict_add((k % 5).strict_mul(3) / 5)
     }
 
     /// `L`, the slots of each epoch of the era: its base periods times
@@ -287,8 +289,9 @@ impl Settings {
     /// may, leaving room for the rest of its transaction.
     #[must_use]
     pub const fn max_op_data_size(&self) -> u32 {
-        // `⌊7x/8⌋`, without the product overflowing.
-        self.max_transactions_size - self.max_transactions_size.div_ceil(8)
+        // `⌊7x/8⌋`, without the product overflowing: `⌈x/8⌉` is at most `x`.
+        self.max_transactions_size
+            .strict_sub(self.max_transactions_size.div_ceil(8))
     }
 
     /// The size of the largest block of the era: one that references as many

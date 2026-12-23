@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{num::NonZeroU128, time::Duration};
 
 use async_trait::async_trait;
 use futures::future::join_all;
@@ -69,8 +69,15 @@ fn consensus_target_blocks(ctx: &RunContext<AppHostEnv>) -> u64 {
         numerator,
         denominator,
     } = config.active_slot_coeff;
-    let expected = (ctx.run_duration().as_nanos() * u128::from(numerator))
-        .checked_div(slot_duration.as_nanos() * u128::from(denominator.get()))
+    let expected = ctx
+        .run_duration()
+        .as_nanos()
+        .strict_mul(u128::from(numerator))
+        .checked_div(
+            slot_duration
+                .as_nanos()
+                .strict_mul(NonZeroU128::from(denominator).get()),
+        )
         .unwrap_or(0);
     u64::try_from(expected).unwrap_or(u64::MAX)
 }
@@ -126,12 +133,12 @@ impl ConsensusLiveness {
     async fn collect_results_with_progress(ctx: &RunContext<AppHostEnv>) -> LivenessCheck {
         for probe in 0..PROGRESS_PROBES {
             let check = Self::collect_results(ctx).await;
-            if check.max_height() > 0 || probe + 1 == PROGRESS_PROBES {
+            if check.max_height() > 0 || probe.strict_add(1) == PROGRESS_PROBES {
                 return check;
             }
 
             tracing::warn!(
-                probe = probe + 1,
+                probe = probe.strict_add(1),
                 retries = PROGRESS_PROBES,
                 delay_secs = PROGRESS_PROBE_DELAY.as_secs(),
                 "consensus liveness: no chain progress observed yet; retrying"
@@ -180,7 +187,7 @@ impl ConsensusLiveness {
                     });
                 }
 
-                Err(err) if attempt + 1 == REQUEST_RETRIES => {
+                Err(err) if attempt.strict_add(1) == REQUEST_RETRIES => {
                     tracing::warn!(node = %node, %err, "consensus_info failed after retries");
                     return Err(ConsensusLivenessIssue::RequestFailed { node, source: err });
                 }
@@ -314,7 +321,7 @@ fn height_lag_issues(
 ) -> Vec<ConsensusLivenessIssue> {
     samples
         .iter()
-        .filter(|sample| sample.height + lag_allowance < target)
+        .filter(|sample| sample.height.strict_add(lag_allowance) < target)
         .map(|sample| ConsensusLivenessIssue::HeightBelowTarget {
             node: sample.label.clone(),
             height: sample.height,

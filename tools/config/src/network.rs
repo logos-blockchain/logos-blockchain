@@ -83,7 +83,7 @@ fn initial_peers_by_network_layout(
             all_initial_peers.push(vec![]);
 
             for i in 1..swarm_configs.len() {
-                let prev_addr = node_address_from_port(swarm_configs[i - 1].port);
+                let prev_addr = node_address_from_port(swarm_configs[i.strict_sub(1)].port);
                 all_initial_peers.push(vec![prev_addr]);
             }
         }

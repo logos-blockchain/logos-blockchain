@@ -20,7 +20,7 @@ impl UncleHeaders {
     /// allows `max_uncles`.
     #[must_use]
     pub const fn max_encoded_size(max_uncles: u8) -> usize {
-        size_of::<u8>() + max_uncles as usize * Header::CANONICAL_ENCODED_SIZE
+        size_of::<u8>().strict_add((max_uncles as usize).strict_mul(Header::CANONICAL_ENCODED_SIZE))
     }
 
     /// The uncles of a block whose era allows `max_uncles`.

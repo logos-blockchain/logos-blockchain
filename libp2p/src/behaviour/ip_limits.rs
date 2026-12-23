@@ -48,7 +48,7 @@ impl Behaviour {
             return;
         };
         if let Entry::Occupied(mut count) = self.connections_per_ip.entry(ip) {
-            *count.get_mut() -= 1;
+            *count.get_mut() = count.get().strict_sub(1);
             if *count.get() == 0 {
                 count.remove();
             }
@@ -83,7 +83,7 @@ impl NetworkBehaviour for Behaviour {
         if *count >= self.max_per_ip.get() {
             return Err(ConnectionDenied::new(LimitReached(self.max_per_ip)));
         }
-        *count += 1;
+        *count = count.strict_add(1);
         self.connection_ips.insert(connection_id, ip);
         Ok(())
     }

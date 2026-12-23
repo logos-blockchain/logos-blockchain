@@ -381,7 +381,7 @@ fn start_continuous_next_wallet_load(
         value: logos_to_lepta(value),
         epochs_headroom,
     };
-    let transactions_per_round = wallet_count * num_transactions;
+    let transactions_per_round = wallet_count.strict_mul(num_transactions);
     let dependent_state = dependent_mode.then(DependentTransactionLoadState::new);
     let event_logger = BlendDiagnosticEventLogger::from_world(world);
     let reference_time_client = world

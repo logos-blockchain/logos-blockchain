@@ -666,7 +666,7 @@ mod tests {
         amend: impl FnOnce(LedgerState) -> LedgerState,
     ) -> VerifiedUpdate<Id> {
         let mut state = ledger.state(&parent).unwrap().clone();
-        state.block_number += 1;
+        state.block_number = state.block_number.strict_add(1);
         let mut state = amend(state);
         let mut note_sets = state.cryptarchia_ledger.note_sets.clone();
         for (index, nullifiers) in spent {
@@ -779,7 +779,7 @@ mod tests {
             amend: impl FnOnce(LedgerState) -> LedgerState,
         ) -> Id {
             let id = [self.next; 32];
-            self.next += 1;
+            self.next = self.next.strict_add(1);
             let spent: Vec<(NoteSetIndex, Vec<u64>)> = spent
                 .iter()
                 .map(|(index, nullifiers)| (*index, nullifiers.to_vec()))
@@ -838,7 +838,7 @@ mod tests {
             let stale = set_store
                 .scan_prefix(&StaleKey::version_prefix(version))
                 .unwrap();
-            nodes.len() + stale.len()
+            nodes.len().strict_add(stale.len())
         }
     }
 

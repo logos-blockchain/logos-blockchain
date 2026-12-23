@@ -141,7 +141,7 @@ where
         if !self.contains_key(key) {
             return Ok(None);
         }
-        let new_len = self.len() - 1;
+        let new_len = self.len().strict_sub(1);
         if new_len < MIN {
             return Err(BoundedError::TooFewItems {
                 count: new_len,

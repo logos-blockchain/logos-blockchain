@@ -31,20 +31,18 @@ use crate::config::deployment::era::ruleset::{EraRuleset, v1};
 /// The ruleset's number, then its parameters in the layout it defines.
 impl BinaryEncode for EraRuleset {
     fn encoded_length(&self) -> usize {
-        self.version().encoded_length()
-            + match self {
-                Self::V1(v1::Parameters {
-                    blend,
-                    cryptarchia,
-                    time,
-                    mempool,
-                }) => {
-                    blend.encoded_length()
-                        + cryptarchia.encoded_length()
-                        + time.encoded_length()
-                        + mempool.encoded_length()
-                }
-            }
+        self.version().encoded_length().strict_add(match self {
+            Self::V1(v1::Parameters {
+                blend,
+                cryptarchia,
+                time,
+                mempool,
+            }) => blend
+                .encoded_length()
+                .strict_add(cryptarchia.encoded_length())
+                .strict_add(time.encoded_length())
+                .strict_add(mempool.encoded_length()),
+        })
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

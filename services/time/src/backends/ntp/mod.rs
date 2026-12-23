@@ -290,7 +290,9 @@ mod tests {
     /// the Unix epoch.
     fn reading_at(seconds: f64) -> NtpReading {
         NtpReading {
-            system_time: OffsetDateTime::UNIX_EPOCH + time::Duration::seconds_f64(seconds),
+            system_time: OffsetDateTime::UNIX_EPOCH
+                .checked_add(time::Duration::seconds_f64(seconds))
+                .unwrap(),
             offset: Some(time::Duration::ZERO),
         }
     }
@@ -315,7 +317,7 @@ mod tests {
                 Some(MockNtpReadingStep::Pending) => Poll::Pending,
                 None => Poll::Ready(None),
             };
-            self.idx += 1;
+            self.idx = self.idx.strict_add(1);
             poll
         }
     }
@@ -344,7 +346,7 @@ mod tests {
         fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
             if self.idx < self.slots.len() {
                 let slot = self.slots[self.idx];
-                self.idx += 1;
+                self.idx = self.idx.strict_add(1);
                 Poll::Ready(Some(SlotTick {
                     era: Era::genesis(),
                     epoch: 0.into(),
@@ -633,14 +635,19 @@ mod tests {
         });
         let era_schedules = Arc::new(schedule.map(|era| era.parameters.timing));
         let start = tokio::time::Instant::now();
-        let system_start = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(100);
+        let system_start = OffsetDateTime::UNIX_EPOCH
+            .checked_add(time::Duration::seconds(100))
+            .unwrap();
         let (first_tick, slot_timer) =
             slot_timer(Arc::clone(&era_schedules), system_start, Slot::new(100));
         let readings = futures::stream::iter(readings.to_vec()).then(move |(at, offset)| {
             Box::pin(async move {
-                tokio::time::sleep_until(start + Duration::from_millis(at)).await;
+                tokio::time::sleep_until(start.checked_add(Duration::from_millis(at)).unwrap())
+                    .await;
                 NtpReading {
-                    system_time: system_start + Duration::from_millis(at),
+                    system_time: system_start
+                        .checked_add(time::Duration::milliseconds(i64::try_from(at).unwrap()))
+                        .unwrap(),
                     offset: offset.map(time::Duration::milliseconds),
                 }
             })

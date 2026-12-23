@@ -36,6 +36,8 @@ const ROUND: NonZeroU64 = NonZeroU64::new(1).unwrap();
 /// Short enough that a test can outlive an entry without sleeping for long.
 /// The blacklist forgets an offence after the same window liveness uses.
 const WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(3).unwrap());
+/// How long `WINDOW_IN_ROUNDS` lasts.
+const WINDOW: Duration = Duration::from_secs(WINDOW_IN_ROUNDS.get() * ROUND.get());
 /// Long enough that nothing expires while a test is looking at it.
 const LONG_WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(1_000).unwrap());
 
@@ -131,11 +133,10 @@ async fn a_blacklisting_is_forgotten_once_its_window_has_passed() {
 
     // Let the entry outlive its window. A dial placed before this point is
     // refused once and never retried, so the wait has to come first.
-    let window = Duration::from_secs(WINDOW_IN_ROUNDS.get() * ROUND.get());
     drive_for(
         &mut offender,
         &mut listener,
-        window + Duration::from_secs(1),
+        WINDOW.checked_add(Duration::from_secs(1)).unwrap(),
     )
     .await;
 
@@ -253,8 +254,7 @@ async fn closing_a_connection_carrying_traffic_blacklists_nobody() {
             .unwrap();
     }
 
-    let window = Duration::from_secs(WINDOW_IN_ROUNDS.get() * ROUND.get());
-    let blacklisted = timeout(window + Duration::from_secs(3), async {
+    let blacklisted = timeout(WINDOW.checked_add(Duration::from_secs(3)).unwrap(), async {
         loop {
             select! {
                 event = one.select_next_some() => {
@@ -309,8 +309,7 @@ async fn a_connection_closed_by_the_protocol_blacklists_nobody() {
     other.listen().with_memory_addr_external().await;
     one.connect_and_wait_for_upgrade(&mut other).await;
 
-    let window = Duration::from_secs(WINDOW_IN_ROUNDS.get() * ROUND.get());
-    let blacklisted = timeout(window + Duration::from_secs(3), async {
+    let blacklisted = timeout(WINDOW.checked_add(Duration::from_secs(3)).unwrap(), async {
         loop {
             select! {
                 event = one.select_next_some() => {

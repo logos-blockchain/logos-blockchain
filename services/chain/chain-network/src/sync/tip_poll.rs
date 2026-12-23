@@ -39,7 +39,7 @@ where
 {
     // Cadence gate: only act roughly once per expected block interval.
     let current_slot = u64::from(tick.slot);
-    if current_slot % params.cadence_slots != 0 {
+    if current_slot.strict_rem(params.cadence_slots) != 0 {
         return None;
     }
 

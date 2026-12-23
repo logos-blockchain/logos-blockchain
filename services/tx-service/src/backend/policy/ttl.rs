@@ -112,7 +112,10 @@ impl TtlSettings {
     #[must_use]
     pub fn is_due_for_release(&self, admitted_at: AdmissionTime, now_millis: u64) -> bool {
         u128::from(now_millis.saturating_sub(admitted_at))
-            >= (self.tx_ttl + self.retirement_grace).as_millis()
+            >= self
+                .tx_ttl
+                .saturating_add(self.retirement_grace)
+                .as_millis()
     }
 }
 

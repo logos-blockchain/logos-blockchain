@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    num::{NonZeroU64, NonZeroUsize},
+    num::{NonZeroU64, NonZeroU128, NonZeroUsize},
     sync::Arc,
     time::Duration,
 };
@@ -269,7 +269,7 @@ async fn submit_transaction_via_cluster(
 }
 
 const fn has_submission_retry(attempt: usize) -> bool {
-    attempt + 1 < SUBMIT_RETRIES
+    attempt.strict_add(1) < SUBMIT_RETRIES
 }
 
 async fn submit_to_clients(
@@ -411,8 +411,10 @@ pub(super) fn submission_plan(
 
     let run_duration = ctx.run_duration();
     // `txs_per_block` transactions for every second of the run.
-    let target_transaction_count = run_duration.as_nanos() * u128::from(txs_per_block.get())
-        / Duration::from_secs(1).as_nanos();
+    let target_transaction_count = run_duration
+        .as_nanos()
+        .strict_mul(NonZeroU128::from(txs_per_block).get())
+        .strict_div(Duration::from_secs(1).as_nanos());
 
     let actual_transactions_to_submit = usize::try_from(target_transaction_count)
         .unwrap_or(usize::MAX)
@@ -423,7 +425,11 @@ pub(super) fn submission_plan(
 
     // More transactions than a `u32` counts leave no time between them.
     let submission_interval = u32::try_from(actual_transactions_to_submit)
-        .map_or(Duration::ZERO, |count| run_duration / count)
+        .map_or(Duration::ZERO, |count| {
+            run_duration
+                .checked_div(count)
+                .expect("at least one transaction is submitted")
+        })
         .min(MAX_SUBMISSION_INTERVAL);
 
     Ok(SubmissionPlan {

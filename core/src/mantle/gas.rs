@@ -1,7 +1,4 @@
-use std::{
-    fmt::{self, Display},
-    ops::Add,
-};
+use std::fmt::{self, Display};
 
 use lb_binary_codec::canonical::{BinaryEncode, codec_fixtures};
 use serde::{Deserialize, Serialize};
@@ -166,24 +163,25 @@ impl BinaryEncode for GasProfile {
             signature,
             user_step,
         } = self;
-        transfer.encoded_length()
-            + channel_config.encoded_length()
-            + channel_inscribe.encoded_length()
-            + channel_deposit.encoded_length()
-            + channel_withdraw.encoded_length()
-            + sdp_declare.encoded_length()
-            + sdp_withdraw.encoded_length()
-            + sdp_active.encoded_length()
-            + claim_pow_reward.encoded_length()
-            + kilobyte.encoded_length()
-            + note_set.encoded_length()
-            + proof.encoded_length()
-            + root.encoded_length()
-            + buffered.encoded_length()
-            + nullifier.encoded_length()
-            + commitment.encoded_length()
-            + signature.encoded_length()
-            + user_step.encoded_length()
+        transfer
+            .encoded_length()
+            .strict_add(channel_config.encoded_length())
+            .strict_add(channel_inscribe.encoded_length())
+            .strict_add(channel_deposit.encoded_length())
+            .strict_add(channel_withdraw.encoded_length())
+            .strict_add(sdp_declare.encoded_length())
+            .strict_add(sdp_withdraw.encoded_length())
+            .strict_add(sdp_active.encoded_length())
+            .strict_add(claim_pow_reward.encoded_length())
+            .strict_add(kilobyte.encoded_length())
+            .strict_add(note_set.encoded_length())
+            .strict_add(proof.encoded_length())
+            .strict_add(root.encoded_length())
+            .strict_add(buffered.encoded_length())
+            .strict_add(nullifier.encoded_length())
+            .strict_add(commitment.encoded_length())
+            .strict_add(signature.encoded_length())
+            .strict_add(user_step.encoded_length())
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
@@ -274,14 +272,6 @@ impl GasPrice {
     #[must_use]
     pub const fn into_inner(self) -> Value {
         self.0
-    }
-}
-
-impl Add for GasPrice {
-    type Output = Self;
-
-    fn add(self, rhs: Self) -> Self::Output {
-        Self(self.0 + rhs.0)
     }
 }
 

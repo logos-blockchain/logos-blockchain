@@ -197,7 +197,7 @@ fn poc_cpu_cycles() {
         black_box(groth16_verify(&pvk, &proof, &pi).expect("success"));
     }
     let post = unsafe { core::arch::x86_64::_rdtsc() };
-    let cycles = (post - pre) / iters;
+    let cycles = post.strict_sub(pre) / iters;
     println!("proof-of-claim-cycles-count: {cycles} cpu cycles");
 
     for batch_size in 1..10 {
@@ -215,7 +215,7 @@ fn poc_cpu_cycles() {
             let _ = black_box(groth16_batch_verify(&pvk, &batch));
         }
         let post = unsafe { core::arch::x86_64::_rdtsc() };
-        let cycles = (post - pre) / iters;
+        let cycles = post.strict_sub(pre) / iters;
         println!(
             "batched-proof-of-claim-cycles-count: {cycles} cpu cycles for batch {batch_size} batches"
         );
@@ -235,7 +235,7 @@ fn poc_cpu_cycles() {
             let _ = black_box(groth16_batch_verify(&pvk, &batch));
         }
         let post = unsafe { core::arch::x86_64::_rdtsc() };
-        let cycles = (post - pre) / iters;
+        let cycles = post.strict_sub(pre) / iters;
         println!(
             "batched-proof-of-claim-cycles-count: {cycles} cpu cycles for batch {batch_size} batches"
         );

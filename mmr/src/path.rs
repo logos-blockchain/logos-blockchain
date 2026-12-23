@@ -39,7 +39,7 @@ impl MerklePath {
     pub(crate) fn validate_for_height(&self, max_height: u8) -> Result<(), MerklePathError> {
         assert_acceptable_height(max_height);
 
-        let expected = usize::from(max_height - 1);
+        let expected = usize::from(max_height.strict_sub(1));
         let actual = self.siblings.len();
         if actual != expected {
             return Err(MerklePathError::InvalidSiblingCount { expected, actual });
@@ -68,7 +68,7 @@ impl MerklePath {
     pub fn root<Hash: Digest>(&self, leaf: Fr) -> Fr {
         let mut current = leaf;
         for (h, &sibling) in self.siblings.iter().enumerate() {
-            let height = h + 1;
+            let height = h.strict_add(1);
             if is_left_child(self.leaf_index, height) {
                 current = Hash::compress(&[current, sibling]);
             } else {
@@ -106,7 +106,7 @@ impl MerklePath {
     pub fn path_and_selectors(&self, level: usize) -> PathAndSelector {
         PathAndSelector {
             sibling: self.siblings[level],
-            selector: !is_left_child(self.leaf_index, level + 1),
+            selector: !is_left_child(self.leaf_index, level.strict_add(1)),
         }
     }
 
@@ -120,7 +120,7 @@ impl MerklePath {
 
     /// Set the root of the sibling subtree at `height`.
     pub(crate) fn set_sibling(&mut self, height: usize, root: Fr) {
-        self.siblings[height - 1] = root;
+        self.siblings[height.strict_sub(1)] = root;
     }
 }
 
@@ -210,12 +210,12 @@ pub fn update_paths_at_merge(
 
     for path in paths.iter_mut() {
         if are_siblings_at(new_leaf, path.leaf_index, height) {
-            path.siblings[height - 1] = right.root;
+            path.siblings[height.strict_sub(1)] = right.root;
         }
     }
 
     if let Some(new_path) = new_path {
-        new_path.siblings[height - 1] = left.root;
+        new_path.siblings[height.strict_sub(1)] = left.root;
     }
 }
 
@@ -246,7 +246,7 @@ pub fn update_paths_above_merge<Hash: Digest, const MAX_HEIGHT: u8>(
     } else {
         paths
             .iter()
-            .map(|path| sibling_height(new_leaf, path.leaf_index) + 1)
+            .map(|path| sibling_height(new_leaf, path.leaf_index).strict_add(1))
             .max()
             .unwrap_or(merged_height)
             .clamp(merged_height, MAX_HEIGHT as usize)
@@ -255,7 +255,7 @@ pub fn update_paths_above_merge<Hash: Digest, const MAX_HEIGHT: u8>(
     let mut hashes = Vec::with_capacity(height_range.len());
     for height in (merged_root.height..MAX_HEIGHT).take_while(|&height| usize::from(height) < top) {
         hashes.push(subtree_hash);
-        let sibling_index = usize::from(height) - 1;
+        let sibling_index = usize::from(height).strict_sub(1);
 
         if is_left_child(new_leaf, usize::from(height)) {
             let empty = empty_subtree_root::<Hash>(height);
@@ -276,7 +276,7 @@ pub fn update_paths_above_merge<Hash: Digest, const MAX_HEIGHT: u8>(
     for path in paths.iter_mut() {
         let h = sibling_height(new_leaf, path.leaf_index);
         if height_range.contains(&h) {
-            path.siblings[h - 1] = hashes[h - merged_height];
+            path.siblings[h.strict_sub(1)] = hashes[h.strict_sub(merged_height)];
         }
     }
 }
@@ -284,14 +284,14 @@ pub fn update_paths_above_merge<Hash: Digest, const MAX_HEIGHT: u8>(
 /// Whether `leaf` sits in the left subtree at the given tree `height`.
 #[must_use]
 pub const fn is_left_child(leaf: usize, height: usize) -> bool {
-    (leaf >> (height - 1)) & 1 == 0
+    (leaf >> height.strict_sub(1)) & 1 == 0
 }
 
 /// Whether leaves `a` and `b` belong to sibling subtrees at the given tree
 /// `height` (i.e. they share a common ancestor at `height + 1` but fall into
 /// different subtrees at `height`).
 const fn are_siblings_at(a: usize, b: usize, height: usize) -> bool {
-    (a >> (height - 1)) == (b >> (height - 1)) ^ 1
+    (a >> height.strict_sub(1)) == (b >> height.strict_sub(1)) ^ 1
 }
 
 /// The unique height at which leaves `a` and `b` are siblings.

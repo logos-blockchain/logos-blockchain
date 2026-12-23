@@ -56,7 +56,9 @@ pub fn resolve_automatic_genesis_time() -> GenesisTime {
 
     let mut candidate = requested;
     while !reserved.insert(candidate) {
-        let next = time::OffsetDateTime::from(candidate) + time::Duration::seconds(1);
+        let next = time::OffsetDateTime::from(candidate)
+            .checked_add(time::Duration::seconds(1))
+            .expect("automatic genesis time should not overflow");
         candidate = next
             .try_into()
             .expect("automatic genesis time should fit in GenesisTime");

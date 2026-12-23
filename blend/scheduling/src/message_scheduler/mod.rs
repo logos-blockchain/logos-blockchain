@@ -131,7 +131,8 @@ where
             crate::cover_traffic::Settings {
                 // The rounds the clock ticks in.
                 rounds_per_epoch: RoundCount::new(
-                    NonZeroU64::new(settings.rounds_per_epoch.get() - 1).unwrap_or(NonZeroU64::MIN),
+                    NonZeroU64::new(settings.rounds_per_epoch.get().strict_sub(1))
+                        .unwrap_or(NonZeroU64::MIN),
                 ),
                 // Floor division: each cover message consumes `num_blend_layers`
                 // proofs from a hard cap of `core_quota`. Using `div_ceil` would

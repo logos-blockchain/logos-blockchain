@@ -57,10 +57,15 @@ impl WalletBalanceBounds {
             return Err(WalletBalanceBoundsError::NoBounds);
         }
 
-        if u8::from(self.min_output_count.is_some())
-            + u8::from(self.max_output_count.is_some())
-            + u8::from(self.min_value.is_some())
-            + u8::from(self.max_value.is_some())
+        if [
+            self.min_output_count.is_some(),
+            self.max_output_count.is_some(),
+            self.min_value.is_some(),
+            self.max_value.is_some(),
+        ]
+        .into_iter()
+        .filter(|is_set| *is_set)
+        .count()
             == 3
         {
             return Err(WalletBalanceBoundsError::MissingBound);
@@ -161,7 +166,7 @@ pub async fn assert_tracked_wallet_fees_equal_sponsored_fee_account_spend(
         })?;
 
     let initial_sponsored_balance = (sponsored_genesis_account.token_count.get() as u64)
-        * sponsored_genesis_account.token_value.get();
+        .strict_mul(sponsored_genesis_account.token_value.get());
 
     let fee_state = current_wallet_state_for_key(
         world,
@@ -393,7 +398,7 @@ pub async fn wait_for_wallet_output_state(
                 value = balance.value,
             );
         }
-        poll_count += 1;
+        poll_count = poll_count.strict_add(1);
         sleep(Duration::from_millis(200)).await;
     }
 }

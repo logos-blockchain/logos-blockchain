@@ -324,7 +324,7 @@ impl ModuleNode {
                 ident: module.clone(),
                 node: Self::default(),
             });
-            let last = self.children.len() - 1;
+            let last = self.children.len().strict_sub(1);
             Ok(&mut self.children[last].node)
         }
     }

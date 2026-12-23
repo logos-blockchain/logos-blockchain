@@ -73,13 +73,13 @@ enum TipResponseKind {
 
 impl BinaryEncode for TipResponse {
     fn encoded_length(&self) -> usize {
-        size_of::<u8>()
-            + match self {
-                Self::Tip { tip, slot, height } => {
-                    tip.encoded_length() + slot.encoded_length() + height.encoded_length()
-                }
-                Self::Failure(reason) => reason.encoded_length(),
-            }
+        size_of::<u8>().strict_add(match self {
+            Self::Tip { tip, slot, height } => tip
+                .encoded_length()
+                .strict_add(slot.encoded_length())
+                .strict_add(height.encoded_length()),
+            Self::Failure(reason) => reason.encoded_length(),
+        })
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

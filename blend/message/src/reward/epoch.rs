@@ -166,7 +166,8 @@ impl From<Fr> for EpochRandomness {
 /// two `u64`s fits a `u128`.
 #[must_use]
 pub fn token_count_bit_len(node_core_quota: Quota, num_core_nodes: NonZeroUsize) -> usize {
-    let total_core_quota = u128::from(node_core_quota.get()) * num_core_nodes.get() as u128;
+    let total_core_quota =
+        u128::from(node_core_quota.get()).strict_mul(num_core_nodes.get() as u128);
     total_core_quota.bit_width() as usize
 }
 

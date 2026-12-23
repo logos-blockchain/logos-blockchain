@@ -114,15 +114,13 @@ impl ProofsVerifier for StaticFetchVerifier {
         _inputs: &VerifyInputs,
     ) -> Result<VerifiedProofOfSelection, Self::Error> {
         REMAINING_VALID_LAYERS.with(|val| {
-            let remaining = val.get();
-            if remaining > 0 {
-                val.set(remaining - 1);
-                Ok(VerifiedProofOfSelection::from_proof_of_selection_unchecked(
-                    proof,
-                ))
-            } else {
-                Err(())
-            }
+            let Some(remaining) = val.get().checked_sub(1) else {
+                return Err(());
+            };
+            val.set(remaining);
+            Ok(VerifiedProofOfSelection::from_proof_of_selection_unchecked(
+                proof,
+            ))
         })
     }
 }

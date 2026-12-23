@@ -202,7 +202,7 @@ impl IndexStorage {
                 .unwrap()
                 .map(|restored| restored.lib);
                 let result = if failures > 0 {
-                    failures -= 1;
+                    failures = failures.strict_sub(1);
                     Err("the index write failed".to_owned())
                 } else {
                     task_stored.lock().unwrap().extend(ids.clone());
@@ -1685,7 +1685,7 @@ fn transfer_tx_with_fake_sig(
         .op_refs()
         .total_gas_cost(&gas_context)
         .unwrap();
-    output_note.value = note.value - fees.into_inner();
+    output_note.value = note.value.strict_sub(fees.into_inner());
 
     transfer_tx(note, output_note, fake_key, fees.into_inner())
         .preverify()
@@ -2200,7 +2200,7 @@ fn build_block_paying(
     let start_slot: u64 = start_slot.into();
     let nullifier_key = ZkKey::new(secret_key).nullifier_key();
     let nullifier = derive_note_nullifier(&note.commitment(), &nullifier_key);
-    for slot in start_slot..=(start_slot + 1000) {
+    for slot in start_slot..=start_slot.strict_add(1000) {
         let epoch_state = cryptarchia.epoch_state_for_slot(slot.into()).unwrap();
         let tip_state = cryptarchia.ledger.state(&cryptarchia.tip()).unwrap();
         let public_inputs = LeaderPublic::new(
@@ -2226,7 +2226,8 @@ fn build_block_paying(
                 slot.into(),
                 &uncle_headers,
                 &transactions,
-            ) + excess_reward,
+            )
+            .strict_add(excess_reward),
             Fr::from(rand::rng().next_u64()),
             reward_key,
         );
@@ -2386,7 +2387,7 @@ pub fn genesis_block_with(notes: &[Note]) -> GenesisBlock {
                         genesis_parameters().rewards_reserve,
                     )
                     .unwrap()
-                        - distributed,
+                    .strict_sub(distributed),
                     public_key: ZkPublicKey::new(Fr::from(1u64)),
                 }]),
         )

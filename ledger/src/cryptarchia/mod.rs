@@ -454,10 +454,16 @@ impl LedgerState {
     ) -> Self {
         // First update the `average_execution_gas`:
         // `G_avg[s] = (1 - q)·G[s] + q·G_avg[s - 1]`.
+        // `q` is a proper fraction, so `q_den - q_num` does not underflow, and
+        // the sum is at most `q_den` times a `u64`, below 2^96.
         let (q_numerator, q_denominator) = ratio_parts(market.ema_smoothing_factor);
-        let avg_numerator = (q_denominator.get() - q_numerator)
-            * u128::from(block_execution_gas_consumed.into_inner())
-            + q_numerator * u128::from(self.average_execution_gas.into_inner());
+        let avg_numerator = q_denominator
+            .get()
+            .strict_sub(q_numerator)
+            .strict_mul(u128::from(block_execution_gas_consumed.into_inner()))
+            .strict_add(
+                q_numerator.strict_mul(u128::from(self.average_execution_gas.into_inner())),
+            );
         let new_average_execution_gas: Gas = average_value(avg_numerator / q_denominator).into();
 
         // Then update the `execution_base_fee` using the new average:
@@ -962,12 +968,17 @@ fn update_storage_market(
     let total_storage_gas = u128::from(storage_gas_consumed_in_epoch.into_inner());
     let previous_ema = u128::from(storage_gas_ema.into_inner());
 
-    // `T(s) = β·C(s) + (1 - β)·T(s - 1)`.
+    // `T(s) = β·C(s) + (1 - β)·T(s - 1)`. `β` is a proper fraction, so
+    // `β_den - β_num` does not underflow, and the sum is at most `β_den` times
+    // a `u64`, below 2^96.
     let (beta_numerator, beta_denominator) = ratio_parts(market.ema_smoothing_factor);
     let new_ema: Gas = average_value(
-        (beta_numerator * total_storage_gas
-            + (beta_denominator.get() - beta_numerator) * previous_ema)
-            / beta_denominator,
+        beta_numerator.strict_mul(total_storage_gas).strict_add(
+            beta_denominator
+                .get()
+                .strict_sub(beta_numerator)
+                .strict_mul(previous_ema),
+        ) / beta_denominator,
     )
     .into();
     let new_ema_unsigned = u128::from(new_ema.into_inner());
@@ -979,18 +990,36 @@ fn update_storage_market(
         return (storage_gas_price, new_ema);
     }
     // The price follows usage against the target, by at most `α` either way.
+    // `α` is a proper fraction, so `α_den - α_num` does not underflow and
+    // `α_den + α_num` is below 2^33: every product is a `u64` times a `u64` or
+    // times at most 2^33, which a `u128` fits.
     let (alpha_numerator, alpha_denominator) = ratio_parts(market.max_adjustment_factor);
     let (clamp_down, clamp_up) = (
-        alpha_denominator.get() - alpha_numerator,
-        alpha_denominator.get() + alpha_numerator,
+        alpha_denominator.get().strict_sub(alpha_numerator),
+        alpha_denominator.get().strict_add(alpha_numerator),
     );
-    let comparator = alpha_denominator.get() * total_storage_gas;
-    let new_price = if comparator <= clamp_down * new_ema_unsigned {
-        saturating_value((previous_price * clamp_down).div_ceil(alpha_denominator.get())).into()
-    } else if comparator >= clamp_up * new_ema_unsigned {
-        saturating_value((previous_price * clamp_up).div_ceil(alpha_denominator.get())).into()
+    let comparator = alpha_denominator.get().strict_mul(total_storage_gas);
+    let new_price = if comparator <= clamp_down.strict_mul(new_ema_unsigned) {
+        saturating_value(
+            previous_price
+                .strict_mul(clamp_down)
+                .div_ceil(alpha_denominator.get()),
+        )
+        .into()
+    } else if comparator >= clamp_up.strict_mul(new_ema_unsigned) {
+        saturating_value(
+            previous_price
+                .strict_mul(clamp_up)
+                .div_ceil(alpha_denominator.get()),
+        )
+        .into()
     } else {
-        saturating_value((previous_price * total_storage_gas).div_ceil(new_ema_unsigned)).into()
+        saturating_value(
+            previous_price
+                .strict_mul(total_storage_gas)
+                .div_ceil(new_ema_unsigned),
+        )
+        .into()
     };
 
     (new_price, new_ema)

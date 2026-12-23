@@ -107,7 +107,7 @@ impl Sim {
 
     fn pick(&self, seed: u64) -> u64 {
         let live = self.live();
-        live[usize::lossless_from(seed) % live.len()]
+        live[usize::lossless_from(seed).strict_rem(live.len())]
     }
 
     fn ancestors(&self, mut id: u64) -> Vec<u64> {
@@ -163,7 +163,7 @@ impl Sim {
 
     fn extend(&mut self, parent: u64, nullifiers: &[Fr]) -> u64 {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id.strict_add(1);
         let (block, batch) = self.build(id, parent, nullifiers);
         self.store.write_batch(batch).unwrap();
         self.parents.insert(id, Some(parent));
@@ -331,7 +331,7 @@ impl Sim {
             );
         }
         let len = imt.len();
-        let mut indices: BTreeSet<usize> = [0, len - 1, len / 2].into();
+        let mut indices: BTreeSet<usize> = [0, len.strict_sub(1), len / 2].into();
         indices.extend(
             probes
                 .iter()
@@ -1075,7 +1075,9 @@ fn run_ops(mut sim: Sim, ops: Vec<Op>) {
             }
             Op::Unpin { pick } => {
                 let pinned: Vec<u64> = sim.pins.keys().copied().collect();
-                if let Some(id) = pinned.get(usize::lossless_from(pick) % pinned.len().max(1)) {
+                if let Some(id) =
+                    pinned.get(usize::lossless_from(pick).strict_rem(pinned.len().max(1)))
+                {
                     sim.unpin(*id);
                 }
             }
@@ -1083,7 +1085,7 @@ fn run_ops(mut sim: Sim, ops: Vec<Op>) {
                 let candidates: Vec<u64> =
                     sim.live().into_iter().filter(|id| *id != sim.lib).collect();
                 let lost: BTreeSet<u64> = candidates
-                    .get(usize::lossless_from(lose) % candidates.len().max(1))
+                    .get(usize::lossless_from(lose).strict_rem(candidates.len().max(1)))
                     .copied()
                     .filter(|_| lose % 2 == 0)
                     .into_iter()

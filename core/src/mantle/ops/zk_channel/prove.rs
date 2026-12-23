@@ -186,13 +186,20 @@ impl ZkChannelProveProof {
     /// The size of the encoded proof of `operation`.
     #[must_use]
     pub const fn encoded_length_for(operation: &ZkChannelProveOp) -> usize {
-        (operation.transfers.len() + 1) * COMPRESSED_PROOF_SIZE
+        operation
+            .transfers
+            .len()
+            .strict_add(1)
+            .strict_mul(COMPRESSED_PROOF_SIZE)
     }
 }
 
 impl BinaryEncode for ZkChannelProveProof {
     fn encoded_length(&self) -> usize {
-        (self.transfer_proofs.len() + 1) * COMPRESSED_PROOF_SIZE
+        self.transfer_proofs
+            .len()
+            .strict_add(1)
+            .strict_mul(COMPRESSED_PROOF_SIZE)
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {
@@ -246,7 +253,7 @@ impl OpGasCalculator for ZkChannelProveOp {
         for transfer in self.transfers.iter() {
             let transfer_gas = profile.transfer.checked_add(profile.spend_gas(
                 transfer.inputs.len(),
-                transfer.outputs.len() + transfer.payouts.len(),
+                transfer.outputs.len().strict_add(transfer.payouts.len()),
             )?)?;
             gas = gas.checked_add(transfer_gas)?;
         }
@@ -291,7 +298,7 @@ impl PreverifiableOperation<StandardMode>
         for transfer in operation.transfers.iter() {
             preverify_zk_transfer::<Error>(
                 &transfer.inputs,
-                transfer.outputs.len() + transfer.payouts.len(),
+                transfer.outputs.len().strict_add(transfer.payouts.len()),
             )?;
         }
         let mut deposits = HashSet::new();

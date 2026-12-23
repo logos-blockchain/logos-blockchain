@@ -111,7 +111,7 @@ mod tests {
                 );
             }
             let handed_over = self.delivers.min(buf.len());
-            self.delivers -= handed_over;
+            self.delivers = self.delivers.strict_sub(handed_over);
             Poll::Ready(Ok(handed_over))
         }
     }

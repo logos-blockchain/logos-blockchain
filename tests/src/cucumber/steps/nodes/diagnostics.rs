@@ -531,7 +531,9 @@ pub async fn observe_epoch_transitions(
     let timeout_secs = observation_timeout_secs(&settings, transition_count);
     let poll_interval = observation_poll_interval(&settings);
 
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(timeout_secs))
+        .expect("deadline should not overflow");
     let initial_observation = loop {
         world.ensure_background_tasks_healthy()?;
         if Instant::now() >= deadline {

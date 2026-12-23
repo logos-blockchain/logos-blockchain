@@ -51,7 +51,7 @@ const FLUSH_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
 /// [`FLUSH_LOCK_TIMEOUT`], while a lock held by the panicking thread itself can
 /// never be acquired and the function gives up instead of deadlocking.
 pub fn flush_appenders() {
-    let deadline = Instant::now() + FLUSH_LOCK_TIMEOUT;
+    let start = Instant::now();
 
     loop {
         match APPENDER_GUARDS.try_lock() {
@@ -63,7 +63,7 @@ pub fn flush_appenders() {
                 drop(std::mem::take(&mut *poisoned.into_inner()));
                 return;
             }
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+            Err(TryLockError::WouldBlock) if start.elapsed() < FLUSH_LOCK_TIMEOUT => {
                 thread::sleep(FLUSH_LOCK_RETRY_INTERVAL);
             }
             Err(TryLockError::WouldBlock) => return,

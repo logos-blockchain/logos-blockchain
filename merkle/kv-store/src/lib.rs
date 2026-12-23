@@ -169,7 +169,7 @@ impl<S: KvStore + ?Sized> KvStore for Arc<S> {
 pub fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
     let last = prefix.iter().rposition(|byte| *byte != u8::MAX)?;
     let mut end = prefix[..=last].to_vec();
-    end[last] += 1;
+    end[last] = end[last].strict_add(1);
     Some(end)
 }
 
@@ -237,7 +237,7 @@ impl<S> Prefixed<S> {
     }
 
     fn key(&self, key: &[u8]) -> Bytes {
-        let mut full = Vec::with_capacity(self.namespace.len() + key.len());
+        let mut full = Vec::with_capacity(self.namespace.len().strict_add(key.len()));
         full.extend_from_slice(&self.namespace);
         full.extend_from_slice(key);
         full.into()

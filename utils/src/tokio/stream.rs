@@ -286,11 +286,11 @@ mod tests {
     fn counting_source(
         produced: Arc<AtomicUsize>,
     ) -> impl Stream<Item = impl Future<Output = usize>> {
-        stream::unfold(0, move |state| {
+        stream::unfold(0usize, move |state| {
             let produced = Arc::clone(&produced);
             async move {
                 produced.fetch_add(1, Ordering::SeqCst);
-                Some((state, state + 1))
+                Some((state, state.strict_add(1)))
             }
         })
         .map(async_id)

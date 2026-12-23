@@ -231,7 +231,7 @@ impl StateTrait for WaitRetry {
                 self.local_address,
                 *settings,
                 self.is_initial,
-                self.retry_count + 1,
+                self.retry_count.strict_add(1),
             ))
         } else {
             Step::Pending(State::wait_retry(

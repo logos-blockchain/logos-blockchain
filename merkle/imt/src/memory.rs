@@ -470,14 +470,15 @@ mod tests {
         let mut inserted: Vec<u64> = Vec::new();
         let mut batch: Vec<u64> = Vec::new();
         for (kind, value) in ops {
-            let pick =
-                |nullifiers: &[u64]| nullifiers[usize::lossless_from(value) % nullifiers.len()];
+            let pick = |nullifiers: &[u64]| {
+                nullifiers[usize::lossless_from(value).strict_rem(nullifiers.len())]
+            };
             let nullifier = match kind % 7 {
                 0 => inserted.iter().min().map_or(value, |min| min / 2),
                 1 => inserted
                     .iter()
                     .max()
-                    .map_or(value, |max| max.wrapping_add(1 + value % 3)),
+                    .map_or(value, |max| max.wrapping_add((value % 3).strict_add(1))),
                 2 if !batch.is_empty() => pick(&batch).wrapping_add(1),
                 3 if !inserted.is_empty() => pick(&inserted).wrapping_sub(1),
                 4 => {
@@ -503,13 +504,17 @@ mod tests {
                 continue;
             }
             let (low_index, _) = imt.low_leaf(&fr(nullifier)).unwrap();
-            if kind % 7 == 2 && batch.contains(&(nullifier - 1)) {
-                assert_eq!(imt.leaf(low_index).unwrap().nullifier, fr(nullifier - 1));
+            if kind % 7 == 2 && batch.contains(&nullifier.strict_sub(1)) {
+                assert_eq!(
+                    imt.leaf(low_index).unwrap().nullifier,
+                    fr(nullifier.strict_sub(1))
+                );
             }
             imt = imt.insert(fr(nullifier)).unwrap();
             eager = eager.update(low_index, imt.leaf(low_index).unwrap().hash::<ZkHasher>());
-            let (tree, index) = eager.insert(imt.leaf(imt.len() - 1).unwrap().hash::<ZkHasher>());
-            assert_eq!(index, imt.len() - 1);
+            let last = imt.len().strict_sub(1);
+            let (tree, index) = eager.insert(imt.leaf(last).unwrap().hash::<ZkHasher>());
+            assert_eq!(index, last);
             eager = tree;
             inserted.push(nullifier);
             batch.push(nullifier);

@@ -52,7 +52,11 @@ async fn a_connection_is_read_no_faster_than_its_share() {
     let mut received = 0u64;
     let mut first_received_at = None;
     let mut last_received_at = None;
-    let timeout = sleep(ROUND * u32::try_from(MESSAGES).unwrap() * 4);
+    let timeout = sleep(
+        ROUND
+            .checked_mul(u32::try_from(MESSAGES).unwrap().strict_mul(4))
+            .unwrap(),
+    );
     tokio::pin!(timeout);
     loop {
         select! {
@@ -60,7 +64,7 @@ async fn a_connection_is_read_no_faster_than_its_share() {
             _ = sending_swarm.select_next_some() => {}
             listening_event = listening_swarm.select_next_some() => {
                 if matches!(listening_event, SwarmEvent::Behaviour(Event::Message { .. })) {
-                    received += 1;
+                    received = received.strict_add(1);
                     first_received_at.get_or_insert_with(Instant::now);
                     last_received_at = Some(Instant::now());
                     if received == MESSAGES {
@@ -83,7 +87,9 @@ async fn a_connection_is_read_no_faster_than_its_share() {
     let spread = last_received_at
         .expect("a message was received")
         .duration_since(first_received_at.expect("a message was received"));
-    let minimum = ROUND * u32::try_from(MESSAGES - 2).unwrap();
+    let minimum = ROUND
+        .checked_mul(u32::try_from(MESSAGES - 2).unwrap())
+        .unwrap();
     assert!(
         spread >= minimum,
         "reading {MESSAGES} messages under a share of {SHARE} per round should have taken at \

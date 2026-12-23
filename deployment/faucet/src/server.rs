@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 pub struct FaucetServerState {
     queue: mpsc::Sender<ZkPublicKey>,
-    cooldowns: Mutex<HashMap<ZkPublicKey, Instant>>,
+    cooldowns: Mutex<HashMap<ZkPublicKey, Option<Instant>>>,
     cooldown: Duration,
 }
 
@@ -39,13 +39,15 @@ impl FaucetServerState {
             .lock()
             .expect("cooldown mutex should not be poisoned");
         let now = Instant::now();
-        cooldowns.retain(|_, expires_at| *expires_at > now);
+        cooldowns.retain(|_, expires_at| expires_at.is_none_or(|expires_at| expires_at > now));
 
         if let Some(expires_at) = cooldowns.get(&key) {
-            return Err(expires_at.duration_since(now));
+            return Err(
+                expires_at.map_or(self.cooldown, |expires_at| expires_at.duration_since(now))
+            );
         }
 
-        cooldowns.insert(key, now + self.cooldown);
+        cooldowns.insert(key, now.checked_add(self.cooldown));
         drop(cooldowns);
         Ok(())
     }

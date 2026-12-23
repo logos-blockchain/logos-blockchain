@@ -134,7 +134,7 @@ mod tests {
 
     fn with_coordinate(start: usize, coordinate: &[u8; 32]) -> [u8; 128] {
         let mut bytes = generator_proof_bytes();
-        bytes[start..start + 32].copy_from_slice(coordinate);
+        bytes[start..][..32].copy_from_slice(coordinate);
         bytes
     }
 

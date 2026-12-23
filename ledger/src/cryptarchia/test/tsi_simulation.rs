@@ -165,11 +165,11 @@ fn simulate(scenario: Scenario) -> Outcome {
         State::Online,
     );
     let mut rng = StdRng::seed_from_u64(scenario.seed);
-    let mut total_blocks = 0;
-    let mut blocks_on_forks = 0;
-    let mut uncle_refs = 0;
+    let mut total_blocks: usize = 0;
+    let mut blocks_on_forks: usize = 0;
+    let mut uncle_refs: usize = 0;
 
-    for slot in 1..=config.epoch_length() * EPOCHS {
+    for slot in 1..=config.epoch_length().strict_mul(EPOCHS) {
         let slot = Slot::from(slot);
         let estimate = current_estimated_total_stake(&ledger, &engine);
         if !slot_won(&config, estimate, &mut rng) {
@@ -179,9 +179,9 @@ fn simulate(scenario: Scenario) -> Outcome {
         let parent = pick_parent(&engine, scenario.fork_rate, &mut rng);
         let uncle_slots = select_uncles(&engine, parent, slot, scenario.uncle_enabled);
 
-        total_blocks += 1;
-        blocks_on_forks += usize::from(parent != engine.tip());
-        uncle_refs += uncle_slots.len();
+        total_blocks = total_blocks.strict_add(1);
+        blocks_on_forks = blocks_on_forks.strict_add(usize::from(parent != engine.tip()));
+        uncle_refs = uncle_refs.strict_add(uncle_slots.len());
 
         apply_block(&mut ledger, &mut engine, parent, slot, utxo, uncle_slots);
     }

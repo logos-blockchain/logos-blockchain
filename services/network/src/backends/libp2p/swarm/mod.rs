@@ -942,7 +942,7 @@ mod tests {
         commands_tx: &mpsc::Sender<Command>,
         ready: impl Fn(&Libp2pInfo) -> bool,
     ) -> Libp2pInfo {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now().checked_add(Duration::from_secs(10)).unwrap();
         loop {
             let (reply, info_rx) = oneshot::channel();
             commands_tx

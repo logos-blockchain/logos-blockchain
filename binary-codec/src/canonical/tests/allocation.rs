@@ -16,7 +16,7 @@ where
 {
     let before = ALLOCATED_BYTES.get();
     let result = f();
-    (result, ALLOCATED_BYTES.get() - before)
+    (result, ALLOCATED_BYTES.get().strict_sub(before))
 }
 
 /// Forwards to the system allocator, tallying every byte handed out. Growth
@@ -73,7 +73,7 @@ thread_local! {
 fn record_allocation(bytes: usize) {
     // `try_with` because TLS is gone while a thread is being torn down, and
     // an allocation at that point is not part of any measurement anyway.
-    let _ = ALLOCATED_BYTES.try_with(|counter| counter.set(counter.get() + bytes));
+    let _ = ALLOCATED_BYTES.try_with(|counter| counter.set(counter.get().strict_add(bytes)));
 }
 
 #[global_allocator]

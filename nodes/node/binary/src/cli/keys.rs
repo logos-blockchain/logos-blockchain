@@ -267,13 +267,13 @@ pub fn run_remove_key(args: RemoveKeyArgs) -> Result<()> {
 }
 
 fn next_user_key_title(keystore: &Keystore) -> String {
-    let mut counter = 1;
+    let mut counter = 1u32;
     loop {
         let candidate = format!("UserKey{counter}");
         let candidate_title = KeyTitle::from(candidate.clone());
         if keystore.get(candidate_title).is_none() {
             break candidate;
         }
-        counter += 1;
+        counter = counter.strict_add(1);
     }
 }

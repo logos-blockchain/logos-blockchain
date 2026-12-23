@@ -154,12 +154,16 @@ impl<'a> InscriptionRunner<'a> {
             ctx,
             payload_bytes: workload.payload_bytes.get(),
             min_confirmed: workload.min_confirmed,
-            deadline: TokioInstant::now() + ctx.run_duration(),
+            deadline: TokioInstant::now()
+                .checked_add(ctx.run_duration())
+                .expect("workload deadline should not overflow"),
         })
     }
 
     async fn run(&mut self) -> Result<(), DynError> {
-        let mut next_progress_log = TokioInstant::now() + PROGRESS_LOG_INTERVAL;
+        let mut next_progress_log = TokioInstant::now()
+            .checked_add(PROGRESS_LOG_INTERVAL)
+            .expect("next progress log time should not overflow");
 
         info!(
             channels = self.channels.len(),
@@ -178,7 +182,9 @@ impl<'a> InscriptionRunner<'a> {
 
             if TokioInstant::now() >= next_progress_log {
                 self.log_progress();
-                next_progress_log += PROGRESS_LOG_INTERVAL;
+                next_progress_log = next_progress_log
+                    .checked_add(PROGRESS_LOG_INTERVAL)
+                    .expect("next progress log time should not overflow");
             }
         }
 
@@ -232,7 +238,7 @@ impl<'a> InscriptionRunner<'a> {
             build_inscription_transaction(channel, fork_digest, self.payload_bytes)?;
         submit_transaction_via_cluster(self.ctx, Arc::new(tx)).await?;
 
-        channel.submitted += 1;
+        channel.submitted = channel.submitted.strict_add(1);
         channel.pending = Some(PendingSubmission {
             tx_hash,
             msg_id,
@@ -288,7 +294,7 @@ impl<'a> InscriptionRunner<'a> {
                 };
 
                 channel.parent = pending.msg_id;
-                channel.confirmed += 1;
+                channel.confirmed = channel.confirmed.strict_add(1);
 
                 debug!(
                     channel = ?channel.channel_id,
@@ -335,7 +341,7 @@ fn build_channel_states(channel_count: usize, run_salt: &[u8; 32]) -> Vec<Channe
 
 fn derive_channel_signing_key(index: usize, run_salt: &[u8; 32]) -> Ed25519Key {
     let mut key = [0u8; 32];
-    key[..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+    key[..8].copy_from_slice(&(index as u64).strict_add(1).to_le_bytes());
     for (position, byte) in run_salt.iter().copied().enumerate() {
         key[position] ^= byte;
     }
@@ -355,7 +361,7 @@ fn resolve_run_salt() -> [u8; 32] {
 
     let mut salt = [0u8; 32];
     for (position, byte) in run_id.as_bytes().iter().copied().enumerate() {
-        salt[position % salt.len()] ^= byte;
+        salt[position.strict_rem(salt.len())] ^= byte;
     }
 
     salt
@@ -456,7 +462,7 @@ async fn submit_transaction_via_cluster(
     for attempt in 0..SUBMIT_RETRIES {
         match submit_to_clients(&mut clients, tx.as_ref(), attempt).await {
             Ok(()) => return Ok(()),
-            Err(error) if attempt + 1 == SUBMIT_RETRIES => return Err(error),
+            Err(error) if attempt.strict_add(1) == SUBMIT_RETRIES => return Err(error),
             Err(_) => tokio::time::sleep(SUBMIT_RETRY_DELAY).await,
         }
     }

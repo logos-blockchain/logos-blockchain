@@ -37,9 +37,7 @@ const WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(3).unwrap()
 const LONG_ROUND: NonZeroU64 = NonZeroU64::new(2).unwrap();
 const LONG_WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(4).unwrap());
 
-fn window() -> Duration {
-    Duration::from_secs(ROUND.get() * WINDOW_IN_ROUNDS.get())
-}
+const WINDOW: Duration = Duration::from_secs(ROUND.get() * WINDOW_IN_ROUNDS.get());
 
 #[test(tokio::test)]
 async fn a_connection_that_delivers_nothing_is_closed() {
@@ -83,7 +81,7 @@ async fn a_connection_that_delivers_nothing_is_closed() {
     // From here neither side sends anything, so the observation window runs
     // out.
     let mut closed = false;
-    let timeout = sleep(window() * 5);
+    let timeout = sleep(WINDOW.checked_mul(5).unwrap());
     tokio::pin!(timeout);
     loop {
         select! {
@@ -137,7 +135,7 @@ async fn a_neighbour_closed_as_not_live_is_refused_for_a_window_then_settles_afr
 
     // Nothing is ever sent, so the window runs out and the connection is
     // closed.
-    timeout(window() * 5, async {
+    timeout(WINDOW.checked_mul(5).unwrap(), async {
         loop {
             select! {
                 listening_event = listening_swarm.select_next_some() => {
@@ -168,13 +166,18 @@ async fn a_neighbour_closed_as_not_live_is_refused_for_a_window_then_settles_afr
 
     silent_swarm.dial(listening_address.clone()).unwrap();
     assert!(
-        !wait_for_upgrade(&mut silent_swarm, &mut listening_swarm, window() / 2).await,
+        !wait_for_upgrade(
+            &mut silent_swarm,
+            &mut listening_swarm,
+            WINDOW.checked_div(2).unwrap()
+        )
+        .await,
         "a neighbour closed as not live must not be let back in before its window has passed"
     );
 
     // A dial placed within the window is refused once and never retried, so the
     // wait has to come first.
-    drive_for(&mut silent_swarm, &mut listening_swarm, window()).await;
+    drive_for(&mut silent_swarm, &mut listening_swarm, WINDOW).await;
     silent_swarm.dial(listening_address).unwrap();
     assert!(
         wait_for_upgrade(
@@ -282,7 +285,7 @@ async fn a_delivered_message_extends_the_window() {
 
     // Round 3: far enough into the grace that the window this delivery earns
     // reaches well past where the grace alone would have run out.
-    let deadline = sleep(Duration::from_secs(LONG_ROUND.get()) * 3);
+    let deadline = sleep(Duration::from_secs(LONG_ROUND.get().strict_mul(3)));
     tokio::pin!(deadline);
     loop {
         select! {
@@ -300,7 +303,7 @@ async fn a_delivered_message_extends_the_window() {
 
     // Rounds 3 to 5: past round 4, where the grace would have run out, and well
     // short of round 7, where the window the delivery earned runs out.
-    let deadline = sleep(Duration::from_secs(LONG_ROUND.get()) * 2);
+    let deadline = sleep(Duration::from_secs(LONG_ROUND.get().strict_mul(2)));
     tokio::pin!(deadline);
     loop {
         select! {
@@ -351,7 +354,7 @@ async fn the_period_below_the_target_degree_is_tracked_from_start_to_end() {
 
     // Enough live connections, of which enough are this node's own, ends it.
     let mut peering = BehaviourBuilder::new(&ed25519::Keypair::generate())
-        .with_existing_connections(1, PEERING_DEGREE.get() - 2)
+        .with_existing_connections(1, PEERING_DEGREE.get().strict_sub(2))
         .build();
     peering.check_and_report_low_peering_degree();
     assert_eq!(

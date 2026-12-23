@@ -139,19 +139,19 @@ async fn replication_factor() {
             swarm_1_received_message = core_swarm_1_incoming_message_receiver.recv() => {
                 assert_eq!(swarm_1_received_message.unwrap().0, message.clone());
                 assert!(!swarm_1_message_received);
-                received_messages += 1;
+                received_messages = received_messages.strict_add(1);
                 swarm_1_message_received = true;
             }
             swarm_2_received_message = core_swarm_2_incoming_message_receiver.recv() => {
                 assert_eq!(swarm_2_received_message.unwrap().0, message.clone());
                 assert!(!swarm_2_message_received);
-                received_messages += 1;
+                received_messages = received_messages.strict_add(1);
                 swarm_2_message_received = true;
             }
             swarm_3_received_message = core_swarm_3_incoming_message_receiver.recv() => {
                 assert_eq!(swarm_3_received_message.unwrap().0, message.clone());
                 assert!(!swarm_3_message_received);
-                received_messages += 1;
+                received_messages = received_messages.strict_add(1);
                 swarm_3_message_received = true;
             }
         }

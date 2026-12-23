@@ -313,7 +313,7 @@ impl PendingWalletState {
     }
 
     const fn record_spent_fee(&mut self, spent_fee: u64) {
-        self.tracked_spent_fees += spent_fee;
+        self.tracked_spent_fees = self.tracked_spent_fees.strict_add(spent_fee);
     }
 
     const fn has_pending_state(&self) -> bool {

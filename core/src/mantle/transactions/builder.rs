@@ -257,7 +257,7 @@ impl MantleTxBuilder {
             .map(|n| i128::from(n.value))
             .sum();
 
-        in_sum - out_sum
+        in_sum.strict_sub(out_sum)
     }
 
     /// The fee this transaction actually pays: its net balance (inputs minus
@@ -295,7 +295,9 @@ impl MantleTxBuilder {
     }
 
     pub fn funding_delta(&self, context: &OpsContext) -> Result<i128, TxBuilderError> {
-        Ok(self.net_balance() - i128::from(self.minimum_gas_cost(context)?.into_inner()))
+        self.net_balance()
+            .checked_sub(i128::from(self.minimum_gas_cost(context)?.into_inner()))
+            .ok_or_else(|| GasOverflow.into())
     }
 
     /// Returns the balance remaining after the mandatory fee and the
@@ -311,7 +313,9 @@ impl MantleTxBuilder {
         if let Some(max_fee) = priority_fee.max_fee {
             required_fee = required_fee.min(max_fee.into_inner().max(mandatory_fee));
         }
-        Ok(self.net_balance() - i128::from(required_fee))
+        self.net_balance()
+            .checked_sub(i128::from(required_fee))
+            .ok_or_else(|| GasOverflow.into())
     }
 
     fn required_fee(

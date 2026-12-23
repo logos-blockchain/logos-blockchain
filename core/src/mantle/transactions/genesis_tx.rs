@@ -122,7 +122,7 @@ impl GenesisTx {
                     .iter()
                     .enumerate()
                     .filter(|(_, op)| !matches!(op, OpRef::SDPDeclare(_)))
-                    .map(|(index, op)| (index + GENESIS_REQUIRED_OPS, op.as_str())) // The offset accounts for both inscriptions
+                    .map(|(index, op)| (index.strict_add(GENESIS_REQUIRED_OPS), op.as_str())) // The offset accounts for both inscriptions
                     .collect::<Vec<_>>();
 
                 if !unsupported_ops.is_empty() {
@@ -135,7 +135,7 @@ impl GenesisTx {
                     if matches!(op, OpRef::SDPDeclare(declaration) if !declaration.inputs.is_empty())
                     {
                         return Err(Error::DeclarationWithInputs {
-                            index: index + GENESIS_REQUIRED_OPS,
+                            index: index.strict_add(GENESIS_REQUIRED_OPS),
                         });
                     }
                 }

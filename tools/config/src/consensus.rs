@@ -177,7 +177,7 @@ fn select_sdp_funding_notes_per_node(
                 "genesis distribution capacity exhausted: limit={GENESIS_DISTRIBUTION_LIMIT}, node_count={node_count}, fixed_node_outputs={fixed_node_outputs}, additional_wallet_outputs={additional_wallet_outputs}",
             )
         });
-    let max_sdp_notes_per_node = available_for_sdp / node_count;
+    let max_sdp_notes_per_node = available_for_sdp.strict_div(node_count);
     let selected_sdp_notes_per_node =
         max_sdp_notes_per_node.min(sdp_funding_config.target_notes_per_node);
 
@@ -187,8 +187,12 @@ fn select_sdp_funding_notes_per_node(
     );
 
     let selected_as_u64 = selected_sdp_notes_per_node as u64;
-    let base_sdp_note_value = sdp_funding_config.total_value_per_node / selected_as_u64;
-    let sdp_value_remainder = sdp_funding_config.total_value_per_node % selected_as_u64;
+    let base_sdp_note_value = sdp_funding_config
+        .total_value_per_node
+        .strict_div(selected_as_u64);
+    let sdp_value_remainder = sdp_funding_config
+        .total_value_per_node
+        .strict_rem(selected_as_u64);
     let sdp_outputs = node_count
         .checked_mul(selected_sdp_notes_per_node)
         .expect("SDP funding output count overflow");
@@ -407,7 +411,7 @@ fn create_allocations(
         let prefix_len = prefix.len();
 
         sk_data[..prefix_len].copy_from_slice(prefix);
-        let remaining_len = KEY_MATERIAL_LEN - prefix_len;
+        let remaining_len = KEY_MATERIAL_LEN.strict_sub(prefix_len);
         sk_data[prefix_len..].copy_from_slice(&id_bytes[..remaining_len]);
 
         sk_data
@@ -416,9 +420,14 @@ fn create_allocations(
     let sdp_notes_per_node =
         select_sdp_funding_notes_per_node(ids.len(), additional_wallet_outputs, sdp_funding_config);
     let sdp_notes_per_node_u64 = sdp_notes_per_node as u64;
-    let base_sdp_note_value = sdp_funding_config.total_value_per_node / sdp_notes_per_node_u64;
-    let sdp_value_remainder =
-        usize::lossless_from(sdp_funding_config.total_value_per_node % sdp_notes_per_node_u64);
+    let base_sdp_note_value = sdp_funding_config
+        .total_value_per_node
+        .strict_div(sdp_notes_per_node_u64);
+    let sdp_value_remainder = usize::lossless_from(
+        sdp_funding_config
+            .total_value_per_node
+            .strict_rem(sdp_notes_per_node_u64),
+    );
 
     let mut allocations = Vec::new();
 
@@ -436,7 +445,8 @@ fn create_allocations(
         let sk_sdp = ZkKey::from(BigUint::from_bytes_le(&sk_sdp_data));
         let pk_sdp = sk_sdp.to_public_key();
         for sdp_note_index in 0..sdp_notes_per_node {
-            let note_value = base_sdp_note_value + u64::from(sdp_note_index < sdp_value_remainder);
+            let note_value =
+                base_sdp_note_value.strict_add(u64::from(sdp_note_index < sdp_value_remainder));
             let allocation = GenesisAllocation {
                 value: note_value,
                 public_key: pk_sdp,

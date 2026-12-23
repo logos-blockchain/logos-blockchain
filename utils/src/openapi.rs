@@ -12,12 +12,12 @@
 /// reflects.
 #[must_use]
 pub fn hex_bytes_schema(bytes: usize) -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-    let hex_len = bytes * 2;
+    let hex_len = bytes.strict_mul(2);
     utoipa::openapi::schema::ObjectBuilder::new()
         .schema_type(utoipa::openapi::schema::Type::String)
         .pattern(Some(format!("^(0x)?[0-9a-fA-F]{{{hex_len}}}$")))
         .min_length(Some(hex_len))
-        .max_length(Some(hex_len + 2))
+        .max_length(Some(hex_len.strict_add(2)))
         .description(Some(format!("{bytes}-byte value, hex encoded.")))
         .build()
         .into()

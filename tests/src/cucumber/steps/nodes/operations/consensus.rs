@@ -31,7 +31,7 @@ struct HeightRange {
 
 impl HeightRange {
     const fn difference(self) -> u64 {
-        self.maximum - self.minimum
+        self.maximum.strict_sub(self.minimum)
     }
 }
 
@@ -167,10 +167,16 @@ where
         if failures.is_empty() {
             return Ok(snapshots);
         }
-        let recovery_end = *recovery_deadline
-            .get_or_insert_with(|| (tokio::time::Instant::now() + recovery_budget).min(deadline));
-        let check_end =
-            (tokio::time::Instant::now() + CONSENSUS_LIVENESS_TIMEOUT).min(recovery_end);
+        let recovery_end = *recovery_deadline.get_or_insert_with(|| {
+            tokio::time::Instant::now()
+                .checked_add(recovery_budget)
+                .expect("recovery deadline should not overflow")
+                .min(deadline)
+        });
+        let check_end = tokio::time::Instant::now()
+            .checked_add(CONSENSUS_LIVENESS_TIMEOUT)
+            .expect("liveness check deadline should not overflow")
+            .min(recovery_end);
         let checks = tokio::time::timeout_at(check_end, check_liveness(failures))
             .await
             .map_err(|_| {
@@ -188,7 +194,10 @@ where
             }
         }
         tokio::time::sleep_until(
-            (tokio::time::Instant::now() + Duration::from_millis(100)).min(recovery_end),
+            tokio::time::Instant::now()
+                .checked_add(Duration::from_millis(100))
+                .expect("poll time should not overflow")
+                .min(recovery_end),
         )
         .await;
     }
@@ -289,7 +298,11 @@ pub async fn wait_for_canonical_convergence(
 
     loop {
         let poll_results = poll_complete_snapshots(
-            tokio::time::Instant::from_std(start + timeout),
+            tokio::time::Instant::from_std(
+                start
+                    .checked_add(timeout)
+                    .expect("deadline should not overflow"),
+            ),
             CONSENSUS_RECOVERY_BUDGET,
             &mut last_observations,
             || {
@@ -371,7 +384,7 @@ pub async fn wait_for_canonical_convergence(
                             .expect("snapshot node has a client")
                             .1
                             .clone();
-                        let distance = snapshot.height - range.minimum;
+                        let distance = snapshot.height.strict_sub(range.minimum);
                         let node_name = snapshot.node_name.clone();
                         let tip = snapshot.tip;
                         async move {
@@ -477,7 +490,7 @@ pub async fn wait_for_canonical_convergence(
             });
         }
         sleep(Duration::from_millis(100)).await;
-        poll_count += 1;
+        poll_count = poll_count.strict_add(1);
     }
 }
 

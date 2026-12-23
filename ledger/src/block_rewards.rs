@@ -18,7 +18,9 @@ pub const fn fraction_of_supply(fraction: ProperU32Fraction, max_supply: Value) 
         numerator,
         denominator,
     } = fraction.get();
-    let share = max_supply as u128 * numerator as u128 / denominator.get() as u128;
+    let share = (max_supply as u128)
+        .strict_mul(numerator as u128)
+        .strict_div(denominator.get() as u128);
     if share > Value::MAX as u128 {
         None
     } else {
@@ -308,11 +310,10 @@ pub fn leader_share(block_reward: Value, config: &BlockRewardsConfig) -> Value {
         numerator: blend_numerator,
         denominator,
     } = config.blend_share().get();
-    let denominator = NonZeroU128::from(denominator).get();
-    Value::try_from(
-        u128::from(block_reward) * (denominator - u128::from(blend_numerator)) / denominator,
-    )
-    .expect("a share of a Value fits in a Value")
+    let denominator = NonZeroU128::from(denominator);
+    let leader_part = denominator.get().strict_sub(u128::from(blend_numerator));
+    Value::try_from(u128::from(block_reward).strict_mul(leader_part) / denominator)
+        .expect("a share of a Value fits in a Value")
 }
 
 #[cfg(test)]
@@ -689,7 +690,7 @@ mod tests {
                     &config_with_window(window),
                 )
                 .map_err(|err| (block, err))?;
-            *payout = shares.leader + shares.blend;
+            *payout = shares.leader.strict_add(shares.blend);
             rewards = next;
         }
         Ok(paid)

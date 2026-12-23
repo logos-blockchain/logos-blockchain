@@ -187,7 +187,9 @@ impl Faucet {
     /// if the balance at the tip has been `balance_before` for
     /// `CONFIRMATION_TIMEOUT`.
     async fn wait_for_confirmation(&self, balance_before: u64) -> bool {
-        let mut deadline = tokio::time::Instant::now() + CONFIRMATION_TIMEOUT;
+        let mut deadline = tokio::time::Instant::now()
+            .checked_add(CONFIRMATION_TIMEOUT)
+            .expect("a deadline minutes from now is a valid instant");
         while tokio::time::Instant::now() < deadline {
             if let Ok(wallet) = self.wallet_at_tip().await
                 && wallet.balance != balance_before
@@ -197,7 +199,9 @@ impl Faucet {
                 {
                     return true;
                 }
-                deadline = tokio::time::Instant::now() + CONFIRMATION_TIMEOUT;
+                deadline = tokio::time::Instant::now()
+                    .checked_add(CONFIRMATION_TIMEOUT)
+                    .expect("a deadline minutes from now is a valid instant");
             }
             tokio::time::sleep(CONFIRMATION_POLL_INTERVAL).await;
         }

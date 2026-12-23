@@ -272,7 +272,7 @@ mod tests {
                 .publish(topic.clone(), message.to_be_bytes())
                 .unwrap();
         }
-        let mut received = 0;
+        let mut received: usize = 0;
         let fetched = timeout(Duration::from_secs(10), async {
             while received < MAX_CONTROL_MESSAGE_IDS {
                 tokio::select! {
@@ -280,7 +280,7 @@ mod tests {
                     _ = relay.select_next_some() => {}
                     event = receiver.select_next_some() => {
                         if matches!(event, SwarmEvent::Behaviour(gossipsub::Event::Message { .. })) {
-                            received += 1;
+                            received = received.strict_add(1);
                         }
                     }
                 }

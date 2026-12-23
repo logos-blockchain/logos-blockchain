@@ -25,7 +25,7 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
     let encoded_ops_size = op_refs.encoded_length();
 
     let (_, ops_proofs_size) = op_refs.iter().fold(
-        (TxGasState::new(context), 0),
+        (TxGasState::new(context), 0usize),
         |(mut thresholds, total), op| {
             let proof_size = match op {
                 // ChannelInscribeOpProof = Ed25519Signature *ZkTransfer
@@ -63,11 +63,11 @@ pub fn minimum_signed_transaction_size(op_refs: &OpRefs<'_>, context: &OpsGasCon
                 OpRef::ClaimPowReward(_) | OpRef::ZkChannelCreate(_) => 0, // no proof
             };
             thresholds.apply(*op);
-            (thresholds, total + proof_size)
+            (thresholds, total.strict_add(proof_size))
         },
     );
 
-    encoded_ops_size + ops_proofs_size
+    encoded_ops_size.strict_add(ops_proofs_size)
 }
 
 #[cfg(test)]

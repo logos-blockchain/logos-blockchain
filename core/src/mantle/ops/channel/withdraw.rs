@@ -125,7 +125,7 @@ impl PendingWithdrawals {
     #[must_use]
     pub fn push(mut self, withdrawal: PendingWithdrawal) -> Self {
         let position = self.next;
-        self.next += 1;
+        self.next = self.next.strict_add(1);
         self.by_due.insert_mut((withdrawal.due, position));
         self.by_posting.insert_mut(position, withdrawal);
         self

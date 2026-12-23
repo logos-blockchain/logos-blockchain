@@ -166,7 +166,7 @@ where
                 roots.pop_mut();
                 last_root = Root {
                     root: Hash::compress(&[root.root, last_root.root]),
-                    height: last_root.height + 1,
+                    height: last_root.height.strict_add(1),
                 };
                 assert!(
                     last_root.height <= MAX_HEIGHT,
@@ -218,7 +218,7 @@ where
 
         // Only the sibling subtree holding the last leaf can be stale. If it is
         // incomplete, the peaks lower than it hold exactly its leaves.
-        let height = sibling_height(path.leaf_index(), self.len() - 1);
+        let height = sibling_height(path.leaf_index(), self.len().strict_sub(1));
         let peaks = self
             .roots
             .iter()
@@ -310,7 +310,7 @@ where
                 update_paths_at_merge(last_root, root, paths, new_leaf, new_path.as_deref_mut());
                 last_root = Root {
                     root: Hash::compress(&[root.root, last_root.root]),
-                    height: last_root.height + 1,
+                    height: last_root.height.strict_add(1),
                 };
                 assert!(
                     last_root.height <= MAX_HEIGHT,
@@ -349,8 +349,9 @@ where
         Self::num_leaves(MAX_HEIGHT)
     }
 
+    // Heights start at one, for a single leaf.
     const fn num_leaves(height: u8) -> usize {
-        1 << (height - 1)
+        1 << height.strict_sub(1)
     }
 
     #[must_use]
@@ -375,10 +376,10 @@ fn fold_peaks<'a, Hash: Digest>(
     for peak in peaks {
         while root_height < peak.height {
             root = Hash::compress(&[root, empty_subtree_root::<Hash>(root_height)]);
-            root_height += 1;
+            root_height = root_height.strict_add(1);
         }
         root = Hash::compress(&[peak.root, root]);
-        root_height += 1;
+        root_height = root_height.strict_add(1);
     }
     assert!(
         usize::from(root_height) <= height,
@@ -386,7 +387,7 @@ fn fold_peaks<'a, Hash: Digest>(
     );
     while usize::from(root_height) < height {
         root = Hash::compress(&[root, empty_subtree_root::<Hash>(root_height)]);
-        root_height += 1;
+        root_height = root_height.strict_add(1);
     }
     Some(root)
 }
@@ -398,10 +399,10 @@ pub(crate) fn empty_subtree_root<Hash: Digest>(height: u8) -> Fr {
     PRECOMPUTED_EMPTY_ROOTS.get_or_init(|| {
         let mut hashes = [EMPTY_VALUE; ACCEPTABLE_MAX_HEIGHT as usize];
         for i in 1..ACCEPTABLE_MAX_HEIGHT as usize {
-            hashes[i] = Hash::compress(&[hashes[i - 1], hashes[i - 1]]);
+            hashes[i] = Hash::compress(&[hashes[i.strict_sub(1)], hashes[i.strict_sub(1)]]);
         }
         hashes
-    })[(height - 1) as usize]
+    })[height.strict_sub(1) as usize]
 }
 
 #[track_caller]
@@ -474,7 +475,7 @@ mod test {
             .into_iter()
             .map(|e| leaf(e.as_ref()))
             .collect::<Vec<_>>();
-        let pad = (1 << (height - 1) as usize) - leaves.len();
+        let pad = (1usize << height.strict_sub(1)).strict_sub(leaves.len());
         leaves.extend(std::iter::repeat_n(EMPTY_VALUE, pad));
         leaves
     }
@@ -484,8 +485,10 @@ mod test {
         assert!(n.is_power_of_two());
         let mut nodes = elements.to_vec();
         for h in (1..=n.ilog2()).rev() {
-            for i in 0..2usize.pow(h - 1) {
-                nodes[i] = <ZkHasher as Digest>::compress(&[nodes[i * 2], nodes[i * 2 + 1]]);
+            for i in 0..2usize.pow(h.strict_sub(1)) {
+                let left = i.strict_mul(2);
+                nodes[i] =
+                    <ZkHasher as Digest>::compress(&[nodes[left], nodes[left.strict_add(1)]]);
             }
         }
 

@@ -537,7 +537,7 @@ mod tests {
 
     impl Arbitrary for ArbTree {
         fn arbitrary(g: &mut Gen) -> Self {
-            let num_items = usize::arbitrary(g) % 2 + 1;
+            let num_items = (usize::arbitrary(g) % 2).strict_add(1);
             let mut tree: Blake2bTree<TestLeaf, TestLeaf> = Blake2bTree::new();
             let mut items = (0..num_items).map(TestLeaf::from_usize).collect::<Vec<_>>();
 
@@ -547,9 +547,9 @@ mod tests {
             }
 
             // Remove some items randomly
-            let num_removals = usize::arbitrary(g) % num_items;
+            let num_removals = usize::arbitrary(g).strict_rem(num_items);
             for _ in 0..num_removals {
-                let item = items.remove(usize::arbitrary(g) % items.len());
+                let item = items.remove(usize::arbitrary(g).strict_rem(items.len()));
                 tree = tree.remove(&item).unwrap().0;
             }
 

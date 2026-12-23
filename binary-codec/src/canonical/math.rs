@@ -7,7 +7,9 @@ use super::{BinaryEncode, codec_fixtures};
 // A ratio: its numerator, then its denominator.
 impl BinaryEncode for NonNegativeU32Ratio {
     fn encoded_length(&self) -> usize {
-        self.numerator.encoded_length() + self.denominator.encoded_length()
+        self.numerator
+            .encoded_length()
+            .strict_add(self.denominator.encoded_length())
     }
 
     fn encode_into(&self, out: &mut Vec<u8>) {

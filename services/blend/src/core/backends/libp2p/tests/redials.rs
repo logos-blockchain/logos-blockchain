@@ -57,7 +57,7 @@ async fn core_redial_same_peer() {
 
     // Poll through all 3 dial attempts (each fails with
     // OutgoingConnectionError).
-    for failed_attempt in 1..=3 {
+    for failed_attempt in 1..=3usize {
         dialing_swarm
             .poll_next_until(|event| {
                 let SwarmEvent::OutgoingConnectionError { peer_id, .. } = event else {
@@ -76,7 +76,7 @@ async fn core_redial_same_peer() {
         };
         assert_eq!(
             next_attempt,
-            (failed_attempt < 3).then_some(failed_attempt + 1)
+            (failed_attempt < 3).then_some(failed_attempt.strict_add(1))
         );
     }
 
@@ -237,7 +237,9 @@ async fn core_remembers_exhausted_peers_across_dial_triggers() {
         .with_max_dial_attempts(1.try_into().unwrap())
         // Periodic checks, starting once the dial below has failed.
         .with_peering_degree_check_interval(time::interval_at(
-            time::Instant::now() + Duration::from_millis(500),
+            time::Instant::now()
+                .checked_add(Duration::from_millis(500))
+                .unwrap(),
             Duration::from_millis(500),
         ))
         .build(|id, membership| BlendBehaviourBuilder::new(id, membership).build());
@@ -290,7 +292,9 @@ async fn core_periodic_check_leaves_backing_off_dial_alone() {
         // Periodic checks, starting once the dial below has failed and well before
         // its retry, which waits 2 seconds.
         .with_peering_degree_check_interval(time::interval_at(
-            time::Instant::now() + Duration::from_millis(300),
+            time::Instant::now()
+                .checked_add(Duration::from_millis(300))
+                .unwrap(),
             Duration::from_millis(300),
         ))
         // `Φ_CC = 2`, so the node has a single connection to open.
@@ -311,7 +315,9 @@ async fn core_periodic_check_leaves_backing_off_dial_alone() {
         .await;
 
     // Let a few periodic checks fire while the first peer backs off.
-    let deadline = time::Instant::now() + Duration::from_secs(1);
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(1))
+        .unwrap();
     loop {
         select! {
             () = sleep_until(deadline) => break,
@@ -475,7 +481,9 @@ async fn core_drops_retry_to_a_peer_that_connected_in_the_meantime() {
 
     // Drive both swarms past the retry, which is due 2 seconds after the
     // failure.
-    let deadline = time::Instant::now() + Duration::from_secs(3);
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(3))
+        .unwrap();
     loop {
         select! {
             () = sleep_until(deadline) => break,
@@ -692,7 +700,9 @@ async fn core_does_not_give_up_below_minimum_peering_degree() {
     // deadline (NOT until quiescence, which would never arrive) and then
     // inspect the steady state. The deadline is computed once; recreating
     // `sleep` each iteration would reset the timer and loop forever.
-    let deadline = time::Instant::now() + Duration::from_secs(3);
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(3))
+        .unwrap();
     loop {
         select! {
             () = sleep_until(deadline) => break,
@@ -771,7 +781,9 @@ async fn core_maintenance_task_dials_to_maintain_peering_degree() {
     // Drive both swarms until a fixed deadline. The only thing that can
     // initiate a dial is the periodic maintenance tick; once it fires it
     // must connect to the reachable peer.
-    let deadline = time::Instant::now() + Duration::from_secs(2);
+    let deadline = time::Instant::now()
+        .checked_add(Duration::from_secs(2))
+        .unwrap();
     loop {
         select! {
             () = sleep_until(deadline) => break,
