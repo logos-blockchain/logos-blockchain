@@ -196,7 +196,7 @@ pub fn generate_key(args: GenerateKeyArgs) -> Result<KeyId> {
 pub fn run_generate_key(args: GenerateKeyArgs) -> Result<()> {
     if args.yes || confirm_overwrite("Write key to keystore?")? {
         let key_id = generate_key(args)?;
-        println!("KeyID: {key_id}");
+        println!("Public key: {key_id}");
         return Ok(());
     }
 
@@ -207,7 +207,7 @@ pub fn run_generate_key(args: GenerateKeyArgs) -> Result<()> {
         .unwrap_or_else(|| next_user_key_title(&keystore));
     let (key_id, key) = generate_key_into_keystore(&mut keystore, user_key_title, &args.key_type);
 
-    println!("KeyID: {key_id}");
+    println!("Public key: {key_id}");
     println!("Key: {key:?}");
 
     Ok(())

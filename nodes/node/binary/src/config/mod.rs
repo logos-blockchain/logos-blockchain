@@ -8,8 +8,8 @@ use clap::{Parser, ValueEnum, builder::OsStr};
 use lb_core::sdp::{ProviderId, ServiceType};
 use lb_groth16::fr_from_bytes;
 use lb_key_management_system_service::{
-    backend::preload::KeyId,
-    keys::{Key, UnsecuredZkKey, ZkPublicKey, kdf_public_key},
+    backend::preload::{KeyId, PreloadKeyId},
+    keys::{Ed25519PublicKey, Key, UnsecuredZkKey, ZkPublicKey, kdf_public_key},
 };
 use lb_libp2p::{Multiaddr, ed25519::SecretKey};
 use lb_sdp_service::ProviderIdentity;
@@ -510,10 +510,10 @@ pub struct BlendArgs {
     #[clap(long = "blend-addr", env = "BLEND_ADDR")]
     pub blend_addr: Option<Multiaddr>,
 
-    #[clap(long = "blend-signing-key-id", env = "BLEND_SIGNING_KEY_ID")]
+    #[clap(long = "blend-signing-key", env = "BLEND_SIGNING_KEY", value_parser = parse_public_key::<Ed25519PublicKey>)]
     pub blend_signing_key_id: Option<KeyId>,
 
-    #[clap(long = "blend-secret-key-id", env = "BLEND_SECRET_KEY_ID")]
+    #[clap(long = "blend-zk-key", env = "BLEND_ZK_KEY", value_parser = parse_public_key::<ZkPublicKey>)]
     pub blend_secret_key_id: Option<KeyId>,
 
     #[clap(
@@ -749,6 +749,12 @@ pub fn update_blend(blend: &mut BlendConfig, blend_args: BlendArgs) {
     if let Some(key_id) = blend_secret_key_id {
         blend.set_secret_zk_key_id(key_id);
     }
+}
+
+fn parse_public_key<P: serde::de::DeserializeOwned + PreloadKeyId>(
+    hex: &str,
+) -> Result<KeyId, String> {
+    kms::serde::public_key::<P, _>(Value::String(hex.to_owned())).map_err(|error| error.to_string())
 }
 
 pub const fn update_cryptarchia(

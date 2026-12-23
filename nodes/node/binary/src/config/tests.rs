@@ -148,6 +148,16 @@ fn parse_config_path() {
     );
 }
 
+#[test]
+fn blend_key_flags_take_public_keys() {
+    use clap::Parser as _;
+    let key = "aa70aafc48536ae13168ed4845981a40cbd2dc1c38df88d04c46250e9ad65ce0";
+    let args = super::BlendArgs::try_parse_from(["", "--blend-signing-key", key]).unwrap();
+    assert_eq!(args.blend_signing_key_id.as_deref(), Some(key));
+    let error = super::BlendArgs::try_parse_from(["", "--blend-zk-key", "alias"]).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+}
+
 /// Builds a minimal, valid [`UserConfig`] for override tests.
 fn minimal_user_config() -> UserConfig {
     let mut config = UserConfig::with_required_values(ConfigRequiredValues {
