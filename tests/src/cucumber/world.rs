@@ -2011,7 +2011,15 @@ impl CucumberWorld {
                     wallet.node_name, wallet.wallet_name
                 ),
             })?;
-        let response = node.client.transfer_funds(body).await?;
+        let response =
+            node.client
+                .transfer_funds(body)
+                .await
+                .map_err(|source| StepError::WalletTransfer {
+                    wallet_name: wallet.wallet_name.clone(),
+                    node_name: wallet.node_name.clone(),
+                    source,
+                })?;
         // A scanned wallet adopts the note once it knows its opening.
         record_note_openings([response.recipient_note]);
 

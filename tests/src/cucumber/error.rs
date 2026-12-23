@@ -57,6 +57,12 @@ pub enum StepError {
     ReqwestError(#[from] reqwest::Error),
     #[error(transparent)]
     CommonHttpError(#[from] lb_common_http_client::Error),
+    #[error("Transfer from wallet '{wallet_name}/{node_name}' failed: {source}")]
+    WalletTransfer {
+        wallet_name: String,
+        node_name: String,
+        source: lb_common_http_client::Error,
+    },
     #[error(transparent)]
     WalletConfigError(#[from] WalletConfigError),
     #[error(transparent)]
