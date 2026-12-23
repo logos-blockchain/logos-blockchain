@@ -22,14 +22,14 @@ impl PreparedDeployment {
             .node_ids()
             .iter()
             .enumerate()
-            .map(|(index, id)| {
+            .map(|(index, id)| -> Result<_, String> {
                 let key = self.config().node_config_override(index).map_or_else(
-                    || ed25519::SecretKey::try_from_bytes(*id).expect("32-byte node identity"),
-                    |config| config.user.network.backend.swarm.node_key.clone(),
-                );
-                Keypair::from(ed25519::Keypair::from(key))
+                    || Ok(ed25519::SecretKey::try_from_bytes(*id).expect("32-byte node identity")),
+                    |config| config.user.network_key(),
+                )?;
+                Ok(Keypair::from(ed25519::Keypair::from(key)))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
 
         shared_inputs(&self.config, network_keys)
     }
@@ -164,8 +164,7 @@ mod tests {
 
         for (i, node) in plan.nodes().iter().enumerate() {
             let config = build_node_run_config(&plan, node, None).unwrap();
-            let expected =
-                ed25519::Keypair::from(config.user.network.backend.swarm.node_key.clone());
+            let expected = ed25519::Keypair::from(config.user.network_key().unwrap());
             assert_eq!(
                 shared.network_key(i).unwrap().public(),
                 expected.public().into()

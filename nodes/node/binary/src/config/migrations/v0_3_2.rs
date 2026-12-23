@@ -35,8 +35,12 @@ use lb_key_management_system_service::{
     keys::{Key, kdf_public_key},
 };
 use lb_tracing::filter::envfilter::default_envfilter_config;
+use lb_utils::yaml::merge;
 use serde::Deserialize;
-use serde_yaml::{Mapping, Value, to_value};
+use serde_yaml::{
+    Mapping, Value, to_value,
+    value::{Tag, TaggedValue},
+};
 use tracing::Level;
 
 use crate::config::{TracingConfig, keystore::Keystore, tracing::serde::filter::Layer};
@@ -256,11 +260,13 @@ fn translate_keys(config: &mut Value, keystore: Option<&Keystore>) -> Result<()>
         let entry = titles.entry(key.key_id()).or_insert_with(|| title.clone());
         *entry = title.min(entry.clone());
     }
+    let mut kms_ids = BTreeMap::new();
     if let Some(kms_keys) = mapping_at(config, &["kms", "backend", "keys"]) {
         for (id, value) in mem::take(kms_keys) {
             let key = Key::deserialize(value.clone()).context("reading `kms.backend.keys`")?;
             let id = KeyId::deserialize(id).context("reading `kms.backend.keys`")?;
             if id != key.key_id() || !titles.contains_key(&id) {
+                kms_ids.entry(key.key_id()).or_insert_with(|| id.clone());
                 kms_keys.insert(id.into(), value);
             }
         }
@@ -281,6 +287,31 @@ fn translate_keys(config: &mut Value, keystore: Option<&Keystore>) -> Result<()>
         }
     }
 
+    if let Some(secret) = mapping_at(config, &["network", "backend", "swarm"])
+        .and_then(|swarm| swarm.remove("node_key"))
+    {
+        let key = Key::deserialize(Value::Tagged(Box::new(TaggedValue {
+            tag: Tag::new("Ed25519"),
+            value: secret,
+        })))
+        .context("reading `network.backend.swarm.node_key`")?;
+        let key_id = key.key_id();
+        let id = titles.get(&key_id).or_else(|| kms_ids.get(&key_id));
+        if id.is_none() {
+            insert_at(
+                config,
+                &["kms", "backend", "keys", &key_id],
+                to_value(&key)?,
+            );
+        }
+        let id = id.cloned().unwrap_or(key_id);
+        insert_at(
+            config,
+            &["network", "backend", "swarm", "node_key_id"],
+            id.into(),
+        );
+    }
+
     if let Some(known_keys) = mapping_at(config, &["wallet", "known_keys"]) {
         *known_keys = mem::take(known_keys)
             .into_iter()
@@ -291,6 +322,13 @@ fn translate_keys(config: &mut Value, keystore: Option<&Keystore>) -> Result<()>
             .collect();
     }
     Ok(())
+}
+
+fn insert_at(config: &mut Value, path: &[&str], value: Value) {
+    let nested = path.iter().rev().fold(value, |value, key| {
+        Value::Mapping(Mapping::from_iter([((*key).into(), value)]))
+    });
+    merge(config, nested);
 }
 
 fn mapping_at<'a>(config: &'a mut Value, path: &[&str]) -> Option<&'a mut Mapping> {
@@ -368,10 +406,9 @@ fn drop_built_in_log_filter(config: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use lb_key_management_system_service::keys::ZkKey;
+    use lb_key_management_system_service::keys::{Ed25519Key, ZkKey};
     use num_bigint::BigUint;
     use serde::Serialize;
-    use serde_yaml::value::{Tag, TaggedValue};
 
     use super::*;
     use crate::config::keystore::KeyTitle;
@@ -475,6 +512,7 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
     fn keys_become_keystore_titles_or_kms_key_ids() {
         let keystore = Keystore::default();
         let zk_pk = |title| keystore.get_zk(title).unwrap().1.to_public_key();
+        let (_, network_key) = keystore.get_ed25519(KeyTitle::NETWORK_SWARM).unwrap();
         let extra_sk = ZkKey::from(BigUint::from(5u8));
         let extra_pk = extra_sk.to_public_key();
         let extra = Key::Zk(extra_sk);
@@ -483,12 +521,14 @@ tracing: {logger: {file: {prefix: node-a}}, filter: !Env {filters: {'*': DEBUG}}
         let leader_id = leader.key_id();
         let mut config = yaml(&format!(
             "
+network: {{backend: {{swarm: {{node_key: {node_key}}}}}}}
 blend: {{non_ephemeral_signing_key_id: {extra_id}, core: {{zk: {{secret_key_kms_id: {leader_id}}}}}}}
 kms: {{backend: {{keys: {{{extra_id}: !Zk {extra}, {leader_id}: !Zk {leader}, copy: !Zk {leader}}}}}}}
 wallet:
   voucher_master_key_id: copy
   known_keys: {{{extra_id}: {extra_pk}, {leader_id}: {leader_pk}, copy: {leader_pk}}}
 ",
+            node_key = text(Key::Ed25519(Ed25519Key::from_bytes(network_key.as_bytes()))),
             extra = text(&extra),
             leader = text(leader),
             extra_pk = text(extra_pk),
@@ -500,6 +540,7 @@ wallet:
             config,
             yaml(&format!(
                 "
+network: {{backend: {{swarm: {{node_key_id: NetworkSwarm}}}}}}
 blend: {{non_ephemeral_signing_key_id: {extra_id}, core: {{zk: {{secret_key_kms_id: LeaderFunding}}}}}}
 kms: {{backend: {{keys: {{{extra_id}: !Zk {extra}, copy: !Zk {leader}}}}}}}
 wallet:
@@ -518,6 +559,63 @@ wallet:
 
         let mut config = original.clone();
         migrate(&mut config, None).unwrap();
-        assert_eq!(config, original);
+        let network_key = Key::Ed25519(Ed25519Key::from_bytes(network_key.as_bytes()));
+        let network_id = network_key.key_id();
+        assert_eq!(
+            config["network"]["backend"]["swarm"]["node_key_id"],
+            network_id.as_str()
+        );
+        assert_eq!(
+            config["kms"]["backend"]["keys"][network_id.as_str()],
+            to_value(&network_key).unwrap()
+        );
+        assert_eq!(config["blend"], original["blend"]);
+        assert_eq!(config["wallet"], original["wallet"]);
+    }
+
+    #[test]
+    fn a_node_key_the_keystore_does_not_hold_keeps_its_identity() {
+        let keystore = Keystore::default();
+        let key = Key::Ed25519(Ed25519Key::from_bytes(&[7; 32]));
+        let key_id = key.key_id();
+        let key = text(key);
+        for (kms_keys, id) in [
+            ("{}", key_id.as_str()),
+            ("{my-net: !Ed25519 KEY}", "my-net"),
+        ] {
+            let kms_keys = kms_keys.replace("KEY", &key);
+            let mut config = yaml(&format!(
+                "
+network: {{backend: {{swarm: {{node_key: {key}}}}}}}
+kms: {{backend: {{keys: {kms_keys}}}}}
+"
+            ));
+            migrate(&mut config, Some(&keystore)).unwrap();
+            assert_eq!(
+                config,
+                yaml(&format!(
+                    "
+network: {{backend: {{swarm: {{node_key_id: {id}}}}}}}
+kms: {{backend: {{keys: {{{id}: !Ed25519 {key}}}}}}}
+"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn user_aliases_of_keystore_keys_are_kept() {
+        let keystore = Keystore::default();
+        let (_, network_key) = keystore.get(KeyTitle::NETWORK_SWARM).unwrap();
+        let config = yaml(&format!(
+            "
+network: {{backend: {{swarm: {{node_key_id: my-net}}}}}}
+kms: {{backend: {{keys: {{my-net: !Ed25519 {network_key}}}}}}}
+",
+            network_key = text(network_key),
+        ));
+        let mut migrated = config.clone();
+        migrate(&mut migrated, Some(&keystore)).unwrap();
+        assert_eq!(migrated, config);
     }
 }

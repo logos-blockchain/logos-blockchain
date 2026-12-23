@@ -227,6 +227,7 @@ fn minimal_user_config_with_keys() -> UserConfig {
     let ed25519 = |byte| Key::from(Ed25519Key::from_bytes(&[byte; 32]));
     let zk = |n: u8| Key::from(ZkKey::from(BigUint::from(n)));
     config.kms.backend.keys.extend([
+        (KeyTitle::NETWORK_SWARM.into(), ed25519(1)),
         ("non_ephemeral_signing_key_id".into(), ed25519(2)),
         ("secret_key_kms_id".into(), zk(1)),
         ("voucher_master_key_id".into(), zk(4)),
@@ -500,6 +501,11 @@ fn init_config_writes_only_overrides_and_load_fills_them_from_the_keystore() {
     let keystore = Keystore::load(&dir.path().join("keystore.yaml")).unwrap();
     let (_, node_key) = keystore.get_ed25519(KeyTitle::NETWORK_SWARM).unwrap();
     let config = UserConfig::load(&config_path).unwrap();
+    assert_eq!(config.network_key().unwrap().as_ref(), node_key.as_bytes());
+    assert_eq!(
+        config.network.backend.swarm.node_key_id,
+        KeyTitle::NETWORK_SWARM
+    );
     assert_eq!(
         config.blend.non_ephemeral_signing_key_id,
         KeyTitle::BLEND_SIGNING
@@ -514,10 +520,6 @@ fn init_config_writes_only_overrides_and_load_fills_them_from_the_keystore() {
     assert_eq!(
         config.tracing.logger.file.unwrap().directory,
         Path::new("/logs")
-    );
-    assert_eq!(
-        config.network.backend.swarm.node_key.as_ref(),
-        node_key.as_bytes()
     );
     assert_eq!(config.kms.backend.keys.len(), keystore.get_all().count());
 
@@ -546,14 +548,18 @@ fn redacted_config_hides_the_keys_and_the_otlp_authorization_headers() {
 
     let redacted = serde_yaml::to_string(&config.redacted().unwrap()).unwrap();
     assert!(!redacted.contains("Bearer"));
-    assert!(!redacted.contains(&hex::encode(config.network.backend.swarm.node_key.as_ref())));
-    assert_eq!(redacted.matches("<secret>").count(), 5);
+    assert_eq!(redacted.matches("<secret>").count(), 4);
 }
 
 #[test]
 fn resolve_keys_checks_every_key_id() {
     type Field = fn(&mut UserConfig) -> &mut KeyId;
-    let fields: [(Field, &str, &str); 3] = [
+    let fields: [(Field, &str, &str); 4] = [
+        (
+            |c| &mut c.network.backend.swarm.node_key_id,
+            "Network node key",
+            "Ed25519",
+        ),
         (
             |c| &mut c.blend.non_ephemeral_signing_key_id,
             "Blend non-ephemeral signing key",
@@ -570,6 +576,12 @@ fn resolve_keys_checks_every_key_id() {
             "Zk",
         ),
     ];
+    let keys = minimal_user_config_with_keys().resolve_keys().unwrap();
+    assert_eq!(
+        keys.node_key.as_ref(),
+        Ed25519Key::from_bytes(&[1; 32]).into_unsecured().as_bytes()
+    );
+
     for (field, name, kind) in fields {
         let mut config = minimal_user_config_with_keys();
         let alias = field(&mut config).clone();

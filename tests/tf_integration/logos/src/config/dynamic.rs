@@ -59,7 +59,7 @@ pub fn create_node_config_for_node(
         .next()
         .ok_or(DynamicConfigBuildError::Tracing)?;
 
-    let kms_config = create_kms_config(&blend_config, &consensus_config);
+    let kms_config = create_kms_config(&id, &blend_config, &consensus_config);
 
     Ok(Config {
         consensus_config,
