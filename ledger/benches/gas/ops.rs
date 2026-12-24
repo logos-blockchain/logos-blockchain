@@ -17,7 +17,7 @@ use lb_blend_crypto::merkle::MerkleTree;
 use lb_blend_message::reward::{BlendingToken, BlendingTokenEvaluation};
 use lb_blend_proofs::{
     quota::{
-        Quota, VerifiedProofOfQuota,
+        VerifiedProofOfQuota,
         inputs::prove::{
             PrivateInputs, PublicInputs,
             private::ProofOfCoreQuotaInputs,
@@ -523,10 +523,9 @@ fn config_shape(
     let bytes = encode(vec![Op::ChannelConfig(update)], |_, _, hash| {
         OpProof::ChannelMultiSigProof(ChannelMultiSigProof::new(
             IndexedSignatures::try_from_iter(
-                keys.iter()
-                    .take(usize::from(threshold))
-                    .enumerate()
-                    .map(|(index, key)| (index as u16, key.sign_payload(hash))),
+                (0..threshold)
+                    .zip(keys)
+                    .map(|(index, key)| (index, key.sign_payload(hash))),
             )
             .expect("the signatures fit"),
         ))
@@ -555,16 +554,16 @@ pub fn config_key(index: u16) -> Ed25519Key {
 // one, each of which the node decodes from the transaction, decompresses and
 // checks not to be of small order.
 fn configs() -> Vec<OpShape> {
-    let thresholds = [1u16, 2, 4, 8].map(|threshold| {
+    let thresholds = [1u8, 2, 4, 8].map(|threshold| {
         let keys: Vec<Ed25519Key> = (0..threshold)
-            .map(|index| Ed25519Key::from_bytes(&[0x50 + index as u8; 32]))
+            .map(|index| Ed25519Key::from_bytes(&[0x50 + index; 32]))
             .collect();
         config_shape(
             "op/config",
             vec![("threshold", u64::from(threshold))],
-            ChannelId::from([0x40 + threshold as u8; 32]),
+            ChannelId::from([0x40 + threshold; 32]),
             &keys,
-            threshold,
+            u16::from(threshold),
         )
     });
     let key_counts = CONFIG_KEYS.map(|count| {
@@ -804,7 +803,7 @@ const ANCHOR: HeaderId = [0xc1; 32];
 fn claim_pow() -> OpShape {
     let fixture = filled_state();
     let mut parameters = crate::fixture::parameters(&fixture.config).clone();
-    parameters.pow_config.reward.minimum_difficulty = ModulusShift::new::<1>();
+    parameters.pow_config.reward = crate::fixture::reward_config(ModulusShift::new::<1>());
     let genesis = Note::new(1, Fr::from(1u64), ZkPublicKey::new(Fr::from(2u64)));
     let state = LedgerState::from_notes([genesis], &parameters, &genesis_parameters())
         .with_gas_prices(&GasPrices::new(0, 0))
@@ -910,12 +909,10 @@ fn activity_proof(
         blend.message_frequency_per_round,
         blend.num_blend_layers,
         blend.cover_replication_factor,
-        1,
+        NonZero::<usize>::MIN,
     )
     .expect("the fixture quota fits the circuit");
-    let layers = blend.num_blend_layers.get();
-    let message_quota = Quota::try_new(layers + layers * blend.data_replication_factor)
-        .expect("the leader quota fits the circuit");
+    let message_quota = blend.data_message_quotas.leadership();
     let public_inputs = PublicInputs {
         signing_key: ephemeral_key().public_key().into_inner(),
         core: CoreInputs {
@@ -933,11 +930,14 @@ fn activity_proof(
         },
         pow: PowInputs {
             pow_blend_difficulty: target.blend_pow_difficulty,
-            pow_quota: message_quota,
+            pow_quota: blend.data_message_quotas.pow(),
         },
     };
-    let evaluation = BlendingTokenEvaluation::new(quota, 1, blend.activity_threshold_sensitivity)
-        .expect("the evaluation parameters are valid");
+    let evaluation = BlendingTokenEvaluation::new(
+        quota,
+        NonZero::<usize>::MIN,
+        blend.activity_threshold_sensitivity,
+    );
     public_inputs
         .core
         .quota

@@ -25,7 +25,7 @@ async fn proof_generation() {
     let mut core_proofs_generator = RealCoreProofsGenerator::new(
         ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),
@@ -51,7 +51,7 @@ async fn proof_generation() {
                 // Membership of 1 -> only a single index can be included
                 expected_node_index: 0,
                 key_nullifier: verified_proof_of_quota.key_nullifier(),
-                total_membership_size: 1,
+                total_membership_size: 1.try_into().unwrap(),
             })
             .unwrap();
     }
@@ -77,7 +77,7 @@ async fn resumed_generator_is_bounded_by_what_the_quota_has_left() {
     let mut core_proofs_generator = RealCoreProofsGenerator::new(
         ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),

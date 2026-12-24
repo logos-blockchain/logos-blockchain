@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use const_hex::FromHex as _;
 use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
 use lb_groth16::{AdditiveGroup as _, Field as _, fr_from_bytes_unchecked};
@@ -31,7 +33,7 @@ fn success_on_valid_proof() {
     posel
         .verify(&VerifyInputs {
             expected_node_index: 0,
-            total_membership_size: 1,
+            total_membership_size: NonZeroUsize::MIN,
             key_nullifier: expected_key_nullifier,
         })
         .unwrap();
@@ -42,7 +44,7 @@ fn failure_on_invalid_nullifier() {
     let posel = VerifiedProofOfSelection::new(ZkHash::ZERO).into_inner();
     let Err(Error::KeyNullifierMismatch { expected, provided }) = posel.verify(&VerifyInputs {
         expected_node_index: 0,
-        total_membership_size: 1,
+        total_membership_size: NonZeroUsize::MIN,
         key_nullifier: ZkHash::ONE,
     }) else {
         panic!("`posel.verify` should fail.");
@@ -57,17 +59,18 @@ fn failure_on_invalid_nullifier() {
 #[test]
 fn failure_on_invalid_index() {
     let posel = VerifiedProofOfSelection::new(ZkHash::ZERO).into_inner();
-    let expected_index = posel.expected_index(2).unwrap();
+    let membership_size = NonZeroUsize::new(2).unwrap();
+    let expected_index = posel.expected_index(membership_size);
     let Err(Error::IndexMismatch { expected, provided }) = posel.verify(&VerifyInputs {
         // We expect the opposite index.
-        expected_node_index: 1 - expected_index as u64,
-        total_membership_size: 2,
+        expected_node_index: 1 - expected_index,
+        total_membership_size: membership_size,
         key_nullifier: derive_key_nullifier_from_secret_selection_randomness(ZkHash::ZERO),
     }) else {
         panic!("posel.verify should fail.");
     };
-    assert_eq!(expected.unwrap() as usize, expected_index);
-    assert_eq!(provided, 1 - expected_index as u64);
+    assert_eq!(expected, Some(expected_index));
+    assert_eq!(provided, 1 - expected_index);
 }
 
 #[test]
@@ -75,20 +78,12 @@ fn failure_on_expected_index_too_large() {
     let posel = VerifiedProofOfSelection::new(ZkHash::ZERO).into_inner();
     let Err(Error::IndexMismatch { expected, .. }) = posel.verify(&VerifyInputs {
         expected_node_index: 1,
-        total_membership_size: 0,
+        total_membership_size: NonZeroUsize::MIN,
         key_nullifier: ZkHash::ONE,
     }) else {
         panic!("`posel.verify` should fail.");
     };
     assert!(expected.is_none());
-}
-
-#[test]
-fn failure_on_empty_membership() {
-    let posel = VerifiedProofOfSelection::new(ZkHash::ZERO).into_inner();
-    let Err(Error::EmptyMembershipSet) = posel.expected_index(0) else {
-        panic!("`posel.verify` should fail.");
-    };
 }
 
 #[test]

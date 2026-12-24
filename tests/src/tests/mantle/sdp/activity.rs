@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use lb_chain_service::Epoch;
+use lb_blend_primitives::time::RoundCount;
 use lb_common_http_client::Slot;
 use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
@@ -22,7 +22,7 @@ use lb_testing_framework::{
     DeploymentBuilder, LbcEnv, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::deployment::SdpFundingConfig,
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::manual_cluster::{
         ManualNodeLayout, start_local_manual_cluster_with_layout, wait_for_nodes_tip_slot,
@@ -89,7 +89,7 @@ async fn sdp_blend_activity() {
     let initial_active_epoch = declarations.values().next().unwrap().active;
     let target_epoch = initial_active_epoch
         .strict_add(INACTIVITY_PERIOD)
-        .strict_add(Epoch::new(2)); // +1 margin
+        .strict_add(NumberOfEpochs::new(2)); // +1 margin
     let target_slot = Slot::new(u64::from(u32::from(target_epoch)) * slots_per_epoch);
     wait_for_nodes_tip_slot(
         &[&node0.client, &node1.client],
@@ -165,7 +165,7 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             };
             parameters.cryptarchia.security_param = NonZero::new(4).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // The widest uncle reference window k allows, ⌊0.6k⌋.
@@ -183,11 +183,11 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
                 .core
                 .scheduler
                 .delayer
-                .maximum_release_delay_in_rounds = 1.try_into().unwrap();
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
             // Set num_blend_layers to NODE_COUNT (instead of 1) to increase
             // the probability that all nodes can collect a blend token from
             // a single blend message.
-            parameters.blend.common.num_blend_layers = (NODE_COUNT as u64).try_into().unwrap();
+            parameters.blend.common.num_blend_layers = NODE_COUNT.try_into().unwrap();
         })
         .expect("The changed deployment must be valid.");
 
@@ -196,7 +196,8 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             .deployment
             .genesis_era_parameters()
             .cryptarchia
-            .slots_per_epoch(),
+            .slots_per_epoch()
+            .get(),
         Ordering::Relaxed,
     );
 

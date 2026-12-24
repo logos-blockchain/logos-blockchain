@@ -1629,9 +1629,12 @@ fn minutes_ago(minutes: u64) -> AdmissionTime {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time should be after the unix epoch");
-    now.checked_sub(Duration::from_mins(minutes))
-        .expect("now should be later than the unix epoch plus `minutes`")
-        .as_millis() as AdmissionTime
+    AdmissionTime::try_from(
+        now.checked_sub(Duration::from_mins(minutes))
+            .expect("now should be later than the unix epoch plus `minutes`")
+            .as_millis(),
+    )
+    .expect("the admission time should fit its milliseconds")
 }
 
 /// Settings with no eviction, so only the tests' own operations retire txs.

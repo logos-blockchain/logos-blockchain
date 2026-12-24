@@ -52,10 +52,10 @@ pub fn verify_genesis_wallet_resources_table_indexes(
 pub fn parse_genesis_wallet_tokens_row(
     step: &str,
     row: &[String],
-) -> Result<(usize, usize, u64), StepError> {
+) -> Result<(u64, usize, u64), StepError> {
     let account_index =
         row[ACCOUNT_INDEX_IDX_T1]
-            .parse::<usize>()
+            .parse::<u64>()
             .map_err(|_| StepError::InvalidArgument {
                 message: format!("Step `{step}` error: {ACCOUNT_INDEX} must be a valid number"),
             })?;
@@ -160,7 +160,7 @@ pub fn parse_wallet_resources_table_row(
     }
     let account_index = row[ACCOUNT_INDEX_IDX_T2]
         .trim()
-        .parse::<usize>()
+        .parse::<u64>()
         .map_err(|_| StepError::InvalidArgument {
             message: format!(
                 "Step `{step}` error: {ACCOUNT_INDEX} '{}' must be a valid number",
@@ -245,7 +245,7 @@ pub fn parse_mining_wallet_resources_table_row(
     }
     let account_index = row[ACCOUNT_INDEX_IDX_T2]
         .trim()
-        .parse::<usize>()
+        .parse::<u64>()
         .map_err(|_| StepError::InvalidArgument {
             message: format!(
                 "Step `{step}` error: {ACCOUNT_INDEX} '{}' must be a valid number",

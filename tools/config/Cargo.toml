@@ -16,7 +16,9 @@ workspace = true
 [dependencies]
 hex                              = { workspace = true }
 lb-binary-codec                  = { workspace = true }
+lb-blend-primitives              = { workspace = true }
 lb-core                          = { workspace = true }
+lb-cryptarchia-engine            = { workspace = true }
 lb-groth16                       = { workspace = true }
 lb-key-management-system-service = { workspace = true }
 lb-ledger                        = { workspace = true }

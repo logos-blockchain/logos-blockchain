@@ -168,7 +168,7 @@ pub struct BlendRequirements {
     pub declaration_activation_delay_epochs: u32,
     pub withdrawal_unlock_delay_epochs: u32,
     pub inactivity_timeout_epochs: u32,
-    pub minimum_network_size_for_rewards: u64,
+    pub minimum_network_size_for_rewards: usize,
 }
 
 impl BlendRequirements {
@@ -186,7 +186,7 @@ impl BlendRequirements {
         let declaration_activation_delay_epochs = SNAPSHOT_FINALIZATION_DELAY.into();
         let withdrawal_unlock_delay_epochs = WITHDRAWAL_UNLOCK_DELAY.into();
         let inactivity_timeout_epochs = inactivity_period.into_inner().into();
-        let minimum_network_size_for_rewards = era.blend_reward_params().minimum_network_size.get();
+        let minimum_network_size_for_rewards = era.blend_minimum_network_size().inner().get();
 
         Ok(Self {
             minimum_stake,
@@ -309,10 +309,10 @@ pub unsafe extern "C" fn blend_withdraw(
 #[derive(Default)]
 pub struct BlendNetwork {
     /// Number of core nodes in the activity epoch.
-    pub size: u64,
+    pub size: usize,
     /// Number of true activity proofs submitted: those within the activity
     /// threshold, which share the reward.
-    pub proofs: u64,
+    pub proofs: usize,
 }
 
 impl From<ledger_blend::Network> for BlendNetwork {

@@ -31,7 +31,7 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
             .kademlia_remove_address(peer_id, addr);
     }
 
-    pub fn kademlia_routing_table_dump(&mut self) -> HashMap<u32, Vec<PeerId>> {
+    pub fn kademlia_routing_table_dump(&mut self) -> HashMap<usize, Vec<PeerId>> {
         self.swarm.behaviour_mut().kademlia_routing_table_dump()
     }
 

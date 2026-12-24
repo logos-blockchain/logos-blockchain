@@ -25,7 +25,7 @@ use overwatch::services::state::StateUpdater;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::{KeyId, WalletServiceError, WalletServiceSettings};
+use crate::{KeyId, KnownAddress, KnownAddressKind, WalletServiceError, WalletServiceSettings};
 
 pub type Wallet = lb_wallet::Wallet<KeyId>;
 
@@ -136,6 +136,8 @@ impl overwatch::services::state::ServiceState for RecoveryState {
 /// Tracks wallet state, pending spends and derived reward keys.
 pub struct ServiceState<'u> {
     next_reward_key_index: u64,
+    // Not stored: every reward key is derived again on start.
+    reward_keys: HashSet<ZkPublicKey>,
     wallet: Wallet,
     lib: HeaderId,
     updater: &'u StateUpdater<Option<RecoveryState>>,
@@ -194,6 +196,7 @@ impl<'u> ServiceState<'u> {
     ) -> Self {
         Self {
             next_reward_key_index,
+            reward_keys: HashSet::new(),
             wallet,
             lib,
             updater,
@@ -233,8 +236,28 @@ impl<'u> ServiceState<'u> {
         index
     }
 
-    pub fn add_known_key(&mut self, pk: ZkPublicKey, key_id: KeyId) {
+    pub fn add_reward_key(&mut self, pk: ZkPublicKey, key_id: KeyId) {
         self.wallet.add_known_key(pk, key_id);
+        self.reward_keys.insert(pk);
+    }
+
+    pub fn known_addresses(&self) -> Vec<KnownAddress> {
+        self.wallet
+            .known_keys()
+            .keys()
+            .map(|public_key| KnownAddress {
+                public_key: *public_key,
+                kind: self.known_address_kind(public_key),
+            })
+            .collect()
+    }
+
+    fn known_address_kind(&self, public_key: &ZkPublicKey) -> KnownAddressKind {
+        if self.reward_keys.contains(public_key) {
+            KnownAddressKind::PowReward
+        } else {
+            KnownAddressKind::Account
+        }
     }
 
     /// Stores opening records before registering the notes in memory.
@@ -573,5 +596,44 @@ mod tests {
         // No panic: the advance is skipped and the LIB stays at a block whose
         // WalletState exists.
         assert_eq!(state.lib(), genesis);
+    }
+
+    #[test]
+    fn known_address_kind_is_pow_reward_only_for_reward_keys() {
+        use std::sync::Arc;
+
+        use lb_services_utils::overwatch::RecoveryData;
+
+        let settings = WalletServiceSettings {
+            known_keys: HashMap::from([("account".into(), ZkPublicKey::new(Fr::ONE))]),
+            voucher_master_key_id: "voucher-master".into(),
+            recovery_data: RecoveryData::default(),
+            pending_note_expiry_blocks: 10,
+            fee_margin_percent: DEFAULT_FEE_MARGIN_PERCENT,
+            era_schedule: era_schedule(),
+        };
+        let (sender, _receiver) = tokio::sync::watch::channel(None);
+        let updater = StateUpdater::new(Arc::new(sender));
+        let mut state = ServiceState::from_genesis(
+            KnownNotes::new_sync(),
+            0,
+            &settings,
+            HeaderId::from([0; 32]),
+            &[],
+            &[],
+            &updater,
+        )
+        .unwrap();
+
+        state.add_reward_key(ZkPublicKey::new(Fr::from(2u64)), "reward".into());
+
+        assert_eq!(
+            state.known_address_kind(&ZkPublicKey::new(Fr::ONE)),
+            KnownAddressKind::Account
+        );
+        assert_eq!(
+            state.known_address_kind(&ZkPublicKey::new(Fr::from(2u64))),
+            KnownAddressKind::PowReward
+        );
     }
 }
