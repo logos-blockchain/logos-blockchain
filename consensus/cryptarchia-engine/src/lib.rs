@@ -4014,11 +4014,24 @@ mod uncle_tests {
     }
 
     fn config_with_max_uncles(uncle_reference_window_in_slot: u32, max_uncles: u8) -> Config {
-        // `K = k` slots and `φ = k`, as in `tests::config_with`.
-        config_with_finality(uncle_reference_window_in_slot, max_uncles, 10, 10)
+        // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
+        // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
+        // allows. `K = k` slots and `φ = k`, as in `tests::config_with`.
+        let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot + 2).unwrap();
+
+        Config::new(
+            NonZero::new(10).unwrap(),
+            SlotActivationCoeff::new(3, f_denominator).unwrap(),
+            NonZero::new(10).unwrap(),
+            10,
+            PositiveU32Ratio::ONE,
+            NonZeroU32::MIN,
+            max_uncles,
+        )
+        .unwrap()
     }
 
-    /// [`config_with_max_uncles`] with `K = finality_window` slots and
+    /// [`config_with_max_uncles`] with `k = 1`, `K = finality_window` slots and
     /// `φ = finality_floor`.
     fn config_with_finality(
         uncle_reference_window_in_slot: u32,
@@ -4026,16 +4039,14 @@ mod uncle_tests {
         finality_window: u64,
         finality_floor: u64,
     ) -> Config {
-        // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
-        // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
-        // allows.
+        // The window of [`config_with_max_uncles`]. At `w = 10`, `f = 3/32`
+        // and `k = 1` give `s_gen = ⌊k/4f⌋ = 2` and a base period of
+        // `⌊k/f⌋ = 10` slots.
         let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot + 2).unwrap();
 
-        let security_param = NonZero::new(10).unwrap();
-        let slot_activation_coeff = SlotActivationCoeff::new(3, f_denominator).unwrap();
         Config::new(
-            security_param,
-            slot_activation_coeff,
+            NonZero::new(1).unwrap(),
+            SlotActivationCoeff::new(3, f_denominator).unwrap(),
             NonZero::new(finality_window).unwrap(),
             finality_floor,
             PositiveU32Ratio::ONE,
