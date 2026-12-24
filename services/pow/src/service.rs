@@ -30,7 +30,7 @@ use lb_core::{
         notes::{NoteNullifier, derive_note_nonce},
         ops::{
             NoOpProof, OpId as _, ZkTransferProof,
-            pow::{ClaimPowRewardOp, PowNullifier},
+            pow::{ClaimPowRewardOp, PowNullifier, PowTarget},
             transfer::TransferOp,
         },
         traits::Hashable as _,
@@ -391,6 +391,16 @@ impl PoWServiceState {
     /// Whether any ticket is held whose reward has not been paid yet.
     const fn has_outstanding_tickets(&self) -> bool {
         !self.ready_to_claim.is_empty() || !self.pending_to_claim.is_empty()
+    }
+
+    /// Claims are published in ready order, possibly skipping some tickets.
+    /// Match that sequence without hashing the tickets again.
+    fn mark_pending(&mut self, submitted: &[ClaimPowRewardOp]) {
+        let mut submitted = submitted.iter().peekable();
+        let claimed = self.ready_to_claim.extract_if(.., |ticket| {
+            submitted.next_if(|&claim| claim == &ticket.claim).is_some()
+        });
+        self.pending_to_claim.extend(claimed);
     }
 }
 
@@ -1227,9 +1237,7 @@ async fn drain_ready_rewards<CryptarchiaService, BlendService, WalletService, Ru
         )
         .await
         {
-            // Nothing left that can be claimed right now: the ready set is
-            // empty, or what remains is anchored to non-canonical blocks or
-            // pays a key the wallet lacks.
+            // No remaining ticket can be claimed at this tip.
             Ok(None) => break,
             // A published claim always consumes at least one ready ticket, so
             // the loop is guaranteed to terminate.
@@ -1398,28 +1406,35 @@ where
     // Drop the tickets the tip already records as claimed, which a missed
     // block event left behind: the ledger rejects a claimed ticket, and the
     // whole tx with it.
-    let claimed = ledger_state.mantle_ledger().pow.nullifiers();
+    let pow = &ledger_state.mantle_ledger().pow;
+    let claimed = pow.nullifiers();
     prune_claimed_tickets(state, |nullifier| claimed.contains_key(nullifier));
     if state.ready_to_claim.is_empty() {
         return Ok(None);
     }
 
     // Build the tx only from tickets whose anchor block is still on the
-    // canonical chain: on chain `accept_claim` requires the block to be in this
-    // branch's known-block set (the map below), so a non-canonical claim —
-    // e.g. one orphaned by a reorg — would be rejected and poison the whole tx.
-    // Such tickets are *kept* in `ready_to_claim` (a later reorg may restore
-    // their block); only the window check in `prune_expired_tickets` discards
-    // tickets for good.
-    let known_blocks = ledger_state.mantle_ledger().pow.block_slots();
+    // canonical chain. On chain, `accept_claim` requires the block to be in
+    // this branch's known-block set. The reward target is updated every
+    // block, so a ticket found earlier may no longer be below it. Either
+    // failure would invalidate the whole tx.
+    // Keep skipped tickets in `ready_to_claim`. A reorg may restore their
+    // anchor or the target may ease. Only `prune_expired_tickets` discards
+    // unclaimed tickets for good.
+    let known_blocks = pow.block_slots();
     let known_block = |hash: &[u8; 32]| known_blocks.contains_key(hash);
     let known_keys = wallet_api.get_known_addresses().await?;
+    let reward_difficulty = pow.reward_difficulty();
     let tickets: Vec<ClaimPowRewardOp> = state
         .ready_to_claim
         .iter()
-        .filter(|ticket| is_claimable(ticket, known_block, &known_keys))
+        .filter(|ticket| is_claimable(ticket, known_block, &known_keys, &reward_difficulty))
         .map(|ticket| ticket.claim.clone())
         .collect();
+    let skipped = state.ready_to_claim.len() - tickets.len();
+    if skipped > 0 {
+        debug!(target: LOG_TARGET, skipped, tip = ?info.tip, "Skipping ineligible PoW tickets");
+    }
     if tickets.is_empty() {
         return Ok(None);
     }
@@ -1445,47 +1460,42 @@ where
     let tx_hash = signed_tx.hash();
     publish_reward_claim(blend_api, signed_tx).await?;
 
-    let mut remaining = Vec::with_capacity(state.ready_to_claim.len());
-    let mut claimed = Vec::with_capacity(claimed_count);
-    for ticket in state.ready_to_claim.drain(..) {
-        // Take the first `claimed_count` claimable tickets, the exact prefix
-        // the builder consumed, and keep everything else ready.
-        if claimed.len() < claimed_count && is_claimable(&ticket, known_block, &known_keys) {
-            claimed.push(ticket);
-        } else {
-            remaining.push(ticket);
-        }
-    }
-    state.ready_to_claim = remaining;
+    state.mark_pending(&tickets[..claimed_count]);
 
     info!(
         target: LOG_TARGET,
         "Claimed {} PoW reward(s); {} still ready",
-        claimed.len(),
+        claimed_count,
         state.ready_to_claim.len()
     );
-    state.pending_to_claim.extend(claimed);
     // Debit what this claim committed. The builder sized the batch against
     // `available_pool`, so this cannot underflow; saturating only guards a
     // future change to that invariant.
-    let remaining_pool = available_pool.saturating_sub(
-        (claimed_count as Value).saturating_mul(ledger_state.mantle_ledger().pow.epoch_reward()),
-    );
+    let remaining_pool =
+        available_pool.saturating_sub((claimed_count as Value).saturating_mul(pow.epoch_reward()));
     Ok(Some(PublishedClaim {
         tx_hash,
         remaining_pool,
     }))
 }
 
-/// Whether `ticket` can be claimed now: its anchor block is known to this
-/// branch, and its reward key is one of the wallet's `known_keys`, which the
-/// claim's transfer spends the reward note with. Other tickets stay ready.
+/// Whether `ticket` can be claimed now. Its anchor block must be known to
+/// this branch and its puzzle ticket must be below the current reward target.
+/// Its reward key must be one of the wallet's `known_keys`, which the
+/// claim's transfer spends the reward note with.
 fn is_claimable(
     ticket: &WinningTicket,
     known_block: impl Fn(&[u8; 32]) -> bool,
     known_keys: &[ZkPublicKey],
+    reward_difficulty: &PowTarget,
 ) -> bool {
-    known_block(&ticket.claim.block_hash) && known_keys.contains(&ticket.claim.public_key)
+    known_block(&ticket.claim.block_hash)
+        && known_keys.contains(&ticket.claim.public_key)
+        && ticket
+            .claim
+            .get_puzzle_ticket()
+            .validate_difficulty_reward(reward_difficulty)
+            .is_ok()
 }
 
 /// The reward window of a ticket anchored to a block at `block_slot`: the
@@ -2209,7 +2219,7 @@ mod tests {
             },
         },
     };
-    use lb_groth16::Fr;
+    use lb_groth16::{Field as _, Fr};
     use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
     use lb_wallet::{
         KnownNote, KnownNotes, Wallet, WalletBlock, WalletError, WalletState,
@@ -2769,11 +2779,44 @@ mod tests {
         let ticket = winning_ticket(10);
         let known_block = |hash: &[u8; 32]| *hash == ticket.claim.block_hash;
         let reward_key = ticket.claim.public_key;
-        assert!(is_claimable(&ticket, known_block, &[reward_key]));
+        assert!(is_claimable(&ticket, known_block, &[reward_key], &-Fr::ONE));
         // A reward key the wallet lost cannot spend the reward note.
-        assert!(!is_claimable(&ticket, known_block, &[]));
+        assert!(!is_claimable(&ticket, known_block, &[], &-Fr::ONE));
         // An anchor block off this branch makes the claim invalid.
-        assert!(!is_claimable(&ticket, |_| false, &[reward_key]));
+        assert!(!is_claimable(&ticket, |_| false, &[reward_key], &-Fr::ONE));
+    }
+
+    #[test]
+    fn a_ticket_must_be_strictly_below_the_current_reward_target() {
+        let mut ticket = winning_ticket(10);
+        ticket.claim.nonce = Fr::ONE;
+        let keys = [ticket.claim.public_key];
+        let value = *ticket.claim.get_puzzle_ticket().as_fr();
+        let claimable = |target| is_claimable(&ticket, |_| true, &keys, &target);
+
+        assert!(claimable(value + Fr::from(2u64)));
+        assert!(!claimable(value));
+        assert!(claimable(value + Fr::ONE));
+    }
+
+    #[test]
+    fn mark_pending_keeps_skipped_and_capped_tickets_in_ready_order() {
+        let mut state = PoWServiceState {
+            ready_to_claim: vec![winning_ticket(10), winning_ticket(11), winning_ticket(12)],
+            ..Default::default()
+        };
+        // The first ticket was skipped and the batch only fit the second.
+        let submitted = [state.ready_to_claim[1].claim.clone()];
+        state.mark_pending(&submitted);
+
+        let slots = |tickets: &[WinningTicket]| {
+            tickets
+                .iter()
+                .map(|ticket| ticket.block_slot)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(slots(&state.pending_to_claim), [Slot::new(11)]);
+        assert_eq!(slots(&state.ready_to_claim), [Slot::new(10), Slot::new(12)]);
     }
 
     #[test]
