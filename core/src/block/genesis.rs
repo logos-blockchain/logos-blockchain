@@ -1325,7 +1325,7 @@ mod tests {
     use core::num::NonZero;
 
     use lb_groth16::{AdditiveGroup as _, Fr};
-    use lb_key_management_system_keys::keys::{Ed25519PublicKey, ZkPublicKey};
+    use lb_key_management_system_keys::keys::{Ed25519Key, ZkPublicKey};
     use num_bigint::BigUint;
 
     use super::*;
@@ -1410,7 +1410,7 @@ mod tests {
             zk_id: ZkPublicKey::from(BigUint::from(u64::from(id) + 1)),
             note_pk: ZkPublicKey::from(BigUint::from(u64::from(id) + 1)),
             note_stake_pk: ZkPublicKey::from(BigUint::from(u64::from(id) + 1)),
-            provider_id: ProviderId(Ed25519PublicKey::from_bytes(&[1; 32]).unwrap()),
+            provider_id: ProviderId(Ed25519Key::from_bytes(&[1; _]).public_key()),
             locators: "/ip4/1.1.1.1/udp/3000".parse::<Locator>().unwrap().into(),
         }
     }

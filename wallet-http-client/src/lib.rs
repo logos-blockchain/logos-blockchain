@@ -85,7 +85,11 @@ mod tests {
     use super::*;
 
     fn get_ordered_hex_array() -> [u8; 32] {
-        std::array::from_fn(|i| (i % 16) as u8)
+        let mut array = [0; 32];
+        for (byte, value) in array.iter_mut().zip((0..16).cycle()) {
+            *byte = value;
+        }
+        array
     }
 
     fn get_wallet_address() -> ZkPublicKey {

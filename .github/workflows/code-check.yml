@@ -75,6 +75,8 @@ jobs:
           persist-credentials: false
       - name: Run workspace dependency policies check
         run: scripts/check-workspace-dependency-policies.sh
+      - name: Check that no crate builds for targets that are not 64-bit
+        run: scripts/check-target-guard.sh
 
   zizmor:
     name: Check workflows with zizmor
@@ -107,7 +109,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-machete
-        run: cargo install cargo-machete --locked --version 0.8.0
+        uses: taiki-e/install-action@13608cbb45b01feb47ef444ab1a42dc41ad56f1a # Version 2.79.11
+        with:
+          tool: cargo-machete@0.10.1
       - name: Run cargo-machete
         run: cargo machete --with-metadata
 

@@ -51,12 +51,12 @@ impl WalletConfig {
         }
 
         let base_allocation = total_funds / user_count_u64;
-        let remainder = (total_funds % user_count_u64) as usize;
+        let remainder = total_funds % user_count_u64;
 
-        let accounts = (0..user_count)
+        let accounts = (0..user_count_u64)
             .map(|idx| {
                 WalletAccount::deterministic(
-                    idx as u64,
+                    idx,
                     allocation_for(idx, base_allocation, remainder),
                     false,
                 )
@@ -99,7 +99,7 @@ impl WalletConfig {
     }
 }
 
-fn allocation_for(index: usize, base_allocation: u64, remainder: usize) -> u64 {
+fn allocation_for(index: u64, base_allocation: u64, remainder: u64) -> u64 {
     base_allocation + u64::from(index < remainder)
 }
 

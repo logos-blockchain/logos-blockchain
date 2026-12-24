@@ -184,7 +184,7 @@ mod tests {
 
     use lb_cryptarchia_engine::State::{Bootstrapping, Online};
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::PositiveU32Ratio;
     use time::OffsetDateTime;
 
     use super::*;
@@ -208,13 +208,14 @@ mod tests {
         let mut config = ledger_config(NonZero::<u32>::MIN);
         config.consensus_config = lb_cryptarchia_engine::Config::new(
             security_param,
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
             NonZero::new(finality_window).unwrap(),
             0,
-            1f64.try_into().expect("1 > 0"),
+            PositiveU32Ratio::ONE,
             NonZero::<u32>::MIN,
             0,
-        );
+        )
+        .unwrap();
         config
     }
 

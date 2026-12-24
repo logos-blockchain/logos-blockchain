@@ -866,10 +866,12 @@ where
 }
 
 fn current_timestamp_millis() -> u64 {
-    SystemTime::now()
+    let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_millis() as u64
+        .as_millis();
+    u64::try_from(millis)
+        .expect("Milliseconds since the Unix epoch fit a u64 for 500 million years.")
 }
 
 fn log_retired_items(count: usize, cause: &str, pending_items: usize) {

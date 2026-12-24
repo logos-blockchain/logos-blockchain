@@ -49,6 +49,7 @@ use crate::{
         unregister_system_monitor_output_file,
     },
     env as tf_env,
+    http_client::PROVING_REQUEST_TIMEOUT,
     snapshot::NODE_DB_FOLDER,
 };
 
@@ -733,6 +734,7 @@ fn build_run_config(config: Config, deployment_settings: &DeploymentSettings) ->
         api: api::serde::Config {
             backend: api::serde::AxumBackendSettings {
                 listen_address: config.api_config.address,
+                timeout: PROVING_REQUEST_TIMEOUT,
                 max_concurrent_requests: 1000,
                 ..Default::default()
             },
@@ -847,7 +849,7 @@ fn build_cryptarchia_user_config(
                 },
                 tip_poll: network::TipPollConfig::default(),
             },
-            seen_items_subscription_channel_size: NonZeroU64::new(64)
+            seen_items_subscription_channel_size: NonZeroUsize::new(64)
                 .expect("received proposals buffer must be non-zero"),
         },
         service: ServiceConfig {

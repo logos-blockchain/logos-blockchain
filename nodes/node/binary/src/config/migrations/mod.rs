@@ -125,7 +125,7 @@ pub const MIGRATIONS: &[Migration] = &[
 ];
 
 /// Upgrades `config` to the format of this build and takes its `version` out.
-/// Returns the version it was in if a migration changed it.
+/// Returns the version it was in unless it already was this build's.
 pub fn upgrade(config: &mut Value, keystore: Option<&Keystore>) -> Result<Option<ConfigVersion>> {
     let current = ConfigVersion::current();
     let from = match config.as_mapping_mut().and_then(|c| c.remove(VERSION_KEY)) {
@@ -140,12 +140,11 @@ pub fn upgrade(config: &mut Value, keystore: Option<&Keystore>) -> Result<Option
             "the config was written by a newer node, {from}; this one is {current}"
         ));
     }
-    let original = config.clone();
     for migration in pending(MIGRATIONS, from, current) {
         (migration.migrate)(config, keystore)
             .with_context(|| format!("upgrading the config from {from} to {}", migration.to))?;
     }
-    Ok((*config != original).then_some(from))
+    Ok((from != current).then_some(from))
 }
 
 /// The migrations that bring a config of version `from` to `current`: those
@@ -220,6 +219,31 @@ mod tests {
     }
 
     #[test]
+    fn an_upgrade_keeps_existing_backups_and_the_keystore_secrets_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("user_config.yaml");
+        let (_, keystore) = FIXTURE.split_once("\n---\n").unwrap();
+        let config = "kms:\n  keystore: custom-keystore.yaml\n";
+        std::fs::write(&path, config).unwrap();
+        let keystore_path = dir.path().join("custom-keystore.yaml");
+        std::fs::write(&keystore_path, keystore).unwrap();
+        rustix::fs::chmod(&keystore_path, Mode::RUSR | Mode::WUSR).unwrap();
+        let taken = dir.path().join("user_config.yaml.0.3.2.bak");
+        std::fs::write(&taken, "taken").unwrap();
+
+        UserConfig::load(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("version: {}\n{config}", ConfigVersion::current())
+        );
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "taken");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("user_config.yaml.0.3.2.bak.1")).unwrap(),
+            config
+        );
+    }
+
+    #[test]
     fn a_0_4_2_config_loses_the_state_recording_interval() {
         let standalone = include_str!("../../../../standalone-node-config.yaml");
         let force_bootstrap = "      force_bootstrap: false\n";
@@ -262,12 +286,14 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        std::fs::copy(standalone, &path).unwrap();
-        UserConfig::load(&path).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
+        let current = format!(
+            "version: {}\n{}",
+            ConfigVersion::current(),
             std::fs::read_to_string(standalone).unwrap()
         );
+        std::fs::write(&path, &current).unwrap();
+        UserConfig::load(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

@@ -49,7 +49,7 @@ pub fn assemble_block<Tx>(
     schedule_fingerprint: ForkFingerprint,
     uncles: Uncles,
     txs: BlockTransactions<Tx>,
-    max_transactions_size: u32,
+    max_transactions_size: usize,
     private: LeaderPrivate,
 ) -> Result<Block<Tx>, Error>
 where
@@ -152,7 +152,7 @@ mod tests {
             schedule_fingerprint,
             Uncles::empty(),
             txs,
-            u32::MAX,
+            usize::MAX,
             private,
         )
         .unwrap();
@@ -190,7 +190,7 @@ mod tests {
             schedule_fingerprint,
             Uncles::empty(),
             BlockTransactions::<SignedOps<Preverified, StandardMode>>::empty(),
-            u32::MAX,
+            usize::MAX,
             LeaderPrivate::new(public, wallet, msg, reward.value),
         )
         .unwrap();

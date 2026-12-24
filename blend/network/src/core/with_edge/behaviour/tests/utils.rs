@@ -12,7 +12,7 @@ use futures::StreamExt as _;
 use lb_blend_membership::{Membership, Node};
 use lb_blend_message::encap::MessageLayout;
 use lb_blend_primitives::time::RoundClock;
-use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+use lb_key_management_system_keys::keys::Ed25519Key;
 use lb_libp2p::SwarmEvent;
 use libp2p::{Multiaddr, PeerId, Stream, Swarm};
 use libp2p_stream::Behaviour as StreamBehaviour;
@@ -30,12 +30,12 @@ pub type TestBehaviour = Behaviour<TestProofsVerifier>;
 
 pub struct BehaviourBuilder {
     core_peer_ids: Vec<PeerId>,
-    max_incoming_connections: Option<usize>,
-    accepts_per_round: Option<NonZeroU64>,
+    max_incoming_connections: Option<NonZeroUsize>,
+    accepts_per_round: Option<NonZeroUsize>,
     round_duration_in_seconds: Option<NonZeroU64>,
     timeout: Option<Duration>,
     minimum_network_size: Option<NonZeroUsize>,
-    num_blend_layers: Option<NonZeroU64>,
+    num_blend_layers: Option<NonZeroUsize>,
     proofs_verifier: TestProofsVerifier,
 }
 
@@ -59,13 +59,13 @@ impl BehaviourBuilder {
         self
     }
 
-    pub fn with_num_blend_layers(mut self, num_blend_layers: u64) -> Self {
+    pub fn with_num_blend_layers(mut self, num_blend_layers: usize) -> Self {
         self.num_blend_layers = Some(num_blend_layers.try_into().unwrap());
         self
     }
 
     pub fn with_max_incoming_connections(mut self, max_incoming_connections: usize) -> Self {
-        self.max_incoming_connections = Some(max_incoming_connections);
+        self.max_incoming_connections = Some(max_incoming_connections.try_into().unwrap());
         self
     }
 
@@ -74,7 +74,7 @@ impl BehaviourBuilder {
         self
     }
 
-    pub fn with_accepts_per_round(mut self, accepts_per_round: NonZeroU64) -> Self {
+    pub fn with_accepts_per_round(mut self, accepts_per_round: NonZeroUsize) -> Self {
         self.accepts_per_round = Some(accepts_per_round);
         self
     }
@@ -96,8 +96,7 @@ impl BehaviourBuilder {
                 .map(|edge_peer_id| Node {
                     address: Multiaddr::empty(),
                     id: edge_peer_id,
-                    public_key: Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE])
-                        .unwrap(),
+                    public_key: Ed25519Key::from_bytes(&[1; _]).public_key(),
                 })
                 .collect::<Vec<_>>()
                 .as_ref(),
@@ -115,10 +114,12 @@ impl BehaviourBuilder {
             pending_poq_verifications: PendingPoQVerifications::new(),
             connection_timeout: self.timeout.unwrap_or(Duration::from_secs(1)),
             upgraded_edge_peers: HashSet::new(),
-            max_incoming_connections: self.max_incoming_connections.unwrap_or(100),
+            max_incoming_connections: self
+                .max_incoming_connections
+                .unwrap_or(NonZeroUsize::new(100).unwrap()),
             accept_share: RoundShare::new(
                 self.accepts_per_round
-                    .unwrap_or(NonZeroU64::new(1_000).unwrap()),
+                    .unwrap_or(NonZeroUsize::new(1_000).unwrap()),
                 round_clock.current_round(),
             ),
             round_clock,

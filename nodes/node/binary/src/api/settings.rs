@@ -1,13 +1,12 @@
 use std::{net::SocketAddr, str::FromStr, time::Duration};
 
 use axum::http::HeaderValue;
-use lb_api_common::default_max_body_size;
 use lb_core::{era::ForkDigest, mantle::transactions::genesis_tx::ChainId};
 use url::{Host, Url};
 
-/// Configuration for the Http Server
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-#[serde_with::serde_as]
+/// Configuration for the Http Server, built from the node's API
+/// configuration.
+#[derive(Debug, Clone)]
 pub struct AxumBackendSettings {
     /// The chain this node runs on.
     ///
@@ -29,15 +28,11 @@ pub struct AxumBackendSettings {
     /// Host names this server answers to, on top of `localhost` and any IP
     /// address. A request for any other name is refused.
     pub allowed_hosts: Vec<HostName>,
-    /// Timeout for API requests in seconds (default: 30)
-    #[serde_as(as = "serde_with::DurationSeconds<u64>")]
-    #[serde(default = "default_timeout")]
+    /// Timeout for API requests.
     pub timeout: Duration,
-    /// Maximum request body size in bytes (default: 10MB)
-    #[serde(default = "default_max_body_size")]
+    /// Maximum request body size in bytes.
     pub max_body_size: usize,
     /// Maximum number of concurrent requests
-    #[serde(default = "default_max_concurrent_requests")]
     pub max_concurrent_requests: usize,
 }
 
@@ -133,14 +128,6 @@ impl From<HostName> for String {
     fn from(name: HostName) -> Self {
         name.0
     }
-}
-
-const fn default_timeout() -> Duration {
-    Duration::from_secs(30)
-}
-
-const fn default_max_concurrent_requests() -> usize {
-    500
 }
 
 #[cfg(test)]

@@ -57,10 +57,14 @@ use tokio::time::timeout;
 /// builds and publishes that claim, and a retry queues another one behind it.
 const POW_CLAIM_TIMEOUT: Duration = Duration::from_mins(2);
 
-/// How long a ZK channel deposit takes to prepare: the node proves the deposit
-/// and its funding before it answers, which on a small CI runner busy with the
-/// nodes of the test outlasts the timeout of the other requests.
-const ZK_CHANNEL_DEPOSIT_TIMEOUT: Duration = Duration::from_mins(2);
+/// How long a request may take when the node proves a transaction before it
+/// answers. On a small CI runner busy with the nodes of the test, this outlasts
+/// the timeout of the other requests.
+pub const PROVING_REQUEST_TIMEOUT: Duration = Duration::from_mins(2);
+
+/// Like [`PROVING_REQUEST_TIMEOUT`], for a request that usually takes a single
+/// proof.
+const SINGLE_PROOF_REQUEST_TIMEOUT: Duration = Duration::from_mins(1);
 
 #[derive(Clone)]
 pub struct NodeHttpClient {
@@ -295,13 +299,13 @@ impl NodeHttpClient {
         &self,
         body: WalletTransferFundsRequestBody,
     ) -> Result<WalletPrepareTransferResponseBody, Error> {
-        let response = self
-            .with_timeout(
-                "Prepare transfer funds request",
-                self.http_client
-                    .prepare_transfer_funds(self.base_url.clone(), body),
-            )
-            .await?;
+        let response = Self::with_timeout_of(
+            "Prepare transfer funds request",
+            SINGLE_PROOF_REQUEST_TIMEOUT,
+            self.http_client
+                .prepare_transfer_funds(self.base_url.clone(), body),
+        )
+        .await?;
         self.submit_transaction(&response.transaction).await?;
         Ok(response)
     }
@@ -310,8 +314,9 @@ impl NodeHttpClient {
         &self,
         body: WalletFundRequestBody,
     ) -> Result<WalletFundResponseBody, Error> {
-        self.with_timeout(
+        Self::with_timeout_of(
             "Fund transaction request",
+            SINGLE_PROOF_REQUEST_TIMEOUT,
             self.http_client.fund_tx(self.base_url.clone(), body),
         )
         .await
@@ -321,8 +326,9 @@ impl NodeHttpClient {
         &self,
         body: ChannelStepRequestBody,
     ) -> Result<ChannelStepResponseBody, Error> {
-        self.with_timeout(
+        Self::with_timeout_of(
             "Channel step request",
+            PROVING_REQUEST_TIMEOUT,
             self.http_client.channel_step(self.base_url.clone(), body),
         )
         .await
@@ -345,7 +351,7 @@ impl NodeHttpClient {
     ) -> Result<ZkChannelPrepareDepositResponseBody, Error> {
         Self::with_timeout_of(
             "Prepare ZK channel deposit request",
-            ZK_CHANNEL_DEPOSIT_TIMEOUT,
+            PROVING_REQUEST_TIMEOUT,
             self.http_client
                 .prepare_zk_channel_deposit(self.base_url.clone(), body),
         )
@@ -356,8 +362,9 @@ impl NodeHttpClient {
         &self,
         body: ChannelWithdrawRequestBody,
     ) -> Result<ChannelWithdrawResponseBody, Error> {
-        self.with_timeout(
+        Self::with_timeout_of(
             "Channel withdraw request",
+            PROVING_REQUEST_TIMEOUT,
             self.http_client
                 .channel_withdraw(self.base_url.clone(), body),
         )
@@ -384,8 +391,9 @@ impl NodeHttpClient {
         &self,
         declaration: &DeclarationRequest,
     ) -> Result<SdpSubmission, Error> {
-        self.with_timeout(
+        Self::with_timeout_of(
             "SDP declaration request",
+            PROVING_REQUEST_TIMEOUT,
             self.http_client
                 .post_declaration(self.base_url.clone(), declaration),
         )
@@ -399,8 +407,9 @@ impl NodeHttpClient {
     ) -> Result<SdpSubmission, Error> {
         let request_url = Self::join_path(&self.base_url, SDP_POST_WITHDRAWAL)?;
 
-        self.with_timeout(
+        Self::with_timeout_of(
             "SDP withdrawal request",
+            PROVING_REQUEST_TIMEOUT,
             self.http_client.post(request_url, &declaration_id),
         )
         .await

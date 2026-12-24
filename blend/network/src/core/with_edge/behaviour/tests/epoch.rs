@@ -2,7 +2,7 @@ use core::time::Duration;
 
 use futures::StreamExt as _;
 use lb_blend_membership::{Membership, Node};
-use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+use lb_key_management_system_keys::keys::Ed25519Key;
 use lb_libp2p::SwarmEvent;
 use libp2p::{Multiaddr, PeerId};
 use libp2p_stream::Behaviour as StreamBehaviour;
@@ -40,7 +40,7 @@ async fn start_new_epoch_closes_all_edge_connections() {
     let new_membership = Membership::new_without_local(&[Node {
         address: Multiaddr::empty(),
         id: core_membership_peer,
-        public_key: Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        public_key: Ed25519Key::from_bytes(&[1; _]).public_key(),
     }]);
     blend_swarm.behaviour_mut().start_new_epoch(
         (new_membership, 0.into()),
@@ -118,7 +118,7 @@ async fn epoch_transition_updates_membership_for_new_connections() {
     let new_membership = Membership::new_without_local(&[Node {
         address: Multiaddr::empty(),
         id: other_core_peer,
-        public_key: Ed25519PublicKey::from_bytes(&[1; _]).unwrap(),
+        public_key: Ed25519Key::from_bytes(&[1; _]).public_key(),
     }]);
     blend_swarm.behaviour_mut().start_new_epoch(
         (new_membership, 0.into()),

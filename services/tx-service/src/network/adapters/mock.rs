@@ -22,7 +22,7 @@ const LOG_TARGET: &str = mempool::network::ROOT;
 /// The mock message carrying `tx`: its canonical encoding, hex-encoded in
 /// the payload.
 #[must_use]
-pub fn mock_message(tx: &Ops, timestamp: usize) -> MockMessage {
+pub fn mock_message(tx: &Ops, timestamp: u64) -> MockMessage {
     MockMessage {
         payload: hex::encode(tx.encode_to_vec()),
         content_topic: MOCK_TX_CONTENT_TOPIC,

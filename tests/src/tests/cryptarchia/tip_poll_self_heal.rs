@@ -26,11 +26,12 @@
 use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use futures::stream::{self, StreamExt as _};
+use lb_blend_primitives::time::RoundCount;
 use lb_core::sdp::ServiceType;
 use lb_key_management_system_service::keys::{Ed25519Key, Key};
 use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
 use lb_testing_framework::{DeploymentBuilder, LbcEnv, TopologyConfig as TfTopologyConfig};
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::{
         key_id_for_preload_backend,
@@ -98,18 +99,17 @@ fn config(mut config: RunConfig) -> RunConfig {
                 .core
                 .scheduler
                 .delayer
-                .maximum_release_delay_in_rounds = 1.try_into().unwrap();
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
             // Fast block production to speed up the test
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // Below the minimum network size, Blend broadcasts proposals
             // directly instead of running in edge mode.
-            let minimum_network_size =
-                NonZeroU64::from(parameters.blend.common.minimum_network_size);
+            let minimum_network_size = parameters.blend.common.minimum_network_size.inner();
             assert!(
-                minimum_network_size.get() <= NODE_COUNT.try_into().unwrap(),
+                minimum_network_size.get() <= NODE_COUNT,
                 "edge mode needs {minimum_network_size} declared Blend nodes, more than the \
                  cluster's {NODE_COUNT}",
             );

@@ -1,4 +1,6 @@
-use core::num::NonZeroU64;
+use core::num::{NonZeroU64, NonZeroUsize};
+
+use lb_blend::primitives::time::RoundCount;
 
 mod derived;
 pub use self::derived::RuntimeComponents;
@@ -19,18 +21,23 @@ pub use self::timing::EraTimingSettings;
 /// `T_M = ß · (η + ∆max) + η`
 #[must_use]
 pub const fn max_data_message_delay_in_rounds(
-    num_blend_layers: NonZeroU64,
-    max_blend_delay_in_rounds: NonZeroU64,
-    network_absorption_in_rounds: NonZeroU64,
-) -> NonZeroU64 {
+    num_blend_layers: NonZeroUsize,
+    max_blend_delay_in_rounds: RoundCount,
+    network_absorption_in_rounds: RoundCount,
+) -> RoundCount {
     let blend_node_rounds = network_absorption_in_rounds
+        .get()
         .checked_add(max_blend_delay_in_rounds.get())
         .expect("The rounds each blend node adds fit a `u64`.");
-    num_blend_layers
+    let traversal_rounds = (num_blend_layers.get() as u64)
         .checked_mul(blend_node_rounds)
         .expect("The rounds the blend nodes add fit a `u64`.")
         .checked_add(network_absorption_in_rounds.get())
-        .expect("The message traversal time fits a `u64`.")
+        .expect("The message traversal time fits a `u64`.");
+    RoundCount::new(
+        NonZeroU64::new(traversal_rounds)
+            .expect("The network absorption makes the message traversal time non-zero."),
+    )
 }
 
 /// `T_M − η`: the delivery deadline, in rounds.
@@ -40,17 +47,17 @@ pub const fn max_data_message_delay_in_rounds(
 /// to broadcast the payload directly.
 #[must_use]
 pub const fn delivery_deadline_in_rounds(
-    num_blend_layers: NonZeroU64,
-    max_blend_delay_in_rounds: NonZeroU64,
-    network_absorption_in_rounds: NonZeroU64,
-) -> NonZeroU64 {
+    num_blend_layers: NonZeroUsize,
+    max_blend_delay_in_rounds: RoundCount,
+    network_absorption_in_rounds: RoundCount,
+) -> RoundCount {
     let message_traversal = max_data_message_delay_in_rounds(
         num_blend_layers,
         max_blend_delay_in_rounds,
         network_absorption_in_rounds,
     );
     match NonZeroU64::new(message_traversal.get() - network_absorption_in_rounds.get()) {
-        Some(deadline) => deadline,
+        Some(deadline) => RoundCount::new(deadline),
         // Not `expect`, to keep this a `const fn`.
         None => {
             panic!("`T_M` exceeds `network_absorption_in_rounds` by the rounds of the blend nodes.")
@@ -60,7 +67,9 @@ pub const fn delivery_deadline_in_rounds(
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU64;
+    use core::num::{NonZeroU64, NonZeroUsize};
+
+    use lb_blend::primitives::time::RoundCount;
 
     use super::{delivery_deadline_in_rounds, max_data_message_delay_in_rounds};
 
@@ -70,9 +79,9 @@ mod tests {
     fn the_traversal_time_is_17_rounds_at_the_reference_parameters() {
         assert_eq!(
             max_data_message_delay_in_rounds(
-                NonZeroU64::new(3).unwrap(),
-                NonZeroU64::new(3).unwrap(),
-                NonZeroU64::new(2).unwrap(),
+                NonZeroUsize::new(3).unwrap(),
+                RoundCount::new(NonZeroU64::new(3).unwrap()),
+                RoundCount::new(NonZeroU64::new(2).unwrap()),
             )
             .get(),
             17
@@ -85,9 +94,9 @@ mod tests {
     fn the_traversal_time_is_5_rounds_at_the_testnet_parameters() {
         assert_eq!(
             max_data_message_delay_in_rounds(
-                NonZeroU64::new(1).unwrap(),
-                NonZeroU64::new(1).unwrap(),
-                NonZeroU64::new(2).unwrap(),
+                NonZeroUsize::new(1).unwrap(),
+                RoundCount::new(NonZeroU64::new(1).unwrap()),
+                RoundCount::new(NonZeroU64::new(2).unwrap()),
             )
             .get(),
             5
@@ -99,9 +108,9 @@ mod tests {
     fn the_delivery_deadline_is_15_rounds_at_the_reference_parameters() {
         assert_eq!(
             delivery_deadline_in_rounds(
-                NonZeroU64::new(3).unwrap(),
-                NonZeroU64::new(3).unwrap(),
-                NonZeroU64::new(2).unwrap(),
+                NonZeroUsize::new(3).unwrap(),
+                RoundCount::new(NonZeroU64::new(3).unwrap()),
+                RoundCount::new(NonZeroU64::new(2).unwrap()),
             )
             .get(),
             15
@@ -113,9 +122,9 @@ mod tests {
     fn the_delivery_deadline_is_3_rounds_at_the_testnet_parameters() {
         assert_eq!(
             delivery_deadline_in_rounds(
-                NonZeroU64::new(1).unwrap(),
-                NonZeroU64::new(1).unwrap(),
-                NonZeroU64::new(2).unwrap(),
+                NonZeroUsize::new(1).unwrap(),
+                RoundCount::new(NonZeroU64::new(1).unwrap()),
+                RoundCount::new(NonZeroU64::new(2).unwrap()),
             )
             .get(),
             3

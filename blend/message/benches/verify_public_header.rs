@@ -18,7 +18,7 @@
 //! proof crates. Proving happens once up front, so expect a short idle period
 //! before the first benchmark.
 
-use std::sync::LazyLock;
+use std::{num::NonZeroUsize, sync::LazyLock};
 
 use divan::counter::ItemsCount;
 use lb_blend_crypto::{ZkHash, merkle::MerkleTree};
@@ -46,7 +46,7 @@ use logos_blockchain_blend_message::{
 
 /// Number of blending headers every wire message carries. Deployment
 /// configurations currently use a single layer.
-const NUM_BLEND_LAYERS: usize = 1;
+const NUM_BLEND_LAYERS: NonZeroUsize = NonZeroUsize::MIN;
 
 /// The size the payload body is padded to: the largest block proposal of an
 /// era that allows four uncles, so the signed message has its production size.

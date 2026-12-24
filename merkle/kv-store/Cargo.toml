@@ -20,6 +20,10 @@ bytes     = { workspace = true }
 rocksdb   = { features = ["bindgen-runtime"], optional = true, workspace = true }
 thiserror = { workspace = true }
 
+# Fails the build on targets that are not 64-bit.
+[target.'cfg(not(target_pointer_width = "64"))'.dependencies]
+lb-target-guard = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 

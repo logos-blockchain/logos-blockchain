@@ -585,11 +585,11 @@ mod tests {
         },
         proofs::leader_proof::test_utils::note_set_leader_inputs,
     };
-    use lb_cryptarchia_engine::Config;
+    use lb_cryptarchia_engine::{Config, SlotActivationCoeff};
     use lb_groth16::{AdditiveGroup as _, Fr};
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_storage_service::{StorageMsg, StorageService, rocksdb::RocksBackendSettings};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::PositiveU32Ratio;
     use overwatch::{
         derive_services,
         overwatch::{OverwatchRunner, Shutdown},
@@ -848,7 +848,7 @@ mod tests {
             let cryptarchia = Self::new_cryptarchia(
                 HeaderId::from([0; 32]),
                 Slot::genesis(),
-                ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
+                SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
             );
             let proof = Self::make_test_proof();
             let provider = BlockProvider::new(
@@ -986,7 +986,7 @@ mod tests {
                 Uncles::empty(),
                 self.proof.clone(),
                 BlockTransactions::empty(),
-                u32::MAX,
+                usize::MAX,
             )
             .ok()
         }
@@ -1072,7 +1072,7 @@ mod tests {
                 while let Some(res) = &stream.next().await {
                     if let Ok(bytes) = &res {
                         let block: Block<SignedOps<Unverified, StandardMode>> =
-                            Block::decode_all(bytes, &(u8::MAX, u32::MAX, (u16::MAX, u32::MAX)))
+                            Block::decode_all(bytes, &(u8::MAX, usize::MAX, (u16::MAX, u32::MAX)))
                                 .unwrap();
                         blocks.push(block.header().id());
                     } else {
@@ -1119,7 +1119,7 @@ mod tests {
                         Some(Ok(bytes)) => {
                             let block = Block::<Ops>::decode_all(
                                 &bytes,
-                                &(u8::MAX, u32::MAX, (u16::MAX, u32::MAX)),
+                                &(u8::MAX, usize::MAX, (u16::MAX, u32::MAX)),
                             )
                             .unwrap();
                             (
@@ -1156,20 +1156,23 @@ mod tests {
         fn new_cryptarchia(
             lib: HeaderId,
             lib_slot: Slot,
-            slot_activation_coeff: ProperFraction,
+            slot_activation_coeff: SlotActivationCoeff,
         ) -> lb_cryptarchia_engine::Cryptarchia<HeaderId> {
             <lb_cryptarchia_engine::Cryptarchia<_>>::from_lib(
                 lib,
                 lib,
-                crate::tests::single_consensus_era(Config::new(
-                    NonZero::new(1).unwrap(),
-                    slot_activation_coeff,
-                    NonZero::new(1).unwrap(),
-                    1,
-                    1f64.try_into().expect("1 > 0"),
-                    12.try_into().unwrap(),
-                    4,
-                )),
+                crate::tests::single_consensus_era(
+                    Config::new(
+                        NonZero::new(1).unwrap(),
+                        slot_activation_coeff,
+                        NonZero::new(1).unwrap(),
+                        1,
+                        PositiveU32Ratio::ONE,
+                        12.try_into().unwrap(),
+                        4,
+                    )
+                    .unwrap(),
+                ),
                 lb_cryptarchia_engine::State::Bootstrapping,
                 lib_slot,
                 0,

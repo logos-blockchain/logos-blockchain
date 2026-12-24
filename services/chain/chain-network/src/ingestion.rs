@@ -970,7 +970,7 @@ mod tests {
         one_era().map(|_| BlockLimits {
             max_uncles: u8::MAX,
             max_transactions: u16::MAX,
-            max_transactions_size: u32::MAX,
+            max_transactions_size: usize::MAX,
         })
     }
 

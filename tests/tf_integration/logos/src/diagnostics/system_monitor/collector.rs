@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use lb_utils::num::RoundingFrom as _;
 use sysinfo::{DiskRefreshKind, Disks, ProcessesToUpdate, RefreshKind, System};
 use time::OffsetDateTime;
 
@@ -57,7 +58,8 @@ impl SystemCollector {
                 load1,
                 load5,
                 load15,
-                norm_load1: load1.and_then(|value| finite_f64(value / logical_cpus as f64)),
+                norm_load1: load1
+                    .and_then(|value| finite_f64(value / f64::rounding_from(logical_cpus))),
                 memory_used_bytes: Some(self.system.used_memory()),
                 memory_total_bytes: Some(self.system.total_memory()),
                 swap_used_bytes: Some(self.system.used_swap()),

@@ -35,7 +35,7 @@ pub struct BlockLimits {
     pub max_transactions: u16,
     /// The most bytes a block's transactions may take in their canonical
     /// encoding, their count aside. Not the size of the whole block.
-    pub max_transactions_size: u32,
+    pub max_transactions_size: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -210,7 +210,7 @@ where
     /// era allows the block's transactions, then the context of its
     /// transactions: the most transactions that era allows, with the
     /// transactions' own context.
-    type Context = (u8, u32, (u16, Tx::Context));
+    type Context = (u8, usize, (u16, Tx::Context));
 
     fn decode<'input>(
         input: &'input [u8],
@@ -279,7 +279,7 @@ impl<Tx> Block<Tx> {
         uncles: Uncles,
         proof_of_leadership: Groth16LeaderProof,
         transactions: BlockTransactions<Tx>,
-        max_transactions_size: u32,
+        max_transactions_size: usize,
     ) -> Result<Self, Error>
     where
         Tx: Hashable<Hash = TxHash> + StorageSize,
@@ -334,17 +334,13 @@ impl<Tx> Block<Tx> {
         Header::CANONICAL_ENCODED_SIZE
             + Uncles::max_encoded_size(limits.max_uncles)
             + size_of::<u16>()
-            + limits.max_transactions_size as usize
+            + limits.max_transactions_size
     }
 
-    pub fn validate_total_transactions_size(
-        transactions: &[Tx],
-        max_transactions_size: u32,
-    ) -> Result<usize, Error>
+    pub fn validate_total_transactions_size(transactions: &[Tx], max: usize) -> Result<usize, Error>
     where
         Tx: Hashable<Hash = TxHash> + StorageSize,
     {
-        let max = max_transactions_size as usize;
         let mut total = 0usize;
 
         for item in transactions {
@@ -467,7 +463,7 @@ mod tests {
     /// The most transactions the tests' blocks may hold.
     pub const TEST_MAX_TRANSACTIONS: u16 = 1024;
     /// The most bytes the tests' blocks' transactions may take.
-    pub const TEST_MAX_TRANSACTIONS_SIZE: u32 = 2 * 1024 * 1024;
+    pub const TEST_MAX_TRANSACTIONS_SIZE: usize = 2 * 1024 * 1024;
     /// The schedule fingerprint the tests' blocks carry.
     pub const TEST_SCHEDULE_FINGERPRINT: ForkFingerprint = ForkFingerprint::new([0x88, 0x99]);
 
@@ -658,9 +654,9 @@ mod tests {
         )
         .expect("Valid block should be created");
 
-        let transactions: BlockTransactions<TestMantleTx<{ TEST_MAX_TRANSACTIONS_SIZE as usize }>> =
+        let transactions: BlockTransactions<TestMantleTx<TEST_MAX_TRANSACTIONS_SIZE>> =
             BlockTransactions::try_new(
-                vec![TestMantleTx::<{ TEST_MAX_TRANSACTIONS_SIZE as usize }>],
+                vec![TestMantleTx::<TEST_MAX_TRANSACTIONS_SIZE>],
                 TEST_MAX_TRANSACTIONS,
             )
             .unwrap();
@@ -675,13 +671,12 @@ mod tests {
         )
         .expect("Valid block should be created");
 
-        let oversized: BlockTransactions<
-            TestMantleTx<{ TEST_MAX_TRANSACTIONS_SIZE as usize + 1 }>,
-        > = BlockTransactions::try_new(
-            vec![TestMantleTx::<{ TEST_MAX_TRANSACTIONS_SIZE as usize + 1 }>],
-            TEST_MAX_TRANSACTIONS,
-        )
-        .unwrap();
+        let oversized: BlockTransactions<TestMantleTx<{ TEST_MAX_TRANSACTIONS_SIZE + 1 }>> =
+            BlockTransactions::try_new(
+                vec![TestMantleTx::<{ TEST_MAX_TRANSACTIONS_SIZE + 1 }>],
+                TEST_MAX_TRANSACTIONS,
+            )
+            .unwrap();
         let invalid_transaction_inputs_result = Block::create(
             parent_block,
             slot,
@@ -697,8 +692,8 @@ mod tests {
 
         match error {
             Error::ContentTooBig { size, max } => {
-                assert_eq!(size, TEST_MAX_TRANSACTIONS_SIZE as usize + 1);
-                assert_eq!(max, TEST_MAX_TRANSACTIONS_SIZE as usize);
+                assert_eq!(size, TEST_MAX_TRANSACTIONS_SIZE + 1);
+                assert_eq!(max, TEST_MAX_TRANSACTIONS_SIZE);
             }
             other => panic!("unexpected error: {other:?}"),
         }

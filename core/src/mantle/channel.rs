@@ -463,7 +463,8 @@ impl ChannelData {
             .filter(|_| is_timed_out)
             .or(timeframe_elapsed)
             .map_or(self.tip_sequencer, |slot| {
-                ((tip_sequencer + slot) % num_sequencers) as u16
+                ChannelKeyIndex::try_from((tip_sequencer + slot) % num_sequencers)
+                    .expect("An index below the number of keys is a key index.")
             });
 
         // Starting slot mirrors the same priority.

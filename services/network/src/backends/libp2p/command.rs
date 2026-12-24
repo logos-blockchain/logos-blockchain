@@ -37,7 +37,7 @@ pub enum Command {
 #[derive(Debug)]
 pub struct Dial {
     pub addr: Multiaddr,
-    pub retry_count: usize,
+    pub retry_count: u32,
     pub result_sender: oneshot::Sender<Result<PeerId, lb_libp2p::DialError>>,
 }
 

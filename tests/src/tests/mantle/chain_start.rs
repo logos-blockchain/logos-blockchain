@@ -6,7 +6,7 @@ use lb_testing_framework::{
     DeploymentBuilder, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::deployment::NodeBinaryProfile, ensure_node_binary_built,
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::manual_cluster::{
         ManualNodeLayout, start_local_manual_cluster_with_layout, wait_for_nodes_height,
@@ -109,7 +109,7 @@ fn test_config(mut config: RunConfig) -> RunConfig {
             };
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 10.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 10.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants

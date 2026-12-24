@@ -247,9 +247,11 @@ fn is_wallet_funds_deficit(error: &StepError) -> bool {
         StepError::WalletError(lb_wallet::WalletError::InsufficientFunds { .. })
         | StepError::FundsDeficit { .. } => true,
 
-        StepError::CommonHttpError(lb_common_http_client::Error::Server(message)) => {
-            message.contains("Wallet does not have enough funds")
-        }
+        StepError::CommonHttpError(lb_common_http_client::Error::Server(message))
+        | StepError::WalletTransfer {
+            source: lb_common_http_client::Error::Server(message),
+            ..
+        } => message.contains("Wallet does not have enough funds"),
 
         _ => false,
     };
@@ -538,6 +540,28 @@ async fn live_gas_prices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wallet_transfer_error(message: &str) -> StepError {
+        StepError::WalletTransfer {
+            wallet_name: "WALLET".to_owned(),
+            node_name: "NODE".to_owned(),
+            source: lb_common_http_client::Error::Server(message.to_owned()),
+        }
+    }
+
+    #[test]
+    fn wallet_transfer_without_enough_funds_is_a_funds_deficit() {
+        let error = wallet_transfer_error("Wallet does not have enough funds, available=0");
+
+        assert!(is_wallet_funds_deficit(&error));
+    }
+
+    #[test]
+    fn wallet_transfer_timeout_is_not_a_funds_deficit() {
+        let error = wallet_transfer_error("Prepare transfer funds request timed out after 60s");
+
+        assert!(!is_wallet_funds_deficit(&error));
+    }
 
     #[test]
     fn drain_fee_estimate_uses_the_supplied_live_gas_prices() {

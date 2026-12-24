@@ -45,8 +45,11 @@ impl BlockDensity {
     fn compute_period_range(first_slot: Slot, config: &Config) -> RangeInclusive<Slot> {
         let snapshot_slot_for_next_epoch = config.next_epoch_snapshot(first_slot);
         let start = snapshot_slot_for_next_epoch
-            .saturating_sub(config.total_stake_inference_period().into());
-        let end = snapshot_slot_for_next_epoch.saturating_sub(1.into());
+            .checked_sub(config.total_stake_inference_period().get().into())
+            .expect("The inference period lies within the epoch.");
+        let end = snapshot_slot_for_next_epoch
+            .checked_sub(1.into())
+            .expect("The snapshot is past the first slot of the epoch.");
         start..=end
     }
 
@@ -83,9 +86,10 @@ impl BlockDensity {
 mod tests {
     use std::{collections::HashMap, num::NonZeroU32, sync::Arc};
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{era::AcceptedForkDigests, sdp::MinStake};
     use lb_groth16::ModulusShift;
-    use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
     use super::*;
     use crate::{
@@ -163,25 +167,30 @@ mod tests {
             },
             consensus_config: lb_cryptarchia_engine::Config::new(
                 5.try_into().unwrap(),
-                ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
                 30.try_into().unwrap(),
                 5,
-                1f64.try_into().unwrap(),
+                PositiveU32Ratio::ONE,
                 12.try_into().unwrap(),
                 4,
-            ),
+            )
+            .unwrap(),
             // not used in the tests
             sdp_config: crate::mantle::sdp::Config {
                 service_params: Arc::new(HashMap::new()),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: RewardsParameters {
-                        rounds_per_epoch: 10.try_into().unwrap(),
-                        message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                        rounds_per_epoch: RoundCount::new(10.try_into().unwrap()),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                             .unwrap(),
                         cover_replication_factor: 0,
                         num_blend_layers: 3.try_into().unwrap(),
                         minimum_network_size: 1.try_into().unwrap(),
-                        data_replication_factor: 0,
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            3.try_into().unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
@@ -194,27 +203,27 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: crate::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
                 crate::config::BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,

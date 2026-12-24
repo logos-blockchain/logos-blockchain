@@ -11,9 +11,10 @@ pub mod mempool;
 pub mod time;
 
 use self::{
-    blend::Settings as BlendDeploymentSettings,
+    blend::{DerivedSettings as BlendDerivedSettings, Settings as BlendDeploymentSettings},
     cryptarchia::Settings as CryptarchiaDeploymentSettings,
-    mempool::Settings as MempoolDeploymentSettings, time::Settings as TimeDeploymentSettings,
+    mempool::Settings as MempoolDeploymentSettings,
+    time::Settings as TimeDeploymentSettings,
 };
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -28,14 +29,21 @@ impl Parameters {
     /// Checks the values of the era's parameters, each alone and together, and
     /// against those of the era before it, `previous`, if there is one: the
     /// values the specifications rule out, and those the node could not run
-    /// with. Refuses the first found invalid.
-    pub(super) fn validate(&self, previous: Option<&Self>) -> Result<(), InvalidDeployment> {
-        self.cryptarchia
+    /// with. Refuses the first found invalid, and gives the values derived from
+    /// the parameters that only valid ones have.
+    pub(super) fn validate(
+        &self,
+        previous: Option<&Self>,
+    ) -> Result<DerivedParameters, InvalidDeployment> {
+        let blend_payload_body_size = self
+            .cryptarchia
             .validate(previous.map(|previous| &previous.cryptarchia))?;
-        self.blend.validate(
+        let blend = self.blend.validate(
             self.cryptarchia.slots_per_epoch(),
-            &self.time.slot_duration(),
+            self.cryptarchia.average_slots_per_block(),
+            self.time.slot_duration_in_seconds,
         )?;
+        self.mempool.validate()?;
 
         // Uncle selection waits `T_M` slots for a candidate, so a window of at
         // most `T_M` slots holds none. A Blend round
@@ -56,7 +64,10 @@ impl Parameters {
             "The finality floor of {finality_floor} slots is not the value that Finality Floor \
              derives from the finality window, f and T_M."
         );
-        Ok(())
+        Ok(DerivedParameters {
+            blend,
+            blend_payload_body_size,
+        })
     }
 
     /// `φ` as Finality Floor derives it from the era's `K`, `f` and `T_M`. A
@@ -75,7 +86,7 @@ impl Parameters {
     pub fn slots_until_a_win(&self) -> Option<u64> {
         let limit = (self.cryptarchia.finality_window_in_slots.get() - 1)
             .checked_sub(self.blend.message_traversal_rounds().checked_mul(2)?)?;
-        cryptarchia::slots_until_a_win(self.cryptarchia.slot_activation_coeff.get(), limit)
+        cryptarchia::slots_until_a_win(self.cryptarchia.slot_activation_coeff, limit)
     }
 
     /// The shortest offline grace period of the era, `2·T_M + n` slots (see
@@ -92,9 +103,34 @@ impl Parameters {
         self.blend.round_duration(&self.time.slot_duration())
     }
 
+    /// The parameters Blend rewards are computed with in the era, by the
+    /// values `derived` from these parameters.
     #[must_use]
-    pub fn blend_reward_params(&self) -> RewardsParameters {
-        self.blend.rewards_params(&self.cryptarchia, &self.time)
+    pub fn blend_reward_params(&self, derived: &DerivedParameters) -> RewardsParameters {
+        self.blend.rewards_params(&self.cryptarchia, &derived.blend)
+    }
+}
+
+/// The values an era runs with that its parameters give only once checked:
+/// computed when the deployment loads, which refuses an era that cannot run
+/// with them.
+#[derive(Debug, Clone, Copy)]
+pub struct DerivedParameters {
+    blend: BlendDerivedSettings,
+    blend_payload_body_size: u16,
+}
+
+impl DerivedParameters {
+    #[must_use]
+    pub const fn blend(&self) -> &BlendDerivedSettings {
+        &self.blend
+    }
+
+    /// The size of the body of every Blend payload of the era: its largest
+    /// proposal, as Blend pads every message to it.
+    #[must_use]
+    pub const fn blend_payload_body_size(&self) -> u16 {
+        self.blend_payload_body_size
     }
 }
 
@@ -103,13 +139,17 @@ mod tests {
     use core::num::{NonZero, NonZeroU32, NonZeroU64};
     use std::collections::BTreeMap;
 
+    use lb_blend::primitives::time::RoundCount;
     use lb_core::mantle::gas::Gas;
+    use lb_cryptarchia_engine::SlotActivationCoeff;
+    use lb_groth16::ModulusShift;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::{NonNegativeRatio, ProperFraction};
+    use lb_utils::math::NonNegativeU32Ratio;
 
     use super::{
-        Parameters,
-        cryptarchia::{self, SlotActivationCoeff},
+        DerivedParameters, Parameters,
+        blend::{MinimumNetworkSize, TargetPeeringDegree},
+        cryptarchia::{self, LearningRate},
     };
     use crate::config::{
         DeploymentSettings,
@@ -123,7 +163,9 @@ mod tests {
     }
 
     /// Validates the default parameters with `change`, as a genesis era.
-    fn validate(change: impl FnOnce(&mut Parameters)) -> Result<(), InvalidDeployment> {
+    fn validate(
+        change: impl FnOnce(&mut Parameters),
+    ) -> Result<DerivedParameters, InvalidDeployment> {
         let mut parameters = parameters();
         change(&mut parameters);
         parameters.validate(None)
@@ -134,8 +176,8 @@ mod tests {
         validate(change).unwrap_err().to_string()
     }
 
-    fn ratio(numerator: u32, denominator: u32) -> NonNegativeRatio {
-        NonNegativeRatio::new(numerator, NonZero::new(denominator).unwrap())
+    fn ratio(numerator: u32, denominator: u32) -> NonNegativeU32Ratio {
+        NonNegativeU32Ratio::new(numerator, NonZero::new(denominator).unwrap())
     }
 
     fn coeff(numerator: u32, denominator: u32) -> SlotActivationCoeff {
@@ -195,12 +237,35 @@ mod tests {
     }
 
     #[test]
-    fn the_slot_activation_coeff_is_below_1_and_at_least_the_inference_precision() {
-        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2), (1, 1001)] {
+    fn the_slot_activation_coeff_is_above_0_and_below_1() {
+        for (numerator, denominator) in [(0, 1), (1, 1), (3, 2)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_err());
         }
-        for (numerator, denominator) in [(1, 1000), (999, 1000)] {
+        for (numerator, denominator) in [(1, 1001), (999, 1000)] {
             assert!(SlotActivationCoeff::try_from(ratio(numerator, denominator)).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_learning_rate_is_above_0_and_at_most_2() {
+        for (numerator, denominator) in [(0, 1), (3, 1), (5, 2), (u32::MAX, u32::MAX / 2)] {
+            assert_eq!(
+                LearningRate::try_from(ratio(numerator, denominator)),
+                Err(format!(
+                    "The learning rate {numerator}/{denominator} must be above 0 and at most 2."
+                ))
+            );
+        }
+        // The last case holds the bound to a `u64`: `2 · 3_000_000_000` is past
+        // a `u32`, so comparing the parts as `u32`s refuses this valid rate.
+        for (numerator, denominator) in [
+            (1, 1_000_000),
+            (1, 2),
+            (2, 1),
+            (u32::MAX - 1, u32::MAX / 2),
+            (4_000_000_000, 3_000_000_000),
+        ] {
+            assert!(LearningRate::try_from(ratio(numerator, denominator)).is_ok());
         }
     }
 
@@ -219,16 +284,20 @@ mod tests {
             fit_finality_window(parameters);
         })
         .unwrap();
-        for coefficient in [coeff(1, 1000), coeff(999, 1000)] {
-            validate(|parameters| {
-                parameters.cryptarchia.slot_activation_coeff = coefficient;
-                fit_finality_window(parameters);
-            })
-            .unwrap();
-        }
+        // The largest `f` of a denominator of 1000 below `1 - 1/e`.
+        validate(|parameters| {
+            parameters.cryptarchia.slot_activation_coeff = coeff(632, 1000);
+            fit_finality_window(parameters);
+        })
+        .unwrap();
+        validate(|parameters| {
+            parameters.cryptarchia.learning_rate = ratio(2, 1).try_into().unwrap();
+        })
+        .unwrap();
         for degree in [3, 5] {
             validate(|parameters| {
-                parameters.blend.core.target_peering_degree = NonZero::new(degree).unwrap();
+                parameters.blend.core.target_peering_degree =
+                    TargetPeeringDegree::new(degree).unwrap();
             })
             .unwrap();
         }
@@ -253,7 +322,8 @@ mod tests {
         .unwrap();
         // A block may hold a PoW reward claim and nothing more.
         validate(|parameters| {
-            parameters.cryptarchia.max_transactions_size = single_claim_tx_size() as u32;
+            parameters.cryptarchia.max_transactions_size =
+                u32::try_from(single_claim_tx_size()).unwrap();
         })
         .unwrap();
         // 76,500 rounds shared by 2 nodes, 27 blending operations per message:
@@ -267,7 +337,7 @@ mod tests {
         .unwrap();
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
         validate(|parameters| {
-            parameters.blend.core.target_peering_degree = NonZero::new(4).unwrap();
+            parameters.blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
             parameters.blend.core.verification_rate_per_second = NonZero::new(8).unwrap();
         })
         .unwrap();
@@ -275,6 +345,20 @@ mod tests {
         parameters_with(60, 20, 120)
             .validate(Some(&parameters_with(30, 20, 12)))
             .unwrap();
+        // p/2^237 = 99,106, the smallest base difficulty of at least 2^16.
+        validate(|parameters| {
+            parameters.cryptarchia.pow_config.blend.base_difficulty = ModulusShift::new::<237>();
+        })
+        .unwrap();
+        // Blend damping exponents of 1/4 and 4/4.
+        for (damping_num, damping_den_offset) in [(1, 3), (4, 0)] {
+            validate(|parameters| {
+                let blend = &mut parameters.cryptarchia.pow_config.blend;
+                blend.damping_num = NonZeroU32::new(damping_num).unwrap();
+                blend.damping_den_offset = damping_den_offset;
+            })
+            .unwrap();
+        }
     }
 
     #[test]
@@ -290,6 +374,18 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_activation_coeff_of_1_minus_1_over_e_or_more_is_refused() {
+        // `1 - 1/e` is about 0.63212.
+        let reason = rejection(|parameters| {
+            parameters.cryptarchia.slot_activation_coeff = coeff(633, 1000);
+        });
+        assert!(
+            reason.contains("at f = 633/1000: f must be below 1 - 1/e"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn a_genesis_density_window_without_slots_is_refused() {
         // ⌊k/4f⌋ = ⌊1/2⌋.
         let reason = rejection(|parameters| {
@@ -297,6 +393,31 @@ mod tests {
             parameters.cryptarchia.slot_activation_coeff = coeff(1, 2);
         });
         assert!(reason.contains("s_gen"), "{reason}");
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_is_refused() {
+        // 4 · 2^31 · 2^31 = 2^64, whose finalization window, 3 · 2^62, still
+        // fits a `u64`.
+        let reason = parameters_with_epoch(1 << 31, 1 << 31, [1, 1, 2])
+            .validate(None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("The epoch length of 18446744073709551616 slots must be below 2^64.")
+                && reason.contains("at k = 2147483648 and f = 1/2147483648."),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn an_epoch_length_of_2_to_the_64_minus_1_is_accepted() {
+        // 255 · 1,722,007,169 · 42,009,217 = 2^64 − 1. Only the cryptarchia
+        // section is checked: Blend's core quota refuses an epoch this long.
+        parameters_with_epoch(1_722_007_169, 42_009_217, [85, 85, 85])
+            .cryptarchia
+            .validate(None)
+            .unwrap();
     }
 
     #[test]
@@ -438,7 +559,8 @@ mod tests {
     #[test]
     fn a_block_too_small_for_a_pow_reward_claim_is_refused() {
         let reason = rejection(|parameters| {
-            parameters.cryptarchia.max_transactions_size = single_claim_tx_size() as u32 - 1;
+            parameters.cryptarchia.max_transactions_size =
+                u32::try_from(single_claim_tx_size()).unwrap() - 1;
         });
         assert!(
             reason.contains("A block whose transactions take at most"),
@@ -447,31 +569,55 @@ mod tests {
     }
 
     #[test]
-    fn a_blend_damping_denominator_beyond_a_u32_is_refused() {
-        let reason = rejection(|parameters| {
-            let blend = &mut parameters.cryptarchia.pow_config.blend;
-            blend.damping_num = NonZeroU32::MAX;
-            blend.damping_den_offset = 1;
-        });
-        assert!(reason.contains("damping exponent"), "{reason}");
+    fn a_blend_damping_denominator_above_4_is_refused() {
+        // The last three overflow a `u32`, which is refused without a panic. A
+        // wrapping sum of the last would be 1.
+        for (damping_num, damping_den_offset) in
+            [(1, 4), (5, 0), (1, u32::MAX), (u32::MAX, 1), (2, u32::MAX)]
+        {
+            let reason = rejection(|parameters| {
+                let blend = &mut parameters.cryptarchia.pow_config.blend;
+                blend.damping_num = NonZeroU32::new(damping_num).unwrap();
+                blend.damping_den_offset = damping_den_offset;
+            });
+            assert!(
+                reason.contains(&format!(
+                    "`BLEND_DAMPING_DEN`, {damping_num} + {damping_den_offset}, must be at most 4."
+                )),
+                "{reason}"
+            );
+        }
     }
 
     #[test]
-    fn a_blend_peering_degree_above_5_is_refused() {
+    fn a_blend_base_difficulty_below_2_to_the_16_is_refused() {
         let reason = rejection(|parameters| {
-            parameters.blend.core.target_peering_degree = NonZero::new(6).unwrap();
+            parameters.cryptarchia.pow_config.blend.base_difficulty = ModulusShift::new::<238>();
         });
         assert!(
-            reason.contains("peering degree, 6, must be in 3..=5"),
+            reason.contains(
+                "`BLEND_DIFFICULTY_BASE`, p/2^238 = 49553, must be at least 2^16 and at most p - 1."
+            ),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_blend_peering_degree_outside_3_to_5_is_refused() {
+        for degree in [2, 6] {
+            let reason = TargetPeeringDegree::try_from(degree).unwrap_err();
+            assert!(
+                reason.contains(&format!("peering degree, {degree}, must be in 3..=5")),
+                "{reason}"
+            );
+        }
     }
 
     #[test]
     fn a_blend_verification_rate_without_a_message_per_connection_is_refused() {
         // At a peering degree of 4, `⌊2V/3⌋` is 4.
         let reason = rejection(|parameters| {
-            parameters.blend.core.target_peering_degree = NonZero::new(4).unwrap();
+            parameters.blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
             parameters.blend.core.verification_rate_per_second = NonZero::new(7).unwrap();
         });
         assert!(
@@ -481,11 +627,72 @@ mod tests {
     }
 
     #[test]
-    fn a_blend_edge_node_send_deadline_beyond_a_timeout_is_refused() {
+    fn a_blend_leadership_quota_past_the_poq_circuit_is_refused() {
+        // 1 blending operation per message, sent in 2²⁰ copies.
         let reason = rejection(|parameters| {
-            parameters.blend.core.edge_node_send_deadline_in_rounds = NonZero::<u64>::MAX;
+            parameters.blend.common.num_blend_layers = NonZero::new(1).unwrap();
+            parameters.blend.common.data_replication_factor = 1 << 20;
         });
-        assert!(reason.contains("`T_E` must fit"), "{reason}");
+        assert!(
+            reason.contains("value 1048577 does not fit in 20 bits"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_blend_edge_node_send_deadline_beyond_a_timeout_is_refused() {
+        // 2⁶⁴ − 1 rounds of 2 seconds.
+        let reason = rejection(|parameters| {
+            parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
+            parameters.blend.core.edge_node_send_deadline_in_rounds =
+                RoundCount::new(NonZero::<u64>::MAX);
+        });
+        assert!(
+            reason.contains("`T_E`, 18446744073709551615 rounds of 2 seconds, overflows"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_blend_message_traversal_beyond_a_u64_number_of_rounds_is_refused() {
+        // 2⁶³ blending layers, each taking at least 2 rounds.
+        let reason = rejection(|parameters| {
+            parameters.blend.common.num_blend_layers = NonZero::new(1 << 63).unwrap();
+        });
+        assert!(reason.contains("must be below `u64::MAX`"), "{reason}");
+    }
+
+    #[test]
+    fn a_blend_epoch_transition_period_beyond_a_u64_number_of_seconds_is_refused() {
+        // At least 2 slots of 2⁶³ seconds.
+        let reason = rejection(|parameters| {
+            parameters.time.slot_duration_in_seconds = NonZero::new(1 << 63).unwrap();
+        });
+        assert!(
+            reason.contains("The epoch transition period") && reason.contains("overflows"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_blend_minimum_network_size_below_2_does_not_deserialize() {
+        for size in ["0", "1"] {
+            let error = serde_yaml::from_str::<MinimumNetworkSize>(size)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("must be at least 2"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_transaction_ttl_and_grace_beyond_a_u64_number_of_seconds_is_refused() {
+        let reason = rejection(|parameters| {
+            parameters.mempool.transaction_ttl_in_seconds = NonZero::<u64>::MAX;
+        });
+        assert!(
+            reason.contains("must add up to a `u64` number of seconds"),
+            "{reason}"
+        );
     }
 
     /// The specification's reference record for Finality Floor: `K` slots at
@@ -571,10 +778,10 @@ mod tests {
     #[test]
     fn each_shipped_finality_floor_follows_from_its_record() {
         for (file, record) in shipped_records() {
-            let NonNegativeRatio {
+            let NonNegativeU32Ratio {
                 numerator,
                 denominator,
-            } = record.cryptarchia.slot_activation_coeff.get().get();
+            } = record.cryptarchia.slot_activation_coeff.ratio();
             let (finality_window, f, message_traversal, finality_floor) = (
                 record.cryptarchia.finality_window_in_slots.get(),
                 f64::from(numerator) / f64::from(denominator.get()),
@@ -590,8 +797,8 @@ mod tests {
         }
     }
 
-    fn proper_fraction(numerator: u32, denominator: u32) -> ProperFraction {
-        ProperFraction::new(numerator, NonZero::new(denominator).unwrap()).unwrap()
+    fn proper_fraction(numerator: u32, denominator: u32) -> SlotActivationCoeff {
+        SlotActivationCoeff::new(numerator, NonZero::new(denominator).unwrap()).unwrap()
     }
 
     /// `n` is exact where `1/(1 − f)` is a power of ten, at which a float
@@ -631,13 +838,16 @@ mod tests {
     #[test]
     fn each_shipped_pow_payout_rate_follows_from_its_epoch() {
         for (file, record) in shipped_records() {
-            let epoch_seconds = record.cryptarchia.slots_per_epoch() as f64
-                * record.time.slot_duration().as_secs_f64();
+            let epoch_seconds = (record.time.slot_duration()
+                * u32::try_from(record.cryptarchia.slots_per_epoch().get()).unwrap())
+            .as_secs_f64();
             let thousandths = (1000.0 * (1.0 - 0.03f64.powf(epoch_seconds / 1_209_600.0))).round();
             let reward = &record.cryptarchia.pow_config.reward;
+            // `claim_rate_scale` is `rate_den · target_claims_per_block`.
+            let rate_den = reward.claim_rate_scale().get() / reward.target_claims_per_block();
             assert_eq!(
-                reward.rate_num as f64 * 1000.0,
-                thousandths * reward.rate_den.get() as f64,
+                f64::from(u32::try_from(reward.rate_num()).unwrap()) * 1000.0,
+                thousandths * f64::from(u32::try_from(rate_den).unwrap()),
                 "{file}"
             );
         }

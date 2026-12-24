@@ -512,7 +512,7 @@ mod tests {
     use lb_binary_codec::canonical::DecodeError;
     use lb_groth16::{AdditiveGroup as _, CompressedGroth16Proof, Field as _};
     use lb_key_management_system_keys::keys::{
-        Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey,
+        Ed25519Key, Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey,
     };
     use num_bigint::BigUint;
 
@@ -782,7 +782,7 @@ mod tests {
     fn test_genesis_sdp_ops() {
         let c = parameters_op();
         let d = distribution_op(&c, &allocations());
-        let verifying_key = Ed25519PublicKey::from_bytes(&[1; 32]).unwrap();
+        let verifying_key = Ed25519Key::from_bytes(&[1; _]).public_key();
         let utxo1 = create_test_note(1000, 0);
         let utxo2 = create_test_note(2000, 1);
         let sdp_declare_op_helper = |note_to_use: Note, zk_id_value: u8| {
@@ -962,7 +962,7 @@ mod tests {
     // Genesis Validation Exemptions 3: the declarations must have no inputs.
     #[test]
     fn from_tx_rejects_a_declaration_with_inputs() {
-        let verifying_key = Ed25519PublicKey::from_bytes(&[1; 32]).unwrap();
+        let verifying_key = Ed25519Key::from_bytes(&[1; _]).public_key();
         let with_inputs = SDPDeclareOp {
             inputs: [NoteNullifier(Fr::ONE)].into(),
             ..sdp_declare_op(create_test_note(1000, 0), 1, verifying_key)
@@ -988,7 +988,7 @@ mod tests {
     }
     #[test]
     fn into_genesis_ops_splits_the_inscriptions_and_the_declarations() {
-        let verifying_key = Ed25519PublicKey::from_bytes(&[1; 32]).unwrap();
+        let verifying_key = Ed25519Key::from_bytes(&[1; _]).public_key();
         let utxo = create_test_note(1000, 0);
         let declare_op = sdp_declare_op(utxo, 0, verifying_key);
         let inscribe_op = inscription_op(
