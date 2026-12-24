@@ -379,6 +379,7 @@ mod tests {
     use core::num::NonZero;
     use std::collections::{BTreeMap, BTreeSet};
 
+    use lb_blend::primitives::time::RoundCount;
     use lb_chain_service::TipEra;
     use lb_core::era::{AcceptedForkDigests, ForkDigest};
     use lb_time::{Epoch, Era, Slot, era::EpochLength as _};
@@ -449,7 +450,8 @@ mod tests {
             // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
             // Lottery Constants Finalization phase.
             cryptarchia.uncle_reference_window_in_block = NonZero::new(2).unwrap();
-            parameters.blend.common.network_absorption_in_rounds = NonZero::new(1).unwrap();
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(NonZero::new(1).unwrap());
             cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
                 epoch_period_nonce_buffer: NonZero::new(1).unwrap(),
@@ -473,8 +475,9 @@ mod tests {
         let genesis = ruleset(|_| ());
         let slower = ruleset(|parameters| {
             let delayer = &mut parameters.blend.core.scheduler.delayer;
-            delayer.maximum_release_delay_in_rounds =
-                delayer.maximum_release_delay_in_rounds.saturating_add(1);
+            delayer.maximum_release_delay_in_rounds = RoundCount::new(
+                NonZero::new(delayer.maximum_release_delay_in_rounds.get() + 1).unwrap(),
+            );
         });
         assert_ne!(traversal(&genesis), traversal(&slower));
         let deployment = deployment([(0, genesis.clone()), (10, slower.clone())]).unwrap();

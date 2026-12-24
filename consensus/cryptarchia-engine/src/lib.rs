@@ -3437,15 +3437,14 @@ mod uncle_tests {
     fn config_with_max_uncles(uncle_reference_window_in_slot: u32, max_uncles: u8) -> Config {
         // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
         // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
-        // allows. A window of no slots is one of no blocks.
-        let uncle_reference_window_in_block = uncle_reference_window_in_slot.min(1);
-        let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot.max(1) + 2).unwrap();
+        // allows.
+        let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot + 2).unwrap();
 
         Config::new(
             NonZero::new(10).unwrap(),
             SlotActivationCoeff::new(3, f_denominator).unwrap(),
             PositiveU32Ratio::ONE,
-            NonZero::new(uncle_reference_window_in_block).expect("W is at least 1"),
+            NonZeroU32::MIN,
             max_uncles,
         )
         .unwrap()

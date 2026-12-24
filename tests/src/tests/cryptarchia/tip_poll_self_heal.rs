@@ -26,6 +26,7 @@
 use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 use futures::stream::{self, StreamExt as _};
+use lb_blend_primitives::time::RoundCount;
 use lb_core::sdp::ServiceType;
 use lb_key_management_system_service::keys::{Ed25519Key, Key};
 use lb_node::config::RunConfig;
@@ -91,7 +92,7 @@ fn config(mut config: RunConfig) -> RunConfig {
                 .core
                 .scheduler
                 .delayer
-                .maximum_release_delay_in_rounds = 1.try_into().unwrap();
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
             // Fast block production to speed up the test
             parameters.cryptarchia.slot_activation_coeff =
                 NonNegativeU32Ratio::new(1, 2.try_into().unwrap())

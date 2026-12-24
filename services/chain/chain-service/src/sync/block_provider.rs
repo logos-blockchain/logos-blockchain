@@ -1142,7 +1142,7 @@ mod tests {
                         NonZero::new(1).unwrap(),
                         slot_activation_coeff,
                         PositiveU32Ratio::ONE,
-                        12,
+                        12.try_into().unwrap(),
                         4,
                     )
                     .unwrap(),

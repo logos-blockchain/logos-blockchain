@@ -3,6 +3,7 @@ use std::{num::NonZero, path::PathBuf, time::Duration};
 use lb_api_common::bodies::wallet::{
     balance::WalletBalanceResponseBody, transfer_funds::WalletTransferFundsRequestBody,
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_groth16::fr_to_bytes;
 use lb_key_management_system_service::keys::ZkPublicKey;
@@ -139,8 +140,9 @@ fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConf
                 .core
                 .scheduler
                 .delayer
-                .maximum_release_delay_in_rounds = 1.try_into().unwrap();
-            parameters.blend.common.network_absorption_in_rounds = 1.try_into().unwrap();
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(1.try_into().unwrap());
             // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
             // Lottery Constants Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();

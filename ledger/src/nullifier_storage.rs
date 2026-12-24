@@ -1811,7 +1811,7 @@ mod tests {
             .nullifiers()
             .leaves()
             .unwrap();
-        let expected: Vec<NullifierLeaf> = (0..oracle.len() as u64)
+        let expected: Vec<NullifierLeaf> = (0..oracle.len())
             .map(|index| *oracle.leaf(index).unwrap())
             .collect();
         assert_eq!(leaves, expected, "leaves of {name}");

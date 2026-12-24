@@ -153,7 +153,7 @@ mod encoded_size_tests {
         assert_eq!(super::payload_encoded_size(body), 16_824);
         assert_eq!(
             encapsulated_message_encoded_size(MessageLayout {
-                num_blend_layers: NonZeroU64::new(3).unwrap(),
+                num_blend_layers: NonZeroUsize::new(3).unwrap(),
                 payload_body_size: body,
             })
             .get(),
