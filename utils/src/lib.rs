@@ -2,6 +2,7 @@ pub mod bounded;
 pub mod math;
 pub mod net;
 pub mod noop_service;
+pub mod num;
 pub mod ordered_map;
 pub mod ordered_set;
 pub mod types;
@@ -234,7 +235,10 @@ pub mod serde {
 
         #[test]
         fn bincode_roundtrips() {
-            let original: [u8; 64] = core::array::from_fn(|i| i as u8);
+            let mut original = [0u8; 64];
+            for (byte, value) in original.iter_mut().zip(0..) {
+                *byte = value;
+            }
             let bytes = bincode::serialize(&Bytes64(original)).unwrap();
             let decoded: Bytes64 = bincode::deserialize(&bytes).unwrap();
             assert_eq!(decoded.0, original);

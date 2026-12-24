@@ -218,7 +218,7 @@ fn replace_host(addr: &Multiaddr, new_host: Protocol<'_>) -> Multiaddr {
 #[cfg(test)]
 mod tests {
     use lb_groth16::Fr;
-    use lb_key_management_system_service::keys::ZkKey;
+    use lb_key_management_system_service::keys::{Ed25519Key, ZkKey};
 
     use super::*;
 
@@ -231,7 +231,7 @@ mod tests {
         let zk_id = kdf_public_key(blend_key.as_fr());
         assert_ne!(note_pk, zk_id, "the two identities differ");
         let blend = BlendParticipationData {
-            provider_id: Ed25519PublicKey::from_bytes(&[1; 32]).unwrap(),
+            provider_id: Ed25519Key::from_bytes(&[1; _]).public_key(),
             zk_id,
             note_pk,
             note_stake_pk: note_pk,

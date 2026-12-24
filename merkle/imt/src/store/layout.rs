@@ -9,6 +9,7 @@
 
 use lb_groth16::{fr_from_bytes_unchecked, fr_to_bytes};
 use lb_poseidon2::Fr;
+use lb_utils::num::LosslessFrom as _;
 
 use crate::{LeafIndex, NullifierLeaf};
 
@@ -37,7 +38,7 @@ pub struct BlockId(pub [u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodePosition {
     pub level: u8,
-    pub index: u64,
+    pub index: usize,
 }
 
 impl NodePosition {
@@ -45,14 +46,14 @@ impl NodePosition {
     pub const fn leaf(index: LeafIndex) -> Self {
         Self {
             level: 0,
-            index: index.as_u64(),
+            index: index.as_usize(),
         }
     }
 
     #[must_use]
-    pub const fn root(height: usize) -> Self {
+    pub const fn root(height: u8) -> Self {
         Self {
-            level: height as u8,
+            level: height,
             index: 0,
         }
     }
@@ -118,7 +119,7 @@ pub struct StaleKey {
 /// reach it: the tree had `end_len` leaves after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GcKey {
-    pub end_len: u64,
+    pub end_len: usize,
     pub version: Version,
 }
 
@@ -170,7 +171,7 @@ pub struct GcMarker;
 /// The finalized tree: its size, its root and the block it is the state of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BaseMeta {
-    pub len: u64,
+    pub len: usize,
     pub root: Child,
     pub block_id: BlockId,
 }
@@ -293,7 +294,7 @@ fn write_position(position: NodePosition, out: &mut Vec<u8>) {
 fn read_position(reader: &mut Reader<'_>) -> Result<NodePosition, CodecError> {
     Ok(NodePosition {
         level: reader.u8()?,
-        index: reader.u64()?,
+        index: usize::lossless_from(reader.u64()?),
     })
 }
 
@@ -346,7 +347,7 @@ impl StoreKey for GcKey {
 
     fn read_fields(reader: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(Self {
-            end_len: reader.u64()?,
+            end_len: usize::lossless_from(reader.u64()?),
             version: Version(reader.u64()?),
         })
     }
@@ -534,12 +535,12 @@ impl StoreValue for StoredNode {
 
 impl StoreValue for IndexEntry {
     fn write(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.leaf_index.as_u64().to_be_bytes());
+        out.extend_from_slice(&self.leaf_index.as_usize().to_be_bytes());
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(Self {
-            leaf_index: LeafIndex::new(reader.u64()?),
+            leaf_index: LeafIndex::new(usize::lossless_from(reader.u64()?)),
         })
     }
 }
@@ -569,7 +570,7 @@ impl StoreValue for BaseMeta {
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, CodecError> {
         Ok(Self {
-            len: reader.u64()?,
+            len: usize::lossless_from(reader.u64()?),
             root: Child::read(reader)?,
             block_id: BlockId(reader.take()?),
         })

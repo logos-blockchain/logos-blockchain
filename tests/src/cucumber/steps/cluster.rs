@@ -92,7 +92,7 @@ fn prepare_manual_cluster_deployment(
 
     for genesis_token in &world.chain.genesis_tokens {
         let wallet_account = WalletAccount::deterministic(
-            genesis_token.account_index as u64,
+            genesis_token.account_index,
             genesis_token.token_amount,
             true,
         )?;
@@ -428,21 +428,22 @@ pub fn build_user_wallets(
 ) -> Result<HashMap<String, WalletInfo>, StepError> {
     let mut wallet_info = HashMap::new();
     for wallet in wallet_start_info {
-        let wallet_account = match world
-            .wallet_registry
-            .wallet_accounts
-            .get(&wallet.account_index)
-        {
-            Some(wallet_account) => wallet_account.clone(),
-            None => WalletAccount::deterministic(wallet.account_index as u64, 0, true).map_err(
-                |source| StepError::LogicalError {
-                    message: format!(
-                        "failed to derive deterministic wallet account for index {}: {source}",
-                        wallet.account_index,
-                    ),
-                },
-            )?,
-        };
+        let wallet_account =
+            match world
+                .wallet_registry
+                .wallet_accounts
+                .get(&wallet.account_index)
+            {
+                Some(wallet_account) => wallet_account.clone(),
+                None => WalletAccount::deterministic(wallet.account_index, 0, true).map_err(
+                    |source| StepError::LogicalError {
+                        message: format!(
+                            "failed to derive deterministic wallet account for index {}: {source}",
+                            wallet.account_index,
+                        ),
+                    },
+                )?,
+            };
 
         wallet_info.insert(
             wallet.wallet_name.clone(),

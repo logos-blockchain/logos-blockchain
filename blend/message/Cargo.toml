@@ -16,7 +16,6 @@ workspace = true
 blake2                        = { workspace = true }
 educe                         = { features = ["Debug"], workspace = true }
 hex                           = { workspace = true }
-itertools                     = { workspace = true }
 lb-binary-codec               = { workspace = true }
 lb-blend-crypto               = { workspace = true }
 lb-blend-proofs               = { workspace = true }
@@ -25,7 +24,6 @@ lb-cryptarchia-engine         = { workspace = true }
 lb-groth16                    = { workspace = true }
 lb-key-management-system-keys = { workspace = true }
 lb-log-targets                = { workspace = true }
-lb-utils                      = { workspace = true }
 rand                          = { features = ["sys_rng"], workspace = true }
 rand_chacha                   = { workspace = true }
 serde                         = { workspace = true }

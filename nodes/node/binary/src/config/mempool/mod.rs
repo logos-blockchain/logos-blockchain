@@ -62,7 +62,7 @@ impl ServiceConfig {
                 pow_claim: Some(eras.map(|era| {
                     let EraRuleset::V1(parameters) = &era.parameters.ruleset;
                     PowClaimEvictionSettings {
-                        slot_window: parameters.cryptarchia.pow_config.reward.slot_window,
+                        slot_window: parameters.cryptarchia.pow_config.reward.slot_window(),
                     }
                 })),
                 accepted_fork_digests: eras.map(|era| era.parameters.accepted_fork_digests.clone()),
@@ -78,11 +78,7 @@ impl ServiceConfig {
                     }
                 }),
             },
-            seen_items_subscription_channel_size: self
-                .user
-                .seen_items_subscription_channel_size
-                .try_into()
-                .unwrap(),
+            seen_items_subscription_channel_size: self.user.seen_items_subscription_channel_size,
             recovery_data: recovery_data.clone(),
         }
     }

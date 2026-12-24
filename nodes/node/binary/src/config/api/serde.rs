@@ -32,9 +32,9 @@ pub struct AxumBackendSettings {
     #[serde_as(as = "MinimalBoundedDuration<1, SECOND>")]
     pub timeout: Duration,
     /// Maximum request body size in bytes.
-    pub max_body_size: u64,
+    pub max_body_size: usize,
     /// Maximum number of concurrent requests.
-    pub max_concurrent_requests: u64,
+    pub max_concurrent_requests: usize,
 }
 
 impl AxumBackendSettings {

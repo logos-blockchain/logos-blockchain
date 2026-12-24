@@ -253,7 +253,9 @@ mod tests {
             HeaderId::from([1; 32]),
             HeaderId::from([2; 32]),
             UpperBoundedBTreeSet::try_from_iter(
-                (3..3 + MAX_ADDITIONAL_BLOCKS).map(|index| HeaderId::from([index as u8; 32])),
+                (3u8..)
+                    .take(MAX_ADDITIONAL_BLOCKS)
+                    .map(|index| HeaderId::from([index; 32])),
             )
             .unwrap(),
         ));

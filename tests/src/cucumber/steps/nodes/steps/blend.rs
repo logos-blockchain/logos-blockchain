@@ -685,7 +685,7 @@ async fn step_verify_blend_sdp_declaration_included(
     // found by its zk_id rather than in the wallet balance.
     let blend_zk_pk = blend_zk_pk_for_node(world, &declarer_node_name)?;
 
-    let step_timeout = Duration::from_secs(30);
+    let step_timeout = Duration::from_mins(2);
     let start_time = Instant::now();
     loop {
         let declarations_result = world

@@ -17,6 +17,10 @@ debug = "line-tables-only"
 # Backtraces through crates outside the workspace show function names only.
 debug = false
 
+[profile.dev.package.curve25519-dalek]
+# Debug builds check every Ed25519 public key for torsion, a curve operation too slow unoptimized.
+opt-level = 3
+
 [profile.release]
 codegen-units = 1     # (Much) slower build time, much better performances
 lto           = "fat" # Same as above
@@ -109,6 +113,7 @@ members = [
   "tracing/targets",
   "tracing/targets/macros",
   "utils",
+  "utils/target-guard",
   "wallet",
   "wallet-http-client",
   "zk/circuits/prover",
@@ -121,6 +126,10 @@ members = [
   "zk/proofs/zktransfer",
 ]
 resolver = "2"
+
+# `lb-target-guard` is a dependency only on targets that are not 64-bit, where it stops the build. No code uses it.
+[workspace.metadata.cargo-machete]
+ignored = ["lb-target-guard"]
 
 [workspace.dependencies]
 # Internal
@@ -182,6 +191,7 @@ lb-sdp-service                     = { default-features = false, package = "logo
 lb-services-utils                  = { default-features = false, package = "logos-blockchain-services-utils", path = "./services/utils" }
 lb-storage-service                 = { default-features = false, package = "logos-blockchain-storage-service", path = "./services/storage" }
 lb-system-sig-service              = { default-features = false, package = "logos-blockchain-system-sig-service", path = "./services/system-sig" }
+lb-target-guard                    = { default-features = false, package = "logos-blockchain-target-guard", path = "./utils/target-guard" }
 lb-testing-framework               = { default-features = false, package = "blockchain-test-logos", path = "./tests/tf_integration/logos" }
 lb-time                            = { default-features = false, package = "logos-blockchain-time", path = "./time" }
 lb-time-service                    = { default-features = false, package = "logos-blockchain-time-service", path = "./services/time" }
@@ -204,10 +214,10 @@ testing-framework-tools            = { default-features = false, git = "https://
 
 # When bumping, use the commit of the new release tag, also update the logos-blockchain-circuits flake input tag in flake.nix
 # and run `nix flake lock --update-input logos-blockchain-circuits`.
-lbc-pol-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-pol-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }      #v0.8.0-rc.1+putxos.2
-lbc-poq-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-poq-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }      #v0.8.0-rc.1+putxos.2
-lbc-transfer-sys = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-transfer-sys", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" } #v0.8.0-rc.1+putxos.2
-lbc-types        = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-types", rev = "d10d512253fe7d6a00d5eaeebb6d5d53d6542f63" }        #v0.8.0-rc.1+putxos.2
+lbc-pol-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-pol-sys", rev = "262aeda8a51f26fa3f32d979348183b102a3eb1d" }      # v0.8.0-rc.3
+lbc-poq-sys      = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-poq-sys", rev = "262aeda8a51f26fa3f32d979348183b102a3eb1d" }      # v0.8.0-rc.3
+lbc-transfer-sys = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-transfer-sys", rev = "262aeda8a51f26fa3f32d979348183b102a3eb1d" } # v0.8.0-rc.3
+lbc-types        = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", package = "logos-blockchain-circuits-types", rev = "262aeda8a51f26fa3f32d979348183b102a3eb1d" }        # v0.8.0-rc.3
 
 # External
 anyhow                             = { default-features = false, version = "1" }
@@ -250,7 +260,6 @@ hickory-resolver                   = { default-features = false, version = "0.26
 http                               = { default-features = false, version = "1.3" }
 igd-next                           = { default-features = false, version = "0.18.0" }
 indexmap                           = { default-features = false, version = "2.14.0" }
-itertools                          = { default-features = false, version = "0.15" }
 jiff                               = { default-features = false, version = "1" }
 libp2p                             = { default-features = false, version = "0.57" }
 libp2p-stream                      = { default-features = false, version = "0.5.0-alpha" }
@@ -290,8 +299,8 @@ rpds                               = { default-features = false, version = "1" }
 rs-merkle-tree                     = { default-features = false, version = "0.1" }
 rustix                             = { default-features = false, version = "1.1" }
 tar                                = { default-features = false, version = "0.4.46" }
-# Must stay in sync with the rust-rapidsnark flake input in flake.nix.
-rust-rapidsnark       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git", rev = "e91187f8ccb5bbfc7bb00dac88169112428da78f" } # feat/nixify
+# Must use the same rapidsnark release as the logos-blockchain-circuits flake input in flake.nix.
+rust-rapidsnark       = { default-features = false, git = "https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git", rev = "516a603beac0b0c3aa1d7f36897bb472fb8fd552" } # v0.1.4-logos.1-rc.3
 serde                 = { default-features = false, version = "1.0" }
 serde_ignored         = { default-features = false, version = "0.1" }
 serde_json            = { default-features = false, version = "1.0" }
@@ -402,9 +411,6 @@ wildcard_enum_match_arm           = { level = "allow" }
 arithmetic_side_effects            = { level = "allow" }
 as_conversions                     = { level = "allow" }
 assertions_on_result_states        = { level = "allow" }
-cast_possible_truncation           = { level = "allow" }
-cast_precision_loss                = { level = "allow" }
-cast_sign_loss                     = { level = "allow" }
 definition_in_module_root          = { level = "allow" }
 doc_paragraphs_missing_punctuation = { level = "allow" }
 error_impl_error                   = { level = "allow" }

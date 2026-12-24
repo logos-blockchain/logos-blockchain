@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use lb_blend_membership::Membership;
 use lb_blend_message::{
     Error,
@@ -5,7 +7,6 @@ use lb_blend_message::{
     encap::{
         ProofsVerifier as ProofsVerifierTrait,
         decapsulated::{DecapsulatedMessage, DecapsulationOutput},
-        encapsulated::EncapsulatedMessage,
         validated::RequiredProofOfSelectionVerificationInputs,
     },
     reward::BlendingToken,
@@ -36,11 +37,11 @@ const LOG_TARGET: &str = blend::processor::core_and_leader::RECEIVE;
 pub struct EpochCryptographicProcessor<ProofsVerifier> {
     /// The non-ephemeral encryption key (NEK) for decapsulating messages.
     non_ephemeral_encryption_key: X25519PrivateKey,
-    /// Index of the local node in the epoch's membership, `None` if the local
-    /// node is not a core node in it. The membership of an epoch does not
-    /// change, so this and the size below are resolved once, on construction.
-    local_node_index: Option<usize>,
-    membership_size: usize,
+    /// The local node's index in the epoch's membership and the membership's
+    /// size, `None` if the local node is not a core node in it. The membership
+    /// of an epoch does not change, so these are resolved once, on
+    /// construction.
+    proof_of_selection_inputs: Option<RequiredProofOfSelectionVerificationInputs>,
     proofs_verifier: ProofsVerifier,
     epoch: Epoch,
 }
@@ -68,8 +69,13 @@ where
     ) -> Self {
         Self {
             non_ephemeral_encryption_key,
-            local_node_index: membership.local_index(),
-            membership_size: membership.size(),
+            proof_of_selection_inputs: membership.local_index().map(|local_node_index| {
+                RequiredProofOfSelectionVerificationInputs {
+                    expected_node_index: local_node_index,
+                    total_membership_size: NonZeroUsize::try_from(membership.size())
+                        .expect("A membership that holds the local node is not empty."),
+                }
+            }),
             proofs_verifier: ProofsVerifier::new(public_info),
             epoch,
         }
@@ -79,25 +85,14 @@ where
         &self,
         message: EncapsulatedMessageWithVerifiedPublicHeader,
     ) -> Result<DecapsulationOutput, Error> {
-        let Some(local_node_index) = self.local_node_index else {
+        let Some(proof_of_selection_inputs) = &self.proof_of_selection_inputs else {
             return Err(Error::NotCoreNodeReceiver);
         };
         message.decapsulate(
             &self.non_ephemeral_encryption_key,
-            &RequiredProofOfSelectionVerificationInputs {
-                expected_node_index: local_node_index as u64,
-                total_membership_size: self.membership_size as u64,
-            },
+            proof_of_selection_inputs,
             &self.proofs_verifier,
         )
-    }
-
-    /// Validate the public header of an [`EncapsulatedMessage`].
-    pub fn validate_message_header(
-        &self,
-        message: EncapsulatedMessage,
-    ) -> Result<EncapsulatedMessageWithVerifiedPublicHeader, Error> {
-        message.verify_public_header(&self.proofs_verifier)
     }
 
     /// Semantically similar to [`Self::decapsulate_message`], but it does not
@@ -141,24 +136,11 @@ where
                     blending_token,
                 } => {
                     collected_blending_tokens.push(blending_token.clone());
-                    // If we find a message with an invalid public header after
-                    // a successful decapsulation, we still
-                    // bubble it up for the scheduler to
-                    // schedule it. At the time of release, the message will be
-                    // ignored since its public header cannot be verified. This
-                    // is not the most efficient way, but
-                    // it's the less invasive way since by decapsulation we
-                    // currently mean decrypting an encrypted Blend header. No
-                    // additional checks are performed on
-                    // the nested public header. The spec simply ignores the
-                    // message, and so we do.
-                    let Ok(message_with_validated_public_header) =
-                        self.validate_message_header((**remaining_encapsulated_message).clone())
-                    else {
-                        break;
-                    };
+                    // Decapsulation verified the public header of the remaining
+                    // message, so it is decapsulated again as it is. If that
+                    // fails, the remaining message is the one released.
                     let Ok(nested_layer_decapsulation_output) =
-                        self.decapsulate_message(message_with_validated_public_header)
+                        self.decapsulate_message((**remaining_encapsulated_message).clone())
                     else {
                         break;
                     };
@@ -194,8 +176,8 @@ impl MultiLayerDecapsulationOutput {
 #[derive(Debug)]
 pub enum DecapsulatedMessageType {
     /// The remainder of the message still needs to be decapsulated by some
-    /// other node.
-    Incompleted(Box<EncapsulatedMessage>),
+    /// other node. Decapsulation verified its public header.
+    Incompleted(Box<EncapsulatedMessageWithVerifiedPublicHeader>),
     /// The message was fully decapsulated, as all the remaining encapsulations
     /// were addressed to this node.
     Completed(DecapsulatedMessage),

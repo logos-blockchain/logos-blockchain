@@ -57,6 +57,7 @@ pub mod wallet {
     pub const SIGN_TX_ED25519: &str = "/wallet/sign/ed25519";
     pub const FUND: &str = "/wallet/fund";
     pub const IMPORT_NOTE: &str = "/wallet/notes/import";
+    pub const KNOWN_ADDRESSES: &str = "/wallet/addresses";
 }
 
 pub mod admin {

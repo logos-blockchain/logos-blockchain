@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn the_db_folders_of_earlier_versions_start_with_the_unversioned_one() {
         let earlier = settings("db").earlier_db_paths(Path::new("state"));
-        assert_eq!(earlier.len(), usize::try_from(STATE_VERSION).unwrap() - 1);
+        assert_eq!(earlier.len(), STATE_VERSION as usize - 1);
         assert_eq!(earlier[0], Path::new("state/db"));
         assert!(!earlier.contains(&settings("db").db_path(Path::new("state"))));
     }

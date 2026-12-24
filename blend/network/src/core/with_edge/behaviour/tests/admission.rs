@@ -1,4 +1,7 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{
+    num::{NonZeroU64, NonZeroUsize},
+    time::Duration,
+};
 
 use futures::StreamExt as _;
 use lb_libp2p::SwarmEvent;
@@ -18,7 +21,7 @@ use crate::core::{
     },
 };
 
-const ONE_PER_ROUND: NonZeroU64 = NonZeroU64::new(1).unwrap();
+const ONE_PER_ROUND: NonZeroUsize = NonZeroUsize::new(1).unwrap();
 /// Long enough that a test spends its whole life inside one round, so what it
 /// observes is the share running out and never the round turning over.
 const LONG_ROUND: NonZeroU64 = NonZeroU64::new(600).unwrap();

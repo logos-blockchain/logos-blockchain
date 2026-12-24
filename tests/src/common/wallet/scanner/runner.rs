@@ -12,6 +12,7 @@ use lb_core::{
     mantle::{SignedOps, TxHash, traits::Hashable as _},
 };
 use lb_testing_framework::NodeHttpClient;
+use lb_utils::num::LosslessFrom as _;
 use tokio::{task::JoinHandle, time::sleep};
 use tracing::{info, warn};
 
@@ -908,7 +909,7 @@ fn push_checkpoint(checkpoints: &mut VecDeque<ScannerCheckpoint>, checkpoint: Sc
 /// - `applied_height / MAX_SCANNER_CHECKPOINTS + 1` (integer division),
 /// - then clamped to the configured min/max bounds.
 fn scanner_checkpoints_len(applied_height: u64) -> usize {
-    let checkpoints = (applied_height / MAX_SCANNER_CHECKPOINTS as u64) as usize + 1;
+    let checkpoints = usize::lossless_from(applied_height) / MAX_SCANNER_CHECKPOINTS + 1;
     checkpoints.clamp(MIN_SCANNER_CHECKPOINTS, MAX_SCANNER_CHECKPOINTS)
 }
 

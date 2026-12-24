@@ -5,7 +5,7 @@ use lb_chain_service::{
 };
 use lb_cryptarchia_sync::{HeaderId, TipResponse};
 use lb_time_service::SlotTick;
-use lb_utils::math::ProperFraction;
+use lb_utils::math::ProperU32Fraction;
 use tracing::{debug, warn};
 
 use crate::{
@@ -149,7 +149,7 @@ impl TipPollParams {
     /// so the cadence is `ceil(1/f)` slots and the lag threshold is
     /// `lag_threshold_blocks` such intervals.
     #[must_use]
-    pub fn derive(config: &TipPollConfig, slot_activation_coeff: ProperFraction) -> Self {
+    pub fn derive(config: &TipPollConfig, slot_activation_coeff: ProperU32Fraction) -> Self {
         // `f = numerator / denominator`, so `1/f = denominator / numerator`.
         // Compute `ceil(1/f)` with integer arithmetic to avoid float casts. The
         // numerator of a proper fraction is not zero.

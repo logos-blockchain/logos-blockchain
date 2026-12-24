@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use astro_float::{BigFloat, Consts, Radix, RoundingMode, Sign};
 use lb_groth16::Fr;
-use lb_utils::math::ProperFraction;
+use lb_utils::math::ProperU32Fraction;
 use num_bigint::BigUint;
 use num_traits::{CheckedSub as _, Num as _};
 
@@ -18,17 +18,22 @@ pub static P: LazyLock<BigUint> = LazyLock::new(|| {
 });
 
 /// Lottery approximation constants used for computing t₀ and t₁.
+///
+/// Built only by [`Self::new`], which keeps `t₀_constant`, and so
+/// `t₁_constant`, below `p`: the lottery values of every inferred total stake
+/// are then field elements.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct LotteryConstants {
-    pub t0_constant: BigUint,
-    pub t1_constant: BigUint,
+    t0_constant: BigUint,
+    t1_constant: BigUint,
 }
 
 impl LotteryConstants {
     const PRECISION: usize = 512;
     const ROUNDING_MODE: RoundingMode = RoundingMode::ToEven;
 
-    /// Computes the lottery approximation constants with 512 bits of precision.
+    /// Computes the lottery approximation constants with 512 bits of precision,
+    /// unless `f` is `1 - 1/e`, about 0.632, or more.
     ///
     /// Formulas:
     /// - t₀_constant = floor(p * (-ln(1-f)))
@@ -38,10 +43,15 @@ impl LotteryConstants {
     /// coefficient, which lies strictly between 0 and 1, so `ln(1-f)` is
     /// defined and non-zero.
     ///
+    /// At an inferred total stake of 1, the least there is, `t₀` is
+    /// `t₀_constant` itself, which must then be below `p`: `-ln(1-f)` below 1,
+    /// so `f` below `1 - 1/e`. That also keeps `t₁_constant` below `p/2`, and
+    /// the threshold `v·(t₀ + t₁·v)` rising until a note holds all the stake.
+    ///
     /// The calculations are defined in the [Proof of Leadership spec](https://lip.logos.co/blockchain/raw/cryptarchia-proof-of-leadership.html).
     #[expect(clippy::doc_markdown, reason = "math formulas")]
     #[must_use]
-    pub fn new(f: ProperFraction) -> Self {
+    pub fn new(f: ProperU32Fraction) -> Option<Self> {
         let mut cc = Consts::new().expect("memory allocation should succeed");
 
         let p = Self::p_as_bigfloat(&mut cc);
@@ -62,6 +72,9 @@ impl LotteryConstants {
             &p.mul(&neg_ln, Self::PRECISION, Self::ROUNDING_MODE),
             &mut cc,
         );
+        if t0_constant >= *P {
+            return None;
+        }
 
         // ln²(1-f)
         let ln_sq = ln_one_minus_f.mul(&ln_one_minus_f, Self::PRECISION, Self::ROUNDING_MODE);
@@ -76,10 +89,10 @@ impl LotteryConstants {
             &mut cc,
         );
 
-        Self {
+        Some(Self {
             t0_constant,
             t1_constant,
-        }
+        })
     }
 
     /// Convert [`P`] (BN254 field order) to [`BigFloat`].
@@ -113,7 +126,7 @@ impl LotteryConstants {
         assert_eq!(sign, Sign::Pos, "floored BigFloat should be positive");
 
         // Negative exponent means value < 1, which floors to 0
-        let exp = exp.max(0) as usize;
+        let exp = usize::try_from(exp).unwrap_or(0);
 
         // Build BigUint by processing each hex digit left-to-right.
         // Each hex digit represents 4 bits, so we shift left by 4
@@ -135,7 +148,7 @@ impl LotteryConstants {
         let lottery_0 = &self.t0_constant / &total_stake;
         let lottery_1 = P
             .checked_sub(&(&self.t1_constant / &total_stake.pow(2)))
-            .expect("(T1 / (S^2)) must be less than P");
+            .expect("t1_constant is below p, as new() keeps t0_constant below p.");
         (lottery_0.into(), lottery_1.into())
     }
 }
@@ -147,7 +160,8 @@ mod tests {
     #[test]
     fn test_compute_lottery_constants() {
         let constants =
-            LotteryConstants::new(ProperFraction::new(1, 30.try_into().unwrap()).unwrap());
+            LotteryConstants::new(ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap())
+                .unwrap();
         assert_eq!(
             constants.t0_constant,
             BigUint::from_str_radix(
@@ -166,7 +180,8 @@ mod tests {
         );
 
         let constants =
-            LotteryConstants::new(ProperFraction::new(1, 10.try_into().unwrap()).unwrap());
+            LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
+                .unwrap();
         assert_eq!(
             constants.t0_constant,
             BigUint::from_str_radix(
@@ -188,7 +203,8 @@ mod tests {
     #[test]
     fn test_compute_lottery_values() {
         let constants =
-            LotteryConstants::new(ProperFraction::new(1, 30.try_into().unwrap()).unwrap());
+            LotteryConstants::new(ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap())
+                .unwrap();
         let (lottery_0, lottery_1) = constants.compute_lottery_values(1000);
 
         assert_eq!(
@@ -211,13 +227,37 @@ mod tests {
         );
     }
 
+    /// `1 - 1/e` is about 0.63212. At 632/1000, the largest `f` of a
+    /// denominator of 1000 below it, the lottery values of an inferred total
+    /// stake of 1 are the constants, unreduced. At 633/1000, and at the 4/5
+    /// whose `t₁_constant` is above `p`, there are no constants.
+    #[test]
+    fn f_must_be_below_1_minus_1_over_e() {
+        let constants =
+            LotteryConstants::new(ProperU32Fraction::new(632, 1000.try_into().unwrap()).unwrap())
+                .unwrap();
+        let (lottery_0, lottery_1) = constants.compute_lottery_values(1);
+        assert_eq!(BigUint::from(lottery_0), constants.t0_constant);
+        assert_eq!(BigUint::from(lottery_1), &*P - &constants.t1_constant);
+
+        for (numerator, denominator) in [(633, 1000), (4, 5)] {
+            assert_eq!(
+                LotteryConstants::new(
+                    ProperU32Fraction::new(numerator, denominator.try_into().unwrap()).unwrap()
+                ),
+                None,
+                "f = {numerator}/{denominator}"
+            );
+        }
+    }
+
     #[test]
     fn floor_bigfloat() {
         let mut cc = Consts::new().unwrap();
 
         assert_eq!(
             LotteryConstants::floor_bigfloat(
-                &BigFloat::from_u32(0, LotteryConstants::PRECISION),
+                &BigFloat::from_u64(0, LotteryConstants::PRECISION),
                 &mut cc
             ),
             BigUint::ZERO

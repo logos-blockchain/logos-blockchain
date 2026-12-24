@@ -5,6 +5,7 @@ use lb_api_common::bodies::wallet::{
     aged_notes::LeaderAgedNotesResponseBody,
     balance::WalletBalanceResponseBody,
     fund::{WalletFundRequestBody, WalletFundResponseBody},
+    known_addresses::KnownAddressResponseBody,
     transfer_funds::WalletTransferFundsRequestBody,
 };
 use lb_c_macros::panic_to_error;
@@ -28,7 +29,7 @@ use crate::{
     LogosBlockchainNode,
     api::types::{
         hash::{Hash, HeaderId},
-        known_addresses::KnownAddresses,
+        known_addresses::{KnownAddressLabeled, KnownAddresses, KnownAddressesLabeled},
         leader_aged_notes::{LeaderAgedNote, LeaderAgedNotes},
         value::Value,
         wallet_notes::{WalletNote, WalletNotes},
@@ -216,6 +217,85 @@ pub unsafe extern "C" fn free_known_addresses(addresses: KnownAddresses) -> Oper
         }
         unsafe { drop(Box::from_raw(address_pointer.cast::<[u8; 32]>())) };
     }
+    OperationStatus::OK
+}
+
+pub(crate) fn get_known_addresses_labeled_sync(
+    node: &LogosBlockchainNode,
+) -> StatusResult<Vec<KnownAddressResponseBody>> {
+    node.call(
+        "Failed to get labeled known addresses",
+        wallet::known_addresses_labeled(node.get_overwatch_handle()),
+    )
+}
+
+pub type FfiKnownAddressesLabeledResult = FfiStatusResult<KnownAddressesLabeled>;
+
+/// Lists every key the wallet holds, as [`get_known_addresses`] does, each
+/// with its kind: an account key or a proof-of-work reward key.
+///
+/// # Returns
+///
+/// A [`FfiKnownAddressesLabeledResult`] with the addresses on success, or an
+/// [`OperationStatus`] error on failure. Public keys are in little-endian
+/// format.
+///
+/// # Safety
+///
+/// `node` must be a valid pointer to a running [`LogosBlockchainNode`]. The
+/// caller must free the returned [`KnownAddressesLabeled`] with
+/// [`free_known_addresses_labeled`] exactly once.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn get_known_addresses_labeled(
+    node: *const LogosBlockchainNode,
+) -> FfiKnownAddressesLabeledResult {
+    return_error_if_null_pointer!(node);
+    let node = unsafe { &*node };
+    let addresses = unwrap_or_return_error!(get_known_addresses_labeled_sync(node));
+    FfiKnownAddressesLabeledResult::ok(known_addresses_labeled(addresses))
+}
+
+fn known_addresses_labeled(addresses: Vec<KnownAddressResponseBody>) -> KnownAddressesLabeled {
+    if addresses.is_empty() {
+        return KnownAddressesLabeled::zero();
+    }
+    let addresses: Vec<KnownAddressLabeled> = addresses
+        .into_iter()
+        .map(KnownAddressLabeled::from)
+        .collect();
+    let len = addresses.len();
+    KnownAddressesLabeled {
+        addresses: Box::leak(addresses.into_boxed_slice()).as_mut_ptr(),
+        len,
+    }
+}
+
+/// Frees the memory allocated for a [`KnownAddressesLabeled`] structure.
+///
+/// # Safety
+///
+/// The caller must only pass values returned by [`get_known_addresses_labeled`]
+/// and must call this exactly once per result.
+///
+/// The value must be passed back exactly as it was returned: its pointer and
+/// length decide what is freed.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn free_known_addresses_labeled(
+    addresses: KnownAddressesLabeled,
+) -> OperationStatus {
+    if addresses.len == 0 {
+        return OperationStatus::OK;
+    }
+    return_error_if_null_pointer!(addresses.addresses);
+    let addresses = unsafe {
+        Box::from_raw(ptr::slice_from_raw_parts_mut(
+            addresses.addresses,
+            addresses.len,
+        ))
+    };
+    drop(addresses);
     OperationStatus::OK
 }
 
@@ -1264,4 +1344,71 @@ pub unsafe extern "C" fn submit_signed_transaction(
     ));
 
     FfiSubmitTransactionResult::ok(transaction_hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use lb_api_common::bodies::wallet::known_addresses::KnownAddressKind as KnownAddressKindBody;
+
+    use super::*;
+    use crate::{api::types::known_addresses::KnownAddressKind, errors::free_operation_status};
+
+    #[test]
+    fn known_addresses_labeled_lists_each_address_in_order() {
+        let addresses = known_addresses_labeled(vec![
+            KnownAddressResponseBody {
+                public_key: ZkPublicKey::new(Fr::from(1u64)),
+                kind: KnownAddressKindBody::Account,
+            },
+            KnownAddressResponseBody {
+                public_key: ZkPublicKey::new(Fr::from(2u64)),
+                kind: KnownAddressKindBody::PowReward,
+            },
+        ]);
+
+        let mut account = [0u8; 32];
+        account[0] = 1;
+        let mut pow_reward = [0u8; 32];
+        pow_reward[0] = 2;
+        let entries = unsafe { std::slice::from_raw_parts(addresses.addresses, addresses.len) };
+        assert_eq!(
+            entries,
+            &[
+                KnownAddressLabeled {
+                    public_key: account,
+                    kind: KnownAddressKind::Account,
+                },
+                KnownAddressLabeled {
+                    public_key: pow_reward,
+                    kind: KnownAddressKind::PowReward,
+                },
+            ]
+        );
+        assert!(unsafe { free_known_addresses_labeled(addresses) }.is_ok());
+    }
+
+    #[test]
+    fn known_addresses_labeled_of_none_is_null() {
+        let addresses = known_addresses_labeled(Vec::new());
+
+        assert_eq!(addresses.len, 0);
+        assert!(addresses.addresses.is_null());
+    }
+
+    #[test]
+    fn free_known_addresses_labeled_of_none_is_ok() {
+        assert!(unsafe { free_known_addresses_labeled(KnownAddressesLabeled::default()) }.is_ok());
+    }
+
+    #[test]
+    fn free_known_addresses_labeled_reports_a_null_list_of_some_length() {
+        let addresses = KnownAddressesLabeled {
+            addresses: ptr::null_mut(),
+            len: 1,
+        };
+
+        let status = unsafe { free_known_addresses_labeled(addresses) };
+        assert!(!status.is_ok());
+        unsafe { free_operation_status(status) };
+    }
 }

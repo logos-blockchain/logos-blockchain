@@ -23,23 +23,17 @@ pub static NULLIFIER_IMT_LEAF_V1: LazyLock<Fr> = LazyLock::new(|| {
     ::serde::Deserialize,
 )]
 #[serde(transparent)]
-pub struct LeafIndex(u64);
+pub struct LeafIndex(usize);
 
 impl LeafIndex {
     #[must_use]
-    pub const fn new(index: u64) -> Self {
+    pub const fn new(index: usize) -> Self {
         Self(index)
     }
 
     #[must_use]
-    pub const fn as_u64(self) -> u64 {
+    pub const fn as_usize(self) -> usize {
         self.0
-    }
-}
-
-impl AsRef<u64> for LeafIndex {
-    fn as_ref(&self) -> &u64 {
-        &self.0
     }
 }
 

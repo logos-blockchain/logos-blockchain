@@ -5,8 +5,6 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     use ed25519_dalek::{Signature, Signer as _, SigningKey};
-    #[cfg(target_arch = "x86_64")]
-    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     #[cfg(target_arch = "x86_64")]
     #[expect(
@@ -21,8 +19,7 @@ mod tests {
     fn bench_verify_cycles() {
         let iters = 1000u64;
 
-        let mut csprng = UnwrapErr(SysRng);
-        let signing_key: SigningKey = SigningKey::generate(&mut csprng);
+        let signing_key = SigningKey::from_bytes(&[7; 32]);
         let message: &[u8] = b"Logos blockchain will rule the world someday.";
         let signature: Signature = signing_key.sign(message);
 

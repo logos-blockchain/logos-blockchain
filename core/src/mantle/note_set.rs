@@ -1241,7 +1241,7 @@ impl NoteSets {
     }
 
     /// The length of the nullifier tree of each set.
-    pub fn nullifier_lens(&self) -> impl Iterator<Item = (NoteSetIndex, u64)> + '_ {
+    pub fn nullifier_lens(&self) -> impl Iterator<Item = (NoteSetIndex, usize)> + '_ {
         self.sets()
             .map(|(index, set)| (index, set.nullifiers.len()))
     }
@@ -1347,7 +1347,7 @@ impl NoteSets {
     pub fn collect_garbage(
         store: &DynKvStore,
         index: NoteSetIndex,
-        floor_len: u64,
+        floor_len: usize,
     ) -> Result<WriteBatch, NoteSetError> {
         let set_store = set_store(store, index);
         let writes = NullifierImt::collect_garbage(&set_store, floor_len)?;
@@ -1373,7 +1373,7 @@ struct EncodedNoteSet<'a> {
 #[derive(Serialize, Deserialize)]
 #[serde(rename = "NullifierSnapshot")]
 struct EncodedNullifiers {
-    len: u64,
+    len: usize,
     #[serde(with = "serde_fr")]
     root: Fr,
     // the version of the stored root node, none for an empty tree

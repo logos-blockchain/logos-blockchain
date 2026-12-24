@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 
 use lb_blend::scheduling::membership::Membership;
 use lb_core::crypto::ZkHash;
@@ -36,6 +36,7 @@ pub enum ModeMembership<NodeId> {
 pub struct CoreMembership<NodeId> {
     pub membership: Membership<NodeId>,
     pub zk_root: ZkHash,
+    pub size: NonZeroUsize,
 }
 
 /// What edge mode needs: the core nodes to dial, and the tree root its proofs
@@ -43,20 +44,20 @@ pub struct CoreMembership<NodeId> {
 pub struct EdgeMembership<NodeId> {
     pub membership: Membership<NodeId>,
     pub zk_root: ZkHash,
+    pub size: NonZeroUsize,
 }
 
 impl<NodeId> ModeMembership<NodeId> {
     pub fn resolve(
         MembershipInfo { membership, zk }: MembershipInfo<NodeId>,
-        minimum_network_size: NonZeroU64,
+        minimum_network_size: NonZeroUsize,
     ) -> Self {
         let local_is_member = membership.contains_local();
         let membership_count = membership.size();
 
-        let mode = if membership_count < minimum_network_size.get() as usize {
-            Self::Broadcast
-        } else {
-            match zk {
+        let mode = NonZeroUsize::new(membership_count)
+            .filter(|size| *size >= minimum_network_size)
+            .map_or(Self::Broadcast, |size| match zk {
                 // Only an empty membership has no `zk` info, and an
                 // empty one is below any minimum, so this is
                 // unreachable in practice.
@@ -64,13 +65,14 @@ impl<NodeId> ModeMembership<NodeId> {
                 Some(ZkInfo { root, .. }) if local_is_member => Self::Core(CoreMembership {
                     membership,
                     zk_root: root,
+                    size,
                 }),
                 Some(ZkInfo { root, .. }) => Self::Edge(EdgeMembership {
                     membership,
                     zk_root: root,
+                    size,
                 }),
-            }
-        };
+            });
 
         let chosen = mode.mode();
         debug!(
@@ -107,8 +109,8 @@ mod tests {
     const OTHER: [u8; 32] = [1; 32];
     const ANOTHER: [u8; 32] = [2; 32];
 
-    fn minimum(n: u64) -> NonZeroU64 {
-        NonZeroU64::new(n).expect("test minimum is non-zero")
+    fn minimum(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).expect("test minimum is non-zero")
     }
 
     fn info(members: &[[u8; 32]], has_path: bool) -> MembershipInfo<[u8; 32]> {

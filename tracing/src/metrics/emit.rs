@@ -98,7 +98,7 @@ impl IntoMetricU64 for u64 {
 
 impl IntoMetricU64 for usize {
     fn into_metric_u64(self) -> u64 {
-        u64::try_from(self).unwrap_or(u64::MAX)
+        self as u64
     }
 }
 
