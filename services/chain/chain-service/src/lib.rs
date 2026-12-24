@@ -963,8 +963,9 @@ impl Cryptarchia {
         }
     }
 
-    /// Keeps in memory only the ledger states of the blocks from every tip
-    /// down to its base candidate, and those the ledger keeps (see
+    /// Keeps in memory only the ledger states of the blocks of
+    /// [`lb_cryptarchia_engine::Cryptarchia::blocks_with_kept_states_of_tips`],
+    /// and those the ledger keeps (see
     /// [`lb_ledger::Ledger::retain_states`]). The switch to Online then finds
     /// the states of its new base and of the canonical blocks above it.
     ///
@@ -976,7 +977,7 @@ impl Cryptarchia {
         );
 
         self.ledger
-            .retain_states(&self.consensus.blocks_down_to_base_candidates());
+            .retain_states(&self.consensus.blocks_with_kept_states_of_tips());
     }
 
     /// Switches the engine to online, which prunes the blocks the switch

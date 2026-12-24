@@ -4073,8 +4073,12 @@ async fn spends_across_a_restart(height: usize, online: bool) {
         genesis_id: GENESIS_ID.into(),
         storage_blocks_to_remove: HashSet::new(),
         immutable_blocks_to_index: BTreeMap::new(),
-        last_engine_state: online.then_some(LastEngineState {
-            state: lb_cryptarchia_engine::State::Online,
+        last_engine_state: Some(LastEngineState {
+            state: if online {
+                lb_cryptarchia_engine::State::Online
+            } else {
+                lb_cryptarchia_engine::State::Bootstrapping
+            },
             switched_to_online_at: None,
         }),
     };

@@ -1248,6 +1248,44 @@ where
             .collect()
     }
 
+    /// Returns `block` and its ancestors whose ledger states a node keeps under
+    /// the Bootstrap rule: down to the base candidate of `block` if its chain
+    /// contains the LIB, and otherwise, if a child of `block` passes rule 7 of
+    /// Block Header Validation, down through the uncle window of `block`: to
+    /// the first block at least `w(block)` slots below it, stopping above its
+    /// fork point with the LIB.
+    pub fn blocks_with_kept_states<'a>(&'a self, block: &'a Branch<Id>) -> Vec<Id> {
+        let down_to_base_candidate: Vec<Id> = self.blocks_down_to_base_candidate(block).collect();
+        if !down_to_base_candidate.is_empty() {
+            return down_to_base_candidate;
+        }
+        let Some(fork_point) = self.admitted_fork_point(block) else {
+            return Vec::new();
+        };
+        let last_slot = block
+            .slot
+            .into_inner()
+            .saturating_sub(self.widest_uncle_window(block.slot));
+        let mut blocks = Vec::new();
+        let mut current = Some(block);
+        while let Some(branch) = current.filter(|branch| branch.id != fork_point.id) {
+            blocks.push(branch.id);
+            if branch.slot.into_inner() <= last_slot {
+                break;
+            }
+            current = self.branches.parent(branch);
+        }
+        blocks
+    }
+
+    /// [`Self::blocks_with_kept_states`] of every tip.
+    pub fn blocks_with_kept_states_of_tips(&self) -> HashSet<Id> {
+        self.branches
+            .branches()
+            .flat_map(|tip| self.blocks_with_kept_states(tip))
+            .collect()
+    }
+
     /// Remove all blocks of a fork from `tip` to `lca`, excluding `lca`.
     fn prune_fork(&mut self, ForkDivergenceInfo { lca, tip }: &ForkDivergenceInfo<Id>) -> Vec<Id> {
         let tip_removed = self.branches.tips.remove_mut(&tip.id);
@@ -2437,6 +2475,53 @@ pub mod tests {
     }
 
     #[test]
+    fn the_states_of_a_fork_below_the_lib_are_kept_within_the_window_of_each_tip() {
+        // A window of 10 slots, and K = 10 slots.
+        // b0 - ... - b30 - ... - b39(LIB) - ... - b49
+        //              \
+        //               b101(31) - b102(32) - b103(45) - b104(47)
+        //                             \
+        //                              b201(33)
+        // b104 keeps b104, b103 and b102, the first block at least 10 slots
+        // before it. b201 keeps b201, b102 and b101, stopping above the fork
+        // point b30.
+        let mut cryptarchia =
+            create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
+        for (id, parent, slot) in [
+            (101u64, 30u64, 31u64),
+            (102, 101, 32),
+            (103, 102, 45),
+            (104, 103, 47),
+            (201, 102, 33),
+        ] {
+            cryptarchia
+                .receive_block(hash(&id), hash(&parent), slot.into(), &[])
+                .expect("test block to be applied successfully.");
+        }
+        let (cryptarchia, _) = cryptarchia.online();
+        assert_eq!(cryptarchia.lib(), hash(&39u64));
+
+        let kept = |tip: u64| {
+            cryptarchia.blocks_with_kept_states(cryptarchia.branches.get(&hash(&tip)).unwrap())
+        };
+        assert_eq!(kept(104), [104u64, 103, 102].map(|id| hash(&id)));
+        assert_eq!(kept(201), [201u64, 102, 101].map(|id| hash(&id)));
+        assert_eq!(
+            kept(49),
+            cryptarchia
+                .blocks_down_to_base_candidate(cryptarchia.tip_branch())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            cryptarchia.blocks_with_kept_states_of_tips(),
+            [kept(49), kept(104), kept(201)]
+                .concat()
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[test]
     fn pruning_with_multiple_stale_forks() {
         // A window of 10 slots and k=10.
         //              b200
@@ -3188,7 +3273,7 @@ mod uncle_tests {
 
     #[test]
     fn the_online_rule_adopts_a_longer_chain_at_any_depth_above_the_lib() {
-        // k = 10, K = 20 slots and φ = 1.
+        // k = 1, K = 20 slots and φ = 1.
         // b0 - ... - b20(LIB) - ... - b25 - ... - b40
         //                                \
         //                                 f41 - ... - f56

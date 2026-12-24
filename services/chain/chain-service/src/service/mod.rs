@@ -1793,10 +1793,7 @@ where
     let Some(branch) = cryptarchia.consensus.branches().get(&block) else {
         return Ok(());
     };
-    let window_len = cryptarchia
-        .consensus
-        .blocks_down_to_lib_candidate(branch)
-        .count();
+    let window_len = cryptarchia.consensus.blocks_with_kept_states(branch).len();
 
     let mut blocks_to_replay = Vec::new();
     let mut ancestor = block;

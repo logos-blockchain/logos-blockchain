@@ -484,6 +484,7 @@ mod tests {
             delayer.maximum_release_delay_in_rounds = RoundCount::new(
                 NonZero::new(delayer.maximum_release_delay_in_rounds.get() + 1).unwrap(),
             );
+            parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
         });
         assert_ne!(traversal(&genesis), traversal(&slower));
         let deployment = deployment([(0, genesis.clone()), (10, slower.clone())]).unwrap();
