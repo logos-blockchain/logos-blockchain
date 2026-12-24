@@ -33,22 +33,15 @@ use lb_core::{
 use lb_cryptarchia_engine::{Epoch, Slot, UncleSlots};
 use lb_groth16::{Fr, fr_from_bytes};
 use lb_log_targets::ledger;
-use lb_utils::math::{NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
-/// The precision the total stake inference scales the slot activation
-/// coefficient and the learning rate by, truncating each: it cannot measure a
-/// coefficient below its inverse, which truncates to zero.
-pub use self::stake::PRECISION as STAKE_INFERENCE_PRECISION;
 use crate::{
     block_rewards::{BlockRewards, BlockRewardsError},
     config::{
         BlockRewardsConfig, EraScheduledConfig, ExecutionMarketConfig, StorageMarketConfig,
         config_for_epoch, nonce_snapshot, stake_distribution_snapshot,
     },
-    cryptarchia::{
-        block_density::BlockDensity,
-        stake::{PRECISION, StakeInference},
-    },
+    cryptarchia::{block_density::BlockDensity, stake::StakeInference},
     mantle::{
         pow::{PowState, blend_difficulty::compute_epoch_blend_difficulty},
         sdp::SdpLedger,
@@ -286,7 +279,7 @@ impl LedgerState {
 
             // infer new total stake
             let total_stake = StakeInference::after_epoch(eras, current_epoch)
-                .total_stake_inference::<PRECISION>(
+                .total_stake_inference(
                     self.epoch_state.total_stake,
                     self.block_density.current_block_density(),
                 );
@@ -358,7 +351,7 @@ impl LedgerState {
 
             // First, infer total stake using block density of the current epoch
             let mut total_stake = StakeInference::after_epoch(eras, current_epoch)
-                .total_stake_inference::<PRECISION>(
+                .total_stake_inference(
                     self.epoch_state.total_stake,
                     self.block_density.current_block_density(),
                 );
@@ -366,7 +359,7 @@ impl LedgerState {
             // each measured under its era
             for skipped_epoch in u32::from(next_epoch_state.epoch())..u32::from(new_epoch) {
                 total_stake = StakeInference::after_epoch(eras, Epoch::new(skipped_epoch))
-                    .total_stake_inference::<PRECISION>(total_stake, 0);
+                    .total_stake_inference(total_stake, 0);
             }
             let new_config = config_for_epoch(eras, new_epoch);
             let (lottery_0, lottery_1) = new_config
@@ -464,7 +457,7 @@ impl LedgerState {
         let avg_numerator = (q_denominator.get() - q_numerator)
             * u128::from(block_execution_gas_consumed.into_inner())
             + q_numerator * u128::from(self.average_execution_gas.into_inner());
-        let new_average_execution_gas: Gas = ((avg_numerator / q_denominator) as Value).into();
+        let new_average_execution_gas: Gas = average_value(avg_numerator / q_denominator).into();
 
         // Then update the `execution_base_fee` using the new average:
         // `b[s + 1] = b[s]·(1 + φ·(G_avg[s] - G_target) / G_target)`.
@@ -473,7 +466,8 @@ impl LedgerState {
         let fee_numerator = u128::from(self.execution_base_fee.into_inner())
             * ((phi_denominator.get() - phi_numerator) * target
                 + phi_numerator * u128::from(new_average_execution_gas.into_inner()));
-        let new_base_fee = (fee_numerator.div_ceil(phi_denominator.get() * target) as Value).into();
+        let new_base_fee =
+            saturating_value(fee_numerator.div_ceil(phi_denominator.get() * target)).into();
 
         Self {
             average_execution_gas: new_average_execution_gas,
@@ -959,10 +953,12 @@ fn update_storage_market(
 
     // `T(s) = β·C(s) + (1 - β)·T(s - 1)`.
     let (beta_numerator, beta_denominator) = ratio_parts(market.ema_smoothing_factor);
-    let new_ema: Gas = (((beta_numerator * total_storage_gas
-        + (beta_denominator.get() - beta_numerator) * previous_ema)
-        / beta_denominator) as Value)
-        .into();
+    let new_ema: Gas = average_value(
+        (beta_numerator * total_storage_gas
+            + (beta_denominator.get() - beta_numerator) * previous_ema)
+            / beta_denominator,
+    )
+    .into();
     let new_ema_unsigned = u128::from(new_ema.into_inner());
     // Hold the price while the effective target is zero (genesis / sustained
     // zero usage). Without this guard `comparator <= 7*ema` is `0 <= 0` (true),
@@ -979,20 +975,32 @@ fn update_storage_market(
     );
     let comparator = alpha_denominator.get() * total_storage_gas;
     let new_price = if comparator <= clamp_down * new_ema_unsigned {
-        ((previous_price * clamp_down).div_ceil(alpha_denominator.get()) as Value).into()
+        saturating_value((previous_price * clamp_down).div_ceil(alpha_denominator.get())).into()
     } else if comparator >= clamp_up * new_ema_unsigned {
-        ((previous_price * clamp_up).div_ceil(alpha_denominator.get()) as Value).into()
+        saturating_value((previous_price * clamp_up).div_ceil(alpha_denominator.get())).into()
     } else {
-        ((previous_price * total_storage_gas).div_ceil(new_ema_unsigned) as Value).into()
+        saturating_value((previous_price * total_storage_gas).div_ceil(new_ema_unsigned)).into()
     };
 
     (new_price, new_ema)
 }
 
+/// Converts a market average to a [`Value`]: it lies between two [`Value`]s,
+/// so it always fits.
+fn average_value(value: u128) -> Value {
+    Value::try_from(value).expect("A weighted average of two Values fits a Value.")
+}
+
+/// Converts a market price to a [`Value`], capping it at [`Value::MAX`] instead
+/// of wrapping around.
+fn saturating_value(value: u128) -> Value {
+    Value::try_from(value).unwrap_or(Value::MAX)
+}
+
 /// The numerator and the denominator of `fraction`, as the integers the
 /// markets compute with.
-fn ratio_parts(fraction: ProperFraction) -> (u128, NonZeroU128) {
-    let NonNegativeRatio {
+fn ratio_parts(fraction: ProperU32Fraction) -> (u128, NonZeroU128) {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = fraction.get();
@@ -1014,8 +1022,9 @@ impl core::fmt::Debug for LedgerState {
 
 #[cfg(test)]
 pub mod tests {
-    use std::num::{NonZero, NonZeroU64};
+    use std::num::{NonZero, NonZeroU64, NonZeroUsize};
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         crypto::{Digest as _, Hasher},
         era::AcceptedForkDigests,
@@ -1035,14 +1044,14 @@ pub mod tests {
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Ed25519Signature, ZkKey, ZkPublicKey, kdf_public_key,
     };
-    use lb_utils::math::PositiveRatio;
+    use lb_utils::math::PositiveU32Ratio;
     use num_bigint::BigUint;
     use rand::Rng as _;
 
     use super::*;
     use crate::{
         Ledger,
-        config::BlockRewardsParameters,
+        config::{BlockRewardsParameters, EmaSmoothing, PowFeeShare, RewardPoWConfig},
         mantle::{
             pow::tx_density::ClosedEpochLoad,
             sdp::{ServiceRewardsParameters, rewards},
@@ -1291,12 +1300,16 @@ pub mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(1).unwrap(),
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             window,
             4,
+        )
+        .unwrap();
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         Config {
             epoch_config,
@@ -1305,13 +1318,17 @@ pub mod tests {
                 service_params: Arc::new(service_params),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: rewards::blend::RewardsParameters {
-                        rounds_per_epoch: epoch_length.try_into().unwrap(),
-                        message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                        rounds_per_epoch: RoundCount::new(epoch_length),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                             .unwrap(),
                         cover_replication_factor: 0,
-                        num_blend_layers: NonZeroU64::new(3).unwrap(),
-                        minimum_network_size: NonZeroU64::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                        minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
@@ -1326,27 +1343,27 @@ pub mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: BlockRewardsConfig::new(
                 BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: GAS_PROFILE,
@@ -1427,18 +1444,38 @@ pub mod tests {
     /// A reward config with claiming disabled, standing in for a real
     /// deployment config in tests that don't exercise the reward parameters.
     #[must_use]
-    pub fn disabled_reward_config() -> crate::config::RewardPoWConfig {
-        crate::config::RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: 9,
-            ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
-            target_claims_per_block: NonZeroU64::new(100).unwrap(),
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).expect("100 is non-zero"),
-        }
+    pub fn disabled_reward_config() -> RewardPoWConfig {
+        reward_config(0, NO_POW_FEE_SHARE, REWARD_SLOT_WINDOW)
+    }
+
+    /// No collected fee diverted to the `PoW` reward pool.
+    pub const NO_POW_FEE_SHARE: PowFeeShare = PowFeeShare::new(0, NonZeroU64::MIN).unwrap();
+
+    /// The claim acceptance window of [`disabled_reward_config`].
+    pub const REWARD_SLOT_WINDOW: NonZeroU64 = NonZeroU64::new(100).unwrap();
+
+    /// [`disabled_reward_config`] with the values of a test.
+    ///
+    /// It pays `rate_num` per epoch over the denominator of
+    /// [`crate::config::Config::claim_rate_denominator`], diverts
+    /// `pow_fee_share` of the collected fees to the `PoW` reward pool and
+    /// accepts claims within `slot_window` slots.
+    #[must_use]
+    pub fn reward_config(
+        rate_num: u64,
+        pow_fee_share: PowFeeShare,
+        slot_window: NonZeroU64,
+    ) -> RewardPoWConfig {
+        RewardPoWConfig::new(
+            ModulusShift::new::<26>(),
+            EmaSmoothing::new(9, NonZeroU64::new(10).unwrap()).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+            rate_num,
+            NonZeroU64::MIN,
+            pow_fee_share,
+            slot_window,
+        )
+        .unwrap()
     }
 
     /// Genesis `PoW` state built from [`config`].
@@ -2056,7 +2093,7 @@ pub mod tests {
         // slot 100 triggers the transition and also counts in epoch 1's window
         // [100, 159]
         let h5 = update_ledger(&mut ledger, h4, 100, utxo).unwrap();
-        let ts1 = inference.total_stake_inference::<PRECISION>(ts_genesis, 3);
+        let ts1 = inference.total_stake_inference(ts_genesis, 3);
         assert_eq!(ledger.states[&h5].cryptarchia_ledger.epoch_state.epoch, 1);
         assert_eq!(
             ledger.states[&h5]
@@ -2079,7 +2116,7 @@ pub mod tests {
 
         // Epoch 1 -> 2 transition --------------------
         let h7 = update_ledger(&mut ledger, h6, 200, utxo).unwrap();
-        let ts2 = inference.total_stake_inference::<PRECISION>(ts1, 2);
+        let ts2 = inference.total_stake_inference(ts1, 2);
         assert_eq!(ledger.states[&h7].cryptarchia_ledger.epoch_state.epoch, 2);
         assert_eq!(
             ledger.states[&h7]
@@ -2422,11 +2459,12 @@ pub mod tests {
         let era_1 = Config {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 NonZero::new(4).unwrap(),
-                ProperFraction::new(1, 5.try_into().unwrap()).unwrap(),
-                0.5f64.try_into().expect("1/2 > 0"),
+                lb_cryptarchia_engine::SlotActivationCoeff::new(1, 5.try_into().unwrap()).unwrap(),
+                PositiveU32Ratio::new(1, 2.try_into().unwrap()).unwrap(),
                 NonZero::new(12).unwrap(),
                 4,
-            ),
+            )
+            .unwrap(),
             ..era_0.clone()
         };
         let eras = schedule(era_0, [(2, era_1.clone())]);

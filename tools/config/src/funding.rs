@@ -67,7 +67,7 @@ pub fn fill_leader_stake(transfer: &mut Distribution, leader_keys: &[ZkPublicKey
         .filter(|output| leader_keys.contains(&output.public_key))
         .count();
     assert!(leaders > 0, "a test genesis needs a leader note");
-    let leaders = u64::try_from(leaders).expect("the leader count fits in u64");
+    let leaders = leaders as u64;
     let mut remainder = stake % leaders;
     for output in transfer.iter_mut() {
         if leader_keys.contains(&output.public_key) {
@@ -160,11 +160,8 @@ fn sdp_funding_note_value(
     note_index: usize,
     note_count: usize,
 ) -> u64 {
-    let note_count = u64::try_from(note_count).expect("SDP funding split count should fit in u64");
+    let note_count = note_count as u64;
     let base_value = sdp_funding_config.total_value_per_node / note_count;
     let remainder = sdp_funding_config.total_value_per_node % note_count;
-    base_value
-        + u64::from(
-            u64::try_from(note_index).expect("SDP note index should fit in u64") < remainder,
-        )
+    base_value + u64::from((note_index as u64) < remainder)
 }

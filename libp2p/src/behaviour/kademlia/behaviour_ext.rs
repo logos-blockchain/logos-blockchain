@@ -59,7 +59,7 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> Behaviour<Rng> {
         }
     }
 
-    pub(crate) fn kademlia_routing_table_dump(&mut self) -> HashMap<u32, Vec<PeerId>> {
+    pub(crate) fn kademlia_routing_table_dump(&mut self) -> HashMap<usize, Vec<PeerId>> {
         self.kademlia
             .kbuckets()
             .enumerate()
@@ -68,7 +68,6 @@ impl<Rng: rand::Rng + SeedableRng + Send + 'static> Behaviour<Rng> {
                     .iter()
                     .map(|entry| *entry.node.key.preimage())
                     .collect::<Vec<_>>();
-                let bucket_idx: u32 = bucket_idx.try_into().expect("Bucket index to be u32 MAX.");
                 (bucket_idx, peers)
             })
             .collect()

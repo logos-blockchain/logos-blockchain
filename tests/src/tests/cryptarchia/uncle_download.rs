@@ -22,7 +22,7 @@ use lb_node::config::RunConfig;
 use lb_testing_framework::{
     DeploymentBuilder, LbcNodeConfig, NodeHttpClient, TopologyConfig as TfTopologyConfig,
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::manual_cluster::{ManualNodeLayout, start_local_manual_cluster_with_layout},
     cucumber::defaults::E2E_ARTIFACTS_DIR,
@@ -118,7 +118,7 @@ fn config(mut config: RunConfig) -> RunConfig {
             parameters.cryptarchia.security_param = 1000.try_into().unwrap();
             // Frequent blocks, so that forks are frequent too.
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // `⌊W·f⁻¹⌋ = 36` slots: above `T_M`, 17 slots in this topology, and

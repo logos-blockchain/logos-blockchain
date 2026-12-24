@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, btree_map::Entry},
-    num::NonZero,
-};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 use blockchain_test_support::runtime_info::{
     NodeRuntimeInfo, NodeRuntimeInfoProvider, NodeWalletKey, NodeWalletKeyRole,
@@ -22,14 +19,11 @@ impl NodeRuntimeInfoProvider for LbcEnv {
 
         Ok(NodeRuntimeInfo {
             peer_id: key.public().to_peer_id(),
-            slots_per_epoch: NonZero::new(
-                config
-                    .deployment
-                    .genesis_era_parameters()
-                    .cryptarchia
-                    .slots_per_epoch(),
-            )
-            .ok_or("deployment has zero slots per epoch")?,
+            slots_per_epoch: config
+                .deployment
+                .genesis_era_parameters()
+                .cryptarchia
+                .slots_per_epoch(),
             cryptarchia_security_param: Some(
                 config
                     .deployment

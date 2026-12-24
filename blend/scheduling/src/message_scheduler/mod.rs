@@ -1,14 +1,16 @@
 use core::{
     fmt::Debug,
     mem::take,
-    num::NonZeroU64,
+    num::{NonZeroU64, NonZeroUsize},
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
 };
 
 use futures::{Stream, StreamExt as _};
+use lb_blend_primitives::time::RoundCount;
 use lb_log_targets::blend;
+use lb_utils::num::LosslessFrom as _;
 use tokio::time::{MissedTickBehavior, interval};
 use tokio_stream::wrappers::IntervalStream;
 use tracing::trace;
@@ -122,21 +124,23 @@ where
             IntervalStream::new(interval)
                 .enumerate()
                 .skip(1)
-                .map(|(round, _)| (round as u128).into()),
+                .map(|(round, _)| (round as u64).into()),
         );
 
         let cover_traffic = EpochCoverTraffic::new(
             crate::cover_traffic::Settings {
                 // The rounds the clock ticks in.
-                rounds_per_epoch: NonZeroU64::new(settings.rounds_per_epoch.get() - 1)
-                    .unwrap_or(NonZeroU64::MIN),
+                rounds_per_epoch: RoundCount::new(
+                    NonZeroU64::new(settings.rounds_per_epoch.get() - 1).unwrap_or(NonZeroU64::MIN),
+                ),
                 // Floor division: each cover message consumes `num_blend_layers`
                 // proofs from a hard cap of `core_quota`. Using `div_ceil` would
                 // schedule one extra emission whenever the quota is not an exact
                 // multiple of the layer count, and that last emission would fail
                 // with `NoMoreProofOfQuotas`. Flooring keeps the scheduled count
                 // within what the quota can actually satisfy.
-                message_count: epoch_info.core_quota.get() / u64::from(settings.num_blend_layers),
+                message_count: usize::lossless_from(epoch_info.core_quota.get())
+                    / settings.num_blend_layers,
             },
             rng.clone(),
         );
@@ -275,20 +279,20 @@ where
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
-    pub maximum_release_delay_in_rounds: NonZeroU64,
+    pub maximum_release_delay_in_rounds: RoundCount,
     pub round_duration: Duration,
-    pub rounds_per_epoch: NonZeroU64,
-    pub num_blend_layers: NonZeroU64,
+    pub rounds_per_epoch: RoundCount,
+    pub num_blend_layers: NonZeroUsize,
 }
 
 #[cfg(test)]
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            maximum_release_delay_in_rounds: NonZeroU64::try_from(1).unwrap(),
+            maximum_release_delay_in_rounds: RoundCount::new(NonZeroU64::try_from(1).unwrap()),
             round_duration: Duration::from_secs(1),
-            rounds_per_epoch: NonZeroU64::try_from(1).unwrap(),
-            num_blend_layers: NonZeroU64::try_from(1).unwrap(),
+            rounds_per_epoch: RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            num_blend_layers: NonZeroUsize::try_from(1).unwrap(),
         }
     }
 }

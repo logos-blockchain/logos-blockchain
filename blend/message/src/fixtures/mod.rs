@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use lb_binary_codec::canonical::codec_fixtures;
 use lb_blend_proofs::{
     quota::{PROOF_OF_QUOTA_SIZE, VerifiedProofOfQuota},
@@ -6,8 +8,7 @@ use lb_blend_proofs::{
 use lb_core::block::{BlockLimits, Proposal};
 use lb_groth16::Fr;
 use lb_key_management_system_keys::keys::{
-    ED25519_PUBLIC_KEY_SIZE, ED25519_SIGNATURE_SIZE, Ed25519PublicKey, Ed25519Signature,
-    UnsecuredEd25519Key,
+    ED25519_SIGNATURE_SIZE, Ed25519Signature, UnsecuredEd25519Key,
 };
 
 use crate::{
@@ -46,14 +47,23 @@ const FIXTURE_PAYLOAD_BODY_SIZE: u16 = {
         size <= u16::MAX as usize,
         "The largest proposal must fit a Blend payload."
     );
-    size as u16
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "The assertion above bounds the size."
+    )]
+    {
+        size as u16
+    }
 };
 
-/// The layout of the fixture messages: one blending header, and bodies of
+/// The layout of the fixture messages: three blending headers, and bodies of
 /// [`FIXTURE_PAYLOAD_BODY_SIZE`].
+///
+/// One blending header fixes only the key streams of indices `0` and `1`.
+/// Three fix every index a blending header takes.
 #[cfg(test)]
 const FIXTURE_LAYOUT: crate::encap::MessageLayout = crate::encap::MessageLayout {
-    num_blend_layers: core::num::NonZeroU64::new(1).unwrap(),
+    num_blend_layers: NonZeroUsize::new(3).unwrap(),
     payload_body_size: FIXTURE_PAYLOAD_BODY_SIZE,
 };
 
@@ -105,15 +115,15 @@ codec_fixtures!(
 
 codec_fixtures!(
     EncapsulatedPrivateHeader,
-    context = core::num::NonZeroU64::new(1).unwrap(),
+    context = NonZeroUsize::MIN,
     Self::try_initialize(
         &[EncapsulationInput::new(
             UnsecuredEd25519Key::from_bytes(&[1u8; 32]),
             &UnsecuredEd25519Key::from_bytes(&[2u8; 32]).public_key(),
             VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
             VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
-        )], 1
-    ).unwrap() => "aac741e4d4aa7dda96f8f12343513612b5b4aaef97b76eeabccd84305ea75366cfa700c71fc60e212e0a81aeadecf66902674a92cf5b9bb8737cc4cda97dd7c4c8a32ce737a704492afbfa0e5e9988d1e746708b59e5aa250a9093712d7fd084bbef87879e7e241cbdd5a2bdafbbc0afaf745d730d655ca70225c2bb0f6f76bdc95d3ed0bac9ea1d54e7cd6f599100bd6ad82be4897abfe33832f8889f748ab5c6081edb3d77a672fe46bb4ef878e1a76fefb190282d97f890ea6c8707dec0747adfc07dbe99e730c392b53fef3a54f5b72f615f7a73c31cc6909d178b9a64da4dc79cc33e0a6bec5ff869584cb048967efc8705946115785193df89ae0b8059c4648560259f84b6096e1758d8c5f165cc70c4eeecab307ceb559b8c49fdaf1098"
+        )], NonZeroUsize::MIN
+    ).unwrap() => "4dae9924a82e556016ec8c8bdaed5c9a29f15a0416de425824af612aaca37d11dea380adda739239ab99e3e6f956a758bfb6a4ee0696fe1c51440e14eb187f18d83cb0ebec9110deb16dd5992b178558a2d3501e89114346ed0abb219bdcfd6c98d4930afa67d033bc1c88764fc821bd8ef23df822e34ac57bb6104c733d29ba4b06b93be7c9bbd3903fa67a3c082c1f1baf9e9601dd2508b5a0ea011abdff9dfccca8a9a3f9e5b7e39508e40e1c4672ce0f1911df0cfdcde1e40dc68a29dd62dda93d6eb0073cb1a5790697db3dfee897427383a047ae9dcd687efecc180ee172a390f0e098ea1e22f4a5adf7b77ccffcfade0b7907428e0c40aa29476b608e95688b8f24ea30631c099907359f978708ce5c7004cdd13ab3cc0c150178ebd1c7"
 );
 
 codec_fixtures!(
@@ -124,7 +134,7 @@ codec_fixtures!(
 codec_fixtures!(
     BlendingHeader,
     Self {
-        signing_pubkey: Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        signing_pubkey: UnsecuredEd25519Key::from_bytes(&[1; _]).public_key(),
         proof_of_quota: VerifiedProofOfQuota::from_bytes_unchecked([2; PROOF_OF_QUOTA_SIZE])
             .into_inner(),
         signature: Ed25519Signature::from_bytes(&[3; ED25519_SIGNATURE_SIZE]),
@@ -133,19 +143,19 @@ codec_fixtures!(
         )
         .into_inner(),
         is_last: false,
-    } => "01010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040400"
+    } => "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c0202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040400"
 );
 
-/// The well-known bytes of a `PublicHeader` (the reconstructed signing key of
-/// all `0x01`, a proof of quota of all `0x02`, and a signature of all `0x03`).
+/// The well-known bytes of a `PublicHeader` (the signing key of the secret
+/// `[1; 32]`, a proof of quota of all `0x02`, and a signature of all `0x03`).
 /// Shared by the `PublicHeader` fixture and the two verified wrappers, which
 /// encode to the same bytes.
-const PUBLIC_HEADER_HEX: &str = "01010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303";
+const PUBLIC_HEADER_HEX: &str = "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c0202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020203030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303";
 
 codec_fixtures!(
     PublicHeader,
     Self::new(
-        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        UnsecuredEd25519Key::from_bytes(&[1; _]).public_key(),
         &VerifiedProofOfQuota::from_bytes_unchecked([2; PROOF_OF_QUOTA_SIZE]).into_inner(),
         Ed25519Signature::from_bytes(&[3; ED25519_SIGNATURE_SIZE]),
     ) => PUBLIC_HEADER_HEX
@@ -156,8 +166,7 @@ codec_fixtures!(
     encode_only,
     Self::new(
         VerifiedProofOfQuota::from_bytes_unchecked([2; PROOF_OF_QUOTA_SIZE]).into_inner(),
-        // A valid Ed25519 cannot be creates from an array of `2`s, so we use `1` here instead, and `2` for the PoQ above.
-        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        UnsecuredEd25519Key::from_bytes(&[1; _]).public_key(),
         Ed25519Signature::from_bytes(&[3; ED25519_SIGNATURE_SIZE]),
     ) => PUBLIC_HEADER_HEX
 );
@@ -167,25 +176,40 @@ codec_fixtures!(
     encode_only,
     Self::new(
         VerifiedProofOfQuota::from_bytes_unchecked([2; PROOF_OF_QUOTA_SIZE]),
-        // A valid Ed25519 cannot be creates from an array of `2`s, so we use `1` here instead, and `2` for the PoQ above.
-        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        UnsecuredEd25519Key::from_bytes(&[1; _]).public_key(),
         Ed25519Signature::from_bytes(&[3; ED25519_SIGNATURE_SIZE]),
     ) => PUBLIC_HEADER_HEX
 );
 
 // -- Encapsulated message --------------------------------------------------
 //
-// All three message types encode to the same bytes: a genuine, deterministi
-// single-layer encapsulation built by [`wire_fixture_message`].
+// All three message types encode to the same bytes: a genuine, deterministic
+// three-layer encapsulation built by [`wire_fixture_message`].
+//
+// The `.hex` files were built from the key stream rule of the Message
+// Encapsulation specification by an implementation independent of this crate,
+// taking the reconstructable blending headers as this crate builds them
+// (`BlendingHeader::pseudo_random`). If they fail after a key stream change,
+// fix the code: do not regenerate them from this crate's output, which accepts
+// whatever the key stream code does.
 
+/// Layer `i` (from `0`) has the recipient key `[1 + 3i; 32]`, the ephemeral
+/// key `[2 + 3i; 32]`, the proof of quota `[0x11 + i; _]` and the proof of
+/// selection `[0x21 + i; _]`. The outer sender has the key `[3; 32]` and the
+/// proof of quota `[0x10; _]`.
+///
+/// Every proof has its own bytes, so moving one changes the encoding. Each
+/// byte is below `0x30`, which keeps the key nullifiers and the selection
+/// randomness below the BN254 modulus.
 fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
-    let recipient_signing_key = UnsecuredEd25519Key::from_bytes(&[1u8; 32]);
-    let inputs = [EncapsulationInput::new(
-        UnsecuredEd25519Key::from_bytes(&[2u8; 32]),
-        &recipient_signing_key.public_key(),
-        VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
-        VerifiedProofOfSelection::from_bytes_unchecked([0u8; PROOF_OF_SELECTION_SIZE]),
-    )];
+    let inputs = [0u8, 1, 2].map(|i| {
+        EncapsulationInput::new(
+            UnsecuredEd25519Key::from_bytes(&[2 + 3 * i; 32]),
+            &UnsecuredEd25519Key::from_bytes(&[1 + 3 * i; 32]).public_key(),
+            VerifiedProofOfQuota::from_bytes_unchecked([0x11 + i; PROOF_OF_QUOTA_SIZE]),
+            VerifiedProofOfSelection::from_bytes_unchecked([0x21 + i; PROOF_OF_SELECTION_SIZE]),
+        )
+    });
 
     let payload_body = full_length_body(b"well-known blend message payload");
 
@@ -195,12 +219,12 @@ fn wire_fixture_message() -> EncapsulatedMessageWithVerifiedPublicHeader {
                 &inputs,
                 PayloadType::BlockProposal,
                 payload_body,
-                inputs.len(),
+                NonZeroUsize::new(inputs.len()).expect("inputs are non-empty"),
             )
             .expect("inputs are non-empty"),
             // Fixed stand-ins for `try_new`'s randomly-sampled outer-sender identity.
             UnsecuredEd25519Key::from_bytes(&[3u8; 32]),
-            VerifiedProofOfQuota::from_bytes_unchecked([0u8; PROOF_OF_QUOTA_SIZE]),
+            VerifiedProofOfQuota::from_bytes_unchecked([0x10; PROOF_OF_QUOTA_SIZE]),
         ),
         |(part, signing_key, proof_of_quota), (i, input)| {
             (
@@ -263,10 +287,10 @@ codec_fixtures!(
     BlendingToken,
     encode_only,
     Self::new(
-        Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+        UnsecuredEd25519Key::from_bytes(&[1; _]).public_key(),
         VerifiedProofOfQuota::from_bytes_unchecked([2; PROOF_OF_QUOTA_SIZE]),
         VerifiedProofOfSelection::from_bytes_unchecked([3; PROOF_OF_SELECTION_SIZE]),
-    ) => "0101010101010101010101010101010101010101010101010101010101010101020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303"
+    ) => "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303"
 );
 
 codec_fixtures!(

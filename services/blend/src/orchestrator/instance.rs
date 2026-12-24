@@ -1,4 +1,4 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{num::NonZeroUsize, time::Duration};
 use std::fmt::{Debug, Display};
 
 use lb_blend::scheduling::epoch::EpochEvent;
@@ -153,7 +153,7 @@ where
         self,
         event: EpochEvent<MembershipInfo<NodeId>>,
         overwatch_handle: &OverwatchHandle<RuntimeServiceId>,
-        minimum_network_size: NonZeroU64,
+        minimum_network_size: NonZeroUsize,
     ) -> Result<Self, orchestrator::Error<CoreService::Message>> {
         match event {
             EpochEvent::NewEpoch(membership_info) => {
@@ -497,7 +497,7 @@ mod tests {
             let instance = TestInstance::new(Mode::Core, handle).await.unwrap();
 
             // Core -> BroadcastAfterCore
-            let minimal_network_size = NonZeroU64::MIN;
+            let minimal_network_size = NonZeroUsize::MIN;
             let instance = instance
                 .handle_epoch_event(
                     // With an empty membership smaller than the minimal size.
@@ -596,7 +596,7 @@ mod tests {
                 .handle_epoch_event::<u8>(
                     EpochEvent::TransitionPeriodExpired,
                     handle,
-                    NonZeroU64::MIN,
+                    NonZeroUsize::MIN,
                 )
                 .await
                 .unwrap();
@@ -619,7 +619,7 @@ mod tests {
                 .handle_epoch_event::<u8>(
                     EpochEvent::TransitionPeriodExpired,
                     handle,
-                    NonZeroU64::MIN,
+                    NonZeroUsize::MIN,
                 )
                 .await
                 .unwrap();

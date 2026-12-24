@@ -253,19 +253,20 @@ pub fn update_paths_above_merge<Hash: Digest, const MAX_HEIGHT: u8>(
     };
     let height_range = merged_height..top;
     let mut hashes = Vec::with_capacity(height_range.len());
-    for height in height_range.clone() {
+    for height in (merged_root.height..MAX_HEIGHT).take_while(|&height| usize::from(height) < top) {
         hashes.push(subtree_hash);
+        let sibling_index = usize::from(height) - 1;
 
-        if is_left_child(new_leaf, height) {
-            let empty = empty_subtree_root::<Hash>(height as u8);
+        if is_left_child(new_leaf, usize::from(height)) {
+            let empty = empty_subtree_root::<Hash>(height);
             if let Some(new_path) = new_path.as_deref_mut() {
-                new_path.siblings[height - 1] = empty;
+                new_path.siblings[sibling_index] = empty;
             }
             subtree_hash = Hash::compress(&[subtree_hash, empty]);
         } else {
             let left = remaining_peaks.next().expect("stack underflow");
             if let Some(new_path) = new_path.as_deref_mut() {
-                new_path.siblings[height - 1] = left.root;
+                new_path.siblings[sibling_index] = left.root;
             }
             subtree_hash = Hash::compress(&[left.root, subtree_hash]);
         }

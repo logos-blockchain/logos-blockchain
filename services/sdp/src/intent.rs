@@ -161,10 +161,11 @@ pub enum Error {
 mod tests {
     use std::{
         convert::Infallible,
-        num::{NonZero, NonZeroU32},
+        num::{NonZero, NonZeroU32, NonZeroUsize},
         sync::{Arc, Mutex},
     };
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         era::{AcceptedForkDigests, ForkDigest},
         mantle::{
@@ -177,10 +178,12 @@ mod tests {
     use lb_key_management_system_keys::keys::ZkPublicKey;
     use lb_ledger::{
         Intent,
-        config::{BlendPoWConfig, ModulusShift, PoWConfig, RewardPoWConfig},
+        config::{
+            BlendPoWConfig, EmaSmoothing, ModulusShift, PoWConfig, PowFeeShare, RewardPoWConfig,
+        },
         mantle::sdp::{ServiceRewardsParameters, rewards},
     };
-    use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
     use super::*;
 
@@ -522,17 +525,16 @@ mod tests {
     }
 
     fn disabled_reward_config() -> RewardPoWConfig {
-        RewardPoWConfig {
-            minimum_difficulty: ModulusShift::new::<26>(),
-            ema_smoothing_factor: 9,
-            ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
-            target_claims_per_block: NonZeroU64::new(100).unwrap(),
-            rate_num: 0,
-            rate_den: NonZeroU64::MIN,
-            pow_share: 0,
-            share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).unwrap(),
-        }
+        RewardPoWConfig::new(
+            ModulusShift::new::<26>(),
+            EmaSmoothing::new(9, NonZeroU64::new(10).unwrap()).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+            0,
+            NonZeroU64::MIN,
+            PowFeeShare::new(0, NonZeroU64::MIN).unwrap(),
+            NonZeroU64::new(100).unwrap(),
+        )
+        .unwrap()
     }
 
     fn lib_ledger_state() -> LedgerState {
@@ -548,35 +550,39 @@ mod tests {
     const BLOCK_REWARDS: lb_ledger::config::BlockRewardsConfig =
         lb_ledger::config::BlockRewardsConfig::new(
             lb_ledger::config::BlockRewardsParameters {
-                max_emission_rate: ProperFraction::new(1, NonZero::new(100).unwrap()).unwrap(),
-                min_emission_rate: NonNegativeRatio::new(0, NonZero::new(1).unwrap()),
-                stake_target: ProperFraction::new(3, NonZero::new(10).unwrap()).unwrap(),
-                pooled_fees_target: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
-                stake_deviation_weight: NonNegativeRatio::new(1, NonZero::new(4).unwrap()),
-                pooled_fees_weight: NonNegativeRatio::new(1, NonZero::new(1).unwrap()),
+                max_emission_rate: ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap(),
+                min_emission_rate: NonNegativeU32Ratio::new(0, NonZero::new(1).unwrap()),
+                stake_target: ProperU32Fraction::new(3, NonZero::new(10).unwrap()).unwrap(),
+                pooled_fees_target: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
+                stake_deviation_weight: NonNegativeU32Ratio::new(1, NonZero::new(4).unwrap()),
+                pooled_fees_weight: NonNegativeU32Ratio::new(1, NonZero::new(1).unwrap()),
                 pooled_fees_window: NonZero::new(120).unwrap(),
-                blend_share: ProperFraction::new(6, NonZero::new(10).unwrap()).unwrap(),
+                blend_share: ProperU32Fraction::new(6, NonZero::new(10).unwrap()).unwrap(),
             },
             10_000_000_000_000_000_000,
             NonZero::new(1).unwrap(),
-            ProperFraction::new(1, NonZero::new(30).unwrap()).unwrap(),
+            ProperU32Fraction::new(1, NonZero::new(30).unwrap()).unwrap(),
         )
         .unwrap();
 
     fn ledger_state(notes: impl IntoIterator<Item = Note>) -> LedgerState {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(2).unwrap(),
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().unwrap(),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             NonZero::new(12).unwrap(),
             4,
-        );
+        )
+        .unwrap();
         let epoch_config = lb_cryptarchia_engine::EpochConfig {
             epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
             epoch_period_nonce_buffer: 1.try_into().unwrap(),
             epoch_period_nonce_stabilization: 1.try_into().unwrap(),
         };
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
+        );
 
         LedgerState::from_notes(
             notes,
@@ -595,13 +601,17 @@ mod tests {
                     ),
                     service_rewards_params: ServiceRewardsParameters {
                         blend: rewards::blend::RewardsParameters {
-                            rounds_per_epoch: epoch_length.try_into().unwrap(),
-                            message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                            rounds_per_epoch: RoundCount::new(epoch_length),
+                            message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                                 .unwrap(),
                             cover_replication_factor: 0,
-                            num_blend_layers: NonZeroU64::new(3).unwrap(),
-                            minimum_network_size: NonZeroU64::new(1).unwrap(),
-                            data_replication_factor: 0,
+                            num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                            minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                            data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                                NonZeroUsize::new(3).unwrap(),
+                                0,
+                            )
+                            .unwrap(),
                             activity_threshold_sensitivity: 1,
                         },
                     },
@@ -614,12 +624,14 @@ mod tests {
                 channel_withdraw_delay: 86_400.into(),
                 execution_market: lb_ledger::config::ExecutionMarketConfig {
                     max_gas_per_block: lb_ledger::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                    fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                    ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                    fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                    ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap())
+                        .unwrap(),
                 },
                 storage_market: lb_ledger::config::StorageMarketConfig {
-                    max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                    ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                    max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap())
+                        .unwrap(),
+                    ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
                 },
                 block_rewards: BLOCK_REWARDS,
                 gas_profile: GAS_PROFILE,

@@ -9,6 +9,7 @@ use lb_core::mantle::{
     },
 };
 use lb_groth16::Fr;
+use lb_utils::num::RoundingFrom as _;
 
 use super::{
     BTreeMap, BestNodeInfo, CucumberWorld, GasPrices, HashSet, ManualCommand, NonZero,
@@ -299,7 +300,7 @@ fn approximate_equal_split_value(
     }
     let output_and_change_count = outputs_per_wallet
         .checked_add(1)
-        .and_then(|count| u64::try_from(count).ok())
+        .map(|count| count as u64)
         .ok_or_else(|| StepError::InvalidArgument {
             message: "mempool diagnostic split output count is too large".to_owned(),
         })?;
@@ -498,7 +499,7 @@ pub(super) async fn prepare_ring_send_round_send_with_utxo_cache(
     let transactions_per_second = if total_duration.is_zero() {
         0.0
     } else {
-        transactions as f64 / total_duration.as_secs_f64()
+        f64::rounding_from(transactions) / total_duration.as_secs_f64()
     };
     tracing::info!(
         target: super::TARGET,

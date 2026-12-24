@@ -1,10 +1,11 @@
 use std::ffi::{CString, c_char};
 
 use lb_c_macros::panic_to_error;
+use lb_chain_service::Slot;
 
 use crate::{
     LogosBlockchainNode,
-    api::{free, types::hash::HeaderId},
+    api::{free, node::to_json_c_string, types::hash::HeaderId},
     errors::{OperationStatus, OperationStatusCode},
     result::{FfiStatusResult, StatusResult},
     return_error_if_null_pointer, unwrap_or_return_error,
@@ -128,6 +129,76 @@ pub unsafe extern "C" fn get_cryptarchia_info(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn free_cryptarchia_info(pointer: *mut CryptarchiaInfo) -> OperationStatus {
     unsafe { free::<CryptarchiaInfo>(pointer) }
+}
+
+/// Gets the limits of an era as a JSON string.
+///
+/// This is a synchronous wrapper around the asynchronous
+/// [`limits`](lb_node::api::calls::cryptarchia::limits) function.
+///
+/// # Arguments
+///
+/// - `node`: A [`LogosBlockchainNode`] instance.
+/// - `slot`: The slot whose era the limits are of; the node's current slot when
+///   `None`.
+///
+/// # Returns
+///
+/// A `Result` containing a JSON string of the limits on success, or an
+/// [`OperationStatus`] error on failure.
+pub(crate) fn get_limits_sync(
+    node: &LogosBlockchainNode,
+    slot: Option<Slot>,
+) -> StatusResult<CString> {
+    let limits = node.call(
+        "Failed to get limits",
+        lb_node::api::calls::cryptarchia::limits(node.get_overwatch_handle(), slot),
+    )?;
+    to_json_c_string(&limits)
+}
+
+/// Result type for [`get_limits`]. On success, `value` is a pointer to a
+/// NUL-terminated C string containing the JSON-serialized limits.
+pub type FfiGetLimitsResult = FfiStatusResult<*mut c_char>;
+
+/// Get the limits a transaction must fit in an era, as a JSON string.
+///
+/// Returns the JSON-serialized limits of the era of `optional_slot`, with the
+/// same schema as the node's `GET /mantle/limits` HTTP response body.
+///
+/// # Arguments
+///
+/// - `node`: A non-null pointer to a [`LogosBlockchainNode`].
+/// - `optional_slot`: An optional pointer to the slot whose era the limits are
+///   of. If null, the node's current slot.
+///
+/// # Returns
+///
+/// A [`FfiGetLimitsResult`] containing a pointer to an allocated C string (JSON
+/// limits) on success, or an [`OperationStatus`] error on failure.
+///
+/// # Safety
+///
+/// This function is unsafe because it dereferences raw pointers.
+/// The caller must ensure that `node` is non-null and points to a valid
+/// [`LogosBlockchainNode`], and that `optional_slot` is null or points to a
+/// valid `u64`.
+///
+/// # Memory Management
+///
+/// This function allocates memory for the output C string. The caller must
+/// free this memory using the [`free_cstring`](super::free_cstring) function.
+#[panic_to_error]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn get_limits(
+    node: *const LogosBlockchainNode,
+    optional_slot: *const u64,
+) -> FfiGetLimitsResult {
+    return_error_if_null_pointer!(node);
+    let node = unsafe { &*node };
+    let slot = (!optional_slot.is_null()).then(|| Slot::from(unsafe { *optional_slot }));
+    let json_cstring = unwrap_or_return_error!(get_limits_sync(node, slot));
+    FfiGetLimitsResult::ok(json_cstring.into_raw())
 }
 
 /// Result type for [`get_fork_digest`]. On success, `value` is a pointer to a

@@ -1468,7 +1468,7 @@ mod tests {
     use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
     use lb_core::sdp::{Locator, SNAPSHOT_FINALIZATION_DELAY, blend::ActivityProof};
     use lb_groth16::Fr;
-    use lb_key_management_system_keys::keys::{Ed25519Key, Ed25519PublicKey};
+    use lb_key_management_system_keys::keys::Ed25519Key;
 
     use super::*;
 
@@ -1479,7 +1479,7 @@ mod tests {
         let request = DeclarationRequest {
             service_type: ServiceType::BlendNetwork,
             locators: Locator::from_str("/ip4/1.1.1.1/udp/3000").unwrap().into(),
-            provider_id: ProviderId(Ed25519PublicKey::from_bytes(&[10; 32]).unwrap()),
+            provider_id: ProviderId(Ed25519Key::from_bytes(&[10; _]).public_key()),
             zk_id: ZkPublicKey::new(Fr::from(2u64)),
             note_pk: ZkPublicKey::new(Fr::from(3u64)),
             note_stake_pk: ZkPublicKey::new(Fr::from(4u64)),

@@ -9,12 +9,12 @@ use std::{
     time::Duration,
 };
 
-use lb_chain_service::Epoch;
+use lb_blend_primitives::time::RoundCount;
 use lb_common_http_client::Error;
 use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
     mantle::Value,
-    sdp::{Declaration, DeclarationId, Locator, ServiceType},
+    sdp::{Declaration, DeclarationId, Locator, NumberOfEpochs, ServiceType},
 };
 use lb_node::config::{
     RunConfig,
@@ -25,7 +25,7 @@ use lb_testing_framework::{
     DeploymentBuilder, LbcNodeConfig, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::wallet::{WalletAccount, WalletConfig},
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::{
         chain::wait_for_transactions_inclusion,
@@ -151,7 +151,12 @@ async fn withdraw_and_wait_for_removal(
     // the service note is unlocked and the declaration is removed.
     wait_for_tip_slot(
         node,
-        (u64::from(withdraw_epoch.strict_add(Epoch::new(2)).into_inner()) * slots_per_epoch).into(),
+        (u64::from(
+            withdraw_epoch
+                .strict_add(NumberOfEpochs::new(2))
+                .into_inner(),
+        ) * slots_per_epoch)
+            .into(),
         Duration::from_mins(3),
     )
     .await
@@ -341,7 +346,8 @@ async fn start_sdp_manual_cluster(
                                 .deployment
                                 .genesis_era_parameters()
                                 .cryptarchia
-                                .slots_per_epoch(),
+                                .slots_per_epoch()
+                                .get(),
                             Ordering::Relaxed,
                         );
                         min_stake.store(
@@ -396,7 +402,7 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             parameters.blend.common.network_absorption_in_rounds = 1.try_into().unwrap();
@@ -408,20 +414,23 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
                 epoch_period_nonce_stabilization: 1.try_into().unwrap(),
             };
-            parameters.cryptarchia.learning_rate = 0.5.try_into().unwrap();
+            parameters.cryptarchia.learning_rate =
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
+                    .try_into()
+                    .unwrap();
 
             let service_params = &mut parameters.cryptarchia.sdp_config.service_params
                 [ServiceType::BlendNetwork as usize];
             service_params.inactivity_period = 10.try_into().unwrap();
 
             parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
-            parameters.blend.common.minimum_network_size = MinimumNetworkSize::try_from(2).unwrap();
+            parameters.blend.common.minimum_network_size = MinimumNetworkSize::new(2).unwrap();
             parameters
                 .blend
                 .core
                 .scheduler
                 .delayer
-                .maximum_release_delay_in_rounds = 1.try_into().unwrap();
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
         })
         .expect("The changed deployment must be valid.");
 

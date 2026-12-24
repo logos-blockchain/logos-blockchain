@@ -81,7 +81,7 @@ Feature: Cryptarchia
     And the cluster uses cryptarchia security parameter 20
     And the cluster uses prolonged bootstrap period of 0 seconds
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "1"
-    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "9"
+    And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "6"
     And I have user config override "cryptarchia.service.bootstrap.offline_grace_period.grace_period" as "seconds(0)"
     And I have deployment config override "eras.0.blend.common.num_blend_layers" as "1"
     And I have deployment config override "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds" as "1"

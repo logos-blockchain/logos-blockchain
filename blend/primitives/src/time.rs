@@ -1,26 +1,28 @@
 use core::{
     fmt::{self, Display, Formatter},
-    num::{NonZeroU64, NonZeroU128},
+    num::NonZeroU64,
     task::Context,
     time::Duration,
 };
 
 use futures::Stream;
+use lb_binary_codec::canonical::{BinaryEncode, codec_fixtures};
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at};
 
 /// A round of the Blend clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Round(u128);
+pub struct Round(u64);
 
 impl Round {
     #[must_use]
-    pub const fn inner(&self) -> u128 {
+    pub const fn inner(&self) -> u64 {
         self.0
     }
 
     /// The number of whole rounds elapsed from `earlier` to `self`.
     #[must_use]
-    pub const fn rounds_since(self, earlier: Self) -> u128 {
+    pub const fn rounds_since(self, earlier: Self) -> u64 {
         self.0.saturating_sub(earlier.0)
     }
 
@@ -31,8 +33,8 @@ impl Round {
     }
 }
 
-impl From<u128> for Round {
-    fn from(value: u128) -> Self {
+impl From<u64> for Round {
+    fn from(value: u64) -> Self {
         Self(value)
     }
 }
@@ -45,18 +47,27 @@ impl Display for Round {
 
 /// A non-zero number of rounds, for the windows and deadlines the protocol
 /// defines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RoundCount(NonZeroU128);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, BinaryEncode)]
+#[serde(transparent)]
+pub struct RoundCount(NonZeroU64);
 
 impl RoundCount {
     #[must_use]
-    pub const fn new(rounds: NonZeroU128) -> Self {
+    pub const fn new(rounds: NonZeroU64) -> Self {
         Self(rounds)
     }
 
     #[must_use]
-    pub const fn get(self) -> u128 {
+    pub const fn get(self) -> u64 {
         self.0.get()
+    }
+}
+
+codec_fixtures!(RoundCount, encode_only, Self::new(NonZeroU64::MIN) => "0100000000000000");
+
+impl Display for RoundCount {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -131,9 +142,11 @@ impl RoundClock {
     #[must_use]
     pub fn current_round(&self) -> Round {
         let elapsed = Instant::now().saturating_duration_since(self.start_time);
-        Round(self.first_round.0.saturating_add(u128::from(
-            elapsed.as_secs() / self.round_duration_in_seconds,
-        )))
+        Round(
+            self.first_round
+                .0
+                .saturating_add(elapsed.as_secs() / self.round_duration_in_seconds),
+        )
     }
 
     /// The round that now falls in, registering `cx` to be woken at the next
@@ -152,7 +165,7 @@ impl RoundClock {
 
 #[cfg(test)]
 mod tests {
-    use core::{num::NonZeroU128, time::Duration};
+    use core::{num::NonZeroU64, time::Duration};
 
     use tokio::time::{Instant, advance, pause};
 
@@ -168,7 +181,7 @@ mod tests {
 
     #[test]
     fn a_round_count_is_measured_in_the_same_unit_as_a_round_difference() {
-        let window = RoundCount::new(NonZeroU128::new(30).unwrap());
+        let window = RoundCount::new(NonZeroU64::new(30).unwrap());
         assert!(Round::from(29).rounds_since(Round::from(0)) < window.get());
         assert!(Round::from(30).rounds_since(Round::from(0)) >= window.get());
     }

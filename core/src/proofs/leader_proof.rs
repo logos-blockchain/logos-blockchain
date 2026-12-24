@@ -506,7 +506,7 @@ mod proof_serde {
 pub mod test_utils {
     use lb_key_management_system_keys::keys::UnsecuredZkKey;
     use lb_pol::LotteryConstants;
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::ProperU32Fraction;
 
     use super::*;
     use crate::mantle::{
@@ -553,7 +553,8 @@ pub mod test_utils {
 
         let eligible = sets.eligible_root();
         let (lottery_0, lottery_1) =
-            LotteryConstants::new(ProperFraction::new(1, 10.try_into().unwrap()).unwrap())
+            LotteryConstants::new(ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap())
+                .unwrap()
                 .compute_lottery_values(value);
         let public = (0..10_000u64)
             .map(|epoch_nonce| {
@@ -598,7 +599,8 @@ mod tests {
     use ark_ff::Field as _;
     use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey};
     use lb_pol::LotteryConstants;
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::ProperU32Fraction;
+    use num_traits::ToPrimitive as _;
     use rand::Rng as _;
 
     use super::*;
@@ -623,22 +625,24 @@ mod tests {
     /// Compute the Hoeffding sample size:
     ///     n >= (1 / (2 * eps^2)) * ln(2/alpha)
     /// <https://en.wikipedia.org/wiki/Hoeffding's_inequality>
-    fn hoeffding_sample_size(eps: f64, alpha: f64) -> usize {
+    fn hoeffding_sample_size(eps: f64, alpha: f64) -> u32 {
         assert!(eps > 0.0 && eps < 1.0, "eps must be in (0,1)");
         assert!(alpha > 0.0 && alpha < 1.0, "alpha must be in (0,1)");
         let n = (1.0 / (2.0 * eps * eps)) * (2.0 / alpha).ln();
-        n.ceil() as usize
+        n.ceil()
+            .to_u32()
+            .expect("The sample size must fit in a `u32`.")
     }
 
     /// Runs the generator `n` times and returns the observed success rate.
-    fn empirical_rate(n: usize, f: impl Fn() -> bool) -> f64 {
-        let mut k: usize = 0;
+    fn empirical_rate(n: u32, f: impl Fn() -> bool) -> f64 {
+        let mut k: u32 = 0;
         for _ in 0..n {
             if f() {
                 k += 1;
             }
         }
-        k as f64 / n as f64
+        f64::from(k) / f64::from(n)
     }
 
     fn check_prob(target: f64, f: impl Fn() -> bool) {
@@ -707,8 +711,8 @@ mod tests {
 
     #[test]
     fn test_check_winning() {
-        let slot_activation_coeff = ProperFraction::new(1, 10.try_into().unwrap()).unwrap();
-        let constants = LotteryConstants::new(slot_activation_coeff);
+        let slot_activation_coeff = ProperU32Fraction::new(1, 10.try_into().unwrap()).unwrap();
+        let constants = LotteryConstants::new(slot_activation_coeff).unwrap();
 
         // winning rate of all the stake should be ~ active slot coeff
         check_prob(slot_activation_coeff.as_f64(), || {

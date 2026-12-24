@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use token::{BlendingToken, HammingDistance};
 
 use crate::reward::epoch::TokenEvaluation;
-pub use crate::reward::epoch::{BlendingTokenEvaluation, EpochRandomness, Error};
+pub use crate::reward::epoch::{BlendingTokenEvaluation, EpochRandomness};
 
 const LOG_TARGET: &str = blend::message::REWARD;
 
@@ -172,6 +172,8 @@ impl OldEpochBlendingTokenCollector {
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroUsize;
+
     use lb_blend_proofs::{
         quota::{PROOF_OF_QUOTA_SIZE, Quota, VerifiedProofOfQuota},
         selection::{PROOF_OF_SELECTION_SIZE, VerifiedProofOfSelection},
@@ -183,15 +185,17 @@ mod tests {
 
     #[test_log::test(test)]
     fn test_blending_token_collector() {
-        let num_core_nodes = 2;
+        let num_core_nodes = NonZeroUsize::new(2).unwrap();
         let core_quota = Quota::new::<15>();
-        let epoch_info =
-            EpochInfo::new(1.into(), &ZkHash::from(1), num_core_nodes, core_quota, 1).unwrap();
+        let epoch_info = EpochInfo::new(1.into(), &ZkHash::from(1), num_core_nodes, core_quota, 1);
         let mut tokens = EpochBlendingTokenCollector::new(&epoch_info);
         assert!(tokens.tokens().is_empty());
 
         // Insert `total_core_quota-1` tokens.
-        let total_core_quota = core_quota.get().checked_mul(num_core_nodes).unwrap();
+        let total_core_quota = core_quota
+            .get()
+            .checked_mul(num_core_nodes.get() as u64)
+            .unwrap();
         let mut i = 0;
         for _ in 0..(total_core_quota.checked_sub(1).unwrap()) {
             let signing_key: u8 = i.try_into().unwrap();
@@ -203,8 +207,7 @@ mod tests {
         }
 
         // Prepare a new epoch info.
-        let epoch_info =
-            EpochInfo::new(2.into(), &ZkHash::from(2), num_core_nodes, core_quota, 1).unwrap();
+        let epoch_info = EpochInfo::new(2.into(), &ZkHash::from(2), num_core_nodes, core_quota, 1);
         let (_, mut tokens) = tokens.rotate_epoch(&epoch_info);
 
         // Insert one more tokens.

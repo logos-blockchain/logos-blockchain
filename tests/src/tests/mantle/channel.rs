@@ -42,7 +42,8 @@ use lb_testing_framework::{
     DeploymentBuilder, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::wallet::{WalletAccount, WalletConfig},
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
+use lb_wallet::DEFAULT_FEE_MARGIN_PERCENT;
 use logos_blockchain_tests::{
     common::{
         mantle_channel::{channel_creation_op, channel_creation_proof},
@@ -510,7 +511,12 @@ async fn channel_note_round_trip() {
         .send()
         .await
         .expect("request should not fail");
-    assert!(response.status().is_success(), "deposit should succeed");
+    assert!(
+        response.status().is_success(),
+        "deposit should succeed, got status: {} body: {}",
+        response.status(),
+        response.text().await.unwrap_or_default(),
+    );
     let ChannelPrepareDepositResponseBody {
         hash: deposit_tx_hash,
         transaction,
@@ -601,7 +607,7 @@ async fn channel_note_round_trip() {
             change_public_key: funding_pk,
             funding_public_keys: vec![funding_pk],
             max_tx_fee: GasCost::new(MAX_CHANNEL_TX_FEE),
-            priority_fee_percent: 0,
+            priority_fee_percent: DEFAULT_FEE_MARGIN_PERCENT,
         })
         .await
         .expect("inscription should be funded");
@@ -802,7 +808,7 @@ async fn create_channel(
             change_public_key: funding_pk,
             funding_public_keys: vec![funding_pk],
             max_tx_fee: GasCost::new(MAX_CHANNEL_TX_FEE),
-            priority_fee_percent: 0,
+            priority_fee_percent: DEFAULT_FEE_MARGIN_PERCENT,
         })
         .await
         .expect("inscription should be funded");
@@ -854,13 +860,15 @@ fn channel_deposit_wallet_config(
 }
 
 fn channel_test_config(mut config: RunConfig) -> RunConfig {
+    // Proving the deposit and its funding can exceed the default timeout on CI.
+    config.user.api.backend.timeout = Duration::from_mins(2);
     config
         .deployment
         .update_genesis_era_parameters(|parameters| {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
             parameters.cryptarchia.security_param = NonZero::new(3).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants

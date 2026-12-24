@@ -42,7 +42,7 @@ use lb_tx_service::{
 };
 use lb_utils::{
     bounded::BoundedError,
-    math::{NonNegativeRatio, ProperFraction},
+    math::{NonNegativeU32Ratio, ProperU32Fraction},
     tokio::task::spawn,
 };
 use network::NetworkAdapter;
@@ -153,7 +153,7 @@ pub struct ChainNetworkEraSettings {
     /// The era's active slot coefficient `f`: blocks are expected `1/f` slots
     /// apart, which sets how often the tip poll runs and how far the local tip
     /// may lag before it polls.
-    pub slot_activation_coeff: ProperFraction,
+    pub slot_activation_coeff: ProperU32Fraction,
     /// The duration of a slot of the era.
     pub slot_duration: Duration,
     /// The most uncles, transactions and transaction bytes a block of the era
@@ -710,7 +710,7 @@ enum DoNotProcessBlock {
 /// The longest wait before a failed download of an uncle is repeated in an
 /// era: `f⁻¹` slots, with the `f` of the era.
 fn uncle_wait_cap(settings: &ChainNetworkEraSettings) -> Duration {
-    let NonNegativeRatio {
+    let NonNegativeU32Ratio {
         numerator,
         denominator,
     } = settings.slot_activation_coeff.get();
@@ -1080,8 +1080,11 @@ mod tests {
     #[test]
     fn the_uncle_wait_cap_is_f_inverse_slots_of_the_era() {
         let settings = |numerator, denominator: u32, slot_secs| ChainNetworkEraSettings {
-            slot_activation_coeff: ProperFraction::new(numerator, denominator.try_into().unwrap())
-                .unwrap(),
+            slot_activation_coeff: ProperU32Fraction::new(
+                numerator,
+                denominator.try_into().unwrap(),
+            )
+            .unwrap(),
             slot_duration: Duration::from_secs(slot_secs),
             block_limits: BlockLimits {
                 max_uncles: 4,
@@ -1325,7 +1328,7 @@ mod tests {
             Uncles::empty(),
             leader_proof(),
             BlockTransactions::empty(),
-            u32::MAX,
+            usize::MAX,
         )
         .unwrap()
     }

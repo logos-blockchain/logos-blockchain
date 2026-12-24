@@ -4,7 +4,7 @@ pub mod time;
 use core::{fmt::Debug, hash::Hash};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    num::NonZero,
+    num::{NonZero, NonZeroU64},
     sync::Arc,
 };
 
@@ -77,7 +77,7 @@ impl State {
                 &cryptarchia.branches,
                 |slot| {
                     let config = cryptarchia.era_schedule.at_slot(slot).parameters;
-                    (config.security_param().get().into(), config.s_gen())
+                    (NonZeroU64::from(config.security_param()), config.s_gen())
                 },
             ),
             Self::Online => maxvalid_mc(
@@ -86,7 +86,7 @@ impl State {
                 &cryptarchia.branches,
                 |slot| {
                     let config = cryptarchia.era_schedule.at_slot(slot).parameters;
-                    config.security_param().get().into()
+                    NonZeroU64::from(config.security_param())
                 },
             ),
         }
@@ -121,7 +121,7 @@ fn maxvalid_bg<'b, Id, SlotParams>(
 ) -> &'b Branch<Id>
 where
     Id: Eq + Hash + Copy,
-    SlotParams: Fn(Slot) -> (u64, NonZero<u64>),
+    SlotParams: Fn(Slot) -> (NonZero<u64>, NonZero<u64>),
 {
     let mut cmax = local_chain;
 
@@ -131,7 +131,7 @@ where
             .expect("local chain and fork must have a common ancestor");
         let (k, s_gen) = params_at(lowest_common_ancestor.slot);
         let m = cmax.length - lowest_common_ancestor.length;
-        if m <= k {
+        if m <= k.get() {
             // Classic longest chain rule with parameter k
             if cmax.length < chain.length {
                 cmax = chain;
@@ -140,7 +140,16 @@ where
             // The chain is forking too much, we need to pay a bit more
             // attention In particular, select the chain that is the
             // densest after the fork
-            let density_slot = Slot::from(u64::from(lowest_common_ancestor.slot) + s_gen.get());
+            let density_slot = Slot::new(
+                lowest_common_ancestor
+                    .slot
+                    .into_inner()
+                    .checked_add(s_gen.get())
+                    .expect(
+                        "The Genesis density window ends below `u64::MAX`: no block slot runs \
+                         ahead of the clock.",
+                    ),
+            );
             let cmax_density = branches.walk_back_before(cmax, density_slot).length;
             let candidate_density = branches.walk_back_before(chain, density_slot).length;
             if cmax_density < candidate_density {
@@ -161,7 +170,7 @@ fn maxvalid_mc<'b, Id, SecurityParamAtSlot>(
 ) -> &'b Branch<Id>
 where
     Id: Eq + Hash + Copy,
-    SecurityParamAtSlot: Fn(Slot) -> u64,
+    SecurityParamAtSlot: Fn(Slot) -> NonZero<u64>,
 {
     let mut cmax = local_chain;
 
@@ -171,7 +180,7 @@ where
             .expect("local chain and fork must have a common ancestor");
         let k = security_param_at_slot(lowest_common_ancestor.slot);
         let m = cmax.length - lowest_common_ancestor.length;
-        if m <= k && cmax.length < chain.length {
+        if m <= k.get() && cmax.length < chain.length {
             // Classic longest chain rule with parameter k
             cmax = chain;
         }
@@ -487,7 +496,11 @@ where
         era_schedule: &EraSchedule<Config>,
     ) -> impl Iterator<Item = &'a Branch<Id>> {
         let k_of = |config: &Config| -> u64 { config.security_param().get().into() };
-        let depth = |block: &Branch<Id>| tip.length.saturating_sub(block.length);
+        let depth = |block: &Branch<Id>| {
+            tip.length
+                .checked_sub(block.length)
+                .expect("A block on the chain of the tip is no longer than the tip.")
+        };
         let is_within_the_k_of_its_era =
             |block: &Branch<Id>| depth(block) <= k_of(era_schedule.at_slot(block.slot).parameters);
         let max_k = era_schedule
@@ -1349,8 +1362,10 @@ where
         Id: Ord,
     {
         let era = self.era_schedule.at_slot(slot);
-        let window_start =
-            u64::from(slot).saturating_sub(era.parameters.uncle_reference_window_in_slot());
+        let window_start = Slot::new(
+            slot.into_inner()
+                .saturating_sub(era.parameters.uncle_reference_window_in_slot()),
+        );
 
         let chain = self.chain_within_window(parent, window_start);
         let mut candidates =
@@ -1377,7 +1392,11 @@ where
     /// Blocks of the chain older than the window don't need to be collected:
     /// their entries are older than the window too.
     /// Complexity: `O(window_size)`
-    fn chain_within_window(&self, parent: &Branch<Id>, window_start: u64) -> ChainWithinWindow<Id> {
+    fn chain_within_window(
+        &self,
+        parent: &Branch<Id>,
+        window_start: Slot,
+    ) -> ChainWithinWindow<Id> {
         let mut chain = ChainWithinWindow {
             blocks: HashMap::new(),
             occupied_slots: HashSet::new(),
@@ -1385,7 +1404,7 @@ where
         };
         let mut ancestor = Some(parent);
         while let Some(block) = ancestor {
-            if block.slot.into_inner() < window_start {
+            if block.slot < window_start {
                 break;
             }
             chain.blocks.insert(block.id, block.slot);
@@ -1409,7 +1428,7 @@ where
         &self,
         parent: &Branch<Id>,
         slot: Slot,
-        window_start: u64,
+        window_start: Slot,
         message_traversal: u64,
         chain: &ChainWithinWindow<Id>,
     ) -> Vec<(Slot, &Branch<Id>)> {
@@ -1423,7 +1442,7 @@ where
                 let Some(block) = current else {
                     break None;
                 };
-                if block.slot.into_inner() < window_start {
+                if block.slot < window_start {
                     break None;
                 }
                 if let Some(fork_point_slot) = chain.blocks.get(&block.id) {
@@ -1573,10 +1592,12 @@ pub mod tests {
     };
 
     use lb_time::era::{EraEntriesAfterGenesis, EraTiming};
-    use lb_utils::math::ProperFraction;
+    use lb_utils::{math::PositiveU32Ratio, num::LosslessFrom as _};
 
     use super::{Branch, Cryptarchia, Error, Slot, UncleEntry, maxvalid_bg};
-    use crate::{Config, EraSchedule, ReorgedBlocks, State, widest_uncle_window};
+    use crate::{
+        Config, EraSchedule, ReorgedBlocks, SlotActivationCoeff, State, widest_uncle_window,
+    };
 
     /// The most uncles a block may reference in the tests' eras.
     pub const TEST_MAX_UNCLES: u8 = 4;
@@ -1629,11 +1650,12 @@ pub mod tests {
     pub fn config_with(security_param: u32) -> Config {
         Config::new(
             NonZero::new(security_param).unwrap(),
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             NonZero::new(12).unwrap(),
             TEST_MAX_UNCLES,
         )
+        .unwrap()
     }
 
     /// [`config_with`] with `W = window`: at `f = 1/10`, `10·window` slots.
@@ -1641,11 +1663,12 @@ pub mod tests {
     pub fn config_with_window(security_param: u32, window: u32) -> Config {
         Config::new(
             NonZero::new(security_param).unwrap(),
-            ProperFraction::new(1, 10.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             NonZero::new(window).expect("W is at least 1"),
             TEST_MAX_UNCLES,
         )
+        .unwrap()
     }
 
     fn hash<T: Hash>(t: &T) -> [u8; 32] {
@@ -1678,7 +1701,7 @@ pub mod tests {
         for i in 1..length.get() {
             let new_block = hash(&i);
             let (_, reorged_blocks) = engine
-                .receive_block(new_block, parent, i.into(), &[])
+                .receive_block(new_block, parent, Slot::new(i), &[])
                 .expect("test block to be applied successfully.");
             assert!(
                 reorged_blocks.is_empty(),
@@ -1804,7 +1827,7 @@ pub mod tests {
             if slot % 2 == 0 {
                 let new_block = hash(&format!("short-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, short_p, slot.into(), &[])
+                    .receive_block(new_block, short_p, Slot::new(slot), &[])
                     .unwrap();
                 assert!(reorged_blocks.is_empty());
                 short_p = new_block;
@@ -1818,7 +1841,7 @@ pub mod tests {
             if slot % 3 == 0 {
                 let new_block = hash(&format!("long-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, long_p, slot.into(), &[])
+                    .receive_block(new_block, long_p, Slot::new(slot), &[])
                     .unwrap();
                 assert!(reorged_blocks.is_empty());
                 long_p = new_block;
@@ -1830,7 +1853,7 @@ pub mod tests {
         for slot in (initial_height + s_gen)..(initial_height + 2 * s_gen) {
             let new_block = hash(&format!("long-{slot}"));
             let (_, reorged_blocks) = engine
-                .receive_block(new_block, long_p, slot.into(), &[])
+                .receive_block(new_block, long_p, Slot::new(slot), &[])
                 .unwrap();
             assert!(reorged_blocks.is_empty());
             long_p = new_block;
@@ -1850,7 +1873,7 @@ pub mod tests {
                     short_branch,
                     engine.branches().branches(),
                     engine.branches(),
-                    |_| (k, s_gen)
+                    |_| (NonZero::new(k).unwrap(), s_gen)
                 )
                 .id,
                 long_p
@@ -1862,19 +1885,19 @@ pub mod tests {
             for slot in initial_height..=tip_height {
                 let new_block = hash(&format!("dense-{slot}"));
                 let (_, reorged_blocks) = engine
-                    .receive_block(new_block, parent, slot.into(), &[])
+                    .receive_block(new_block, parent, Slot::new(slot), &[])
                     .unwrap();
 
                 if slot < tip_height {
                     assert!(reorged_blocks.is_empty());
                 } else {
                     // on the last block we trigger the reorg
-                    let expected_reorg_len = tip_height - initial_height;
+                    let expected_reorg_len = usize::lossless_from(tip_height - initial_height);
                     assert_reorged_blocks(
                         &reorged_blocks,
                         &orig_engine.tip(),
                         &short_p,
-                        expected_reorg_len as usize,
+                        expected_reorg_len,
                         &engine,
                     );
                 }
@@ -2589,10 +2612,11 @@ mod uncle_tests {
         sync::Arc,
     };
 
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::PositiveU32Ratio;
 
     use crate::{
-        Branch, Config, Cryptarchia, EraSchedule, Slot, State, UncleEntry, UncleStatus,
+        Branch, Config, Cryptarchia, EraSchedule, Slot, SlotActivationCoeff, State, UncleEntry,
+        UncleStatus,
         tests::{TEST_MAX_UNCLES, config_with_window, schedule, single_era},
     };
 
@@ -3411,20 +3435,20 @@ mod uncle_tests {
     }
 
     fn config_with_max_uncles(uncle_reference_window_in_slot: u32, max_uncles: u8) -> Config {
-        // Pick `f` just below 1, so that `uncle_reference_window_in_block`
-        // equals `uncle_reference_window_in_slot`.
-        let f_numerator = uncle_reference_window_in_slot + 1;
-        let f_denominator = NonZeroU32::new(uncle_reference_window_in_slot + 2).unwrap();
-        let uncle_reference_window_in_block =
-            (uncle_reference_window_in_slot * f_numerator).div_ceil(f_denominator.get());
+        // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
+        // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
+        // allows. A window of no slots is one of no blocks.
+        let uncle_reference_window_in_block = uncle_reference_window_in_slot.min(1);
+        let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot.max(1) + 2).unwrap();
 
         Config::new(
             NonZero::new(10).unwrap(),
-            ProperFraction::new(f_numerator, f_denominator).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            SlotActivationCoeff::new(3, f_denominator).unwrap(),
+            PositiveU32Ratio::ONE,
             NonZero::new(uncle_reference_window_in_block).expect("W is at least 1"),
             max_uncles,
         )
+        .unwrap()
     }
 
     type HeaderId = u64;

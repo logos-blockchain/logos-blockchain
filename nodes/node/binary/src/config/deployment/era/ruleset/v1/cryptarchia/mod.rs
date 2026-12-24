@@ -1,24 +1,22 @@
-use core::{
-    num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128},
-    ops::Deref,
-};
+use core::num::{NonZero, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128};
 
 use lb_binary_codec::canonical::BinaryEncode;
 use lb_core::{
     block::{Block, BlockLimits, BlockNumber, Proposal},
-    mantle::gas::{Gas, GasProfile},
+    mantle::{
+        gas::{Gas, GasProfile},
+        ops::pow::PowTarget,
+    },
     sdp::{InactivityPeriod, MinStake, ServiceType},
 };
 use lb_cryptarchia_engine::{
-    Config as ConsensusConfig, average_slots_for_blocks, base_period_length,
-    expected_blocks_per_epoch, genesis_density_window, time::epoch_length,
+    Config as ConsensusConfig, SlotActivationCoeff, average_slots_for_blocks, base_period_length,
 };
 use lb_groth16::ModulusShift;
-use lb_ledger::cryptarchia::STAKE_INFERENCE_PRECISION;
 use lb_libp2p::cryptarchia_sync::max_blocks_response_size;
 use lb_pow_service::single_claim_tx_size;
 use lb_utils::{
-    math::{NonNegativeF64, NonNegativeRatio, ProperFraction},
+    math::{NonNegativeU32Ratio, PositiveU32Ratio},
     net::MAX_WIRE_MESSAGE_SIZE,
 };
 use lb_wallet_service::SPEND_ROOT_DEPTH;
@@ -36,7 +34,7 @@ pub struct Settings {
     pub epoch_config: EpochConfig,
     pub security_param: NonZeroU32,
     pub slot_activation_coeff: SlotActivationCoeff,
-    pub learning_rate: NonNegativeF64,
+    pub learning_rate: LearningRate,
     /// `W`, the uncle reference window in expected block-intervals.
     pub uncle_reference_window_in_block: NonZeroU32,
     /// The most uncles a block may reference.
@@ -64,19 +62,14 @@ pub struct Settings {
 impl Settings {
     /// Checks the cryptarchia settings of an era, alone and against those of
     /// the era before it, `previous`, if there is one, refusing the first value
-    /// found invalid.
-    pub(super) fn validate(&self, previous: Option<&Self>) -> Result<(), InvalidDeployment> {
-        // Now rather than at the first fork choice, which measures block
-        // density over these slots.
-        let (security_param, slot_activation_coeff) =
-            (self.security_param, self.slot_activation_coeff.get());
-        ensure!(
-            genesis_density_window(security_param, slot_activation_coeff) > 0,
-            "The Genesis density window `s_gen = ⌊k/4f⌋` holds no slot at k = {security_param} \
-             and f = {}/{}.",
-            slot_activation_coeff.numerator,
-            slot_activation_coeff.denominator
-        );
+    /// found invalid, and gives the size of the body of the era's Blend
+    /// payloads: its largest proposal, which the checks fit in one.
+    pub(super) fn validate(&self, previous: Option<&Self>) -> Result<u16, InvalidDeployment> {
+        // Before anything reads the epoch length, which it expects to fit.
+        self.validate_epoch_length()?;
+        // Refuses a Genesis density window without slots now rather than at
+        // the first fork choice, which measures block density over it.
+        self.consensus_config()?;
 
         // Otherwise the uncle of a valid entry can be won under an epoch state
         // other than that of the chain that references it.
@@ -96,7 +89,7 @@ impl Settings {
             );
         }
 
-        self.validate_sizes()?;
+        let blend_payload_body_size = self.validate_sizes()?;
         self.validate_root_window()?;
 
         // A cost above what a block may consume could never be paid, by the
@@ -152,18 +145,50 @@ impl Settings {
         }
 
         let BlendPoWConfig {
+            base_difficulty,
             damping_num,
             damping_den_offset,
             ..
         } = self.pow_config.blend;
         ensure!(
-            damping_num.checked_add(damping_den_offset).is_some(),
-            "The denominator of the Blend PoW damping exponent, {damping_num} + \
-             {damping_den_offset}, must fit in a u32."
+            damping_num
+                .checked_add(damping_den_offset)
+                .is_some_and(|damping_den| damping_den.get() <= MAX_BLEND_DAMPING_DEN),
+            "The Blend PoW damping denominator `BLEND_DAMPING_DEN`, {damping_num} + \
+             {damping_den_offset}, must be at most {MAX_BLEND_DAMPING_DEN}."
         );
-        self.pow_config.reward.validate().map_err(|error| {
-            InvalidDeployment::new(format!("Invalid PoW reward parameters: {error}."))
-        })
+        let base = PowTarget::from(base_difficulty);
+        ensure!(
+            base >= PowTarget::from(MIN_BLEND_DIFFICULTY_BASE),
+            "The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, {base_difficulty} = {base}, \
+             must be at least 2^16 and at most p - 1."
+        );
+        Ok(blend_payload_body_size)
+    }
+
+    /// Checks that an epoch of the era spans fewer than `2^64` slots: its
+    /// length, the slots before its snapshot, and the finalization window then
+    /// all fit a `u64`.
+    fn validate_epoch_length(&self) -> Result<(), InvalidDeployment> {
+        let epoch_config = lb_cryptarchia_engine::EpochConfig::from(self.epoch_config);
+        if epoch_config
+            .try_epoch_length(self.security_param, self.slot_activation_coeff)
+            .is_some()
+        {
+            return Ok(());
+        }
+        let base_periods = epoch_config.base_periods();
+        let base_period = base_period_length(self.security_param, self.slot_activation_coeff);
+        let NonNegativeU32Ratio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.ratio();
+        Err(InvalidDeployment::new(format!(
+            "The epoch length of {} slots must be below 2^64. It is {base_periods}·⌊k/f⌋ at k = \
+             {} and f = {numerator}/{denominator}.",
+            u128::from(base_periods.get()) * u128::from(base_period.get()),
+            self.security_param
+        )))
     }
 
     /// Checks that a transaction of the next block can still reference the root
@@ -180,8 +205,8 @@ impl Settings {
 
     /// Checks that the era's largest proposal fits a Blend payload and its
     /// largest block a chain sync message, and that a `PoW` reward claim fits
-    /// both a payload and a block.
-    fn validate_sizes(&self) -> Result<(), InvalidDeployment> {
+    /// both a payload and a block, and gives the size of that payload's body.
+    fn validate_sizes(&self) -> Result<u16, InvalidDeployment> {
         // Blend pads every message of the era to its largest proposal, in a
         // payload whose size is a `u16`, and publishes reward claims in it.
         let max_proposal_size = self.max_proposal_size();
@@ -196,12 +221,12 @@ impl Settings {
         })?;
         let claim_size = single_claim_tx_size();
         ensure!(
-            claim_size <= u64::from(payload_body_size),
+            claim_size <= usize::from(payload_body_size),
             "A Blend payload of {payload_body_size} bytes, the era's largest proposal, cannot \
              carry a PoW reward claim of {claim_size} bytes."
         );
         ensure!(
-            claim_size <= u64::from(self.max_transactions_size),
+            claim_size <= self.max_transactions_size as usize,
             "A block whose transactions take at most {} bytes cannot carry a PoW reward claim of \
              {claim_size} bytes.",
             self.max_transactions_size
@@ -217,21 +242,25 @@ impl Settings {
             self.max_uncles,
             self.max_transactions_size
         );
-        Ok(())
+        Ok(payload_body_size)
     }
 
     /// `⌊W·f⁻¹⌋`: the uncle reference window of the era, in slots.
     #[must_use]
     pub fn uncle_reference_window_in_slot(&self) -> u64 {
-        self.consensus_config().uncle_reference_window_in_slot()
+        average_slots_for_blocks(
+            self.uncle_reference_window_in_block,
+            self.slot_activation_coeff,
+        )
+        .get()
     }
 
     /// The length in slots of the Lottery Constants Finalization phase, the
     /// last phase of the era's epochs.
     #[must_use]
-    pub const fn lottery_constants_finalization_slots(&self) -> u64 {
-        self.epoch_config.epoch_period_nonce_stabilization.get() as u64
-            * base_period_length(self.security_param, self.slot_activation_coeff.get()).get()
+    pub fn lottery_constants_finalization_slots(&self) -> u64 {
+        u64::from(self.epoch_config.epoch_period_nonce_stabilization.get())
+            * base_period_length(self.security_param, self.slot_activation_coeff).get()
     }
 
     /// The widest uncle reference window `W` the era's own Lottery Constants
@@ -239,10 +268,10 @@ impl Settings {
     /// at most the length of that phase.
     #[must_use]
     pub fn widest_uncle_reference_window(&self) -> u32 {
-        let NonNegativeRatio {
+        let NonNegativeU32Ratio {
             numerator,
             denominator,
-        } = self.slot_activation_coeff.get().get();
+        } = self.slot_activation_coeff.ratio();
         // `⌊W·d/n⌋ ≤ L` holds exactly when `W·d ≤ (L + 1)·n − 1`.
         let finalization = u128::from(self.lottery_constants_finalization_slots());
         let widest =
@@ -250,31 +279,18 @@ impl Settings {
         u32::try_from(widest).unwrap_or(u32::MAX)
     }
 
+    /// `L`, the slots of each epoch of the era: its base periods times
+    /// `⌊k/f⌋`.
     #[must_use]
-    pub const fn slots_per_epoch(&self) -> u64 {
-        epoch_length(
-            self.epoch_config.epoch_stake_distribution_stabilization,
-            self.epoch_config.epoch_period_nonce_buffer,
-            self.epoch_config.epoch_period_nonce_stabilization,
-            base_period_length(self.security_param, self.slot_activation_coeff.get()),
-        )
+    pub fn slots_per_epoch(&self) -> NonZeroU64 {
+        lb_cryptarchia_engine::EpochConfig::from(self.epoch_config)
+            .epoch_length(self.security_param, self.slot_activation_coeff)
     }
 
+    /// `⌊1/f⌋`, the slots in which a block is expected.
     #[must_use]
-    pub const fn average_slots_per_block(&self) -> u64 {
-        average_slots_for_blocks(
-            NonZero::<u32>::new(1).expect("must be non-zero"),
-            self.slot_activation_coeff.get(),
-        )
-        .get()
-    }
-
-    /// `N_b`: the number of blocks an epoch is expected to produce, derived
-    /// from the schedule rather than configured. The `PoW` payout rate is
-    /// denominated in it — see `lb_ledger::config::Config`.
-    #[must_use]
-    pub const fn expected_blocks_per_epoch(&self) -> NonZeroU64 {
-        expected_blocks_per_epoch(self.slots_per_epoch(), self.slot_activation_coeff.get())
+    pub fn average_slots_per_block(&self) -> u64 {
+        average_slots_for_blocks(NonZeroU32::MIN, self.slot_activation_coeff).get()
     }
 
     /// The most uncles, transactions and transaction bytes a block of the era
@@ -284,7 +300,7 @@ impl Settings {
         BlockLimits {
             max_uncles: self.max_uncles,
             max_transactions: self.max_transactions.get(),
-            max_transactions_size: self.max_transactions_size,
+            max_transactions_size: self.max_transactions_size as usize,
         }
     }
 
@@ -293,7 +309,8 @@ impl Settings {
     /// may, leaving room for the rest of its transaction.
     #[must_use]
     pub const fn max_op_data_size(&self) -> u32 {
-        (self.max_transactions_size as u64 * 7 / 8) as u32
+        // `⌊7x/8⌋`, without the product overflowing.
+        self.max_transactions_size - self.max_transactions_size.div_ceil(8)
     }
 
     /// The size of the largest block of the era: one that references as many
@@ -311,68 +328,67 @@ impl Settings {
         Proposal::max_encoded_size(self.block_limits())
     }
 
-    #[must_use]
-    pub fn consensus_config(&self) -> ConsensusConfig {
+    /// The era's consensus config, unless its Genesis density window, `s_gen
+    /// = ⌊k/4f⌋`, holds no slot.
+    pub fn consensus_config(&self) -> Result<ConsensusConfig, InvalidDeployment> {
         ConsensusConfig::new(
             self.security_param,
-            self.slot_activation_coeff.get(),
-            self.learning_rate,
+            self.slot_activation_coeff,
+            self.learning_rate.get(),
             self.uncle_reference_window_in_block,
             self.max_uncles,
         )
+        .map_err(|error| InvalidDeployment::new(error.to_string()))
     }
 }
 
-/// `f`, the slot activation coefficient.
+/// `β`, the learning rate of the total stake inference: the share of each
+/// correction to the estimate that it applies.
 ///
-/// Below 1, so that the lottery's `ln(1 - f)` is finite, and at least the
-/// inverse of the precision the total stake inference measures it with, so that
-/// the expected density it divides by is not zero.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, BinaryEncode)]
-#[serde(try_from = "NonNegativeRatio", into = "NonNegativeRatio")]
-pub struct SlotActivationCoeff(ProperFraction);
+/// Above 0, so that the inference can change the estimate, and at most 2, the
+/// largest learning rate the stability condition of its analysis holds for at
+/// every `f`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, BinaryEncode)]
+#[serde(try_from = "NonNegativeU32Ratio", into = "NonNegativeU32Ratio")]
+pub struct LearningRate(PositiveU32Ratio);
 
-impl SlotActivationCoeff {
+impl LearningRate {
+    /// `numerator / denominator`, if it lies above 0 and at most 2.
     #[must_use]
-    pub const fn get(self) -> ProperFraction {
+    pub const fn new(numerator: u32, denominator: NonZeroU32) -> Option<Self> {
+        // In a `u64`: twice a denominator near `u32::MAX` does not fit a `u32`.
+        if numerator as u64 > 2 * denominator.get() as u64 {
+            return None;
+        }
+        match PositiveU32Ratio::new(numerator, denominator) {
+            Some(rate) => Some(Self(rate)),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(self) -> PositiveU32Ratio {
         self.0
     }
 }
 
-impl Deref for SlotActivationCoeff {
-    type Target = ProperFraction;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl TryFrom<NonNegativeRatio> for SlotActivationCoeff {
+impl TryFrom<NonNegativeU32Ratio> for LearningRate {
     type Error = String;
 
-    fn try_from(coeff: NonNegativeRatio) -> Result<Self, Self::Error> {
-        let NonNegativeRatio {
+    fn try_from(rate: NonNegativeU32Ratio) -> Result<Self, Self::Error> {
+        let NonNegativeU32Ratio {
             numerator,
             denominator,
-        } = coeff;
-        match ProperFraction::new(numerator, denominator) {
-            Some(fraction)
-                if (coeff.as_f64() * STAKE_INFERENCE_PRECISION as f64).trunc() >= 1.0 =>
-            {
-                Ok(Self(fraction))
-            }
-            _ => Err(format!(
-                "The slot activation coefficient {numerator}/{denominator} must be below 1, and \
-                 at least 1/{STAKE_INFERENCE_PRECISION}, the precision the total stake \
-                 inference measures it with."
-            )),
-        }
+        } = rate;
+        Self::new(numerator, denominator).ok_or_else(|| {
+            format!("The learning rate {numerator}/{denominator} must be above 0 and at most 2.")
+        })
     }
 }
 
-impl From<SlotActivationCoeff> for NonNegativeRatio {
-    fn from(coeff: SlotActivationCoeff) -> Self {
-        coeff.0.get()
+impl From<LearningRate> for NonNegativeU32Ratio {
+    fn from(rate: LearningRate) -> Self {
+        rate.0.get()
     }
 }
 
@@ -388,6 +404,22 @@ pub struct EpochConfig {
     // This parameter controls how many slots we wait for the nonce snapshot to be considered
     // stabilized
     pub epoch_period_nonce_stabilization: NonZero<u8>,
+}
+
+impl From<EpochConfig> for lb_cryptarchia_engine::EpochConfig {
+    fn from(
+        EpochConfig {
+            epoch_stake_distribution_stabilization,
+            epoch_period_nonce_buffer,
+            epoch_period_nonce_stabilization,
+        }: EpochConfig,
+    ) -> Self {
+        Self {
+            epoch_stake_distribution_stabilization,
+            epoch_period_nonce_buffer,
+            epoch_period_nonce_stabilization,
+        }
+    }
 }
 
 // The same as `lb_ledger::mantle::sdp::Config`, minus the
@@ -432,13 +464,32 @@ pub struct BlendPoWConfig {
     pub damping_den_offset: u32,
 }
 
-// The reward parameters are used verbatim, so the ledger type is reused
-// directly: deserializing the deployment config runs its invariant checks
-// (`RewardPoWConfig::validate`), rejecting an invalid config at load time.
-pub use lb_ledger::config::RewardPoWConfig;
-// The markets' parameters are used verbatim too, so the ledger types are reused
-// the same way: their field types refuse a rate outside (0, 1) and a gas limit
-// without a target.
+/// The largest `BLEND_DAMPING_DEN`, here `damping_num + damping_den_offset`.
+///
+/// `BLEND_DAMPING_NUM` must be at least 1, and `BLEND_DAMPING_DEN` at least
+/// `BLEND_DAMPING_NUM` and at most 4: the field types hold the first two
+/// bounds. The Blend update raises the base difficulty to the power
+/// `BLEND_DAMPING_DEN`, which no bound would let reach `2^32`.
+const MAX_BLEND_DAMPING_DEN: u32 = 4;
+
+/// The smallest `BLEND_DIFFICULTY_BASE`, which must be at least `2^16` and at
+/// most `p - 1`: a [`ModulusShift`] holds the upper bound.
+///
+/// A block holds fewer than `2^16` transactions, as
+/// [`Settings::max_transactions`] is a `u16`, and
+/// `target_transactions_per_block` is at least 1, so the load ratio is below
+/// `2^16`. With the damping exponent at most 1, the target before the clamp is
+/// then at least 1. With a smaller base and a damping exponent of 1, a load
+/// ratio above the base gives a target of 0 before the clamp, and a run of such
+/// epochs can drive the Blend difficulty to 0, where the clamp keeps it.
+const MIN_BLEND_DIFFICULTY_BASE: u64 = 1 << 16;
+
+// The reward and market parameters are used verbatim, so the ledger types are
+// reused directly: deserializing the deployment config runs their invariant
+// checks, rejecting an invalid config at load time. `RewardPoWConfig::new` and
+// the types of its fields check the reward parameters; the markets' field types
+// refuse a rate outside (0, 1) and a gas limit without a target.
 pub use lb_ledger::config::{
-    BlockRewardsParameters, ExecutionMarketConfig, MaxGasPerBlock, StorageMarketConfig,
+    BlockRewardsParameters, EmaSmoothing, ExecutionMarketConfig, MaxGasPerBlock, PowFeeShare,
+    RewardPoWConfig, StorageMarketConfig,
 };
