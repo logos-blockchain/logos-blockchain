@@ -85,7 +85,7 @@ where
 #[cfg(test)]
 mod tests {
     use lb_core::sdp::Locator;
-    use lb_key_management_system_keys::keys::Ed25519PublicKey;
+    use lb_key_management_system_keys::keys::Ed25519Key;
     use num_bigint::BigUint;
 
     use super::*;
@@ -95,7 +95,7 @@ mod tests {
     }
 
     fn mock_provider_id(byte: u8) -> ProviderId {
-        ProviderId(Ed25519PublicKey::from_bytes(&[byte; 32]).unwrap())
+        ProviderId(Ed25519Key::from_bytes(&[byte; _]).public_key())
     }
 
     fn provider(zk_id: ZkPublicKey, amount: NoteValue) -> ProviderInfo {

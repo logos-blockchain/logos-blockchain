@@ -1,28 +1,29 @@
-# The stable `Cucumber result` check runs on pull requests so branch protection
-# can allow an approved PR into the merge queue. The heavy, self-hosted suite
-# runs ONLY on `merge_group`, on the queued merge commit, after review.
+# PRs report the lightweight required check. Run the full suite on the chosen
+# branch by request and always on the merge queue's own commit.
 on:
   pull_request:
   merge_group:
     types: [ checks_requested ]
+  workflow_dispatch:
 
 name: Cucumber integration tests
 
 permissions:
   contents: read
 
-# Ensure only one workflow run per branch/workflow is active at a time.
-# Cancels any in-progress runs for the same group to avoid overlap.
+# A new manual request supersedes only the same suite on the same branch.
 concurrency:
-  group: ${{ github.workflow }}@${{ github.ref }}
+  group: ${{ github.workflow }}@${{ github.event_name }}@${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   tests:
     name: Run cucumber integration tests (${{ matrix.platform.label }})
-    # Heavy, self-hosted suite: run ONLY inside the merge queue so the pull
-    # request phase reports only the lightweight `Cucumber result` check below.
-    if: ${{ github.event_name == 'merge_group' }}
+    if: &run_suite >-
+      ${{ github.event_name == 'merge_group' ||
+          (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') &&
+           github.ref_name != github.event.repository.default_branch &&
+           !startsWith(github.ref_name, 'gh-readonly-queue/')) }}
 
     permissions:
       contents: read
@@ -65,11 +66,7 @@ jobs:
           echo "RUSTFLAGS=-C linker=rust-lld -L /run/current-system/sw/lib" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=/run/current-system/sw/lib" >> "$GITHUB_ENV"
 
-      # Checkout the merge-queue commit.
-      # - `github.sha` is the merge queue's temporary commit (master + the queued PR,
-      #   plus any PRs ahead of it in the queue) - i.e. the exact state that will
-      #   become master if this run passes. This is what we want to validate.
-      # - Uses SHA (immutable) rather than branch name (which could move during execution).
+      # Pin the selected branch head or queued merge commit at trigger time.
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -303,14 +300,14 @@ jobs:
 
   # This is the stable required check for the Cucumber suite.
   #
-  # It intentionally has no `needs: tests`: on merge_group it starts alongside
+  # It intentionally has no `needs: tests`: on heavy runs it starts alongside
   # the matrix and polls the current workflow run. It succeeds as soon as either
   # OS has completed the entire lane and its `Report success` step passed.
   # It fails once both lanes have completed without reporting success.
   #
   # On pull requests it succeeds immediately without starting self-hosted jobs.
   cucumber-result:
-    name: Cucumber result
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Cucumber manual result' || 'Cucumber result' }}
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 230
@@ -321,14 +318,21 @@ jobs:
       # On pull requests, report the required check without running or checking
       # either self-hosted lane.
       - name: Report pull-request result
-        if: ${{ github.event_name != 'merge_group' }}
-        run: echo "Cucumber integration tests run only in the merge queue"
+        if: ${{ github.event_name == 'pull_request' }}
+        run: echo "Cucumber integration tests run in the merge queue or on request"
 
       - name: Check Cucumber result
-        if: ${{ github.event_name == 'merge_group' }}
+        id: check
+        if: *run_suite
         uses: $/.github/actions/check-any-lane-result
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           result-name: Cucumber
           job-name-prefix: Run cucumber integration tests
           lane-labels-json: '["self-hosted-linux", "self-hosted-macos"]'
+
+      - name: Reject an invalid manual target
+        if: ${{ github.event_name == 'workflow_dispatch' && steps.check.outcome == 'skipped' }}
+        run: |
+          echo "::error::Select the PR branch instead of the default branch, a tag or a queue ref."
+          exit 1

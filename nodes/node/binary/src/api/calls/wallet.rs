@@ -41,7 +41,7 @@ pub(super) async fn wallet_api(
 
 pub(super) fn check_max_tx_fee(tx_fee: GasCost, max_tx_fee: GasCost) -> Result<(), Error> {
     if tx_fee > max_tx_fee {
-        return Err(Error::internal(format!(
+        return Err(Error::InvalidInput(format!(
             "tx_fee({tx_fee}) exceeds max_tx_fee({max_tx_fee})"
         )));
     }
@@ -266,6 +266,7 @@ mod tests {
             .expect("a fee at max_tx_fee should be accepted");
         let error = check_max_tx_fee(mandatory_fee, GasCost::new(793))
             .expect_err("a mandatory fee above max_tx_fee should be rejected");
+        assert!(matches!(&error, Error::InvalidInput(_)));
         assert!(error.to_string().contains("exceeds max_tx_fee"));
     }
 }

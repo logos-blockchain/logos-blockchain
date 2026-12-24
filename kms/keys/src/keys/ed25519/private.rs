@@ -24,10 +24,7 @@ impl UnsecuredEd25519Key {
 
     #[must_use]
     pub fn public_key(&self) -> Ed25519PublicKey {
-        self.0
-            .verifying_key()
-            .try_into()
-            .expect("Ed25519 public keys derived from secret keys are always valid.")
+        Ed25519PublicKey::from_secret_key_unchecked(self.0.verifying_key())
     }
 
     pub fn generate<Rng>(rng: &mut Rng) -> Self

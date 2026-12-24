@@ -3,7 +3,7 @@ use std::num::NonZero;
 use lb_binary_codec::canonical::codec_fixtures;
 use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
 use lb_key_management_system_keys::keys::{
-    Ed25519PublicKey, Ed25519Signature, UnverifiedEd25519PublicKey,
+    Ed25519Key, Ed25519Signature, UnverifiedEd25519PublicKey,
 };
 
 use crate::{
@@ -28,14 +28,14 @@ use crate::{
 
 codec_fixtures!(ChannelId, Self::from([0u8; 32]) => "0000000000000000000000000000000000000000000000000000000000000000");
 codec_fixtures!(MsgId, Self::from([0u8; 32]) => "0000000000000000000000000000000000000000000000000000000000000000");
-const MINIMAL_CHANNEL_CONFIG_HEX: &str = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100010101010101010101010101010101010101010101010101010101010101010100000000000000000100";
+const MINIMAL_CHANNEL_CONFIG_HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001008a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c00000000000000000100";
 
 codec_fixtures!(
     ChannelConfigOp,
     Self::new(
         ChannelId::from([0u8; 32]),
         MsgId::from([0u8; 32]),
-        [Ed25519PublicKey::from_bytes(&[1u8; _]).unwrap()].into(),
+        [Ed25519Key::from_bytes(&[1u8; _]).public_key()].into(),
         SlotTimeframe::from(0u32),
         SlotTimeout::from(0u32),
         NonZero::<u16>::MIN,
@@ -49,7 +49,7 @@ codec_fixtures!(
     Self {
         channel: ChannelId::from([0u8; 32]),
         parent: MsgId::from([0u8; 32]),
-        keys: [Ed25519PublicKey::from_bytes(&[1u8; _]).unwrap()].into(),
+        keys: [Ed25519Key::from_bytes(&[1u8; _]).public_key()].into(),
         posting_timeframe: SlotTimeframe::from(0u32),
         posting_timeout: SlotTimeout::from(0u32),
         configuration_threshold: NonZero::<u16>::MIN,

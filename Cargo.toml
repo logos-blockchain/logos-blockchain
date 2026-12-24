@@ -17,6 +17,10 @@ debug = "line-tables-only"
 # Backtraces through crates outside the workspace show function names only.
 debug = false
 
+[profile.dev.package.curve25519-dalek]
+# Debug builds check every Ed25519 public key for torsion, a curve operation too slow unoptimized.
+opt-level = 3
+
 [profile.release]
 codegen-units = 1     # (Much) slower build time, much better performances
 lto           = "fat" # Same as above
@@ -256,7 +260,6 @@ hickory-resolver                   = { default-features = false, version = "0.26
 http                               = { default-features = false, version = "1.3" }
 igd-next                           = { default-features = false, version = "0.18.0" }
 indexmap                           = { default-features = false, version = "2.14.0" }
-itertools                          = { default-features = false, version = "0.15" }
 jiff                               = { default-features = false, version = "1" }
 libp2p                             = { default-features = false, version = "0.57" }
 libp2p-stream                      = { default-features = false, version = "0.5.0-alpha" }

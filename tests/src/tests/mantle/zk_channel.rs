@@ -37,6 +37,7 @@ use lb_testing_framework::{
     configs::wallet::{WalletAccount, WalletConfig},
 };
 use lb_utils::math::NonNegativeU32Ratio;
+use lb_wallet::DEFAULT_FEE_MARGIN_PERCENT;
 use logos_blockchain_tests::{
     common::{
         mantle_tx::{wait_for_spendable_note, wait_for_tx_inclusion},
@@ -260,7 +261,7 @@ async fn fund(
             change_public_key: funding_pk,
             funding_public_keys: vec![funding_pk],
             max_tx_fee: GasCost::new(MAX_ZK_CHANNEL_TX_FEE),
-            priority_fee_percent: 0,
+            priority_fee_percent: DEFAULT_FEE_MARGIN_PERCENT,
         })
         .await
         .expect("the transaction should be funded");
@@ -327,13 +328,7 @@ fn zk_channel_wallet_config() -> (WalletConfig, ZkPublicKey) {
     (WalletConfig::new(vec![deposit_note, fee_note]), funding_pk)
 }
 
-/// How long the node may take to answer a request. Preparing the ZK channel
-/// deposit proves it and its funding, which on a small CI runner busy with the
-/// nodes of the test outlasts the default.
-const API_TIMEOUT: Duration = Duration::from_mins(2);
-
 fn zk_channel_test_config(mut config: RunConfig) -> RunConfig {
-    config.user.api.backend.timeout = API_TIMEOUT;
     config
         .deployment
         .update_genesis_era_parameters(|parameters| {

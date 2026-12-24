@@ -2012,14 +2012,14 @@ impl CucumberWorld {
                 ),
             })?;
         let response =
-            tokio::time::timeout(Duration::from_secs(10), node.client.transfer_funds(body))
+            node.client
+                .transfer_funds(body)
                 .await
-                .map_err(|_| StepError::Timeout {
-                    message: format!(
-                        "Submit transaction '{}/{}' ",
-                        wallet.wallet_name, wallet.node_name
-                    ),
-                })??;
+                .map_err(|source| StepError::WalletTransfer {
+                    wallet_name: wallet.wallet_name.clone(),
+                    node_name: wallet.node_name.clone(),
+                    source,
+                })?;
         // A scanned wallet adopts the note once it knows its opening.
         record_note_openings([response.recipient_note]);
 

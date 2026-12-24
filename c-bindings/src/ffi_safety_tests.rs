@@ -55,7 +55,7 @@ use crate::{
         },
         channel::get_channel_state,
         config::{GenerateConfigArgs, generate_user_config, participate, show_config},
-        cryptarchia::{free_cryptarchia_info, get_cryptarchia_info, get_fork_digest},
+        cryptarchia::{free_cryptarchia_info, get_cryptarchia_info, get_fork_digest, get_limits},
         free_cstring,
         keys::{KeyType, add_key, generate_key, remove_key},
         lifecycle::{shutdown_node, start_lb_node},
@@ -220,6 +220,7 @@ mod no_node {
             assert_eq!(code(get_time_info(node)), np);
             assert_eq!(code(get_open_metrics(node)), np);
             assert_eq!(code(get_cryptarchia_info(node)), np);
+            assert_eq!(code(get_limits(node, ptr::null())), np);
             assert_eq!(code(get_block_events(node, &raw const id)), np);
             assert_eq!(code(get_block(node, &raw const id)), np);
             assert_eq!(code(get_transaction(node, &raw const id)), np);
@@ -823,6 +824,15 @@ mod with_node {
             string_result(
                 "get_channel_state(zero)",
                 get_channel_state(node, zero.as_ptr()),
+            );
+            assert_eq!(
+                string_result("get_limits(current)", get_limits(node, ptr::null())),
+                OperationStatusCode::Ok
+            );
+            let slot = 0u64;
+            assert_eq!(
+                string_result("get_limits(0)", get_limits(node, &raw const slot)),
+                OperationStatusCode::Ok
             );
 
             // ---- wallet ----
