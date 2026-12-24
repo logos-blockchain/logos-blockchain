@@ -62,6 +62,7 @@ macro_rules! api_routes {
             get lb_api_common::paths::POW_STATUS => crate::api::handlers::pow::pow_status;
             get lb_api_common::paths::LEADER_AGED_NOTES => crate::api::handlers::wallet::get_leader_aged_notes;
             get lb_api_common::paths::wallet::BALANCE => crate::api::handlers::wallet::get_balance;
+            get lb_api_common::paths::wallet::KNOWN_ADDRESSES => crate::api::handlers::wallet::get_known_addresses;
             get lb_api_common::paths::MANTLE_GAS_PRICES => crate::api::handlers::cryptarchia::get_gas_prices;
             get lb_api_common::paths::MANTLE_LIMITS => crate::api::handlers::cryptarchia::get_limits;
             post lb_api_common::paths::wallet::TRANSACTIONS_PREPARE_TRANSFER_FUNDS => crate::api::handlers::wallet::prepare_transfer_funds;

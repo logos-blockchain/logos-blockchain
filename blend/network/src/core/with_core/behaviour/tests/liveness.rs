@@ -1,8 +1,4 @@
-use core::{
-    iter,
-    num::{NonZeroU64, NonZeroU128},
-    time::Duration,
-};
+use core::{iter, num::NonZeroU64, time::Duration};
 
 use futures::StreamExt as _;
 use lb_blend_primitives::time::RoundCount;
@@ -33,17 +29,16 @@ use crate::core::{
 };
 
 const ROUND: NonZeroU64 = NonZeroU64::new(1).unwrap();
-const WINDOW_IN_ROUNDS: NonZeroU128 = NonZeroU128::new(3).unwrap();
+const WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(3).unwrap());
 
 /// A longer round for the window-extension test, so the margin on either side
 /// of its assertion is more than half a second rather than a scheduling
 /// artefact.
 const LONG_ROUND: NonZeroU64 = NonZeroU64::new(2).unwrap();
-const LONG_WINDOW_IN_ROUNDS: NonZeroU128 = NonZeroU128::new(4).unwrap();
+const LONG_WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(4).unwrap());
 
 fn window() -> Duration {
-    Duration::from_secs(ROUND.get())
-        * u32::try_from(WINDOW_IN_ROUNDS.get()).expect("The window fits in a `u32`.")
+    Duration::from_secs(ROUND.get() * WINDOW_IN_ROUNDS.get())
 }
 
 #[test(tokio::test)]
@@ -345,7 +340,7 @@ async fn the_period_below_the_target_degree_is_tracked_from_start_to_end() {
     // The period continues rather than starting again on every round that
     // passes within it.
     behaviour.current_round = behaviour.current_round.saturating_add(RoundCount::new(
-        NonZeroU128::new(5).expect("must be non-zero"),
+        NonZeroU64::new(5).expect("must be non-zero"),
     ));
     behaviour.check_and_report_low_peering_degree();
     assert_eq!(

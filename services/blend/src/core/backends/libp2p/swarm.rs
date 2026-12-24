@@ -1,8 +1,4 @@
-use core::{
-    num::{NonZeroU64, NonZeroUsize},
-    ops::Deref,
-    pin::Pin,
-};
+use core::{num::NonZeroUsize, ops::Deref, pin::Pin};
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
@@ -79,7 +75,7 @@ pub struct DialAttempt {
     address: Multiaddr,
     /// The number of the attempt in flight, or of the next one while the peer
     /// backs off.
-    attempt_number: NonZeroU64,
+    attempt_number: NonZeroUsize,
 }
 
 /// Where dialing a core peer stands in the current epoch.
@@ -119,7 +115,7 @@ impl DialAttempt {
         &self.address
     }
 
-    pub const fn attempt_number(&self) -> NonZeroU64 {
+    pub const fn attempt_number(&self) -> NonZeroUsize {
         self.attempt_number
     }
 }
@@ -137,7 +133,7 @@ where
         broadcast::Sender<(EncapsulatedMessageWithVerifiedPublicHeader, Epoch)>,
     current_epoch_info: BackendEpochInfo<PeerId, ProofsVerifier>,
     rng: Rng,
-    max_dial_attempts_per_connection: NonZeroU64,
+    max_dial_attempts_per_connection: NonZeroUsize,
     /// Where dialing each peer stands in this epoch. A peer without an entry
     /// is free to be dialed.
     peer_dials: HashMap<PeerId, PeerDialState>,
@@ -246,7 +242,7 @@ where
             current_epoch_info,
             rng,
             max_dial_attempts_per_connection: settings.max_dial_attempts_per_peer,
-            peer_dials: HashMap::with_capacity(era_settings.target_peering_degree.get() as usize),
+            peer_dials: HashMap::with_capacity(era_settings.target_peering_degree.get()),
             pending_retries: FuturesUnordered::new(),
             pending_full_membership_retry: None,
             minimum_network_size,
@@ -456,13 +452,14 @@ where
             self.check_and_dial_new_peers();
             return;
         }
-        let delay = Duration::from_secs(
-            1u64.checked_shl((new_attempt_number.get() - 1) as u32)
-                .unwrap_or_else(|| {
-                    tracing::warn!(target: LOG_TARGET, "Shift overflow when calculating delay for peer {peer_id:?}. Using maximum delay.");
-                    u64::MAX
-                }),
-        );
+        let delay = {
+            // `2^(n - 1)` seconds before attempt `n`, the delay doubling with
+            // each retry. A delay of 2^63 seconds already means no
+            // retry, so it grows no further and the shift never
+            // overflows.
+            let doublings = (new_attempt_number.get() - 1).min(u64::BITS as usize - 1);
+            Duration::from_secs(1 << doublings)
+        };
         tracing::debug!(
             target: LOG_TARGET,
             "Scheduling retry {new_attempt_number} for peer {peer_id:?} in {} seconds.",
@@ -738,8 +735,7 @@ where
             } => {
                 self.current_epoch_info = new_epoch_info;
                 if let Some(new_era_settings) = &new_era_settings {
-                    self.minimum_network_size =
-                        new_era_settings.minimum_network_size.try_into().unwrap();
+                    self.minimum_network_size = new_era_settings.minimum_network_size;
                 }
                 let new_era = new_era_settings.map(|new_era| {
                     (
@@ -847,7 +843,7 @@ where
         )>,
         current_epoch_info: BackendEpochInfo<PeerId, ProofsVerifier>,
         rng: Rng,
-        max_dial_attempts_per_connection: NonZeroU64,
+        max_dial_attempts_per_connection: NonZeroUsize,
         minimum_network_size: NonZeroUsize,
         peering_degree_check_clock: PeeringDegreeCheckClock,
     ) -> Self

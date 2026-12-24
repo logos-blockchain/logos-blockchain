@@ -43,10 +43,10 @@ pub struct PeerLivenessMap {
 #[derive(Debug, Clone, Copy, Default)]
 struct Observation {
     /// How many rounds the node has held a connection with this identity.
-    connection_duration_in_rounds: u128,
+    connection_duration_in_rounds: u64,
     /// How many rounds this identity had been connected for when it last
     /// delivered a message, if it has delivered one at all.
-    connection_maturity_at_last_delivery: Option<u128>,
+    connection_maturity_at_last_delivery: Option<u64>,
 }
 
 impl Observation {
@@ -141,7 +141,7 @@ impl PeerLivenessMap {
 
     /// Whether `earlier` falls inside the window of connected rounds trailing
     /// the ones this neighbour has accrued.
-    const fn is_within_window(&self, observation: &Observation, earlier: u128) -> bool {
+    const fn is_within_window(&self, observation: &Observation, earlier: u64) -> bool {
         observation
             .connection_duration_in_rounds
             .saturating_sub(earlier)
@@ -216,21 +216,21 @@ impl NotLiveRefusals {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU128;
+    use core::num::NonZeroU64;
 
     use lb_blend_primitives::time::RoundCount;
     use libp2p::PeerId;
 
     use crate::core::with_core::behaviour::liveness::{PeerLivenessMap, PeerState};
 
-    const WINDOW_ROUNDS: NonZeroU128 = NonZeroU128::new(30).unwrap();
+    const WINDOW_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(30).unwrap());
 
     fn liveness() -> PeerLivenessMap {
-        PeerLivenessMap::new(RoundCount::new(WINDOW_ROUNDS))
+        PeerLivenessMap::new(WINDOW_ROUNDS)
     }
 
     /// Turns `rounds` rounds with `peer` connected throughout.
-    fn connected_for(liveness: &mut PeerLivenessMap, peer: &PeerId, rounds: u128) {
+    fn connected_for(liveness: &mut PeerLivenessMap, peer: &PeerId, rounds: u64) {
         for _ in 0..rounds {
             liveness.enter_new_round_with_peers(core::iter::once(peer));
         }

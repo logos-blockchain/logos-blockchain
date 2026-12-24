@@ -17,7 +17,7 @@ use lb_cryptarchia_engine::{Epoch, EraSchedule, Slot};
 pub use lb_groth16::ModulusShift;
 use lb_pol::LotteryConstants;
 use lb_time::era::EpochLength;
-use lb_utils::math::{NonNegativeRatio, ProperFraction};
+use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
 use crate::block_rewards::fraction_of_supply;
 
@@ -25,7 +25,7 @@ use crate::block_rewards::fraction_of_supply;
 /// of its slot, and each epoch is settled under the config of its era.
 pub type EraScheduledConfig = EraSchedule<Config>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub epoch_config: lb_cryptarchia_engine::EpochConfig,
     pub consensus_config: lb_cryptarchia_engine::Config,
@@ -33,7 +33,7 @@ pub struct Config {
     pub max_transactions: u16,
     /// The most bytes a block's transactions may take in their canonical
     /// encoding.
-    pub max_transactions_size: u32,
+    pub max_transactions_size: usize,
     /// The most bytes of data an Operation may carry: an inscription, or a
     /// deposit's metadata.
     pub max_op_data_size: u32,
@@ -59,24 +59,20 @@ impl Config {
     }
 
     #[must_use]
-    pub const fn base_period_length(&self) -> NonZero<u64> {
+    pub fn base_period_length(&self) -> NonZeroU64 {
         self.consensus_config.base_period_length()
     }
 
     #[must_use]
-    pub const fn epoch_length(&self) -> u64 {
-        self.epoch_config
-            .epoch_length(self.consensus_config.base_period_length())
+    pub fn epoch_length(&self) -> u64 {
+        EpochLength::epoch_length(self).get()
     }
 
     /// The slots of the genesis epoch, when this is the config of the genesis
     /// era.
     #[must_use]
     pub fn genesis_epoch_slots(&self) -> RangeInclusive<Slot> {
-        Slot::genesis()
-            ..=self
-                .epoch_config
-                .last_slot(Epoch::genesis(), self.base_period_length())
+        Slot::genesis()..=Slot::new(self.epoch_length() - 1)
     }
 
     /// `N_b`: the number of blocks a full epoch is expected to produce.
@@ -86,9 +82,9 @@ impl Config {
     /// for the standard 3/3/4 phase split — so a hand-set value that disagreed
     /// with them would silently mis-scale the per-claim `PoW` reward.
     #[must_use]
-    pub const fn expected_blocks_per_epoch(&self) -> NonZeroU64 {
-        lb_cryptarchia_engine::expected_blocks_per_epoch(
-            self.epoch_length(),
+    pub fn expected_blocks_per_epoch(&self) -> NonZeroU64 {
+        self.epoch_config.expected_blocks_per_epoch(
+            self.consensus_config.security_param(),
             self.consensus_config.slot_activation_coeff(),
         )
     }
@@ -97,8 +93,8 @@ impl Config {
     /// `rate_den * target_claims_per_block * expected_blocks_per_epoch`.
     ///
     /// Widened to `u128`: the first two factors are bounded to `u64` by
-    /// [`RewardPoWConfig::validate`] at config-load time, and the third is a
-    /// `u64`, so the product fits but need not fit in a `u64`.
+    /// [`RewardPoWConfig::new`], and the third is a `u64`, so the product fits
+    /// but need not fit in a `u64`.
     #[must_use]
     pub fn claim_rate_denominator(&self) -> NonZeroU128 {
         let configured = self.pow_config.reward.claim_rate_scale();
@@ -109,20 +105,16 @@ impl Config {
 
     /// The number of slots in Stake Distribution Snapshot + Buffer phases
     #[must_use]
-    pub fn nonce_contribution_period(&self) -> u64 {
-        self.base_period_length().get().strict_mul(
-            u64::from(NonZeroU64::from(
-                self.epoch_config.epoch_period_nonce_buffer,
-            ))
-            .strict_add(u64::from(NonZeroU64::from(
-                self.epoch_config.epoch_stake_distribution_stabilization,
-            ))),
-        )
+    pub fn nonce_contribution_period(&self) -> NonZeroU64 {
+        self.epoch_config
+            .base_periods_before_snapshot()
+            .checked_mul(self.base_period_length())
+            .expect("Shorter than the epoch, which spans fewer than `2^64` slots in any era.")
     }
 
     /// The number of slots in Stake Distribution Snapshot + Buffer phases
     #[must_use]
-    pub fn total_stake_inference_period(&self) -> u64 {
+    pub fn total_stake_inference_period(&self) -> NonZeroU64 {
         self.nonce_contribution_period()
     }
 
@@ -137,15 +129,20 @@ impl Config {
         Slot::new(
             first_slot
                 .into_inner()
-                .strict_add(self.nonce_contribution_period()),
+                .checked_add(self.nonce_contribution_period().get())
+                .expect(
+                    "The snapshot slot of an epoch fits a `u64`: no epoch runs ahead of the clock.",
+                ),
         )
     }
 }
 
 impl EpochLength for Config {
     fn epoch_length(&self) -> NonZero<u64> {
-        NonZero::new(self.epoch_config.epoch_length(self.base_period_length()))
-            .expect("an epoch holds at least one slot")
+        self.epoch_config.epoch_length(
+            self.consensus_config.security_param(),
+            self.consensus_config.slot_activation_coeff(),
+        )
     }
 }
 
@@ -165,7 +162,7 @@ pub fn config_for_epoch(eras: &EraScheduledConfig, epoch: Epoch) -> &Config {
 /// blocks of each era.
 #[must_use]
 pub fn pow_slot_windows(eras: &EraScheduledConfig) -> PowSlotWindows {
-    eras.map(|era| era.parameters.pow_config.reward.slot_window)
+    eras.map(|era| era.parameters.pow_config.reward.slot_window())
 }
 
 /// The slot at which the nonce for a given epoch is snapshotted
@@ -205,13 +202,14 @@ pub struct PoWConfig {
 /// deployment configuration. A `rate_num` of `0` disables claiming entirely;
 /// the shipped deployments enable it.
 ///
+/// Built only through [`Self::new`], which checks the rules that span several
+/// fields: a deployment config that breaks one is refused when it loads, and
+/// the values derived from the fields cannot fail.
+///
 /// A node's era digest commits to these fields through their derived encoding,
 /// in declaration order.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq, BinaryEncode)]
-// Validate the deployment-controlled invariants on deserialization, so an
-// invalid config is rejected at load time (see [`RewardPoWConfig::validate`])
-// instead of panicking later while processing consensus state.
-#[serde(try_from = "RewardPoWConfigFields")]
+#[serde(try_from = "RewardPoWConfigFields", into = "RewardPoWConfigFields")]
 pub struct RewardPoWConfig {
     /// `d_reward` floor, as the exponent `n` in `p / 2^n` — the same way
     /// [`BlendPoWConfig::base_difficulty`] states the Blend threshold. It is
@@ -223,40 +221,27 @@ pub struct RewardPoWConfig {
     /// it is already given. Seeding it from a token amount cannot express a
     /// field-scale value, so the chain would start ~60 orders of magnitude
     /// too hard. Spec: 19.
-    pub minimum_difficulty: ModulusShift,
-    /// EMA smoothing factor `F` (weight of the prior estimate). Must be below
-    /// [`Self::ema_smoothing_precision`]: `P - F` is a divisor in
-    /// [`Self::reward_target_floor`].
-    pub ema_smoothing_factor: u64,
-    /// EMA smoothing precision `P`; the smoothing fraction is `F / P`.
-    /// Must be above [`Self::ema_smoothing_factor`]: `P - F` is a divisor in
-    /// [`Self::reward_target_floor`].
-    pub ema_smoothing_precision: NonZeroU64,
+    minimum_difficulty: ModulusShift,
+    ema_smoothing: EmaSmoothing,
     /// `TARGET_CLAIMS_PER_BLOCK`: the reward claims per block the controller
     /// aims for, and a factor of the payout-rate denominator, since an epoch
     /// is expected to carry that many claims in each of its blocks. The
     /// remaining factor, the expected number of blocks per epoch, is derived
     /// from the consensus schedule — see [`Config::expected_blocks_per_epoch`].
-    pub target_claims_per_block: NonZeroU64,
+    target_claims_per_block: NonZeroU64,
     /// Numerator of the per-epoch payout rate. `0` disables claiming.
-    pub rate_num: u64,
+    rate_num: u64,
     /// Denominator scale of the per-epoch payout rate.
-    pub rate_den: NonZeroU64,
-    /// `POW_SHARE`: numerator of the share of each block's collected fees
-    /// diverted to the `PoW` reward pool. `0` disables the credit.
-    /// Must not exceed [`Self::share_den`].
-    pub pow_share: u64,
-    /// `SHARE_DEN`: denominator of the share of each block's collected fees
-    /// diverted to the `PoW` reward pool.
-    pub share_den: NonZeroU64,
+    rate_den: NonZeroU64,
+    pow_fee_share: PowFeeShare,
     /// Acceptance window, in slots: how far back a claim's anchor block (and
     /// its nullifier) may be from the current block.
-    pub slot_window: NonZeroU64,
+    slot_window: NonZeroU64,
 }
 
-/// Wire representation of [`RewardPoWConfig`], deserialized first so its
-/// invariants can be checked before a validated [`RewardPoWConfig`] is built.
-#[derive(serde::Deserialize)]
+/// Wire representation of [`RewardPoWConfig`], each of its values by itself, as
+/// a deployment config states them.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RewardPoWConfigFields {
     minimum_difficulty: ModulusShift,
     ema_smoothing_factor: u64,
@@ -273,19 +258,66 @@ impl TryFrom<RewardPoWConfigFields> for RewardPoWConfig {
     type Error = RewardPoWConfigError;
 
     fn try_from(fields: RewardPoWConfigFields) -> Result<Self, Self::Error> {
-        let config = Self {
-            minimum_difficulty: fields.minimum_difficulty,
-            ema_smoothing_factor: fields.ema_smoothing_factor,
-            ema_smoothing_precision: fields.ema_smoothing_precision,
-            target_claims_per_block: fields.target_claims_per_block,
-            rate_num: fields.rate_num,
-            rate_den: fields.rate_den,
-            pow_share: fields.pow_share,
-            share_den: fields.share_den,
-            slot_window: fields.slot_window,
-        };
-        config.validate()?;
-        Ok(config)
+        let RewardPoWConfigFields {
+            minimum_difficulty,
+            ema_smoothing_factor,
+            ema_smoothing_precision,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_share,
+            share_den,
+            slot_window,
+        } = fields;
+        let ema_smoothing = EmaSmoothing::new(ema_smoothing_factor, ema_smoothing_precision)
+            .ok_or(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
+                factor: ema_smoothing_factor,
+                precision: ema_smoothing_precision,
+            })?;
+        let pow_fee_share = PowFeeShare::new(pow_share, share_den).ok_or(
+            RewardPoWConfigError::PowShareExceedsDenominator {
+                pow_share,
+                share_den,
+            },
+        )?;
+        Self::new(
+            minimum_difficulty,
+            ema_smoothing,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_fee_share,
+            slot_window,
+        )
+    }
+}
+
+impl From<RewardPoWConfig> for RewardPoWConfigFields {
+    fn from(config: RewardPoWConfig) -> Self {
+        let RewardPoWConfig {
+            minimum_difficulty,
+            ema_smoothing: EmaSmoothing { factor, precision },
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_fee_share:
+                PowFeeShare {
+                    pow_share,
+                    share_den,
+                },
+            slot_window,
+        } = config;
+        Self {
+            minimum_difficulty,
+            ema_smoothing_factor: factor,
+            ema_smoothing_precision: precision,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_share,
+            share_den,
+            slot_window,
+        }
     }
 }
 
@@ -318,130 +350,98 @@ pub enum RewardPoWConfigError {
 }
 
 impl RewardPoWConfig {
-    /// Check the invariants the reward-difficulty controller and payout-rate
-    /// arithmetic rely on. Run on deserialization (see the `try_from` on this
-    /// type) so a bad deployment config is rejected when it is loaded rather
-    /// than panicking later while initializing or processing consensus state.
+    /// The config of these values, unless they break a rule that spans
+    /// several of them.
     ///
     /// # Errors
     ///
-    /// Returns [`RewardPoWConfigError`] if the EMA smoothing factor is not
-    /// below the precision, the fee share exceeds its denominator, the reward
-    /// target cap is not above the floor, or the configured part of the
-    /// payout-rate denominator overflows `u64`.
-    pub fn validate(&self) -> Result<(), RewardPoWConfigError> {
-        if self.ema_smoothing_factor >= self.ema_smoothing_precision.get() {
-            return Err(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                factor: self.ema_smoothing_factor,
-                precision: self.ema_smoothing_precision,
-            });
-        }
-
-        if self.pow_share > self.share_den.get() {
-            return Err(RewardPoWConfigError::PowShareExceedsDenominator {
-                pow_share: self.pow_share,
-                share_den: self.share_den,
-            });
-        }
-
+    /// Returns [`RewardPoWConfigError`] if the reward target cap,
+    /// `p / 2^minimum_difficulty`, is not above the floor `ema_smoothing`
+    /// sets, or the configured part of the payout-rate denominator,
+    /// `rate_den * target_claims_per_block`, overflows `u64`.
+    pub fn new(
+        minimum_difficulty: ModulusShift,
+        ema_smoothing: EmaSmoothing,
+        target_claims_per_block: NonZeroU64,
+        rate_num: u64,
+        rate_den: NonZeroU64,
+        pow_fee_share: PowFeeShare,
+        slot_window: NonZeroU64,
+    ) -> Result<Self, RewardPoWConfigError> {
         // The retarget clamps between the floor and the cap, the genesis
         // target: at or below the floor, it would always return the cap.
-        let floor = self.checked_reward_target_floor()?;
-        if PowTarget::from(self.minimum_difficulty) <= PowTarget::from(floor.get()) {
+        let floor = ema_smoothing.reward_target_floor();
+        if PowTarget::from(minimum_difficulty) <= PowTarget::from(floor.get()) {
             return Err(RewardPoWConfigError::TargetCapNotAboveFloor {
-                minimum_difficulty: self.minimum_difficulty,
+                minimum_difficulty,
                 floor,
             });
         }
-
-        self.checked_claim_rate_scale()?;
-        Ok(())
+        if rate_den.checked_mul(target_claims_per_block).is_none() {
+            return Err(RewardPoWConfigError::ClaimRateScaleOverflow {
+                rate_den,
+                target_claims_per_block,
+            });
+        }
+        Ok(Self {
+            minimum_difficulty,
+            ema_smoothing,
+            target_claims_per_block,
+            rate_num,
+            rate_den,
+            pow_fee_share,
+            slot_window,
+        })
     }
 
-    /// `REWARD_TARGET_FLOOR`: the retarget never returns a target below this to
-    /// prevent it from falling to a value it can never recover from.
-    ///
-    /// It is computed from `ceil(F / (P - F))`.
-    /// The formula is designed to prevent the floor from being too small.
-    /// If it is too small, the target stays the same value.
-    ///
-    /// With `F = 0` the formula gives 0, which defeats its purpose,
-    /// so the function sets a minimum of 1.
-    fn checked_reward_target_floor(&self) -> Result<NonZeroU64, RewardPoWConfigError> {
-        Ok(self
-            .ema_smoothing_factor
-            .div_ceil(
-                self.ema_smoothing_precision
-                    .get()
-                    .checked_sub(self.ema_smoothing_factor)
-                    .and_then(NonZeroU64::new)
-                    .ok_or(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                        factor: self.ema_smoothing_factor,
-                        precision: self.ema_smoothing_precision,
-                    })?
-                    .get(),
-            )
-            .max(1)
-            .try_into()
-            .expect("floor is at least one"))
-    }
-
-    /// `REWARD_TARGET_FLOOR`: the retarget never returns a target below this to
-    /// prevent it from falling to a value it can never recover from.
-    ///
-    /// It is computed from `ceil(F / (P - F))` and at least 1.
     #[must_use]
-    pub fn reward_target_floor(&self) -> NonZeroU64 {
-        self.checked_reward_target_floor()
-            .expect("reward_target_floor must be computed successfully")
+    pub const fn minimum_difficulty(&self) -> ModulusShift {
+        self.minimum_difficulty
     }
 
-    /// The configured factors of the payout-rate denominator,
-    /// `rate_den * target_claims_per_block`, or
-    /// [`RewardPoWConfigError::ClaimRateScaleOverflow`] if they overflow
-    /// `u64`. The remaining factor, `expected_blocks_per_epoch`, is derived
-    /// from the consensus schedule and applied by
-    /// [`Config::claim_rate_denominator`].
-    fn checked_claim_rate_scale(&self) -> Result<NonZeroU64, RewardPoWConfigError> {
-        let product = self
-            .rate_den
-            .get()
-            .checked_mul(self.target_claims_per_block.get())
-            .ok_or(RewardPoWConfigError::ClaimRateScaleOverflow {
-                rate_den: self.rate_den,
-                target_claims_per_block: self.target_claims_per_block,
-            })?;
-        Ok(NonZeroU64::new(product).expect("product of non-zero values is non-zero"))
+    #[must_use]
+    pub const fn ema_smoothing(&self) -> EmaSmoothing {
+        self.ema_smoothing
+    }
+
+    #[must_use]
+    pub const fn target_claims_per_block(&self) -> NonZeroU64 {
+        self.target_claims_per_block
+    }
+
+    #[must_use]
+    pub const fn rate_num(&self) -> u64 {
+        self.rate_num
+    }
+
+    #[must_use]
+    pub const fn slot_window(&self) -> NonZeroU64 {
+        self.slot_window
+    }
+
+    /// `REWARD_TARGET_FLOOR`: the retarget never returns a target below this to
+    /// prevent it from falling to a value it can never recover from.
+    #[must_use]
+    pub const fn reward_target_floor(&self) -> NonZeroU64 {
+        self.ema_smoothing.reward_target_floor()
     }
 
     /// The configured factors of the payout-rate denominator:
-    /// `rate_den * target_claims_per_block`.
-    ///
-    /// The product is guaranteed not to overflow by [`Self::validate`], which
-    /// runs on deserialization.
+    /// `rate_den * target_claims_per_block`. The remaining factor,
+    /// `expected_blocks_per_epoch`, is derived from the consensus schedule and
+    /// applied by [`Config::claim_rate_denominator`].
     #[must_use]
-    pub fn claim_rate_scale(&self) -> NonZeroU64 {
-        self.checked_claim_rate_scale()
-            .expect("claim rate scale overflow is rejected at config-load time")
+    pub const fn claim_rate_scale(&self) -> NonZeroU64 {
+        self.rate_den
+            .checked_mul(self.target_claims_per_block)
+            .expect("rate_den * target_claims_per_block fits a u64, as new() checks.")
     }
 
     /// The share of a block's collected fees diverted to the `PoW` reward
     /// pool: `collected_fees * POW_SHARE / SHARE_DEN`, rounded down.
-    ///
-    /// Never exceeds `collected_fees`, since `pow_share <= share_den` is
-    /// guaranteed by [`Self::validate`].
     #[must_use]
     pub(crate) fn pow_fee_share(&self, collected_fees: Value) -> Value {
-        assert!(
-            self.pow_share <= self.share_den.get(),
-            "PoW share must not exceed its denominator; guaranteed by RewardPoWConfig::validate"
-        );
-
-        // Convert u64 values to u128 to avoid overflow. Safe to use
-        // `strict_mul`.
-        let share = u128::from(collected_fees).strict_mul(u128::from(self.pow_share))
-            / NonZeroU128::from(self.share_den);
-        Value::try_from(share).expect("share cannot exceed collected_fees")
+        self.pow_fee_share.of(collected_fees)
     }
 }
 
@@ -451,17 +451,115 @@ const REWARD_POW_CONFIG_HEX: &str = "20000000 2100000000000000 2200000000000000 
 codec_fixtures!(
     RewardPoWConfig,
     encode_only,
-    RewardPoWConfig {
-        minimum_difficulty: ModulusShift::new::<32>(),
-        ema_smoothing_factor: 33,
-        ema_smoothing_precision: NonZeroU64::new(34).unwrap(),
-        target_claims_per_block: NonZeroU64::new(35).unwrap(),
-        rate_num: 36,
-        rate_den: NonZeroU64::new(37).unwrap(),
-        pow_share: 39,
-        share_den: NonZeroU64::new(40).unwrap(),
-        slot_window: NonZeroU64::new(41).unwrap(),
-    } => REWARD_POW_CONFIG_HEX
+    RewardPoWConfig::new(
+        ModulusShift::new::<32>(),
+        EmaSmoothing::new(33, NonZeroU64::new(34).unwrap()).unwrap(),
+        NonZeroU64::new(35).unwrap(),
+        36,
+        NonZeroU64::new(37).unwrap(),
+        PowFeeShare::new(39, NonZeroU64::new(40).unwrap()).unwrap(),
+        NonZeroU64::new(41).unwrap(),
+    )
+    .unwrap() => REWARD_POW_CONFIG_HEX
+);
+
+/// `F / P`: the EMA smoothing of the reward-difficulty retarget.
+///
+/// `F` is the weight the retarget gives the previous estimate, out of `P`.
+/// Below 1, as `P - F`, the weight of the fresh observation, divides in
+/// [`Self::reward_target_floor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BinaryEncode)]
+pub struct EmaSmoothing {
+    /// `EMA_SMOOTHING_FACTOR`, `F`.
+    factor: u64,
+    /// `EMA_SMOOTHING_PRECISION`, `P`.
+    precision: NonZeroU64,
+}
+
+impl EmaSmoothing {
+    /// `factor / precision`, if `factor` is below `precision`.
+    #[must_use]
+    pub const fn new(factor: u64, precision: NonZeroU64) -> Option<Self> {
+        if factor < precision.get() {
+            Some(Self { factor, precision })
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn factor(self) -> u64 {
+        self.factor
+    }
+
+    #[must_use]
+    pub const fn precision(self) -> NonZeroU64 {
+        self.precision
+    }
+
+    /// `P - F`: the weight of the fresh observation.
+    #[must_use]
+    pub const fn observation_weight(self) -> NonZeroU64 {
+        NonZeroU64::new(self.precision.get() - self.factor)
+            .expect("P - F is never zero, as F is below P.")
+    }
+
+    /// `REWARD_TARGET_FLOOR = max(1, ⌈F / (P - F)⌉)`: the smallest target a
+    /// block without claims strictly raises. With `F = 0`, `⌈F / (P - F)⌉`
+    /// is 0, which defeats the floor's purpose, hence the minimum of 1.
+    #[must_use]
+    pub const fn reward_target_floor(self) -> NonZeroU64 {
+        let floor = self.factor.div_ceil(self.observation_weight().get());
+        match NonZeroU64::new(floor) {
+            Some(floor) => floor,
+            None => NonZeroU64::MIN,
+        }
+    }
+}
+
+codec_fixtures!(
+    EmaSmoothing,
+    encode_only,
+    EmaSmoothing::new(33, NonZeroU64::new(34).unwrap()).unwrap() => "21000000000000002200000000000000"
+);
+
+/// `POW_SHARE / SHARE_DEN`: the share of each block's collected fees diverted
+/// to the `PoW` reward pool, at most all of them. A `POW_SHARE` of `0`
+/// disables the credit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, BinaryEncode)]
+pub struct PowFeeShare {
+    pow_share: u64,
+    share_den: NonZeroU64,
+}
+
+impl PowFeeShare {
+    /// `pow_share / share_den`, if `pow_share` does not exceed `share_den`.
+    #[must_use]
+    pub const fn new(pow_share: u64, share_den: NonZeroU64) -> Option<Self> {
+        if pow_share <= share_den.get() {
+            Some(Self {
+                pow_share,
+                share_den,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// `⌊value * POW_SHARE / SHARE_DEN⌋`: at most `value`, as the share is at
+    /// most 1.
+    #[must_use]
+    pub fn of(self, value: Value) -> Value {
+        let share =
+            u128::from(value) * u128::from(self.pow_share) / NonZeroU128::from(self.share_den);
+        Value::try_from(share).expect("A share of at most 1 of a Value fits a Value.")
+    }
+}
+
+codec_fixtures!(
+    PowFeeShare,
+    encode_only,
+    PowFeeShare::new(39, NonZeroU64::new(40).unwrap()).unwrap() => "27000000000000002800000000000000"
 );
 
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -483,8 +581,11 @@ pub struct BlendPoWConfig {
 impl BlendPoWConfig {
     /// The damping exponent `alpha = a / b <= 1`, as the pair `(a, b)`.
     ///
-    /// Both are exponents applied to big integers, so they must stay small —
-    /// `alpha` is a simple fraction such as `1/2`, not a high-precision ratio.
+    /// Both are exponents applied to big integers, so they must stay small:
+    /// the Proof of Work specification requires `1 <= a <= b <= 4`, so `alpha`
+    /// is one of 1, 3/4, 2/3, 1/2, 1/3 and 1/4. `a <= b` holds by the unsigned
+    /// offset, and the node refuses a deployment with an era whose `b` is
+    /// above 4.
     #[must_use]
     pub const fn damping_exponent(&self) -> (u32, NonZeroU32) {
         let numerator = self.damping_num.get();
@@ -563,10 +664,10 @@ pub struct ExecutionMarketConfig {
     /// `φ`: the fraction by which the base fee rises in a block whose average
     /// usage is twice the target, and falls in one whose average usage is
     /// zero.
-    pub fee_adjustment_rate: ProperFraction,
+    pub fee_adjustment_rate: ProperU32Fraction,
     /// `q`: the weight of the previous average in the moving average of the
     /// execution gas blocks consume.
-    pub ema_smoothing_factor: ProperFraction,
+    pub ema_smoothing_factor: ProperU32Fraction,
 }
 
 /// The storage market of an era: how the price of storage gas follows the
@@ -575,10 +676,10 @@ pub struct ExecutionMarketConfig {
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageMarketConfig {
     /// `α`: the largest fraction by which the price moves in an epoch.
-    pub max_adjustment_factor: ProperFraction,
+    pub max_adjustment_factor: ProperU32Fraction,
     /// `β`: the weight of the latest epoch in the moving average of the storage
     /// gas epochs consume.
-    pub ema_smoothing_factor: ProperFraction,
+    pub ema_smoothing_factor: ProperU32Fraction,
 }
 
 // The execution market's parameters: every field in declaration order. A
@@ -615,8 +716,8 @@ codec_fixtures!(
     encode_only,
     ExecutionMarketConfig {
         max_gas_per_block: MaxGasPerBlock::new(43).unwrap(),
-        fee_adjustment_rate: ProperFraction::new(44, 45.try_into().unwrap()).unwrap(),
-        ema_smoothing_factor: ProperFraction::new(46, 47.try_into().unwrap()).unwrap(),
+        fee_adjustment_rate: ProperU32Fraction::new(44, 45.try_into().unwrap()).unwrap(),
+        ema_smoothing_factor: ProperU32Fraction::new(46, 47.try_into().unwrap()).unwrap(),
     } => EXECUTION_MARKET_CONFIG_HEX
 );
 
@@ -648,8 +749,8 @@ codec_fixtures!(
     StorageMarketConfig,
     encode_only,
     StorageMarketConfig {
-        max_adjustment_factor: ProperFraction::new(48, 49.try_into().unwrap()).unwrap(),
-        ema_smoothing_factor: ProperFraction::new(50, 51.try_into().unwrap()).unwrap(),
+        max_adjustment_factor: ProperU32Fraction::new(48, 49.try_into().unwrap()).unwrap(),
+        ema_smoothing_factor: ProperU32Fraction::new(50, 51.try_into().unwrap()).unwrap(),
     } => STORAGE_MARKET_CONFIG_HEX
 );
 
@@ -667,28 +768,28 @@ codec_fixtures!(
 pub struct BlockRewardsParameters {
     /// `I_max`: the largest share of the supply cap the reserve releases in a
     /// year.
-    pub max_emission_rate: ProperFraction,
+    pub max_emission_rate: ProperU32Fraction,
     /// `I_min`: the share of the supply cap a year the release's weight adds to
     /// its response to the stake and the fees.
-    pub min_emission_rate: NonNegativeRatio,
+    pub min_emission_rate: NonNegativeU32Ratio,
     /// `D_0,target / S_cap`: the total stake the release steers towards, as a
     /// share of the supply cap.
-    pub stake_target: ProperFraction,
+    pub stake_target: ProperU32Fraction,
     /// `D_1,target / S_cap`: what the release measures the fees the window
     /// pooled against, as a share of the supply cap.
-    pub pooled_fees_target: NonNegativeRatio,
+    pub pooled_fees_target: NonNegativeU32Ratio,
     /// `α_d`: how strongly the release responds to the shortfall of the stake
     /// from its target.
-    pub stake_deviation_weight: NonNegativeRatio,
+    pub stake_deviation_weight: NonNegativeU32Ratio,
     /// `α_a`: how strongly the release responds to the fees the window pooled.
-    pub pooled_fees_weight: NonNegativeRatio,
+    pub pooled_fees_weight: NonNegativeU32Ratio,
     /// `T`: the blocks whose pooled fees the window averages. An era that
     /// shrinks it drops the oldest blocks, and one that grows it starts the
     /// window over empty.
     pub pooled_fees_window: NonZeroU16,
     /// The Blend nodes' share of a reward, the leader taking the rest with the
     /// tips.
-    pub blend_share: ProperFraction,
+    pub blend_share: ProperU32Fraction,
 }
 
 /// The encoding of the fixture below, one field per group.
@@ -699,19 +800,19 @@ codec_fixtures!(
     BlockRewardsParameters,
     encode_only,
     BlockRewardsParameters {
-        max_emission_rate: ProperFraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
-        min_emission_rate: NonNegativeRatio::new(55, NonZeroU32::new(56).unwrap()),
-        stake_target: ProperFraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
-        pooled_fees_target: NonNegativeRatio::new(59, NonZeroU32::new(61).unwrap()),
-        stake_deviation_weight: NonNegativeRatio::new(62, NonZeroU32::new(63).unwrap()),
-        pooled_fees_weight: NonNegativeRatio::new(64, NonZeroU32::new(65).unwrap()),
+        max_emission_rate: ProperU32Fraction::new(53, NonZeroU32::new(54).unwrap()).unwrap(),
+        min_emission_rate: NonNegativeU32Ratio::new(55, NonZeroU32::new(56).unwrap()),
+        stake_target: ProperU32Fraction::new(57, NonZeroU32::new(58).unwrap()).unwrap(),
+        pooled_fees_target: NonNegativeU32Ratio::new(59, NonZeroU32::new(61).unwrap()),
+        stake_deviation_weight: NonNegativeU32Ratio::new(62, NonZeroU32::new(63).unwrap()),
+        pooled_fees_weight: NonNegativeU32Ratio::new(64, NonZeroU32::new(65).unwrap()),
         pooled_fees_window: NonZeroU16::new(60).unwrap(),
-        blend_share: ProperFraction::new(66, NonZeroU32::new(67).unwrap()).unwrap(),
+        blend_share: ProperU32Fraction::new(66, NonZeroU32::new(67).unwrap()).unwrap(),
     } => BLOCK_REWARDS_PARAMETERS_HEX
 );
 
 /// A block's release in full, `numerator / denominator` units wider than a
-/// `NonNegativeRatio`, whose `u32` numerator holds less than one release.
+/// `NonNegativeU32Ratio`, whose `u32` numerator holds less than one release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmissionRatio {
     pub numerator: u64,
@@ -750,7 +851,7 @@ pub struct BlockRewardsConfig {
     max_emission_per_block: EmissionRatio,
     /// The Blend nodes' share of a reward, the leader taking the rest with the
     /// tips.
-    blend_share: ProperFraction,
+    blend_share: ProperU32Fraction,
 }
 
 impl BlockRewardsConfig {
@@ -775,7 +876,7 @@ impl BlockRewardsConfig {
         parameters: BlockRewardsParameters,
         max_supply: Value,
         slot_duration: NonZeroU64,
-        slot_activation_coeff: ProperFraction,
+        slot_activation_coeff: ProperU32Fraction,
     ) -> Option<Self> {
         let (
             Some(stake_target),
@@ -872,7 +973,7 @@ impl BlockRewardsConfig {
 
     /// The Blend nodes' share of a reward.
     #[must_use]
-    pub const fn blend_share(&self) -> ProperFraction {
+    pub const fn blend_share(&self) -> ProperU32Fraction {
         self.blend_share
     }
 }
@@ -942,7 +1043,7 @@ const fn min_emission_offset(
 const fn fee_average_numerator(
     parameters: &BlockRewardsParameters,
     slot_duration: NonZeroU64,
-    slot_activation_coeff: NonNegativeRatio,
+    slot_activation_coeff: NonNegativeU32Ratio,
 ) -> Option<u64> {
     let (average, deviation, share, target) = (
         parameters.pooled_fees_weight,
@@ -976,10 +1077,10 @@ const fn fee_average_numerator(
 /// hold a block with probability `slot_activation_coeff`, unless its terms do
 /// not fit.
 const fn max_emission_per_block(
-    rate: ProperFraction,
+    rate: ProperU32Fraction,
     max_supply: Value,
     slot_duration: NonZeroU64,
-    slot_activation_coeff: NonNegativeRatio,
+    slot_activation_coeff: NonNegativeU32Ratio,
 ) -> Option<EmissionRatio> {
     let rate = rate.get();
     let (Some(numerator), Some(denominator)) = (
@@ -1014,6 +1115,10 @@ const fn max_emission_per_block(
 }
 
 /// `value` as a `u64`, if there is one and it fits.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "The guard checks that the value fits."
+)]
 const fn to_u64(value: Option<u128>) -> Option<u64> {
     match value {
         Some(value) if value <= u64::MAX as u128 => Some(value as u64),
@@ -1056,31 +1161,34 @@ const fn gcd(mut a: u128, mut b: u128) -> u128 {
 #[cfg(test)]
 mod tests {
     use std::{
-        num::{NonZero, NonZeroU32, NonZeroU64, NonZeroU128},
+        num::{NonZero, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize},
         sync::Arc,
     };
 
+    use lb_blend_primitives::time::RoundCount;
     use lb_core::{
         era::AcceptedForkDigests,
+        mantle::Value,
         sdp::{MinStake, ServiceParameters, ServiceType},
     };
     use lb_cryptarchia_engine::EpochConfig;
     pub use lb_groth16::ModulusShift;
-    use lb_utils::math::{NonNegativeRatio, PositiveRatio, ProperFraction};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
     use crate::{
         config::{
-            BlendPoWConfig, PoWConfig, RewardPoWConfig, RewardPoWConfigError, nonce_snapshot,
+            BlendPoWConfig, EmaSmoothing, PoWConfig, PowFeeShare, RewardPoWConfig,
+            RewardPoWConfigError, RewardPoWConfigFields, nonce_snapshot,
             stake_distribution_snapshot,
         },
         mantle::sdp::{ServiceRewardsParameters, rewards::blend::RewardsParameters},
         test_utils::{FORK_DIGEST, single_era},
     };
 
-    /// A reward config with claiming disabled, standing in for a real
-    /// deployment config in tests that don't exercise the reward parameters.
-    fn disabled_reward_config() -> RewardPoWConfig {
-        RewardPoWConfig {
+    /// The values of a reward config with claiming disabled, as a deployment
+    /// config states them.
+    fn disabled_reward_config_fields() -> RewardPoWConfigFields {
+        RewardPoWConfigFields {
             minimum_difficulty: ModulusShift::new::<26>(),
             ema_smoothing_factor: 9,
             ema_smoothing_precision: NonZeroU64::new(10).unwrap(),
@@ -1089,24 +1197,26 @@ mod tests {
             rate_den: NonZeroU64::MIN,
             pow_share: 0,
             share_den: NonZeroU64::MIN,
-            slot_window: NonZeroU64::new(100).expect("100 is non-zero"),
+            slot_window: NonZeroU64::new(100).unwrap(),
         }
     }
 
-    #[test]
-    fn valid_reward_config_passes_validation() {
-        assert_eq!(disabled_reward_config().validate(), Ok(()));
+    /// A reward config with claiming disabled, standing in for a real
+    /// deployment config in tests that don't exercise the reward parameters.
+    fn disabled_reward_config() -> RewardPoWConfig {
+        RewardPoWConfig::try_from(disabled_reward_config_fields()).unwrap()
     }
 
     #[test]
     fn reward_config_rejects_ema_factor_above_precision() {
-        let mut config = disabled_reward_config();
-        config.ema_smoothing_factor = config.ema_smoothing_precision.get() + 1;
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                ema_smoothing_factor: 11,
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                factor: config.ema_smoothing_factor,
-                precision: config.ema_smoothing_precision,
+                factor: 11,
+                precision: NonZeroU64::new(10).unwrap(),
             })
         );
     }
@@ -1114,13 +1224,14 @@ mod tests {
     #[test]
     fn reward_config_rejects_ema_factor_equal_to_precision() {
         // F == P leaves P - F at zero, so the reward target floor is undefined.
-        let mut config = disabled_reward_config();
-        config.ema_smoothing_factor = config.ema_smoothing_precision.get();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                ema_smoothing_factor: 10,
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
-                factor: config.ema_smoothing_factor,
-                precision: config.ema_smoothing_precision,
+                factor: 10,
+                precision: NonZeroU64::new(10).unwrap(),
             })
         );
     }
@@ -1128,10 +1239,10 @@ mod tests {
     #[test]
     fn reward_target_floor() {
         let reward_target_floor = |factor: u64, precision: u64| {
-            let mut config = disabled_reward_config();
-            config.ema_smoothing_factor = factor;
-            config.ema_smoothing_precision = NonZeroU64::new(precision).unwrap();
-            config.reward_target_floor().get()
+            EmaSmoothing::new(factor, NonZeroU64::new(precision).unwrap())
+                .unwrap()
+                .reward_target_floor()
+                .get()
         };
         // As per spec: ceil(9 / (10-9)).
         assert_eq!(reward_target_floor(9, 10), 9);
@@ -1139,39 +1250,62 @@ mod tests {
         assert_eq!(reward_target_floor(7, 10), 3);
         // ceil(0 / (10-0)) is 0, so the floor is raised to 1.
         assert_eq!(reward_target_floor(0, 10), 1);
+        // The largest factor below the largest precision: P - F is 1.
+        assert_eq!(reward_target_floor(u64::MAX - 1, u64::MAX), u64::MAX - 1);
     }
 
     #[test]
     fn reward_config_rejects_pow_share_above_denominator() {
-        let mut config = disabled_reward_config();
-        config.pow_share = 11;
-        config.share_den = NonZeroU64::new(10).unwrap();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                pow_share: 11,
+                share_den: NonZeroU64::new(10).unwrap(),
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::PowShareExceedsDenominator {
-                pow_share: config.pow_share,
-                share_den: config.share_den,
+                pow_share: 11,
+                share_den: NonZeroU64::new(10).unwrap(),
             })
         );
     }
 
     #[test]
     fn reward_config_accepts_pow_share_equal_to_denominator() {
-        let mut config = disabled_reward_config();
-        config.pow_share = 10;
-        config.share_den = NonZeroU64::new(10).unwrap();
-        assert_eq!(config.validate(), Ok(()));
+        assert!(
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                pow_share: 10,
+                share_den: NonZeroU64::new(10).unwrap(),
+                ..disabled_reward_config_fields()
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn pow_fee_share_never_exceeds_the_fees() {
+        let share = |pow_share: u64, share_den: u64, fees: Value| {
+            PowFeeShare::new(pow_share, NonZeroU64::new(share_den).unwrap())
+                .unwrap()
+                .of(fees)
+        };
+        // Rounded down.
+        assert_eq!(share(1, 3, 10), 3);
+        assert_eq!(share(0, 1, Value::MAX), 0);
+        // All the fees, however many: the product is taken past `u64`.
+        assert_eq!(share(u64::MAX, u64::MAX, Value::MAX), Value::MAX);
+        assert_eq!(share(u64::MAX - 1, u64::MAX, Value::MAX), Value::MAX - 1);
     }
 
     #[test]
     fn reward_config_rejects_target_cap_not_above_floor() {
         // p / 2^253 is 1, below the floor of 9 that F/P = 9/10 sets.
-        let mut config = disabled_reward_config();
-        config.minimum_difficulty = ModulusShift::new::<253>();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                minimum_difficulty: ModulusShift::new::<253>(),
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::TargetCapNotAboveFloor {
-                minimum_difficulty: config.minimum_difficulty,
+                minimum_difficulty: ModulusShift::new::<253>(),
                 floor: NonZeroU64::new(9).unwrap(),
             })
         );
@@ -1180,14 +1314,15 @@ mod tests {
     #[test]
     fn reward_config_rejects_claim_rate_scale_overflow() {
         // rate_den * target_claims_per_block would exceed u64::MAX.
-        let mut config = disabled_reward_config();
-        config.rate_den = NonZeroU64::MAX;
-        config.target_claims_per_block = NonZeroU64::new(2).unwrap();
         assert_eq!(
-            config.validate(),
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                rate_den: NonZeroU64::MAX,
+                target_claims_per_block: NonZeroU64::new(2).unwrap(),
+                ..disabled_reward_config_fields()
+            }),
             Err(RewardPoWConfigError::ClaimRateScaleOverflow {
-                rate_den: config.rate_den,
-                target_claims_per_block: config.target_claims_per_block,
+                rate_den: NonZeroU64::MAX,
+                target_claims_per_block: NonZeroU64::new(2).unwrap(),
             })
         );
     }
@@ -1196,11 +1331,13 @@ mod tests {
     fn deserialize_rejects_invalid_reward_config() {
         // The invariant check runs on deserialization, so an invalid config is
         // rejected at config-load time instead of panicking later. The values
-        // are serialized from a plain struct (bypassing validation) to emulate
-        // a hand-written deployment config.
-        let mut invalid = disabled_reward_config();
-        invalid.ema_smoothing_factor = invalid.ema_smoothing_precision.get() + 1;
-        let json = serde_json::to_string(&invalid).expect("serialize");
+        // are serialized from their plain fields (bypassing validation) to
+        // emulate a hand-written deployment config.
+        let json = serde_json::to_string(&RewardPoWConfigFields {
+            ema_smoothing_factor: 11,
+            ..disabled_reward_config_fields()
+        })
+        .expect("serialize");
         let error = serde_json::from_str::<RewardPoWConfig>(&json)
             .expect_err("invalid reward config must be rejected on deserialization");
         assert!(
@@ -1218,6 +1355,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The test spells out a whole ledger config"
+    )]
     fn epoch_snapshots() {
         let epoch_config = EpochConfig {
             epoch_stake_distribution_stabilization: NonZero::new(3u8).unwrap(),
@@ -1226,12 +1367,16 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
+        )
+        .unwrap();
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         let config = super::Config {
             epoch_config,
@@ -1248,13 +1393,17 @@ mod tests {
                 ),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: RewardsParameters {
-                        rounds_per_epoch: epoch_length.try_into().unwrap(),
-                        message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                        rounds_per_epoch: RoundCount::new(epoch_length),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                             .unwrap(),
                         cover_replication_factor: 0,
-                        num_blend_layers: NonZeroU64::new(3).unwrap(),
-                        minimum_network_size: NonZeroU64::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                        minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
@@ -1267,27 +1416,27 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: crate::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
                 crate::config::BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
@@ -1327,12 +1476,16 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
+        )
+        .unwrap();
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
         super::Config {
             epoch_config,
             consensus_config,
@@ -1348,13 +1501,17 @@ mod tests {
                 ),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: RewardsParameters {
-                        rounds_per_epoch: epoch_length.try_into().unwrap(),
-                        message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                        rounds_per_epoch: RoundCount::new(epoch_length),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                             .unwrap(),
                         cover_replication_factor: 0,
-                        num_blend_layers: NonZeroU64::new(3).unwrap(),
-                        minimum_network_size: NonZeroU64::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                        minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
@@ -1367,27 +1524,27 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: crate::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
                 crate::config::BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,
@@ -1424,8 +1581,12 @@ mod tests {
     #[test]
     fn claim_rate_denominator_folds_in_the_derived_block_count() {
         let mut config = epoch_zero_test_config();
-        config.pow_config.reward.rate_den = NonZeroU64::new(10).unwrap();
-        config.pow_config.reward.target_claims_per_block = NonZeroU64::new(3).unwrap();
+        config.pow_config.reward = RewardPoWConfig::try_from(RewardPoWConfigFields {
+            rate_den: NonZeroU64::new(10).unwrap(),
+            target_claims_per_block: NonZeroU64::new(3).unwrap(),
+            ..disabled_reward_config_fields()
+        })
+        .unwrap();
         // rate_den * target_claims_per_block * expected_blocks_per_epoch.
         assert_eq!(
             config.claim_rate_denominator(),
@@ -1442,12 +1603,16 @@ mod tests {
         };
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
-            ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
-            1f64.try_into().expect("1 > 0"),
+            lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            PositiveU32Ratio::ONE,
             12,
             4,
+        )
+        .unwrap();
+        let epoch_length = epoch_config.epoch_length(
+            consensus_config.security_param(),
+            consensus_config.slot_activation_coeff(),
         );
-        let epoch_length = epoch_config.epoch_length(consensus_config.base_period_length());
 
         let config = super::Config {
             epoch_config,
@@ -1464,13 +1629,17 @@ mod tests {
                 ),
                 service_rewards_params: ServiceRewardsParameters {
                     blend: RewardsParameters {
-                        rounds_per_epoch: epoch_length.try_into().unwrap(),
-                        message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN)
+                        rounds_per_epoch: RoundCount::new(epoch_length),
+                        message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN)
                             .unwrap(),
                         cover_replication_factor: 0,
-                        num_blend_layers: NonZeroU64::new(3).unwrap(),
-                        minimum_network_size: NonZeroU64::new(1).unwrap(),
-                        data_replication_factor: 0,
+                        num_blend_layers: NonZeroUsize::new(3).unwrap(),
+                        minimum_network_size: NonZeroUsize::new(1).unwrap(),
+                        data_message_quotas: lb_core::blend::DataMessageQuotas::new(
+                            NonZeroUsize::new(3).unwrap(),
+                            0,
+                        )
+                        .unwrap(),
                         activity_threshold_sensitivity: 1,
                     },
                 },
@@ -1483,27 +1652,27 @@ mod tests {
             channel_withdraw_delay: 86_400.into(),
             execution_market: crate::config::ExecutionMarketConfig {
                 max_gas_per_block: crate::config::MaxGasPerBlock::new(3_137_798).unwrap(),
-                fee_adjustment_rate: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(9, 10.try_into().unwrap()).unwrap(),
+                fee_adjustment_rate: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(9, 10.try_into().unwrap()).unwrap(),
             },
             storage_market: crate::config::StorageMarketConfig {
-                max_adjustment_factor: ProperFraction::new(1, 8.try_into().unwrap()).unwrap(),
-                ema_smoothing_factor: ProperFraction::new(1, 2.try_into().unwrap()).unwrap(),
+                max_adjustment_factor: ProperU32Fraction::new(1, 8.try_into().unwrap()).unwrap(),
+                ema_smoothing_factor: ProperU32Fraction::new(1, 2.try_into().unwrap()).unwrap(),
             },
             block_rewards: crate::config::BlockRewardsConfig::new(
                 crate::config::BlockRewardsParameters {
-                    max_emission_rate: ProperFraction::new(1, 100.try_into().unwrap()).unwrap(),
-                    min_emission_rate: NonNegativeRatio::new(0, 1.try_into().unwrap()),
-                    stake_target: ProperFraction::new(3, 10.try_into().unwrap()).unwrap(),
-                    pooled_fees_target: NonNegativeRatio::new(1, 1.try_into().unwrap()),
-                    stake_deviation_weight: NonNegativeRatio::new(1, 4.try_into().unwrap()),
-                    pooled_fees_weight: NonNegativeRatio::new(1, 1.try_into().unwrap()),
+                    max_emission_rate: ProperU32Fraction::new(1, 100.try_into().unwrap()).unwrap(),
+                    min_emission_rate: NonNegativeU32Ratio::new(0, 1.try_into().unwrap()),
+                    stake_target: ProperU32Fraction::new(3, 10.try_into().unwrap()).unwrap(),
+                    pooled_fees_target: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
+                    stake_deviation_weight: NonNegativeU32Ratio::new(1, 4.try_into().unwrap()),
+                    pooled_fees_weight: NonNegativeU32Ratio::new(1, 1.try_into().unwrap()),
                     pooled_fees_window: 120.try_into().unwrap(),
-                    blend_share: ProperFraction::new(6, 10.try_into().unwrap()).unwrap(),
+                    blend_share: ProperU32Fraction::new(6, 10.try_into().unwrap()).unwrap(),
                 },
                 10_000_000_000_000_000_000,
                 1.try_into().unwrap(),
-                ProperFraction::new(1, 30.try_into().unwrap()).unwrap(),
+                ProperU32Fraction::new(1, 30.try_into().unwrap()).unwrap(),
             )
             .unwrap(),
             gas_profile: crate::cryptarchia::tests::GAS_PROFILE,

@@ -9,6 +9,7 @@ use std::{
 };
 
 use futures::{StreamExt as _, task::noop_waker_ref};
+use lb_blend_primitives::time::RoundCount;
 use lb_blend_proofs::quota::Quota;
 use lb_cryptarchia_engine::Epoch;
 use rand_chacha::ChaCha20Rng;
@@ -33,8 +34,8 @@ async fn no_substream_ready_and_no_data_messages() {
         EpochCoverTraffic::with_test_values(0, 1.into(), rng.clone(), 0),
         // Round `1` scheduled.
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            1u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            1u64.into(),
             rng,
             vec![],
         ),
@@ -58,8 +59,8 @@ async fn no_substream_ready_with_data_messages() {
         EpochCoverTraffic::with_test_values(0, 1.into(), rng.clone(), 0),
         // Round `1` scheduled.
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            1u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            1u64.into(),
             rng,
             vec![],
         ),
@@ -91,8 +92,8 @@ async fn cover_traffic_substream_ready() {
         EpochCoverTraffic::with_test_values(1, 1.into(), rng.clone(), 0),
         // Round `1` scheduled.
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            1u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            1u64.into(),
             rng,
             vec![],
         ),
@@ -121,8 +122,8 @@ async fn release_delayer_substream_ready() {
         EpochCoverTraffic::with_test_values(0, 1.into(), rng.clone(), 0),
         // Round `0` scheduled.
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            0u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            0u64.into(),
             rng,
             vec![1],
         ),
@@ -151,8 +152,8 @@ async fn both_substreams_ready() {
         EpochCoverTraffic::with_test_values(1, 1.into(), rng.clone(), 0),
         // Round `0` scheduled.
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            0u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            0u64.into(),
             rng,
             vec![1],
         ),
@@ -189,8 +190,8 @@ async fn round_change() {
         EpochCoverTraffic::with_test_values(2, 2.into(), rng.clone(), 0),
         // Round `3` scheduled.
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            3u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            3u64.into(),
             rng,
             vec![()],
         ),
@@ -247,8 +248,8 @@ async fn rotate_epoch_leaves_queued_data_messages_with_the_old_epoch() {
     let scheduler = EpochMessageScheduler::<_, (), u32>::with_test_values(
         EpochCoverTraffic::with_test_values(0, 1.into(), rng.clone(), 0),
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            1u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            1u64.into(),
             rng,
             vec![],
         ),
@@ -277,14 +278,14 @@ async fn rotate_epoch_leaves_queued_data_messages_with_the_old_epoch() {
 /// Build an old-epoch scheduler whose round clock ticks once, yielding round
 /// `0`.
 fn old_epoch_scheduler(
-    next_release_round: u128,
+    next_release_round: u64,
     unreleased_processed_messages: Vec<u32>,
     data_messages: Vec<u32>,
 ) -> OldEpochMessageScheduler<ChaCha20Rng, u32, u32> {
     let rounds = [Round::from(0)];
     OldEpochMessageScheduler {
         release_delayer: EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
             next_release_round.into(),
             rand::make_rng::<ChaCha20Rng>(),
             unreleased_processed_messages,
@@ -343,14 +344,14 @@ async fn old_epoch_releases_data_and_processed_messages_on_the_same_round() {
 #[tokio::test]
 async fn every_round_reaches_both_components_in_order() {
     let rng = rand::make_rng::<ChaCha20Rng>();
-    let rounds = (0u128..3).map(Round::from).collect::<Vec<_>>();
+    let rounds = (0u64..3).map(Round::from).collect::<Vec<_>>();
     let mut scheduler = EpochMessageScheduler::<_, u32, ()>::with_test_values(
         // One cover message per round.
         EpochCoverTraffic::with_test_values(3, 3.into(), rng.clone(), 0),
         // Every round is a release round.
         EpochProcessedMessageDelayer::with_test_values(
-            NonZeroU64::try_from(1).unwrap(),
-            0u128.into(),
+            RoundCount::new(NonZeroU64::try_from(1).unwrap()),
+            0u64.into(),
             rng,
             vec![],
         ),
@@ -392,7 +393,7 @@ async fn repeated_pending_polls_do_not_accumulate_wakers() {
         },
         rand::make_rng::<ChaCha20Rng>(),
         Settings {
-            rounds_per_epoch: NonZeroU64::try_from(10).unwrap(),
+            rounds_per_epoch: RoundCount::new(NonZeroU64::try_from(10).unwrap()),
             ..Settings::default()
         },
     );
@@ -424,7 +425,7 @@ async fn old_epoch_scheduler_from_consume_keeps_receiving_rounds() {
         rand::make_rng::<ChaCha20Rng>(),
         Settings {
             round_duration: Duration::from_millis(10),
-            rounds_per_epoch: NonZeroU64::try_from(10).unwrap(),
+            rounds_per_epoch: RoundCount::new(NonZeroU64::try_from(10).unwrap()),
             ..Settings::default()
         },
     );
