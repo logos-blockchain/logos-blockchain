@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, path::PathBuf};
 
 use super::{
-    records::{SystemEvent, SystemSample},
+    records::{SystemEvent, SystemMonitorRecord, SystemSample},
     sink::SystemStatsLog,
 };
 
@@ -33,8 +33,15 @@ impl OutputRegistry {
         self.paths.len()
     }
 
-    pub(super) fn paths(&self) -> Vec<PathBuf> {
-        self.paths.iter().cloned().collect()
+    pub(super) fn contains(&self, path: &std::path::Path) -> bool {
+        self.paths.contains(path)
+    }
+
+    /// Appends `record` to every registered output.
+    pub(super) fn append(&self, record: &SystemMonitorRecord) {
+        for path in &self.paths {
+            SystemStatsLog::append(path, record);
+        }
     }
 }
 
