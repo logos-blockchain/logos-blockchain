@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::Duration,
@@ -80,9 +80,6 @@ impl SystemMonitor {
             return;
         }
 
-        self.shared
-            .publish_event(SystemEvent::output_registered(path));
-
         if let Some(sample) = self.shared.latest_sample() {
             self.shared.append_sample_to_output(path, sample);
             return;
@@ -134,18 +131,26 @@ impl SystemMonitorConfig {
 #[derive(Default)]
 /// Shared monitor state accessed by registration, sampling, and reporting.
 struct SystemMonitorShared {
-    io: Mutex<()>,
     outputs: Mutex<OutputRegistry>,
     samples: Mutex<SampleHistory>,
     events: Mutex<EventHistory>,
 }
 
 impl SystemMonitorShared {
+    /// Registers `path` and writes the registration event to every output
+    /// before the registry is unlocked, so that the event is the first record
+    /// of the new output.
     fn register_output(&self, path: &Path) -> bool {
-        self.outputs
-            .lock()
-            .expect("system monitor lock poisoned")
-            .register(path)
+        let event = SystemEvent::output_registered(path);
+        let mut outputs = self.outputs.lock().expect("system monitor lock poisoned");
+        if !outputs.register(path) {
+            return false;
+        }
+        outputs.append(&SystemMonitorRecord::Event(event.clone()));
+        drop(outputs);
+
+        self.record_event(event);
+        true
     }
 
     fn unregister_output(&self, path: &Path) -> bool {
@@ -169,37 +174,36 @@ impl SystemMonitorShared {
             .record(event);
     }
 
-    fn append_record(&self, path: &Path, record: &SystemMonitorRecord) {
-        let _guard = self.io.lock().expect("system monitor lock poisoned");
-
-        sink::SystemStatsLog::append(path, record);
+    /// Appends `record` to every registered output. The registry stays locked
+    /// until the last write ends, so no write reaches a path after
+    /// `unregister_output` returns.
+    fn append_to_outputs(&self, record: &SystemMonitorRecord) {
+        self.outputs
+            .lock()
+            .expect("system monitor lock poisoned")
+            .append(record);
     }
 
     fn append_sample_to_output(&self, path: &Path, sample: SystemSample) {
-        let record = SystemMonitorRecord::Sample(Box::new(sample));
-        self.append_record(path, &record);
+        let outputs = self.outputs.lock().expect("system monitor lock poisoned");
+
+        if outputs.contains(path) {
+            sink::SystemStatsLog::append(path, &SystemMonitorRecord::Sample(Box::new(sample)));
+        }
     }
 
     fn publish_sample(&self, sample: SystemSample) {
-        let outputs = self.output_paths();
         let record = SystemMonitorRecord::Sample(Box::new(sample.clone()));
 
         self.record_sample(sample);
-
-        for output in outputs {
-            self.append_record(&output, &record);
-        }
+        self.append_to_outputs(&record);
     }
 
     fn publish_event(&self, event: SystemEvent) {
-        let outputs = self.output_paths();
         let record = SystemMonitorRecord::Event(event.clone());
 
         self.record_event(event);
-
-        for output in outputs {
-            self.append_record(&output, &record);
-        }
+        self.append_to_outputs(&record);
     }
 
     fn snapshot(&self) -> MonitorSnapshot {
@@ -224,13 +228,6 @@ impl SystemMonitorShared {
             samples,
             events,
         }
-    }
-
-    fn output_paths(&self) -> Vec<PathBuf> {
-        self.outputs
-            .lock()
-            .expect("system monitor lock poisoned")
-            .paths()
     }
 
     fn latest_sample(&self) -> Option<SystemSample> {
