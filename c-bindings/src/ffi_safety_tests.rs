@@ -50,8 +50,8 @@ use crate::{
             blend_withdraw,
         },
         blocks::{
-            get_block, get_block_events, get_blocks, get_transaction, subscribe_to_lib_blocks,
-            subscribe_to_new_blocks, subscribe_to_processed_blocks,
+            get_block, get_block_events, get_blocks, get_transaction, subscribe_to_leader_rewards,
+            subscribe_to_lib_blocks, subscribe_to_new_blocks, subscribe_to_processed_blocks,
         },
         channel::get_channel_state,
         config::{GenerateConfigArgs, generate_user_config, participate, show_config},
@@ -234,6 +234,11 @@ mod no_node {
             assert_eq!(code(subscribe_to_new_blocks(node, None)), np);
             assert_eq!(code(subscribe_to_processed_blocks(node, None)), np);
             assert_eq!(code(subscribe_to_lib_blocks(node, None)), np);
+            assert_eq!(
+                code(subscribe_to_leader_rewards(node, Some(noop_callback))),
+                np
+            );
+            assert_eq!(code(subscribe_to_leader_rewards(node, None)), np);
             assert_eq!(code(get_known_addresses(node)), np);
             assert_eq!(code(get_known_addresses_labeled(node)), np);
             assert_eq!(code(get_balance(node, id.as_ptr(), ptr::null())), np);
