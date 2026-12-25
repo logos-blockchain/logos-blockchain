@@ -1,12 +1,18 @@
 use const_hex::FromHex as _;
+use lb_binary_codec::{
+    bincode::{DeserializeOp as _, SerializeOp as _},
+    canonical::BinaryDecode as _,
+};
 use lb_blend_crypto::{ZkHash, merkle::MerkleTree};
-use lb_groth16::{AdditiveGroup as _, Fr, fr_from_bytes_unchecked};
+use lb_groth16::{
+    AdditiveGroup as _, Field as _, Fr, fr_from_bytes_unchecked, fr_modulus, fr_to_bytes,
+};
 use lb_key_management_system_keys::keys::{UnsecuredZkKey, ZkPublicKey, kdf_public_key};
 
 use crate::{
     quota::{
-        DOMAIN_SEPARATION_TAG_FR, ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey, KeyIndex, Quota,
-        VerifiedProofOfQuota,
+        DOMAIN_SEPARATION_TAG_FR, ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey, KEY_NULLIFIER_SIZE,
+        KeyIndex, PROOF_OF_QUOTA_SIZE, ProofOfQuota, Quota, VerifiedProofOfQuota,
         fixtures::{
             valid_proof_of_core_quota_inputs, valid_proof_of_leadership_quota_inputs,
             valid_proof_of_work_quota_inputs,
@@ -405,4 +411,57 @@ fn leader_inputs_carry_the_aged_eligible_root() {
     let (chain, _, _) = lb_poq::test_utils::leader_witness_data();
     assert_eq!(public.leader.pol_eligible_aged, chain.pol_eligible_aged);
     assert!(format!("{:?}", public.leader).contains("pol_eligible_aged"));
+}
+
+/// `p` as the bytes of a `key_nullifier`: the least value the decoders reject.
+fn modulus_bytes() -> [u8; KEY_NULLIFIER_SIZE] {
+    let mut bytes = [0; KEY_NULLIFIER_SIZE];
+    let modulus = fr_modulus().to_bytes_le();
+    bytes[..modulus.len()].copy_from_slice(&modulus);
+    bytes
+}
+
+/// `p − 1` as the bytes of a `key_nullifier`: the largest value the decoders
+/// accept.
+fn largest_key_nullifier_bytes() -> [u8; KEY_NULLIFIER_SIZE] {
+    fr_to_bytes(&-Fr::ONE)
+}
+
+/// A Proof of Quota of `key_nullifier` and a proof of zero bytes.
+fn proof_of_quota_bytes(key_nullifier: [u8; KEY_NULLIFIER_SIZE]) -> [u8; PROOF_OF_QUOTA_SIZE] {
+    let mut bytes = [0; PROOF_OF_QUOTA_SIZE];
+    bytes[..KEY_NULLIFIER_SIZE].copy_from_slice(&key_nullifier);
+    bytes
+}
+
+#[test]
+fn a_key_nullifier_of_p_is_rejected_from_an_array() {
+    assert!(ProofOfQuota::try_from(proof_of_quota_bytes(modulus_bytes())).is_err());
+    assert!(ProofOfQuota::try_from(proof_of_quota_bytes(largest_key_nullifier_bytes())).is_ok());
+}
+
+#[test]
+fn a_key_nullifier_of_p_is_rejected_by_the_binary_decoder() {
+    let decode = |key_nullifier| {
+        ProofOfQuota::decode(&proof_of_quota_bytes(key_nullifier), &()).map(|(_, proof)| proof)
+    };
+    assert!(decode(modulus_bytes()).is_err());
+    assert!(decode(largest_key_nullifier_bytes()).is_ok());
+}
+
+#[test]
+fn a_key_nullifier_of_p_is_rejected_by_serde() {
+    let largest = largest_key_nullifier_bytes();
+    let accepted = VerifiedProofOfQuota::from_bytes_unchecked(proof_of_quota_bytes(largest))
+        .into_inner()
+        .to_bytes()
+        .unwrap();
+    let position = accepted
+        .windows(KEY_NULLIFIER_SIZE)
+        .position(|window| window == largest)
+        .expect("the serialized proof holds its key nullifier");
+    let mut rejected = accepted.to_vec();
+    rejected[position..position + KEY_NULLIFIER_SIZE].copy_from_slice(&modulus_bytes());
+    assert!(ProofOfQuota::from_bytes(&rejected).is_err());
+    assert!(ProofOfQuota::from_bytes(&accepted).is_ok());
 }
