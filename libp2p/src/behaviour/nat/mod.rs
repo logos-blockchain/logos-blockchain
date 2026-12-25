@@ -277,17 +277,29 @@ mod tests {
             assert_eq!(confirmed, tested_addr);
         });
 
-        let server_task = timeout(TIMEOUT, async move {
-            let autonat::v2::server::Event {
-                tested_addr,
-                result,
-                ..
-            } = server
+        // The server reports its test before its answer reaches the client, so
+        // it is polled until the end of the test: a dropped server closes the
+        // connection, and the client would never get its result.
+        let (server_event_sender, server_event) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let event = server
                 .wait(|e| match e {
                     SwarmEvent::Behaviour(ServerEvent::AutonatServer(event)) => Some(event),
                     _ => None,
                 })
                 .await;
+            drop(server_event_sender.send(event));
+            server.loop_on_next().await;
+        });
+
+        let server_task = timeout(TIMEOUT, async move {
+            let autonat::v2::server::Event {
+                tested_addr,
+                result,
+                ..
+            } = server_event
+                .await
+                .expect("the server should report its test");
 
             assert_eq!(tested_addr, client_addr_clone);
             assert!(result.is_ok());
