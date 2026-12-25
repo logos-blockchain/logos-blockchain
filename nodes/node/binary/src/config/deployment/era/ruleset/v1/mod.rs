@@ -57,6 +57,16 @@ impl Parameters {
              traversal time T_M, {message_traversal} slots."
         );
 
+        // Finality Floor derives no `φ` above this limit.
+        let finality_window = self.cryptarchia.finality_window_in_slots.get();
+        let finality_floor = self.cryptarchia.finality_floor_in_slots;
+        let limit = cryptarchia::finality_floor_limit(finality_window, message_traversal);
+        ensure!(
+            finality_floor <= limit,
+            "The finality floor of {finality_floor} slots is above {limit}, the most Finality \
+             Floor derives from the finality window of {finality_window} slots and the message \
+             traversal time T_M, {message_traversal} slots."
+        );
         Ok(DerivedParameters {
             blend,
             blend_payload_body_size,
@@ -66,8 +76,8 @@ impl Parameters {
     /// `φ` as Finality Floor derives it from the era's `K`, `f` and `T_M`. A
     /// Blend round lasts a slot, so `T_M` in rounds is `T_M` in slots.
     ///
-    /// A helper for a record's author. Validation does not call it, and
-    /// leaves `φ` to the record.
+    /// A helper for a record's author. Validation does not call it. It checks
+    /// only that `φ` is at most [`cryptarchia::finality_floor_limit`].
     #[must_use]
     pub fn derived_finality_floor(&self) -> u64 {
         self.cryptarchia
@@ -769,13 +779,14 @@ mod tests {
         );
     }
 
-    /// `K` and `φ` of every shipped record, in slots.
-    const SHIPPED_FINALITY: (u64, u64) = (36_000, 869);
+    /// `K`, `φ` and the limit on `φ` of every shipped record, in slots.
+    const SHIPPED_FINALITY: (u64, u64, u64) = (36_000, 869, 6_000);
 
     /// Each shipped record holds [`SHIPPED_FINALITY`], and its `φ` is the
     /// value Finality Floor derives from its `K`, `f` and `T_M`. Validation
-    /// leaves `φ` to the record, so this test is what keeps the shipped `φ`
-    /// derived. A round lasts one slot, so `T_M` in rounds is `T_M` in slots.
+    /// checks only that `φ` is at most [`cryptarchia::finality_floor_limit`],
+    /// so this test is what keeps the shipped `φ` derived. A round lasts one
+    /// slot, so `T_M` in rounds is `T_M` in slots.
     #[test]
     fn each_shipped_record_holds_the_pinned_finality_window_and_floor() {
         for (file, record) in shipped_records() {
@@ -789,10 +800,15 @@ mod tests {
                 record.blend.message_traversal_rounds(),
                 record.cryptarchia.finality_floor_in_slots,
             );
+            let limit = cryptarchia::finality_floor_limit(finality_window, message_traversal);
             assert_eq!(
-                (finality_window, finality_floor),
+                (finality_window, finality_floor, limit),
                 SHIPPED_FINALITY,
                 "{file}"
+            );
+            assert!(
+                finality_floor <= limit,
+                "{file}: φ {finality_floor}, limit {limit}"
             );
             assert_eq!(
                 cryptarchia::finality_floor(finality_window, f, message_traversal),
@@ -966,5 +982,28 @@ mod tests {
                 .validate(None)
                 .unwrap_or_else(|error| panic!("φ {finality_floor}: {error}"));
         }
+    }
+
+    /// `φ` at [`cryptarchia::finality_floor_limit`] is accepted, and one above
+    /// it is refused.
+    #[test]
+    fn a_finality_floor_above_its_limit_is_refused() {
+        let mut parameters = parameters();
+        let finality_window = parameters.cryptarchia.finality_window_in_slots.get();
+        let message_traversal = parameters.blend.message_traversal_rounds();
+        let limit = cryptarchia::finality_floor_limit(finality_window, message_traversal);
+        parameters.cryptarchia.finality_floor_in_slots = limit;
+        parameters.validate(None).unwrap();
+        parameters.cryptarchia.finality_floor_in_slots = limit + 1;
+        let reason = parameters.validate(None).unwrap_err().to_string();
+        assert!(
+            reason.contains(&format!(
+                "The finality floor of {} slots is above {limit}, the most Finality Floor \
+                 derives from the finality window of {finality_window} slots and the message \
+                 traversal time T_M, {message_traversal} slots.",
+                limit + 1
+            )),
+            "{reason}"
+        );
     }
 }

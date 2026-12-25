@@ -104,17 +104,31 @@ fn blocks_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> b
     true
 }
 
+/// `⌊K/(T_M + 1)⌋`: the largest `φ` Finality Floor can derive.
+///
+/// `K` is `finality_window` and `T_M` is `message_traversal`. `n` blocks, each
+/// delivered `T_M` slots late, fit in `K` slots only if `n·(T_M + 1) ≤ K`.
+/// [`finality_floor`] searches no higher, and validation refuses a record
+/// whose `φ` is above it.
+#[must_use]
+pub const fn finality_floor_limit(finality_window: u64, message_traversal: u64) -> u64 {
+    finality_window / message_traversal.saturating_add(1)
+}
+
 /// `finality_floor()` of Finality Floor: the largest `n` for which
 /// [`blocks_fit`] holds.
 ///
-/// [`blocks_fit`] holds at 0 and fails once `n` blocks no longer fit, above
-/// `⌊K/(T_M + 1)⌋`. It fails for every `n` above one where it fails, so a
-/// binary search finds the `n` the specification's linear search finds.
+/// [`blocks_fit`] holds at 0 and fails above [`finality_floor_limit`]. It
+/// fails for every `n` above one where it fails, so a binary search finds the
+/// `n` the specification's linear search finds.
 ///
 /// A helper for a record's author. Validation does not call it.
 #[must_use]
 pub fn finality_floor(finality_window: u64, f: f64, message_traversal: u64) -> u64 {
-    let (mut holds, mut fails) = (0, finality_window / message_traversal.saturating_add(1) + 1);
+    let (mut holds, mut fails) = (
+        0,
+        finality_floor_limit(finality_window, message_traversal) + 1,
+    );
     while fails - holds > 1 {
         let n = holds + (fails - holds) / 2;
         if blocks_fit(finality_window, f, message_traversal, n) {
@@ -134,7 +148,8 @@ pub struct Settings {
     /// `K`, the finality window, in slots.
     pub finality_window_in_slots: NonZeroU64,
     /// `φ`, the finality floor, in occupied slots, as the record's author sets
-    /// it. [`Settings::derived_finality_floor`] gives the value Finality Floor
+    /// it, at most [`finality_floor_limit`].
+    /// [`Settings::derived_finality_floor`] gives the value Finality Floor
     /// derives from `K`, `f` and `T_M`.
     pub finality_floor_in_slots: u64,
     pub learning_rate: LearningRate,
