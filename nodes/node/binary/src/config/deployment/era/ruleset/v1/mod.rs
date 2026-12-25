@@ -42,6 +42,11 @@ impl Parameters {
             self.cryptarchia.slots_per_epoch(),
             self.cryptarchia.average_slots_per_block(),
             self.time.slot_duration_in_seconds,
+            self.cryptarchia.slot_activation_coeff.ratio(),
+            self.cryptarchia
+                .pow_config
+                .blend
+                .target_transactions_per_block,
         )?;
         self.mempool.validate()?;
         Ok(DerivedParameters {
@@ -95,7 +100,7 @@ mod tests {
     use lb_cryptarchia_engine::SlotActivationCoeff;
     use lb_groth16::ModulusShift;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::NonNegativeU32Ratio;
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
     use super::{
         DerivedParameters, Parameters,
@@ -236,14 +241,20 @@ mod tests {
         .unwrap();
         // 9,000 rounds shared by 2 nodes, 233 blending operations per message:
         // 1,048,500 of the 1,048,575 a `Quota` holds.
+        // `V` is raised to 1,868, the least whose `r₁` exceeds `F₁ ≈ 248.5`.
         validate(|parameters| {
             parameters.blend.common.num_blend_layers = NonZero::new(233).unwrap();
+            parameters.blend.core.verification_rate_per_second = NonZero::new(1_868).unwrap();
         })
         .unwrap();
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
+        // `F_C` is lowered to 1/2, so `F₁ = 1/2 + 2/30` stays below `r₁ = 1`.
         validate(|parameters| {
             parameters.blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
             parameters.blend.core.verification_rate_per_second = NonZero::new(8).unwrap();
+            let cover = &mut parameters.blend.core.scheduler.cover;
+            cover.message_frequency_per_round =
+                PositiveU32Ratio::new(1, NonZero::new(2).unwrap()).unwrap();
         })
         .unwrap();
         // k = 10 and f = 1/20: s = 600 slots, a fifth of which is 120 slots, 6
@@ -529,6 +540,87 @@ mod tests {
             reason.contains("`T_E`, 18446744073709551615 rounds of 2 seconds, overflows"),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_blend_core_handshake_deadline_beyond_a_u64_number_of_seconds_is_refused() {
+        // 2⁶⁴ − 1 rounds of 2 seconds.
+        let reason = rejection(|parameters| {
+            parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
+            parameters.blend.core.core_handshake_deadline_in_rounds =
+                RoundCount::new(NonZero::<u64>::MAX);
+        });
+        assert!(
+            reason.contains("`T_H`, 18446744073709551615 rounds of 2 seconds, overflows"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_minimum_emission_rate_not_below_the_maximum_is_refused() {
+        let with_min_emission_rate = |numerator, denominator| {
+            move |parameters: &mut Parameters| {
+                let block_rewards = &mut parameters.cryptarchia.block_rewards;
+                block_rewards.max_emission_rate =
+                    ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap();
+                block_rewards.min_emission_rate = ratio(numerator, denominator);
+            }
+        };
+        for (numerator, denominator) in [(1, 100), (1, 50)] {
+            let reason = rejection(with_min_emission_rate(numerator, denominator));
+            assert!(
+                reason.contains("must be below the maximum emission rate `I_max`, 1/100."),
+                "{reason}"
+            );
+        }
+        validate(with_min_emission_rate(99, 10_000)).unwrap();
+    }
+
+    /// The reference Blend values, `β_max = 3`, `F_C = 1`, `R_C = 0`, `R_D =
+    /// 1`, `f = 1/30`, `V = 156` and `Φ_CC = 4`, so `r₁ = 20`, with blocks
+    /// targeting `transactions` transactions.
+    fn validate_with_target_transactions(
+        transactions: u64,
+    ) -> Result<DerivedParameters, InvalidDeployment> {
+        validate(|parameters| {
+            let blend = &mut parameters.blend;
+            blend.common.num_blend_layers = NonZero::new(3).unwrap();
+            blend.common.data_replication_factor = 1;
+            blend.core.scheduler.cover.message_frequency_per_round =
+                PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap();
+            blend.core.verification_rate_per_second = NonZero::new(156).unwrap();
+            blend.core.target_peering_degree = TargetPeeringDegree::new(4).unwrap();
+            parameters.cryptarchia.slot_activation_coeff = coeff(1, 30);
+            parameters
+                .cryptarchia
+                .pow_config
+                .blend
+                .target_transactions_per_block = NonZero::new(transactions).unwrap();
+        })
+    }
+
+    #[test]
+    fn a_core_connection_traffic_below_its_read_rate_is_accepted() {
+        // `F₁ = (1 + 130/30)·3 = 16`, then `(1 + 169/30)·3 = 19.9`, just below
+        // `r₁ = 20`.
+        for transactions in [130, 169] {
+            validate_with_target_transactions(transactions).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_core_connection_traffic_at_or_above_its_read_rate_is_refused() {
+        // `F₁ = (1 + 170/30)·3 = 20`, then just above.
+        for transactions in [170, 171] {
+            let reason = validate_with_target_transactions(transactions)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                reason.contains(&format!("T = {transactions} and "))
+                    && reason.contains("= 20`, with V = 156 and "),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

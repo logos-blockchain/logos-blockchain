@@ -172,6 +172,8 @@ impl VerifiedProofOfQuota {
         self.0
     }
 
+    /// Reduces the `key_nullifier` of `bytes` modulo `p`: never for received
+    /// bytes.
     #[must_use]
     pub fn from_bytes_unchecked(bytes: [u8; PROOF_OF_QUOTA_SIZE]) -> Self {
         let (key_nullifier_bytes, proof_circuit_bytes) = bytes.split_at(KEY_NULLIFIER_SIZE);

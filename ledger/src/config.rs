@@ -269,6 +269,11 @@ impl TryFrom<RewardPoWConfigFields> for RewardPoWConfig {
             share_den,
             slot_window,
         } = fields;
+        if ema_smoothing_precision.get() < 2 {
+            return Err(RewardPoWConfigError::EmaSmoothingPrecisionBelowTwo {
+                precision: ema_smoothing_precision,
+            });
+        }
         let ema_smoothing = EmaSmoothing::new(ema_smoothing_factor, ema_smoothing_precision)
             .ok_or(RewardPoWConfigError::EmaSmoothingFactorNotBelowPrecision {
                 factor: ema_smoothing_factor,
@@ -324,6 +329,8 @@ impl From<RewardPoWConfig> for RewardPoWConfigFields {
 /// Invariant violations in a [`RewardPoWConfig`], surfaced at config-load time.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum RewardPoWConfigError {
+    #[error("EMA smoothing precision ({precision}) must be at least 2")]
+    EmaSmoothingPrecisionBelowTwo { precision: NonZeroU64 },
     #[error("EMA smoothing factor ({factor}) must be below EMA smoothing precision ({precision})")]
     EmaSmoothingFactorNotBelowPrecision { factor: u64, precision: NonZeroU64 },
     #[error(
@@ -477,10 +484,11 @@ pub struct EmaSmoothing {
 }
 
 impl EmaSmoothing {
-    /// `factor / precision`, if `factor` is below `precision`.
+    /// `factor / precision`, if `precision` is at least 2 and `factor` is
+    /// below `precision`.
     #[must_use]
     pub const fn new(factor: u64, precision: NonZeroU64) -> Option<Self> {
-        if factor < precision.get() {
+        if precision.get() >= 2 && factor < precision.get() {
             Some(Self { factor, precision })
         } else {
             None
@@ -1234,6 +1242,24 @@ mod tests {
                 precision: NonZeroU64::new(10).unwrap(),
             })
         );
+    }
+
+    #[test]
+    fn reward_config_rejects_ema_precision_below_two() {
+        // At `P = 1`, `F` can only be 0, and with a `TARGET_CLAIMS_PER_BLOCK`
+        // of 1 a block without claims leaves the target unchanged.
+        assert_eq!(
+            RewardPoWConfig::try_from(RewardPoWConfigFields {
+                ema_smoothing_factor: 0,
+                ema_smoothing_precision: NonZeroU64::MIN,
+                ..disabled_reward_config_fields()
+            }),
+            Err(RewardPoWConfigError::EmaSmoothingPrecisionBelowTwo {
+                precision: NonZeroU64::MIN,
+            })
+        );
+        assert_eq!(EmaSmoothing::new(0, NonZeroU64::MIN), None);
+        assert!(EmaSmoothing::new(1, NonZeroU64::new(2).unwrap()).is_some());
     }
 
     #[test]
