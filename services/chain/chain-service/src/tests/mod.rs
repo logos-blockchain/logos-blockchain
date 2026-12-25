@@ -332,7 +332,11 @@ async fn a_block_below_the_lib_is_admitted_but_not_announced() {
 
 #[test]
 fn the_base_of_the_ledger_is_the_newest_ancestor_the_engine_removed() {
-    let (secret_key, note) = note();
+    // A fixed key, so that the blocks win the same slots on every run. The
+    // blocks are built with the genesis aged path, which holds only for wins
+    // before slot 200. Key 1's 12 wins all fall before then, the last at slot
+    // 117.
+    let (secret_key, note) = note_with_key(Fr::from(1u64));
     // `k = 1`, and `W = 1` at `f = 1/10`: a window of 10 slots.
     let (mut cryptarchia, _) = genesis_cryptarchia_on(
         note,
