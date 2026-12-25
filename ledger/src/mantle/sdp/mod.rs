@@ -807,7 +807,9 @@ mod tests {
         sync::Arc,
     };
 
+    use lb_blend_message::reward::{BlendingToken, BlendingTokenEvaluation};
     use lb_blend_primitives::time::RoundCount;
+    use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
     use lb_core::{
         mantle::{
             TxHash,
@@ -832,8 +834,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        cryptarchia::tests::note_with_sk,
-        mantle::sdp::test_utils::{epoch_slots, generate_activity_proof},
+        config::{Config as LedgerConfig, EraScheduledConfig, config_for_epoch},
+        cryptarchia::tests::{GENESIS_POW_REWARD_POOL, config as cryptarchia_config, note_with_sk},
+        mantle::{
+            LedgerState as MantleLedger,
+            sdp::test_utils::{
+                epoch_slots, generate_activity_proof, generate_activity_proof_beyond_threshold,
+            },
+        },
+        test_utils::schedule,
     };
 
     fn setup(service_params: ServiceParameters) -> Config {
@@ -1412,6 +1421,259 @@ mod tests {
             epoch_snapshot_contains(&declaration_id, 6.into(), &ledger, &config),
             "declaration must be included in the epoch-6 active snapshot"
         );
+    }
+
+    /// An active message whose blending token is beyond the activity
+    /// threshold is accepted and refreshes the declaration, but earns no
+    /// reward.
+    #[test]
+    fn active_message_beyond_the_activity_threshold_refreshes_declaration() {
+        let config = setup(ServiceParameters {
+            inactivity_period: 2.try_into().unwrap(),
+        });
+
+        // Declare at epoch 1.
+        let mut ledger = dummy_sdp_ledger(0.into(), &config);
+        let mut last_epoch = dummy_epoch_state(0.into());
+        let next_epoch = |ledger: SdpLedger, last_epoch: &mut EpochState, epoch: u32| {
+            let epoch = next_epoch_state(epoch.into(), &ledger, &config);
+            let (ledger, effect) = ledger
+                .try_apply_header(
+                    &config,
+                    &config,
+                    last_epoch,
+                    &epoch,
+                    &epoch_slots(epoch.epoch()),
+                )
+                .unwrap();
+            *last_epoch = epoch;
+            (ledger, effect)
+        };
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 1);
+        let utxo = note_with_sk();
+        let signing_key = create_signing_key();
+        let zk_key = create_zk_key(1);
+        let declare_op = &declare_op(&zk_key, &signing_key, &utxo);
+        let declaration_id = declare_op.id();
+        let proof = ZkAndEd25519Proof {
+            zk_proof: ZkTransferProof::new(CompressedGroth16Proof::from_bytes(&[0u8; 128])),
+            ed25519_sig: Ed25519Signature::zero(),
+        };
+        ledger = ledger
+            .try_apply_sdp_declaration(
+                NoteSets::new(),
+                SignedOperation::new(declare_op.clone(), proof).into_state_trusted(),
+                &config,
+            )
+            .map(|(sdp_ledger, _, _)| sdp_ledger)
+            .unwrap();
+
+        // Move to epoch 4, where the provider attests to epoch 3.
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 2);
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 3);
+        let epoch3 = last_epoch.clone();
+        // Income accrued during epoch 3, which a true proof would collect.
+        ledger.add_blend_income(1000);
+        (ledger, _) = next_epoch(ledger, &mut last_epoch, 4);
+        let epoch4 = last_epoch.clone();
+        let activity_proof = generate_activity_proof_beyond_threshold(
+            &zk_key,
+            &epoch3,
+            &epoch_slots(epoch3.epoch()),
+            &epoch4,
+            &config.service_rewards_params.blend,
+        );
+        let active_op = SDPActiveOp {
+            declaration_id,
+            nonce: Nonce::new(Epoch::new(0), 1),
+            metadata: ActivityMetadata::Blend(Box::new(activity_proof)),
+        };
+        ledger = ledger
+            .apply_active_msg(
+                SignedOperation::new(active_op, Ed25519Signature::zero()).into_state_trusted(),
+                &config,
+            )
+            .map(|(sdp_ledger, _)| sdp_ledger)
+            .expect("an activity proof beyond the threshold is accepted");
+        assert_eq!(
+            ledger
+                .get_declarations_by_service(ServiceType::BlendNetwork)
+                .unwrap()
+                .get(&declaration_id)
+                .unwrap()
+                .active,
+            Epoch::new(4)
+        );
+
+        // Epoch 3's rewards are distributed at the start of epoch 5: none.
+        let (_, effect) = next_epoch(ledger, &mut last_epoch, 5);
+        assert_eq!(effect.reward_notes, Vec::<Note>::new());
+    }
+
+    /// The activity proof of an epoch is judged under the era of that epoch,
+    /// whatever the era of the blocks that carry it and pay its reward. Each
+    /// header goes through the Mantle ledger, which picks the era of each
+    /// epoch. The two eras differ only in the activity threshold, so one proof
+    /// is valid under both, and true only under era 0.
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "This test walks a provider from declaration to reward through five epochs, under two era schedules"
+    )]
+    fn blend_activity_is_judged_under_the_era_of_its_target_epoch_across_an_era_change() {
+        let service_config = setup(ServiceParameters {
+            inactivity_period: 2.try_into().unwrap(),
+        });
+        let era_0 = LedgerConfig {
+            sdp_config: service_config.clone(),
+            ..cryptarchia_config()
+        };
+        let mut era_1 = era_0.clone();
+        era_1
+            .sdp_config
+            .service_rewards_params
+            .blend
+            .activity_threshold_sensitivity = 4;
+        let evaluation = |config: &LedgerConfig| {
+            let blend = &config.sdp_config.service_rewards_params.blend;
+            let quota = lb_core::blend::core_quota(
+                blend.rounds_per_epoch,
+                blend.message_frequency_per_round,
+                blend.num_blend_layers,
+                blend.cover_replication_factor,
+                NonZeroUsize::MIN,
+            )
+            .unwrap();
+            BlendingTokenEvaluation::new(
+                quota,
+                NonZeroUsize::MIN,
+                blend.activity_threshold_sensitivity,
+            )
+        };
+        let sensitivity = |eras: &EraScheduledConfig, epoch: u32| {
+            config_for_epoch(eras, Epoch::new(epoch))
+                .sdp_config
+                .service_rewards_params
+                .blend
+                .activity_threshold_sensitivity
+        };
+
+        // Declares a provider in epoch 1, and applies its activity message for
+        // epoch 3, true under era 0, in a block of epoch 4. Returns the
+        // distance of its token, its note key, the epoch it is active in, and
+        // the reward notes of epoch 3, paid by the header of epoch 5.
+        let run = |eras: &EraScheduledConfig| {
+            let next_epoch = |ledger: MantleLedger, last_epoch: &mut EpochState, epoch: u32| {
+                let epoch = next_epoch_state(epoch.into(), &ledger.sdp, &service_config);
+                let (ledger, effect) = ledger.try_apply_header(last_epoch, &epoch, eras).unwrap();
+                *last_epoch = epoch;
+                (ledger, effect)
+            };
+            let mut last_epoch = dummy_epoch_state(0.into());
+            let mut ledger = MantleLedger::new(
+                config_for_epoch(eras, Epoch::new(0)),
+                GENESIS_POW_REWARD_POOL,
+                &last_epoch,
+                &epoch_slots(last_epoch.epoch()),
+            );
+            (ledger, _) = next_epoch(ledger, &mut last_epoch, 1);
+            let utxo = note_with_sk();
+            // Key 1 gives a distance of 0, which no threshold excludes. Key 2
+            // gives 3.
+            let zk_key = create_zk_key(2);
+            let declare_op = declare_op(&zk_key, &create_signing_key(), &utxo);
+            let declaration_id = declare_op.id();
+            let proof = ZkAndEd25519Proof {
+                zk_proof: ZkTransferProof::new(CompressedGroth16Proof::from_bytes(&[0u8; 128])),
+                ed25519_sig: Ed25519Signature::zero(),
+            };
+            (ledger, _, _) = ledger
+                .try_apply_sdp_declaration(
+                    SignedOperation::new(declare_op, proof).into_state_trusted(),
+                    NoteSets::new(),
+                    config_for_epoch(eras, Epoch::new(1)),
+                )
+                .unwrap();
+
+            (ledger, _) = next_epoch(ledger, &mut last_epoch, 2);
+            (ledger, _) = next_epoch(ledger, &mut last_epoch, 3);
+            let epoch3 = last_epoch.clone();
+            ledger.sdp.add_blend_income(1000);
+            (ledger, _) = next_epoch(ledger, &mut last_epoch, 4);
+            let epoch4 = last_epoch.clone();
+            let activity_proof = generate_activity_proof(
+                &zk_key,
+                &epoch3,
+                &epoch_slots(epoch3.epoch()),
+                &epoch4,
+                &era_0.sdp_config.service_rewards_params.blend,
+            );
+            let token = BlendingToken::new(
+                activity_proof.signing_key,
+                VerifiedProofOfQuota::from_bytes_unchecked((&activity_proof.proof_of_quota).into()),
+                VerifiedProofOfSelection::from_bytes_unchecked(
+                    (&activity_proof.proof_of_selection).into(),
+                ),
+            );
+            let distance = evaluation(&era_0).distance(&token, (*epoch4.nonce()).into());
+            let active_op = SDPActiveOp {
+                declaration_id,
+                nonce: Nonce::new(Epoch::new(0), 1),
+                metadata: ActivityMetadata::Blend(Box::new(activity_proof)),
+            };
+            (ledger, _) = ledger
+                .try_apply_sdp_active(
+                    SignedOperation::new(active_op, Ed25519Signature::zero()).into_state_trusted(),
+                    config_for_epoch(eras, epoch4.epoch()),
+                )
+                .unwrap();
+            let active = ledger
+                .sdp
+                .get_declarations_by_service(ServiceType::BlendNetwork)
+                .unwrap()
+                .get(&declaration_id)
+                .unwrap()
+                .active;
+
+            let (_, effect) = next_epoch(ledger, &mut last_epoch, 5);
+            (
+                distance,
+                zk_key.to_public_key(),
+                active,
+                effect.reward_notes,
+            )
+        };
+
+        // Era 1 from epoch 4: epoch 3 is in era 0, where the proof is true.
+        let eras = schedule(era_0.clone(), [(4, era_1.clone())]);
+        assert_eq!(sensitivity(&eras, 3), 1);
+        assert_eq!(sensitivity(&eras, 4), 4);
+        let (distance, provider_note_pk, active, reward_notes) = run(&eras);
+        // The distance hashes only the Proof of Selection, which is derived
+        // from the provider's key, the message index and the epoch nonce, all
+        // fixed here. So it is the same on every run.
+        assert!(
+            distance.value() > evaluation(&era_1).activity_threshold().value(),
+            "distance {}",
+            distance.value()
+        );
+        assert!(
+            distance.value() <= evaluation(&era_0).activity_threshold().value(),
+            "distance {}",
+            distance.value()
+        );
+        assert_eq!(active, Epoch::new(4));
+        assert_eq!(reward_notes.len(), 1);
+        assert_eq!(reward_notes[0].public_key, provider_note_pk);
+        assert_eq!(reward_notes[0].value, 1000);
+
+        // Era 1 from epoch 3: epoch 3 is in era 1, where the same proof is
+        // false. The message is accepted, and earns nothing.
+        let eras = schedule(era_0.clone(), [(3, era_1)]);
+        assert_eq!(sensitivity(&eras, 3), 4);
+        let (_, _, active, reward_notes) = run(&eras);
+        assert_eq!(active, Epoch::new(4));
+        assert_eq!(reward_notes, Vec::<Note>::new());
     }
 
     #[test]

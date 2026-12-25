@@ -2021,7 +2021,7 @@ async fn compute_and_submit_activity_proof(
             error!(target: LOG_TARGET, "Failed to submit activity proof for the old epoch: {e:?}");
         }
     } else {
-        debug!(target: LOG_TARGET, "No activity proof generated for the old epoch");
+        debug!(target: LOG_TARGET, "No blending token collected for the old epoch: no activity proof to submit");
     }
 }
 

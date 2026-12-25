@@ -310,7 +310,8 @@ pub unsafe extern "C" fn blend_withdraw(
 pub struct BlendNetwork {
     /// Number of core nodes in the activity epoch.
     pub size: usize,
-    /// Number of activity proofs submitted.
+    /// Number of true activity proofs submitted: those within the activity
+    /// threshold, which share the reward.
     pub proofs: usize,
 }
 
@@ -336,7 +337,8 @@ pub struct BlendRewardEstimate {
     pub network: BlendNetwork,
     /// Whether the node was in the activity epoch, and so can earn from it.
     pub in_activity_epoch: bool,
-    /// Whether the node submitted its activity proof.
+    /// Whether the ledger holds the node's activity proof, true or not. Only a
+    /// true one earns a reward.
     pub did_submit_proof: bool,
     /// Whether the node earns the double reward.
     pub is_premium: bool,

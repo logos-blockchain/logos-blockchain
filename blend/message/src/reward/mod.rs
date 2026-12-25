@@ -41,7 +41,7 @@ impl ActivityTokenEvaluationDiagnostic {
             .push(evaluation.distance.value());
     }
 
-    fn log(self, activity_proof_generated: bool) {
+    fn log(self, activity_proof_generated: bool, within_activity_threshold: bool) {
         let candidate_blending_token_count = self.candidate_hamming_distances.len();
         tracing::debug!(
             target: LOG_TARGET,
@@ -52,6 +52,7 @@ impl ActivityTokenEvaluationDiagnostic {
             activity_threshold = self.activity_threshold,
             candidate_hamming_distances = ?self.candidate_hamming_distances,
             activity_proof_generated,
+            within_activity_threshold,
             "Evaluated Blend activity tokens"
         );
     }
@@ -115,20 +116,20 @@ impl OldEpochBlendingTokenCollector {
         self.collector.collect(token);
     }
 
-    /// Computes an activity proof for this epoch by consuming tokens.
+    /// Computes an activity proof for this epoch by consuming tokens: the
+    /// blending token with the smallest Hamming distance to the next epoch
+    /// randomness, whether or not that distance is within the activity
+    /// threshold.
     ///
-    /// It returns `None` if there was no blending token satisfying the
-    /// activity threshold calculated.
+    /// It returns `None` only if no blending token was collected.
     #[must_use]
     pub fn compute_activity_proof(self) -> Option<ActivityProof> {
-        // Find the blending token with the smallest Hamming distance,
-        // which is <= activity threshold.
         let mut diagnostic = ActivityTokenEvaluationDiagnostic::new(&self);
-        let winning_activity_proof_with_distance = self
+        let closest_token_with_evaluation = self
             .collector
             .tokens
             .into_iter()
-            .filter_map(|token| {
+            .map(|token| {
                 let evaluation = self
                     .collector
                     .token_evaluation
@@ -136,26 +137,31 @@ impl OldEpochBlendingTokenCollector {
                 if let Some(diagnostic) = &mut diagnostic {
                     diagnostic.record(evaluation);
                 }
-                evaluation
-                    .satisfies_activity_threshold
-                    .then_some((token, evaluation.distance))
+                (token, evaluation)
             })
-            .min_by_key(|(_, distance)| *distance)
-            .map(|(token, distance)| (ActivityProof::new(self.collector.epoch, token), distance));
+            .min_by_key(|(_, evaluation)| evaluation.distance);
 
         if let Some(diagnostic) = diagnostic {
-            diagnostic.log(winning_activity_proof_with_distance.is_some());
+            diagnostic.log(
+                closest_token_with_evaluation.is_some(),
+                closest_token_with_evaluation
+                    .as_ref()
+                    .is_some_and(|(_, evaluation)| evaluation.satisfies_activity_threshold),
+            );
         }
 
-        let (winning_activity_proof, distance) = winning_activity_proof_with_distance?;
+        let (token, evaluation) = closest_token_with_evaluation?;
+        let activity_proof = ActivityProof::new(self.collector.epoch, token);
 
         tracing::trace!(
             target: LOG_TARGET,
-            "Computed activity proof for epoch {}: {winning_activity_proof:?} with Hamming distance {distance:?}",
+            "Computed activity proof for epoch {}: {activity_proof:?} with Hamming distance {:?}, within the activity threshold: {}",
             self.collector.epoch,
+            evaluation.distance,
+            evaluation.satisfies_activity_threshold,
         );
 
-        Some(winning_activity_proof)
+        Some(activity_proof)
     }
 
     #[must_use]
@@ -224,6 +230,80 @@ mod tests {
         let candidates = tokens.tokens().clone();
         let proof = tokens.compute_activity_proof().unwrap();
         assert!(candidates.contains(proof.token()));
+    }
+
+    #[test]
+    fn a_node_whose_tokens_all_exceed_the_threshold_still_produces_a_proof() {
+        // One core node with a quota of one: the activity threshold is
+        // ceil(log2(1+1)) - ceil(log2(1+1)) - 1, clamped at 0.
+        let num_core_nodes = NonZeroUsize::new(1).unwrap();
+        let epoch_info = EpochInfo::new(
+            1.into(),
+            &ZkHash::from(1),
+            num_core_nodes,
+            Quota::new::<1>(),
+            1,
+        );
+        let next_epoch_info = EpochInfo::new(
+            2.into(),
+            &ZkHash::from(2),
+            num_core_nodes,
+            Quota::new::<1>(),
+            1,
+        );
+        let token_evaluation = epoch_info.token_evaluation;
+        assert_eq!(token_evaluation.activity_threshold(), 0.into());
+        let (_, mut tokens) =
+            EpochBlendingTokenCollector::new(&epoch_info).rotate_epoch(&next_epoch_info);
+
+        let candidates: Vec<BlendingToken> = (1..=4).map(|i| blending_token(i, i, i)).collect();
+        for token in &candidates {
+            let evaluation =
+                token_evaluation.evaluate_token(token, next_epoch_info.epoch_randomness());
+            assert!(
+                !evaluation.satisfies_activity_threshold,
+                "every token must lie beyond the activity threshold"
+            );
+            tokens.collect(token.clone());
+        }
+        let closest_distance = candidates
+            .iter()
+            .map(|token| token_evaluation.distance(token, next_epoch_info.epoch_randomness()))
+            .min()
+            .unwrap();
+
+        let proof = tokens
+            .compute_activity_proof()
+            .expect("a node with tokens must produce a proof");
+        assert_eq!(proof.epoch(), 1);
+        assert!(candidates.contains(proof.token()));
+        assert_eq!(
+            token_evaluation.distance(proof.token(), next_epoch_info.epoch_randomness()),
+            closest_distance
+        );
+    }
+
+    #[test]
+    fn no_collected_token_gives_no_proof() {
+        let num_core_nodes = NonZeroUsize::new(1).unwrap();
+        let epoch_info = EpochInfo::new(
+            1.into(),
+            &ZkHash::from(1),
+            num_core_nodes,
+            Quota::new::<1>(),
+            1,
+        );
+        let next_epoch_info = EpochInfo::new(
+            2.into(),
+            &ZkHash::from(2),
+            num_core_nodes,
+            Quota::new::<1>(),
+            1,
+        );
+        let (_, tokens) =
+            EpochBlendingTokenCollector::new(&epoch_info).rotate_epoch(&next_epoch_info);
+
+        assert!(tokens.compute_activity_proof().is_none());
     }
 
     fn blending_token(
