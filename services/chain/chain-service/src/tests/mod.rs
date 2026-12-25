@@ -778,8 +778,8 @@ async fn recovery_chain_with_uncle_whose_parent_is_older_than_lib() {
 ///       \
 ///        X2 - X3
 ///
-/// The fork blocks lie at slots after `B3`, and the IDs of the blocks do not
-/// follow their slots.
+/// The fork blocks lie at slots after `B3`, and the ID of `X3` sorts before
+/// that of its parent `X2`.
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_restores_every_tip_parents_first() {
     type Tx = SignedOps<Preverified, StandardMode>;
@@ -800,14 +800,20 @@ async fn restart_restores_every_tip_parents_first() {
     let mut stored = genesis_cryptarchia(note);
     let mut blocks = Vec::new();
     let mut slot = Slot::new(1);
-    for parent in [0, 1, 2, 1, 4] {
+    for (i, parent) in [0, 1, 2, 1, 4].into_iter().enumerate() {
         let parent = if parent == 0 {
             GENESIS_ID.into()
         } else {
             blocks[parent - 1]
         };
-        let (block, _) =
-            try_build_block(&stored, parent, &note, secret_key, slot, Uncles::empty()).unwrap();
+        // X3 is drawn again, with a fresh reward note, until its ID sorts
+        // before that of its parent X2: an order by ID would apply it first.
+        let (block, _) = core::iter::repeat_with(|| {
+            try_build_block(&stored, parent, &note, secret_key, slot, Uncles::empty()).unwrap()
+        })
+        .take(64)
+        .find(|(block, _)| i < 4 || block.header().id() < parent)
+        .expect("a draw of X3 sorts before X2");
         slot = block.header().slot().strict_add(1.into());
         blocks.push(block.header().id());
         verify_and_process_block(&mut stored, block, slot, &relays, &new_block_tx, &lib_tx)
@@ -817,9 +823,7 @@ async fn restart_restores_every_tip_parents_first() {
     let [b1, b2, b3, x2, x3] = blocks.clone().try_into().unwrap();
     assert_eq!(stored.lib(), HeaderId::from(GENESIS_ID));
     assert_eq!(stored.tip(), b3);
-    let mut by_id = blocks.clone();
-    by_id.sort_unstable();
-    assert_ne!(by_id, blocks, "the IDs do not follow the slots");
+    assert!(x3 < x2, "X3 sorts before its parent X2 by ID");
 
     let saved = CryptarchiaConsensusState::from_cryptarchia_and_unpruned_blocks(
         &stored,
