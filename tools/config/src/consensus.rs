@@ -68,12 +68,16 @@ const DEFAULT_SDP_FUNDING_NOTES_PER_NODE: usize = 1;
 /// production constant solely for fixture validation.
 pub const GENESIS_DISTRIBUTION_LIMIT: usize = u8::MAX as usize;
 
-/// Controls how much SDP funding is allocated to each generated node and how
-/// many outputs are used to hold that funding.
+/// Controls the genesis outputs of each generated node: how much SDP funding
+/// it gets, how many outputs hold that funding, and how many notes hold the
+/// stake of its leader.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SdpFundingConfig {
     pub total_value_per_node: u64,
     pub target_notes_per_node: usize,
+    /// The number of genesis notes the stake of the node's leader is split
+    /// across, evenly. Each note enters the lottery on its own.
+    pub leader_notes_per_node: NonZero<usize>,
 }
 
 impl SdpFundingConfig {
@@ -86,16 +90,23 @@ impl SdpFundingConfig {
         Self {
             total_value_per_node,
             target_notes_per_node,
+            leader_notes_per_node: NonZero::<usize>::MIN,
         }
+    }
+
+    #[must_use]
+    pub const fn with_leader_notes_per_node(mut self, notes: NonZero<usize>) -> Self {
+        self.leader_notes_per_node = notes;
+        self
     }
 }
 
 impl Default for SdpFundingConfig {
     fn default() -> Self {
-        Self {
-            total_value_per_node: DEFAULT_SDP_FUNDING_VALUE_PER_NODE,
-            target_notes_per_node: DEFAULT_SDP_FUNDING_NOTES_PER_NODE,
-        }
+        Self::new(
+            DEFAULT_SDP_FUNDING_VALUE_PER_NODE,
+            DEFAULT_SDP_FUNDING_NOTES_PER_NODE,
+        )
     }
 }
 
@@ -166,7 +177,9 @@ fn select_sdp_funding_notes_per_node(
         "SDP funding allocation requires at least one node"
     );
 
-    let fixed_node_outputs = node_count;
+    let fixed_node_outputs = node_count
+        .checked_mul(sdp_funding_config.leader_notes_per_node.get())
+        .expect("genesis output count overflow while counting the leader notes");
     let required_outputs = fixed_node_outputs
         .checked_add(additional_wallet_outputs)
         .expect("genesis output count overflow while calculating SDP funding capacity");
@@ -427,10 +440,12 @@ fn create_allocations(
         let sk = ZkKey::from(BigUint::from_bytes_le(&sk_data));
         let pk = sk.to_public_key();
         regular_note_keys.push(sk);
-        allocations.push(GenesisAllocation {
-            value: REGULAR_NOTE_VALUE,
-            public_key: pk,
-        });
+        for _ in 0..sdp_funding_config.leader_notes_per_node.get() {
+            allocations.push(GenesisAllocation {
+                value: REGULAR_NOTE_VALUE,
+                public_key: pk,
+            });
+        }
 
         let sk_sdp_data = derive_key_material(SDP_KEY_PREFIX, &id);
         let sk_sdp = ZkKey::from(BigUint::from_bytes_le(&sk_sdp_data));

@@ -21,14 +21,19 @@ blend:
     expected_deliveries_per_observation_window: 60
     activity_threshold_sensitivity: 1
 cryptarchia:
+  # The least equal first and last entries whose phases exceed K.
   epoch_config:
-    epoch_stake_distribution_stabilization: 3
+    epoch_stake_distribution_stabilization: 41
     epoch_period_nonce_buffer: 3
-    epoch_period_nonce_stabilization: 4
+    epoch_period_nonce_stabilization: 41
   security_param: 30
   slot_activation_coeff:
     numerator: 1
     denominator: 30
+  # K: the least whole number of hours meeting the Finality Window's displacement condition.
+  finality_window_in_slots: 36000
+  # φ: Finality Floor, derived from K, f and T_M.
+  finality_floor_in_slots: 869
   learning_rate:
     numerator: 1
     denominator: 2
@@ -50,8 +55,8 @@ cryptarchia:
       ema_smoothing_factor: 9
       ema_smoothing_precision: 10
       target_claims_per_block: 1
-      rate_num: 1
-      rate_den: 10
+      rate_num: 199
+      rate_den: 1000
       pow_share: 10
       share_den: 100
       slot_window: 300

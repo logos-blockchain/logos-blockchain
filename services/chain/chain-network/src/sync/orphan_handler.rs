@@ -731,6 +731,10 @@ mod tests {
             unimplemented!()
         }
 
+        async fn connected_peers(&self) -> Vec<Self::PeerId> {
+            Vec::new()
+        }
+
         async fn sample_tips(&self, _max_peers: usize) -> BoxedStream<TipResponse> {
             Box::new(stream::empty())
         }

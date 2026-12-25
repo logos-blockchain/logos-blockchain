@@ -649,8 +649,8 @@ holding the trees (core, ledger) depend on the trait only.
   nullifiers is an error. Decoding gives trees over `DetachedKv`, where every
   read fails, until `NoteSets::attach` puts them on the store
   (`Imt::from_snapshot`, plus `check_base` for the LIB's own sets).
-- The anchor. The consensus state is saved by the storage service on a timer
-  (`state_recording_timer`), while the store's base moves at every pruning.
+- The anchor. The consensus state is saved by the storage service after each
+  block, apart from the store, while the store's base moves at every pruning.
   After a crash the saved LIB can be older than the base, and the garbage
   collection may have deleted nodes of its trees. So the pruning batch also
   writes an anchor (key `A` at the store's root, `Anchor { lib, state, info }`

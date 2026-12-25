@@ -17,6 +17,7 @@
 //! shape; every other value passes through untouched.
 
 mod v0_3_2;
+mod v0_4_0;
 
 use core::{fmt, str::FromStr};
 use std::sync::LazyLock;
@@ -109,10 +110,19 @@ pub struct Migration {
 }
 
 /// Every migration, oldest first. Only the last may be unreleased.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    to: ConfigVersion::Master,
-    migrate: v0_3_2::migrate,
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        to: ConfigVersion::Release(0, 4, 0),
+        migrate: v0_3_2::migrate,
+    },
+    Migration {
+        to: ConfigVersion::Master,
+        migrate: |config, _| {
+            v0_4_0::migrate(config);
+            Ok(())
+        },
+    },
+];
 
 /// Upgrades `config` to the format of this build and takes its `version` out.
 /// Returns the version it was in unless it already was this build's.
@@ -157,7 +167,7 @@ mod tests {
     use rustix::fs::Mode;
 
     use super::*;
-    use crate::UserConfig;
+    use crate::{UserConfig, config::cryptarchia::serde::service::OfflineGracePeriodConfig};
 
     /// The config and the keystore the 0.3.2 release's `init-config -p
     /// <peer>` wrote, as two documents.
@@ -231,6 +241,41 @@ mod tests {
             std::fs::read_to_string(dir.path().join("user_config.yaml.0.3.2.bak.1")).unwrap(),
             config
         );
+    }
+
+    #[test]
+    fn a_0_4_2_config_loses_the_state_recording_interval() {
+        let standalone = include_str!("../../../../standalone-node-config.yaml");
+        let force_bootstrap = "      force_bootstrap: false\n";
+        assert!(standalone.contains(force_bootstrap));
+        assert!(!standalone.contains("offline_grace_period"));
+        let config = format!(
+            "{VERSION_KEY}: 0.4.2\n{}",
+            standalone.replace(
+                force_bootstrap,
+                &format!(
+                    "{force_bootstrap}      offline_grace_period:\n        \
+                     state_recording_interval: 1m\n"
+                )
+            )
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("user_config.yaml");
+        std::fs::write(&path, config).unwrap();
+
+        let loaded = UserConfig::load(&path).unwrap();
+
+        assert_eq!(
+            loaded
+                .cryptarchia
+                .service
+                .bootstrap
+                .offline_grace_period
+                .grace_period,
+            OfflineGracePeriodConfig::default().grace_period
+        );
+        let upgraded = std::fs::read_to_string(&path).unwrap();
+        assert!(!upgraded.contains("state_recording_interval"), "{upgraded}");
     }
 
     #[test]

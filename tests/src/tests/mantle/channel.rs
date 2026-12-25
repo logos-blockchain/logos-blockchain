@@ -15,6 +15,7 @@ use lb_api_common::{
     },
     paths,
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_common_http_client::{CommonHttpClient, ProcessedBlockEvent};
 use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_core::{
@@ -37,7 +38,7 @@ use lb_core::{
     },
 };
 use lb_key_management_system_service::keys::{Ed25519Key, ZkPublicKey};
-use lb_node::config::RunConfig;
+use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
 use lb_testing_framework::{
     DeploymentBuilder, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::wallet::{WalletAccount, WalletConfig},
@@ -876,6 +877,24 @@ fn channel_test_config(mut config: RunConfig) -> RunConfig {
             parameters.cryptarchia.uncle_reference_window_in_block = 9.try_into().unwrap();
             // Short enough for a test to see a withdrawal released.
             parameters.cryptarchia.channel_withdraw_delay = NonZero::new(30).unwrap();
+            // One Blend layer, with release delay and network absorption of one
+            // round: `T_M = 1 · (1 + 1) + 1 = 3` slots. With `K = 7·⌊k/f⌋ − 1
+            // = 41` slots, `2·T_M + n = 2·3 + 30 = 36` slots fit below it.
+            parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
+            parameters
+                .blend
+                .core
+                .scheduler
+                .delayer
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(1.try_into().unwrap());
+            parameters.cryptarchia.epoch_config = EpochConfig {
+                epoch_stake_distribution_stabilization: 7.try_into().unwrap(),
+                epoch_period_nonce_buffer: 3.try_into().unwrap(),
+                epoch_period_nonce_stabilization: 7.try_into().unwrap(),
+            };
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     config

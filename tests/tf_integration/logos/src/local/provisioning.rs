@@ -40,7 +40,8 @@ use crate::{
     DeploymentPlan, LOG_LEVEL, LbcEnv, LbcNodeConfig, NodeHttpClient, NodePlan,
     config::{
         Config, Libp2pNetworkLayout, NetworkParams, create_node_config_for_node,
-        deployment::TopologyConfig, deployment_settings_for_topology,
+        deployment::{TopologyConfig, fit_offline_grace_period},
+        deployment_settings_for_topology,
     },
     configs::deployment::NodeBinaryProfile,
     diagnostics::{
@@ -166,43 +167,13 @@ impl LocalDeployerEnv for LbcEnv {
         label: &str,
     ) -> Result<LaunchSpec, DynError> {
         let binary_profile = config.binary_profile.clone();
-        let mut config = config.run_config.clone();
 
         record_system_monitor_event(
             "node_runtime_prepared",
             format!("{label}:{}", dir.display()),
         );
 
-        if let Some(level) = configured_node_log_level() {
-            config.user.tracing.level = level;
-        }
-
-        if !tf_env::debug_tracing() {
-            let log_prefix = format!("{LOGS_PREFIX}-{label}");
-            config.user.tracing.logger = configure_logging(dir, &log_prefix);
-        }
-
-        config.user.state.base_folder = dir.to_path_buf();
-        NODE_DB_FOLDER.clone_into(&mut config.user.storage.backend.folder_name);
-
-        if let config::tracing::serde::console::Layer::Console(console) =
-            &mut config.user.tracing.console
-            && let Some(recording_path) = &mut console.recording_path
-        {
-            if recording_path.is_relative() {
-                let relative_path = recording_path.clone();
-                *recording_path = dir.join(relative_path);
-            }
-            if let Some(parent) = recording_path.parent() {
-                fs::create_dir_all(parent).map_err(|source| {
-                    io::Error::other(format!(
-                        "failed to prepare Tokio console recording path `{}`: {source}",
-                        recording_path.display()
-                    ))
-                })?;
-            }
-        }
-
+        let config = launch_run_config(&config.run_config, dir, label)?;
         let user_yaml = serde_yaml::to_string(&config.user).map_err(io::Error::other)?;
         let deployment_yaml =
             serde_yaml::to_string(&config.deployment).map_err(io::Error::other)?;
@@ -250,6 +221,51 @@ fn allocate_udp_port(label: &'static str) -> Result<u16, DynError> {
         .map_err(|source| {
             io::Error::other(format!("failed to read {label} UDP port: {source}")).into()
         })
+}
+
+/// The run config a local node starts with: the node's run config with the
+/// launch directory, the logging and the offline grace period of its final
+/// eras. This is the one place a local node's grace period is fitted, after
+/// every patch and override.
+fn launch_run_config(
+    run_config: &RunConfig,
+    dir: &Path,
+    label: &str,
+) -> Result<RunConfig, DynError> {
+    let mut config = run_config.clone();
+
+    if let Some(level) = configured_node_log_level() {
+        config.user.tracing.level = level;
+    }
+
+    if !tf_env::debug_tracing() {
+        let log_prefix = format!("{LOGS_PREFIX}-{label}");
+        config.user.tracing.logger = configure_logging(dir, &log_prefix);
+    }
+
+    fit_offline_grace_period(&mut config);
+    config.user.state.base_folder = dir.to_path_buf();
+    NODE_DB_FOLDER.clone_into(&mut config.user.storage.backend.folder_name);
+
+    if let config::tracing::serde::console::Layer::Console(console) =
+        &mut config.user.tracing.console
+        && let Some(recording_path) = &mut console.recording_path
+    {
+        if recording_path.is_relative() {
+            let relative_path = recording_path.clone();
+            *recording_path = dir.join(relative_path);
+        }
+        if let Some(parent) = recording_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| {
+                io::Error::other(format!(
+                    "failed to prepare Tokio console recording path `{}`: {source}",
+                    recording_path.display()
+                ))
+            })?;
+        }
+    }
+
+    Ok(config)
 }
 
 async fn build_node_launch_spec(
@@ -841,7 +857,6 @@ fn build_cryptarchia_user_config(
                 force_bootstrap: false,
                 offline_grace_period: service::OfflineGracePeriodConfig {
                     grace_period: Duration::from_mins(20),
-                    state_recording_interval: Duration::from_mins(1),
                 },
                 prolonged_bootstrap_period: consensus.prolonged_bootstrap_period,
             },
@@ -914,10 +929,68 @@ fn initial_peers_for_dynamic_node(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use flate2::{Compression, write::GzEncoder};
 
     use super::*;
-    use crate::config::deployment::DeploymentBuilder;
+    use crate::config::deployment::{DeploymentBuilder, fit_finality_window};
+
+    // The default deployment has k = 20 and f = 1/10, so ⌊k/f⌋ = 200 slots,
+    // and 1-second slots. Its grace period lies within [231, K − 1] slots.
+    // Stabilization phases of 2 · 200 slots make `K = 399`, so the longest
+    // grace period of the final config is 398 seconds, not the 598 of the
+    // config as built.
+    #[test]
+    fn a_local_node_starts_with_the_grace_period_of_its_final_eras() {
+        let plan = DeploymentBuilder::new(TopologyConfig::with_node_numbers(1))
+            .build()
+            .unwrap();
+        let mut config = build_node_run_config(&plan, &plan.nodes()[0], None).unwrap();
+        config
+            .deployment
+            .update_genesis_era_parameters(|parameters| {
+                parameters
+                    .cryptarchia
+                    .epoch_config
+                    .epoch_stake_distribution_stabilization = 2.try_into().unwrap();
+                parameters
+                    .cryptarchia
+                    .epoch_config
+                    .epoch_period_nonce_stabilization = 2.try_into().unwrap();
+                fit_finality_window(parameters);
+            })
+            .unwrap();
+        assert_eq!(
+            config
+                .deployment
+                .genesis_era_parameters()
+                .cryptarchia
+                .finality_window_in_slots
+                .get(),
+            399
+        );
+        config
+            .user
+            .cryptarchia
+            .service
+            .bootstrap
+            .offline_grace_period
+            .grace_period = Duration::from_mins(20);
+
+        let dir = tempfile::tempdir().unwrap();
+        let launched = launch_run_config(&config, dir.path(), "node-0").unwrap();
+        assert_eq!(
+            launched
+                .user
+                .cryptarchia
+                .service
+                .bootstrap
+                .offline_grace_period
+                .grace_period,
+            Duration::from_secs(398)
+        );
+    }
 
     #[test]
     fn external_profile_override_takes_precedence() {
@@ -982,6 +1055,7 @@ mod tests {
                 .deployment
                 .update_genesis_era_parameters(|parameters| {
                     parameters.cryptarchia.security_param = std::num::NonZeroU32::new(30).unwrap();
+                    fit_finality_window(parameters);
                 })
                 .unwrap();
             assert_eq!(

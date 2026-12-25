@@ -1364,7 +1364,7 @@ where
                 let delivery_deadline = blend_configs
                     .at_epoch(current_epoch.epoch_info().epoch)
                     .parameters
-                    .max_data_message_delay();
+                    .delivery_deadline();
                 let (proposals, crypto_processor, scheduler) = current_epoch.scheduling_borrows();
                 match kind {
                     MessageKind::Proposal => {

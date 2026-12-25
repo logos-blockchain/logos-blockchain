@@ -1368,6 +1368,8 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            NonZero::new(30).unwrap(),
+            5,
             PositiveU32Ratio::ONE,
             NonZero::new(12).unwrap(),
             4,
@@ -1477,6 +1479,8 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            NonZero::new(30).unwrap(),
+            5,
             PositiveU32Ratio::ONE,
             NonZero::new(12).unwrap(),
             4,
@@ -1604,6 +1608,8 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+            NonZero::new(30).unwrap(),
+            5,
             PositiveU32Ratio::ONE,
             NonZero::new(12).unwrap(),
             4,

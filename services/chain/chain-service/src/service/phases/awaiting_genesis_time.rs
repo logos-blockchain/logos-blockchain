@@ -18,6 +18,8 @@ use lb_core::{
     },
 };
 use lb_cryptarchia_engine::{EraSchedule, Slot};
+use lb_time::era::EraTimingSchedule;
+use lb_time_service::Clock;
 use overwatch::services::{relay::InboundRelay, state::StateUpdater};
 use serde::{Serialize, de::DeserializeOwned};
 use time::OffsetDateTime;
@@ -31,9 +33,10 @@ use super::{InitialBlockDownload, Phase, PhaseTag};
 use crate::{
     AppliedBlock, ConsensusMsg, Cryptarchia, CryptarchiaConsensusState, Error, LOG_TARGET,
     LibUpdate, ProcessedBlockEvent, StartingState,
+    bootstrap::state::BootstrapEntry,
     notifier::ChainOnlineNotifier,
     relays::CryptarchiaConsensusRelays,
-    service::{Service, reject_chain_sync_event},
+    service::{Service, ignore_last_round_done, reject_chain_sync_event},
     sync::block_provider::BlockProvider,
 };
 
@@ -89,8 +92,8 @@ where
         relays: CryptarchiaConsensusRelays<Tx>,
         sync_blocks_provider: BlockProvider<Tx>,
         slot_timer: lb_time_service::EpochSlotTickStream,
-        state_recording_timer: tokio::time::Interval,
-        prolonged_bootstrap_period: Duration,
+        (timing, clock, offline_limit): (EraTimingSchedule, Clock, Duration),
+        (bootstrap_entry, prolonged_bootstrap_period): (BootstrapEntry, Duration),
     ) -> Self {
         let StartingState::Genesis { genesis_block } = &starting_state;
         let genesis_block = genesis_block.clone();
@@ -111,8 +114,12 @@ where
             relays,
             sync_blocks_provider,
             slot_timer,
-            state_recording_timer,
+            timing,
+            clock,
+            offline_limit,
+            bootstrap_entry,
             prolonged_bootstrap_period,
+            last_round: tokio::sync::watch::channel(None).0,
             epoch_state_query_sources: crate::service::EpochStateQuerySourceTracker::default(),
             genesis_block,
             job_underway: None,
@@ -162,10 +169,10 @@ where
                         info!(target: LOG_TARGET, "Initial Block Download has been skipped during {:?} phase", self.phase);
                         ibd_skipped = true;
                     }
+                    ConsensusMsg::LastRoundDone => ignore_last_round_done(),
                 },
                 Some(()) = self.pending_queries.next() => {}
-                Some(tick) = self.slot_timer.next() => self.current_slot = tick.slot,
-                _ = self.state_recording_timer.tick() => self.record_recovery_state(),
+                Some(tick) = self.slot_timer.next() => self.follow_clock(&tick),
             }
         }
     }

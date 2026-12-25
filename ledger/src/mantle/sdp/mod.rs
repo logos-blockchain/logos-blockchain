@@ -342,6 +342,28 @@ fn is_active(declaration: &Declaration, current_epoch: Epoch, config: ServicePar
 
 /// A SDP state of the mantle ledger
 ///
+/// The declarations of every service, as the SDP registry holds them at a
+/// block.
+///
+/// A clone of each service's map, so it shares its structure with the
+/// registry it is taken from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SdpRegistry(rpds::HashTrieMapSync<ServiceType, Declarations>);
+
+impl SdpRegistry {
+    #[must_use]
+    pub fn get_declaration(&self, declaration_id: &DeclarationId) -> Option<&Declaration> {
+        self.0
+            .values()
+            .find_map(|declarations| declarations.get(declaration_id))
+    }
+
+    #[must_use]
+    pub fn get_declarations_by_service(&self, service_type: ServiceType) -> Option<&Declarations> {
+        self.0.get(&service_type)
+    }
+}
+
 /// NOTE: Most collection fields in this struct should use `rpds`
 /// since we keep a copy of this state for each block.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -761,6 +783,16 @@ impl SdpLedger {
         self.services.get(&service_type).map(Service::declarations)
     }
 
+    /// The registry at this state.
+    #[must_use]
+    pub fn registry(&self) -> SdpRegistry {
+        let mut registry = rpds::HashTrieMapSync::new_sync();
+        for (service_type, service) in &self.services {
+            registry.insert_mut(*service_type, service.declarations().clone());
+        }
+        SdpRegistry(registry)
+    }
+
     /// Get the per-service provider index used by declaration validation.
     #[must_use]
     pub fn get_provider_index_by_service(
@@ -946,6 +978,7 @@ mod tests {
             lottery_0: LOTTERY_0,
             lottery_1: LOTTERY_1,
             active_declarations: Arc::new(lb_core::sdp::Declarations::default()),
+            sdp_registry: SdpRegistry::default(),
         }
     }
 
@@ -974,6 +1007,7 @@ mod tests {
             active_declarations: Arc::new(
                 ledger.active_declarations(epoch, &config.service_params),
             ),
+            sdp_registry: ledger.registry(),
         }
     }
 

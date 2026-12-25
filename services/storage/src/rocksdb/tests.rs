@@ -454,6 +454,47 @@ fn remove_blocks_removes_all_that_is_stored_for_them() {
 }
 
 #[test]
+fn immutable_block_ids_after_a_slot_are_removed() {
+    let temp_dir = TempDir::new().unwrap();
+    let backend = RocksBackend::new(RocksBackendSettings {
+        db_path: temp_dir.path().to_path_buf(),
+        read_only: false,
+        column_family: None,
+    })
+    .unwrap();
+    backend
+        .store_immutable_block_ids(
+            [
+                (1.into(), [1u8; 32].into()),
+                (2.into(), [2u8; 32].into()),
+                (3.into(), [3u8; 32].into()),
+                (u64::MAX.into(), [9u8; 32].into()),
+            ]
+            .into(),
+        )
+        .unwrap();
+    backend
+        .store(Bytes::from_static(b"other"), Bytes::from_static(b"kept"))
+        .unwrap();
+
+    backend.remove_immutable_block_ids_after(2.into()).unwrap();
+
+    assert_eq!(
+        backend
+            .scan_immutable_block_ids(
+                RangeInclusive::new(0.into(), u64::MAX.into()),
+                NonZeroUsize::new(10).unwrap()
+            )
+            .unwrap(),
+        vec![[1u8; 32].into(), [2u8; 32].into()]
+    );
+    assert_eq!(
+        backend.load(b"other").unwrap(),
+        Some(Bytes::from_static(b"kept"))
+    );
+}
+
+#[test]
 fn immutable_block_ids() {
     let temp_dir = TempDir::new().unwrap();
     let backend = RocksBackend::new(RocksBackendSettings {

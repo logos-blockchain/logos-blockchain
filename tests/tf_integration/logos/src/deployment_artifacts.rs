@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn cryptarchia_settings_are_shared_by_local_and_artifact_configs() {
         let topology = DeploymentBuilder::new(TopologyConfig::with_node_numbers(1))
-            .with_security_param(NonZeroU32::new(5).unwrap())
+            .with_security_param(NonZeroU32::new(20).unwrap())
             .with_slot_activation_coeff(1, NonZeroU32::new(2).unwrap())
             .build()
             .expect("topology should build");
@@ -194,7 +194,7 @@ mod tests {
                 .cryptarchia
                 .security_param
                 .get(),
-            5
+            20
         );
         assert_eq!(
             artifact
@@ -202,7 +202,7 @@ mod tests {
                 .cryptarchia
                 .security_param
                 .get(),
-            5
+            20
         );
         let expected_coefficient =
             ProperU32Fraction::new(1, NonZeroU32::new(2).expect("two is non-zero"))

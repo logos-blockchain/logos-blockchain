@@ -483,7 +483,7 @@ where
                         .expect("A message was encapsulated, so the payload it carries is queued.");
                         current_epoch.send(message).await;
                         if let Some(failure_detection) = failure_detection.as_mut() {
-                            let delivery_deadline = era.parameters.max_data_message_delay();
+                            let delivery_deadline = era.parameters.delivery_deadline();
                             let deadline = Instant::now().checked_add(delivery_deadline).expect("The delivery deadline overflowed the clock.");
                             failure_detection.mark_payload_as_blended(payload, deadline);
                         }

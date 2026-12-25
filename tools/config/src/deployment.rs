@@ -69,6 +69,12 @@ const SLOT_ACTIVATION_COEFF: SlotActivationCoeff =
 const EPOCH_STAKE_DISTRIBUTION_STABILIZATION: u8 = 3;
 const EPOCH_PERIOD_NONCE_BUFFER: u8 = 3;
 const EPOCH_PERIOD_NONCE_STABILIZATION: u8 = 4;
+// `K`: one slot shorter than the Stake Distribution Snapshot phase, 3·⌊k/f⌋ =
+// 600 slots, the widest the waiting phases allow.
+const FINALITY_WINDOW_IN_SLOTS: NonZeroU64 = NonZeroU64::new(599).unwrap();
+// `φ`: the value Finality Floor derives from `K`, `f` and `T_M = 3·(3 + 2) + 2
+// = 17` slots.
+const FINALITY_FLOOR_IN_SLOTS: u64 = 10;
 
 const SDP_INACTIVITY_PERIOD: NumberOfEpochs = NumberOfEpochs::new(2);
 const MIN_STAKE_THRESHOLD: u64 = 1;
@@ -189,6 +195,8 @@ pub fn e2e_deployment_settings_with_genesis_block(
             },
             cryptarchia: CryptarchiaDeploymentSettings {
                 security_param: NonZero::new(SECURITY_PARAM).unwrap(),
+                finality_window_in_slots: FINALITY_WINDOW_IN_SLOTS,
+                finality_floor_in_slots: FINALITY_FLOOR_IN_SLOTS,
                 uncle_reference_window_in_block: UNCLE_REFERENCE_WINDOW_IN_BLOCK,
                 max_uncles: MAX_UNCLES,
                 max_transactions: MAX_TRANSACTIONS,

@@ -11,6 +11,7 @@ use lb_api_common::{
     paths::BLOCKS_RANGE_STREAM,
     queries::{BlockFilter, BlockSortOrder, BlocksStreamQuery},
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_common_http_client::{ApiBlock, CommonHttpClient, ProcessedBlockEvent};
 use lb_core::header::HeaderId;
 use lb_node::config::RunConfig;
@@ -30,7 +31,8 @@ use tokio::time::timeout;
 
 const NODE_COUNT: usize = 2;
 const SECURITY_PARAM: u32 = 7;
-const MIN_LIB_HEIGHT: u64 = 3;
+/// The cases read heights down to `lib_height − 3`, which must be at least 1.
+const MIN_LIB_HEIGHT: u64 = 4;
 const MIN_BLOCKS_ABOVE_LIB: u64 = 2;
 const WAIT_FOR_LIB_AND_TIP_TIMEOUT: Duration = Duration::from_mins(10);
 
@@ -81,6 +83,19 @@ fn blocks_streaming_config(mut config: RunConfig) -> RunConfig {
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
             // Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 4.try_into().unwrap();
+            // One Blend layer, with release delay and network absorption of one
+            // round: `T_M = 1 · (1 + 1) + 1 = 3` slots, so that `2·T_M + n =
+            // 2·3 + 197 = 203` slots fit below `K = 3·⌊k/f⌋ − 1 = 209`.
+            parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
+            parameters
+                .blend
+                .core
+                .scheduler
+                .delayer
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(1.try_into().unwrap());
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     config
@@ -93,8 +108,10 @@ fn blocks_streaming_config(mut config: RunConfig) -> RunConfig {
     config
 }
 
+/// The LIB trails the tip by `K` slots, not by a number of blocks, so the tip
+/// height bounds only the heights the wait checks.
 fn required_tip_height() -> u64 {
-    u64::from(SECURITY_PARAM) + MIN_LIB_HEIGHT + MIN_BLOCKS_ABOVE_LIB
+    MIN_LIB_HEIGHT + MIN_BLOCKS_ABOVE_LIB
 }
 
 async fn wait_for_lib_and_tip(nodes: &[StartedNode<LbcEnv>]) -> lb_chain_service::CryptarchiaInfo {
@@ -118,7 +135,9 @@ async fn wait_for_lib_and_tip(nodes: &[StartedNode<LbcEnv>]) -> lb_chain_service
                     .iter()
                     .all(|info| info.height >= min_height);
 
-                if all_reached_min_height {
+                // The walk of `canonical_chain` stops at height 1, so it finds
+                // the LIB only once the LIB has left genesis.
+                if all_reached_min_height && infos[0].lib_slot.into_inner() >= 1 {
                     let chain = canonical_chain(&nodes[0].client, &infos[0]).await;
                     if chain.lib_height >= MIN_LIB_HEIGHT
                         && chain.tip_height >= chain.lib_height + MIN_BLOCKS_ABOVE_LIB

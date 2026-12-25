@@ -309,6 +309,8 @@ fn era_parameters() -> Config {
     let consensus_config = lb_cryptarchia_engine::Config::new(
         NonZero::new(1).unwrap(),
         lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+        NonZero::new(30).unwrap(),
+        1,
         PositiveU32Ratio::ONE,
         NonZero::new(12).unwrap(),
         5,

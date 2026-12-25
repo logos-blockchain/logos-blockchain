@@ -2342,7 +2342,7 @@ async fn spawn_core_watching_the_broadcasting_channel() -> (
         PositiveU32Ratio::new(1, NonZeroU32::new(20).unwrap()).unwrap();
     settings.time.round_duration_in_seconds = FALLBACK_TEST_ROUND_IN_SECONDS;
     let deadline = Duration::from_secs(
-        FALLBACK_TEST_ROUND_IN_SECONDS.get() * settings.max_data_message_delay_in_rounds().get(),
+        FALLBACK_TEST_ROUND_IN_SECONDS.get() * settings.delivery_deadline_in_rounds().get(),
     );
 
     let (inbound_relay, inbound_message_sender) = new_stream();

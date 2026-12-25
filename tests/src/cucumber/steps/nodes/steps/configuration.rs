@@ -1,3 +1,5 @@
+use core::num::NonZero;
+
 use super::{
     CucumberWorld, SdpFundingConfig, Step, StepError, StepResult,
     ensure_fee_sponsorship_and_fork_groups_are_not_mixed, given,
@@ -117,10 +119,33 @@ async fn step_set_sdp_funding(
         });
     }
 
-    world.set_sdp_funding_config(SdpFundingConfig::new(
-        logos_to_lepta(total_value_per_node),
-        target_notes_per_node,
-    ));
+    world.set_sdp_funding_config(
+        SdpFundingConfig::new(logos_to_lepta(total_value_per_node), target_notes_per_node)
+            .with_leader_notes_per_node(world.cluster.sdp_funding_config.leader_notes_per_node),
+    );
+    rebuild_pending_local_manual_cluster(world).await
+}
+
+/// Splits the stake of each node's leader across `notes` genesis notes, each
+/// holding `α_i = 1/(notes·nodes)` of the stake.
+///
+/// Each note must keep `c·α_i ≤ 0.25`, with `c = −ln(1 − f)`, at every total
+/// stake estimate `D` the scenario reaches. Otherwise the node's second-order
+/// lottery wins less often than `f`, and the stake inference lowers `D` without
+/// end. A scenario that sets the count re-derives it when it changes `f` or
+/// its node count.
+#[given(expr = "the stake of each node's leader is split across {int} notes")]
+#[when(expr = "the stake of each node's leader is split across {int} notes")]
+async fn step_set_leader_notes(world: &mut CucumberWorld, notes: usize) -> StepResult {
+    let notes = NonZero::new(notes).ok_or_else(|| StepError::InvalidArgument {
+        message: "the leader note count must be greater than zero".to_owned(),
+    })?;
+    world.set_sdp_funding_config(
+        world
+            .cluster
+            .sdp_funding_config
+            .with_leader_notes_per_node(notes),
+    );
     rebuild_pending_local_manual_cluster(world).await
 }
 

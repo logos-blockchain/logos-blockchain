@@ -88,9 +88,9 @@ pub async fn get_sdp_snapshot(State(handle): State<Handle>) -> Response {
         ("declaration_id" = String, Path, description = "Declaration ID as 64 hex digits, optionally prefixed with 0x")
     ),
     responses(
-        (status = 200, description = "Declaration from finalized SDP state", body = Object),
+        (status = 200, description = "Declaration from the current SDP snapshot (epoch - 2)", body = Object),
         (status = 400, description = "Invalid declaration ID", body = ErrorBody),
-        (status = 404, description = "Declaration not found in finalized state", body = ErrorBody),
+        (status = 404, description = "Declaration not found in the current SDP snapshot", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]
@@ -113,9 +113,9 @@ pub async fn get_finalized_sdp_declaration(
         ("service_type" = u8, Path, description = "Canonical one-byte ServiceType discriminant")
     ),
     responses(
-        (status = 200, description = "Declarations of the service from finalized SDP state", body = std::collections::HashMap<DeclarationId, Object>),
+        (status = 200, description = "Declarations of the service from the current SDP snapshot (epoch - 2)", body = std::collections::HashMap<DeclarationId, Object>),
         (status = 400, description = "Unknown service type", body = ErrorBody),
-        (status = 404, description = "Service is absent from finalized state", body = ErrorBody),
+        (status = 404, description = "Service is absent from the current SDP snapshot", body = ErrorBody),
         (status = 500, description = "Internal server error", body = ErrorBody),
     )
 )]

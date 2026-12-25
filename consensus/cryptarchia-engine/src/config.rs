@@ -130,6 +130,12 @@ pub struct Config {
     security_param: NonZeroU32,
     /// `f`, the rate of occupied slots
     slot_activation_coeff: SlotActivationCoeff,
+    /// `K`, the slots a block must lie behind the tip of the local chain
+    /// before Commit can make it immutable.
+    finality_window: NonZero<u64>,
+    /// `φ`, the occupied slots that must follow a block before Commit can make
+    /// it immutable.
+    finality_floor: u64,
     /// `β`, the learning rate of the total stake inference.
     stake_inference_learning_rate: PositiveU32Ratio,
     /// `W`, the width of the uncle reference window in expected
@@ -159,6 +165,8 @@ impl<'de> serde::Deserialize<'de> for Config {
         struct RawConfig {
             security_param: NonZeroU32,
             slot_activation_coeff: SlotActivationCoeff,
+            finality_window: NonZero<u64>,
+            finality_floor: u64,
             stake_inference_learning_rate: PositiveU32Ratio,
             uncle_reference_window_in_block: NonZero<u32>,
             max_uncles: u8,
@@ -168,6 +176,8 @@ impl<'de> serde::Deserialize<'de> for Config {
         Self::new(
             raw.security_param,
             raw.slot_activation_coeff,
+            raw.finality_window,
+            raw.finality_floor,
             raw.stake_inference_learning_rate,
             raw.uncle_reference_window_in_block,
             raw.max_uncles,
@@ -184,6 +194,8 @@ impl Config {
     pub fn new(
         security_param: NonZeroU32,
         slot_activation_coeff: SlotActivationCoeff,
+        finality_window: NonZero<u64>,
+        finality_floor: u64,
         stake_inference_learning_rate: PositiveU32Ratio,
         uncle_reference_window_in_block: NonZero<u32>,
         max_uncles: u8,
@@ -210,6 +222,8 @@ impl Config {
         Ok(Self {
             security_param,
             slot_activation_coeff,
+            finality_window,
+            finality_floor,
             stake_inference_learning_rate,
             uncle_reference_window_in_block,
             max_uncles,
@@ -256,6 +270,28 @@ impl Config {
     #[must_use]
     pub const fn slot_activation_coeff(&self) -> SlotActivationCoeff {
         self.slot_activation_coeff
+    }
+
+    /// `K`, the finality window, in slots.
+    #[must_use]
+    pub const fn finality_window(&self) -> NonZero<u64> {
+        self.finality_window
+    }
+
+    /// `φ`, the finality floor, in occupied slots.
+    #[must_use]
+    pub const fn finality_floor(&self) -> u64 {
+        self.finality_floor
+    }
+
+    /// `K`, `φ` and `s_gen` of this era.
+    #[must_use]
+    pub const fn finality_parameters(&self) -> FinalityParameters {
+        FinalityParameters {
+            finality_window: self.finality_window,
+            finality_floor: self.finality_floor,
+            s_gen: self.s_gen(),
+        }
     }
 
     #[must_use]
@@ -346,6 +382,29 @@ const fn slots_for_blocks(num_blocks: u32, slot_activation_coeff: SlotActivation
     num_blocks as u64 * denominator.get() as u64 / numerator as u64
 }
 
+/// `K`, `φ` and `s_gen` of one era.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FinalityParameters {
+    /// `K`, in slots.
+    pub finality_window: NonZero<u64>,
+    /// `φ`, in occupied slots.
+    pub finality_floor: u64,
+    /// `s_gen = ⌊k/4f⌋`, in slots.
+    pub s_gen: NonZero<u64>,
+}
+
+/// `K`, `φ` and `s_gen` of the era of `slot` in `era_schedule`. A rule that
+/// measures `K` or `s_gen` slots between two slots passes the earlier of them.
+/// `config` reads the consensus config of an era.
+#[must_use]
+pub fn finality_parameters_at<Parameters>(
+    era_schedule: &EraSchedule<Parameters>,
+    slot: Slot,
+    config: impl Fn(&Parameters) -> &Config,
+) -> FinalityParameters {
+    config(era_schedule.at_slot(slot).parameters).finality_parameters()
+}
+
 /// `w(B)` of a block `B` of `slot`: the largest uncle reference window, in
 /// slots, over the era of `slot` and every later era of `era_schedule`.
 /// `config` reads the consensus config of an era.
@@ -380,6 +439,8 @@ mod tests {
         let config = Config::new(
             NonZero::new(10).unwrap(),
             coeff(1, 5),
+            NonZero::new(150).unwrap(),
+            10,
             LEARNING_RATE,
             NonZero::new(12).unwrap(),
             4,
@@ -405,6 +466,8 @@ mod tests {
             let config = Config::new(
                 NonZero::new(security_param).unwrap(),
                 coeff(1, f_inverse),
+                NonZero::new(3 * base_period).unwrap(),
+                security_param.into(),
                 LEARNING_RATE,
                 NonZero::new(12).unwrap(),
                 4,
@@ -430,6 +493,8 @@ mod tests {
             Config::new(
                 NonZero::new(1).unwrap(),
                 coeff(1, 2),
+                NonZero::new(1).unwrap(),
+                1,
                 LEARNING_RATE,
                 NonZero::new(12).unwrap(),
                 4
@@ -449,6 +514,8 @@ mod tests {
         let config = Config::new(
             NonZero::new(3_570_783_445).unwrap(),
             coeff(1, 1_722_007_169),
+            NonZero::new(1).unwrap(),
+            1,
             LEARNING_RATE,
             NonZero::new(12).unwrap(),
             4,
@@ -460,6 +527,8 @@ mod tests {
             Config::new(
                 NonZeroU32::MAX,
                 coeff(1, u32::MAX),
+                NonZero::new(1).unwrap(),
+                1,
                 LEARNING_RATE,
                 NonZero::new(12).unwrap(),
                 4

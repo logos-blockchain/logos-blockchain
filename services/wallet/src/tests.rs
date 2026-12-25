@@ -1222,6 +1222,8 @@ fn ledger_config() -> lb_ledger::Config {
     let consensus_config = lb_cryptarchia_engine::Config::new(
         5.try_into().unwrap(),
         lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+        NonZero::new(150).unwrap(),
+        5,
         PositiveU32Ratio::ONE,
         NonZeroU32::new(12).unwrap(),
         4,

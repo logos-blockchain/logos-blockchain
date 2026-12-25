@@ -189,6 +189,12 @@ fn simulation_config() -> Config {
             NonZero::new(SLOT_ACTIVATION_COEFF.1).unwrap(),
         )
         .unwrap(),
+        NonZero::new(
+            3 * u64::from(SECURITY_PARAM) * u64::from(SLOT_ACTIVATION_COEFF.1)
+                / u64::from(SLOT_ACTIVATION_COEFF.0),
+        )
+        .unwrap(),
+        SECURITY_PARAM.into(),
         PositiveU32Ratio::ONE,
         UNCLE_REFERENCE_WINDOW_IN_BLOCK,
         4,
@@ -220,6 +226,7 @@ fn genesis_ledger(config: &Config, leader_utxo: Note) -> Ledger<HeaderId> {
         lottery_0,
         lottery_1,
         active_declarations: Arc::new(Declarations::default()),
+        sdp_registry: crate::mantle::sdp::SdpRegistry::default(),
         blend_pow_difficulty: Fr::ZERO,
     };
     let cryptarchia_ledger = LedgerState {

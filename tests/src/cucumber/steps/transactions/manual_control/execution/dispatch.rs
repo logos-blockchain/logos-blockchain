@@ -2365,6 +2365,7 @@ mod continuous_workload_reservation_tests {
             settings
                 .update_genesis_era_parameters(|parameters| {
                     parameters.cryptarchia.security_param = std::num::NonZeroU32::new(30).unwrap();
+                    lb_testing_framework::fit_finality_window(parameters);
                 })
                 .expect("valid override");
             world

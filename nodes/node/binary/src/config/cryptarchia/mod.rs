@@ -119,11 +119,6 @@ impl ServiceConfig {
                 prolonged_bootstrap_period: user.service.bootstrap.prolonged_bootstrap_period,
                 offline_grace_period: lb_chain_service::OfflineGracePeriodConfig {
                     grace_period: user.service.bootstrap.offline_grace_period.grace_period,
-                    state_recording_interval: user
-                        .service
-                        .bootstrap
-                        .offline_grace_period
-                        .state_recording_interval,
                 },
             },
             era_schedule: Arc::new(eras.try_map(|era| {

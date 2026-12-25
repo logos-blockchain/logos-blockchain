@@ -21,14 +21,19 @@
       expected_deliveries_per_observation_window: 60
       activity_threshold_sensitivity: 1
   cryptarchia:
+    # The least equal first and last entries whose phases exceed K.
     epoch_config:
-      epoch_stake_distribution_stabilization: 3
+      epoch_stake_distribution_stabilization: 11
       epoch_period_nonce_buffer: 3
-      epoch_period_nonce_stabilization: 4
+      epoch_period_nonce_stabilization: 11
     security_param: 120
     slot_activation_coeff:
       numerator: 1
       denominator: 30
+    # K: the least whole number of hours meeting the Finality Window's displacement condition.
+    finality_window_in_slots: 36000
+    # φ: Finality Floor, derived from K, f and T_M.
+    finality_floor_in_slots: 869
     learning_rate:
       numerator: 1
       denominator: 1
@@ -61,7 +66,7 @@
         damping_den_offset: 1
       reward:
         # Token-reward PoW parameters, sized for the target network of ~200
-        # mining nodes over the two-week epoch schedule.
+        # mining nodes over two weeks.
         # Genesis `d_reward`, as the exponent n in p / 2^n — the same form as
         # the Blend `base_difficulty` above. Fixed by the specification.
         # Also the minimum difficulty: the retarget never eases past it.
@@ -72,10 +77,11 @@
         # transaction budget is 2. The payout rate counts on it too: an epoch
         # whose blocks carry that many claims each pays out rho of the pool.
         target_claims_per_block: 1
-        # rho = rate_num / rate_den = 1/10 of the pool per epoch, which
-        # distributes 97% of it across the two weeks.
-        rate_num: 1
-        rate_den: 10
+        # rho = rate_num / rate_den, the share of the pool paid per epoch:
+        # 1 - 0.03^(epoch seconds / 1,209,600), to the nearest thousandth, so
+        # that 97% of the pool is paid across two weeks.
+        rate_num: 230
+        rate_den: 1000
         # `pow_share / share_den` of the fees each block collects is
         # credited to the pow reward pool by that block.
         pow_share: 10

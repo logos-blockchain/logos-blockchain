@@ -49,12 +49,20 @@ async fn sdp_blend_activity() {
         "sdp-blend-activity",
         "mantle-sdp",
         DeploymentBuilder::new(
+            // Each node's leader stake is split across 20 notes, so that each
+            // note holds α_i = 1/(20·NODE_COUNT) of the stake. Each note must
+            // keep c·α_i ≤ 0.25, with c = −ln(1 − f), at every total stake
+            // estimate D the run reaches. At f = 3/5 and two nodes that holds
+            // while D ≥ (c/10)·D_true = 0.092·D_true. Otherwise the node's
+            // second-order lottery wins less often than f, and the stake
+            // inference lowers D without end. Re-derive the count when f or
+            // the node count changes.
             TfTopologyConfig::with_node_numbers(NODE_COUNT)
                 .with_test_context(Some("sdp_blend_activity".to_owned()))
-                .with_sdp_funding_config(SdpFundingConfig::new(
-                    SDP_FUNDING_VALUE_PER_NODE,
-                    SDP_FUNDING_NOTES_PER_NODE,
-                )),
+                .with_sdp_funding_config(
+                    SdpFundingConfig::new(SDP_FUNDING_VALUE_PER_NODE, SDP_FUNDING_NOTES_PER_NODE)
+                        .with_leader_notes_per_node(NonZero::new(20).unwrap()),
+                ),
         ),
         NODE_COUNT,
         ManualNodeLayout::SelectNodeSeed(0),
@@ -90,11 +98,14 @@ async fn sdp_blend_activity() {
     let target_epoch = initial_active_epoch
         .strict_add(INACTIVITY_PERIOD)
         .strict_add(NumberOfEpochs::new(2)); // +1 margin
-    let target_slot = Slot::new(u64::from(u32::from(target_epoch)) * slots_per_epoch);
+    let target_slot = u64::from(u32::from(target_epoch)) * slots_per_epoch;
+    // The clock is past genesis, so it reaches `target_slot` within as many
+    // one-second slots. A block follows within 11 more slots but with chance
+    // (1 − f)^11 = 0.4^11 = 4.2·10⁻⁵, at the rate f = 3/5 of the two nodes.
     wait_for_nodes_tip_slot(
         &[&node0.client, &node1.client],
-        target_slot,
-        Duration::from_secs(500),
+        Slot::new(target_slot),
+        Duration::from_secs(target_slot + 11),
     )
     .await;
 
@@ -156,21 +167,26 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             // but also not too short because we want blend nodes to collect
             // blend tokens every epoch to keep their declarations
             // alive.
+            // f = 3/5 stays below 1 − 1/e, which the lottery needs. Phases
+            // (6, 1, 6) make a 78-slot epoch, where `2·T_M + n = 2·5 + 23 = 33`
+            // slots fit below `K = 6·⌊k/f⌋ − 1 = 35`.
             parameters.cryptarchia.epoch_config = EpochConfig {
-                epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
+                epoch_stake_distribution_stabilization: 6.try_into().unwrap(),
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
                 // A longer window to settle the epoch nonce, so both nodes
                 // agree on it before they prove their activity with it.
-                epoch_period_nonce_stabilization: 2.try_into().unwrap(),
+                epoch_period_nonce_stabilization: 6.try_into().unwrap(),
             };
             parameters.cryptarchia.security_param = NonZero::new(4).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
+                NonNegativeU32Ratio::new(3, 5.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
-            // Finalization phase.
-            parameters.cryptarchia.uncle_reference_window_in_block = 5.try_into().unwrap();
+            // ⌊4/f⌋ = 6 slots: above `T_M = 2 · (1 + 1) + 1 = 5`, and within
+            // the 36-slot Lottery Constants Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 4.try_into().unwrap();
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(1.try_into().unwrap());
 
             // Set a small inactivity period so the inactivity window is short
             // enough for the test to observe `active` being refreshed quickly.
@@ -189,6 +205,7 @@ fn test_config(mut config: RunConfig, slots_per_epoch: &AtomicU64) -> RunConfig 
             // the probability that all nodes can collect a blend token from
             // a single blend message.
             parameters.blend.common.num_blend_layers = NODE_COUNT.try_into().unwrap();
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
 

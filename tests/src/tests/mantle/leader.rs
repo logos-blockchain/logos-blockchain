@@ -124,10 +124,12 @@ fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConf
         .deployment
         .update_genesis_era_parameters(|parameters| {
             parameters.time.slot_duration_in_seconds = 1.try_into().unwrap();
+            // `K = 10·⌊k/f⌋ − 1 = 39` slots, so that `2·T_M + n = 2·3 + 30 =
+            // 36` slots fit below it.
             parameters.cryptarchia.epoch_config = EpochConfig {
-                epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
+                epoch_stake_distribution_stabilization: 10.try_into().unwrap(),
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
-                epoch_period_nonce_stabilization: 1.try_into().unwrap(),
+                epoch_period_nonce_stabilization: 10.try_into().unwrap(),
             };
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
@@ -143,9 +145,10 @@ fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConf
                 .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
             parameters.blend.common.network_absorption_in_rounds =
                 RoundCount::new(1.try_into().unwrap());
-            // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
-            // Lottery Constants Finalization phase.
+            // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the
+            // 40-slot Lottery Constants Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     config.user.cryptarchia.leader.wallet.funding_pk = leader_funding_pk;

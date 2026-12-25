@@ -439,6 +439,9 @@ mod tests {
                 NonNegativeU32Ratio::new(1, NonZero::new(20).unwrap())
                     .try_into()
                     .unwrap();
+            parameters.cryptarchia.finality_window_in_slots =
+                parameters.cryptarchia.widest_finality_window();
+            parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
         });
         let short_epochs = ruleset(|parameters| {
             let cryptarchia = &mut parameters.cryptarchia;
@@ -457,6 +460,9 @@ mod tests {
                 epoch_period_nonce_buffer: NonZero::new(1).unwrap(),
                 epoch_period_nonce_stabilization: NonZero::new(1).unwrap(),
             };
+            parameters.cryptarchia.finality_window_in_slots =
+                parameters.cryptarchia.widest_finality_window();
+            parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
         });
         deployment([
             (0, genesis),
@@ -478,6 +484,7 @@ mod tests {
             delayer.maximum_release_delay_in_rounds = RoundCount::new(
                 NonZero::new(delayer.maximum_release_delay_in_rounds.get() + 1).unwrap(),
             );
+            parameters.cryptarchia.finality_floor_in_slots = parameters.derived_finality_floor();
         });
         assert_ne!(traversal(&genesis), traversal(&slower));
         let deployment = deployment([(0, genesis.clone()), (10, slower.clone())]).unwrap();

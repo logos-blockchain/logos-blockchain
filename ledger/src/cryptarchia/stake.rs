@@ -209,6 +209,9 @@ mod tests {
     }
 
     fn config(learning_rate: PositiveU32Ratio) -> Config {
+        let slot_activation_coeff =
+            SlotActivationCoeff::new(1, SLOT_ACTIVATION_COEFF_DENOMINATOR.try_into().unwrap())
+                .unwrap();
         Config {
             epoch_config: lb_cryptarchia_engine::EpochConfig {
                 epoch_stake_distribution_stabilization: 3.try_into().unwrap(),
@@ -217,8 +220,13 @@ mod tests {
             },
             consensus_config: lb_cryptarchia_engine::Config::new(
                 SECURITY_PARAM.try_into().unwrap(),
-                SlotActivationCoeff::new(1, SLOT_ACTIVATION_COEFF_DENOMINATOR.try_into().unwrap())
-                    .unwrap(),
+                slot_activation_coeff,
+                lb_cryptarchia_engine::base_period_length(
+                    SECURITY_PARAM.try_into().unwrap(),
+                    slot_activation_coeff,
+                )
+                .saturating_mul(3.try_into().unwrap()),
+                SECURITY_PARAM.into(),
                 learning_rate,
                 12.try_into().unwrap(),
                 4,

@@ -60,16 +60,12 @@ pub struct OfflineGracePeriodConfig {
     /// Maximum duration a node can be offline before forcing bootstrap mode
     #[serde_as(as = "MinimalBoundedDuration<0, SECOND>")]
     pub grace_period: Duration,
-    /// Interval at which to record the current timestamp and engine state
-    #[serde_as(as = "MinimalBoundedDuration<0, SECOND>")]
-    pub state_recording_interval: Duration,
 }
 
 impl Default for OfflineGracePeriodConfig {
     fn default() -> Self {
         Self {
             grace_period: Duration::from_mins(20),
-            state_recording_interval: Duration::from_mins(1),
         }
     }
 }

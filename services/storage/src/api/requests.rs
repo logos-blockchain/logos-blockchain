@@ -80,6 +80,11 @@ pub enum StorageMsg {
         ids: BTreeMap<Slot, HeaderId>,
         response_tx: Sender<Result<(), String>>,
     },
+    /// Removes the immutable block ids at the slots after `slot`.
+    RemoveImmutableBlockIdsAfter {
+        slot: Slot,
+        response_tx: Sender<Result<(), String>>,
+    },
     GetImmutableBlockId {
         slot: Slot,
         response_tx: Sender<Option<HeaderId>>,
@@ -127,6 +132,7 @@ impl StorageMsg {
             | Self::StoreBlockData { .. }
             | Self::RemoveBlocks { .. }
             | Self::StoreImmutableBlockIds { .. }
+            | Self::RemoveImmutableBlockIdsAfter { .. }
             | Self::StoreTransactions { .. }
             | Self::RemoveTransactions { .. } => false,
         }
@@ -171,6 +177,9 @@ impl Debug for StorageMsg {
             Self::GetBlockParent { .. } => write!(f, "GetBlockParent {{ .. }}"),
             Self::GetBlockEvents { .. } => write!(f, "GetBlockEvents {{ .. }}"),
             Self::StoreImmutableBlockIds { .. } => write!(f, "StoreImmutableBlockIds {{ .. }}"),
+            Self::RemoveImmutableBlockIdsAfter { slot, .. } => {
+                write!(f, "RemoveImmutableBlockIdsAfter {{ {slot:?} }}")
+            }
             Self::GetImmutableBlockId { .. } => write!(f, "GetImmutableBlockId {{ .. }}"),
             Self::ScanImmutableBlockIds { .. } => write!(f, "ScanImmutableBlockIds {{ .. }}"),
             Self::ScanImmutableBlockIdsReverse { .. } => {

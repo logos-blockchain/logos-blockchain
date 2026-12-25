@@ -5,7 +5,7 @@ use lb_node::{
     UserConfig,
     cli::build_run_config_from_env,
     config::{
-        RunConfig, check_leader_funding_key, check_pow_claim_targets,
+        RunConfig, check_leader_funding_key, check_offline_grace_period, check_pow_claim_targets,
         deployment::DeploymentSettings,
     },
     get_services_to_start, run_node_from_config,
@@ -102,6 +102,7 @@ unsafe fn initialize_lb_node(
     let run_config = unsafe { resolve_run_config(config_path, custom_deployment_path) }?;
     check_leader_funding_key(&run_config.user)
         .and_then(|()| check_pow_claim_targets(&run_config.user))
+        .and_then(|()| check_offline_grace_period(&run_config))
         .map_err(|e| {
             OperationStatus::error(
                 OperationStatusCode::InitializationError,

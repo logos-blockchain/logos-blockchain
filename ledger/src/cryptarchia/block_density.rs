@@ -168,6 +168,8 @@ mod tests {
             consensus_config: lb_cryptarchia_engine::Config::new(
                 5.try_into().unwrap(),
                 lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
+                30.try_into().unwrap(),
+                5,
                 PositiveU32Ratio::ONE,
                 12.try_into().unwrap(),
                 4,

@@ -618,6 +618,30 @@ mod tests {
             .await;
     }
 
+    /// A known block the responder does not hold is ignored: the reply starts
+    /// after the known blocks it holds.
+    #[tokio::test]
+    async fn a_known_block_not_held_is_ignored_on_the_engine_path() {
+        let mut env = TestEnv::new().await;
+
+        let ids = env.setup_chain_with_blocks(5).await;
+        let known_blocks = HashSet::from([ids[1], HeaderId::from([98u8; 32])]);
+
+        env.retrieve_and_validate_blocks(ids[4], &known_blocks, &ids[2..=4])
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_known_block_not_held_is_ignored_on_the_storage_path() {
+        let env = TestEnv::new().await;
+
+        let ids = env.create_storage_only_blocks(8).await;
+        let known_blocks = HashSet::from([ids[2], HeaderId::from([98u8; 32])]);
+
+        env.retrieve_and_validate_blocks(ids[6], &known_blocks, &ids[3..=6])
+            .await;
+    }
+
     #[tokio::test]
     async fn test_only_storage_path() {
         let env = TestEnv::new().await;
@@ -1141,6 +1165,8 @@ mod tests {
                     Config::new(
                         NonZero::new(1).unwrap(),
                         slot_activation_coeff,
+                        NonZero::new(1).unwrap(),
+                        1,
                         PositiveU32Ratio::ONE,
                         12.try_into().unwrap(),
                         4,

@@ -569,6 +569,8 @@ mod tests {
         let consensus_config = lb_cryptarchia_engine::Config::new(
             NonZero::new(2).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
+            NonZero::new(60).unwrap(),
+            2,
             PositiveU32Ratio::ONE,
             NonZero::new(12).unwrap(),
             4,

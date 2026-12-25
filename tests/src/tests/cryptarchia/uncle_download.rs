@@ -124,6 +124,7 @@ fn config(mut config: RunConfig) -> RunConfig {
             // `⌊W·f⁻¹⌋ = 36` slots: above `T_M`, 17 slots in this topology, and
             // within the Lottery Constants Finalization phase.
             parameters.cryptarchia.uncle_reference_window_in_block = 18.try_into().unwrap();
+            lb_testing_framework::fit_finality_window(parameters);
         })
         .expect("The changed deployment must be valid.");
     config
