@@ -619,6 +619,14 @@ mod tests {
         }
     }
 
+    // Discards the lost blocks of `ledger`. The tree of each test is the
+    // blocks it replayed, each with a state.
+    fn discard_lost(ledger: &Ledger<Id>) -> usize {
+        ledger
+            .discard_lost_blocks(ledger.states.keys().copied())
+            .unwrap()
+    }
+
     fn spend(note_sets: &NoteSets, index: NoteSetIndex, nullifiers: &[u64]) -> NoteSets {
         let spent: Vec<NoteNullifier> = nullifiers.iter().map(|n| NoteNullifier(fr(*n))).collect();
         let set = note_sets
@@ -1217,9 +1225,9 @@ mod tests {
                 *chain.state(&id)
             );
         }
-        assert_eq!(ledger.discard_lost_blocks().unwrap(), 1);
+        assert_eq!(discard_lost(&ledger), 1);
         assert_eq!(chain.written(LEDGER_SET, lost_version), 0);
-        assert_eq!(ledger.discard_lost_blocks().unwrap(), 0);
+        assert_eq!(discard_lost(&ledger), 0);
         for id in chain.path(lib, tip) {
             check_set(
                 &format!("replayed block {}", id[0]),
@@ -1234,6 +1242,59 @@ mod tests {
                 &PROBES,
             );
         }
+    }
+
+    // A block of the tree without a state, as the Bootstrapping mode leaves
+    // one, keeps its writes. So does a block with a state outside the tree, as
+    // a failed pruning leaves one.
+    #[test]
+    fn test_discard_keeps_the_blocks_of_the_tree_and_the_blocks_with_a_state() {
+        let mut chain = Chain::new();
+        let mut tip = GENESIS;
+        for nullifiers in [[3, 9], [1, 7], [5, 2], [8, 4]] {
+            tip = chain.extend(tip, &nullifiers);
+        }
+        let lib = chain.engine.lib();
+        let lost = chain.commit(lib, &[(LEDGER_SET, &[60])], |state| state);
+        let lost_version = chain.version(lost);
+        for nullifiers in [&[11][..], &[12, 13], &[14]] {
+            tip = chain.commit(tip, &[(LEDGER_SET, nullifiers)], |state| state);
+        }
+
+        let Restored { mut ledger, .. } = chain.restore();
+        let path = chain.path(lib, tip);
+        for id in &path {
+            let Applied { parent, spent } = chain.applied[id].clone();
+            let update = build(&ledger, *id, parent, &spent, |state| state);
+            ledger.commit_update(update).unwrap();
+        }
+        let (stateless, outside) = (path[0], path[1]);
+        ledger.states.remove_mut(&stateless);
+        let tree: Vec<Id> = std::iter::once(lib)
+            .chain(path.iter().copied().filter(|id| *id != outside))
+            .collect();
+
+        assert_eq!(ledger.discard_lost_blocks(tree).unwrap(), 1);
+        assert_eq!(chain.written(LEDGER_SET, lost_version), 0);
+        for id in [stateless, outside] {
+            assert!(
+                chain.written(LEDGER_SET, chain.version(id)) > 0,
+                "block {}",
+                id[0]
+            );
+        }
+        check_set(
+            "tip",
+            ledger
+                .state(&tip)
+                .unwrap()
+                .cryptarchia_ledger
+                .note_sets
+                .get(LEDGER_SET)
+                .unwrap(),
+            &chain.oracles[&tip][&LEDGER_SET],
+            &PROBES,
+        );
     }
 
     #[test]
@@ -1322,11 +1383,11 @@ mod tests {
             }
         };
         check(&ledger);
-        let discarded = ledger.discard_lost_blocks().unwrap();
+        let discarded = discard_lost(&ledger);
         check(&ledger);
         assert_eq!(discarded, 1);
         assert_eq!(chain.written(LEDGER_SET, lost_version), 0);
-        assert_eq!(ledger.discard_lost_blocks().unwrap(), 0);
+        assert_eq!(discard_lost(&ledger), 0);
     }
 
     #[test]
@@ -1431,7 +1492,7 @@ mod tests {
                 .commit_update(build(&ledger, id, parent, &spent, |state| state))
                 .unwrap();
         }
-        assert_eq!(ledger.discard_lost_blocks().unwrap(), 0);
+        assert_eq!(discard_lost(&ledger), 0);
         for (id, state) in &ledger.states {
             check_set(
                 "replayed after failed pruning",
@@ -1523,7 +1584,7 @@ mod tests {
                 .commit_update(build(&ledger, id, parent, &spent, |state| state))
                 .unwrap();
         }
-        assert_eq!(ledger.discard_lost_blocks().unwrap(), 0);
+        assert_eq!(discard_lost(&ledger), 0);
         check_set(
             "finalized despite collection error",
             ledger
@@ -1589,7 +1650,7 @@ mod tests {
                 .commit_update(build(&ledger, *id, parent, &spent, |state| state))
                 .unwrap();
         }
-        assert_eq!(ledger.discard_lost_blocks().unwrap(), 1);
+        assert_eq!(discard_lost(&ledger), 1);
         assert!(ledger.state(&lost).is_none());
         for id in path.iter().chain([&lib]) {
             check_set(

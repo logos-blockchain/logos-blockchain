@@ -295,6 +295,11 @@ where
         self.tips.iter().map(|id| &self.branches[id])
     }
 
+    /// The IDs of every block of the tree.
+    pub fn block_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.branches.keys().copied()
+    }
+
     /// find the lowest common ancestor of two branches
     ///
     /// `None` if the two branches have no common ancestor in this tree.

@@ -474,17 +474,25 @@ where
         })
     }
 
-    /// Deletes what the blocks with a version but no state wrote, and forgets
-    /// their versions: after a restart and the replay of the blocks above the
-    /// LIB, the blocks of forks lost with the stop, or pruned by a pruning
-    /// the stop interrupted.
+    /// Deletes what the blocks with a version wrote, other than the blocks of
+    /// `tree` and the blocks with a state, and forgets their versions: after a
+    /// restart and the replay of the blocks above the LIB, the blocks of forks
+    /// lost with the stop, or pruned by a pruning the stop interrupted. `tree`
+    /// holds the blocks of the block tree, with or without a state.
     ///
     /// Returns the number of blocks discarded.
-    pub fn discard_lost_blocks(&self) -> Result<usize, LedgerError<Id>>
+    pub fn discard_lost_blocks(
+        &self,
+        tree: impl IntoIterator<Item = Id>,
+    ) -> Result<usize, LedgerError<Id>>
     where
         Id: Into<BlockHash>,
     {
-        let kept: HashSet<BlockId> = self.states.keys().map(|id| block_id(*id)).collect();
+        let kept: HashSet<BlockId> = tree
+            .into_iter()
+            .chain(self.states.keys().copied())
+            .map(block_id)
+            .collect();
         Ok(self.storage.discard_lost(|block| kept.contains(&block))?)
     }
 
