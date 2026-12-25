@@ -1347,7 +1347,7 @@ fn a_copy_failing_an_operation_proof_leaves_the_genuine_block_applicable() {
 fn a_copy_with_one_signature_too_many_leaves_the_genuine_block_applicable() {
     let config = ledger_config(NonZero::<u32>::new(1).unwrap());
     let genesis_id: HeaderId = [0; 32].into();
-    let (secret_key, leader_note) = note();
+    let (secret_key, leader_note) = note_with_key(Fr::from(1u64));
     let (create_key, create_note) = note();
     let create_note = Note::new(
         1_000_000_000_000_000,
@@ -2426,7 +2426,12 @@ pub fn signed_header(block: &Block<SignedOps<Preverified, StandardMode>>) -> Hea
 
 // A note under a random secret key, so that the notes of one test differ.
 pub fn note() -> (Fr, Note) {
-    let secret_key = Fr::from(rand::rng().next_u64());
+    note_with_key(Fr::from(rand::rng().next_u64()))
+}
+
+// A note under `secret_key`. A test whose result depends on the slots its
+// leader wins takes a fixed key, so that it wins the same slots on every run.
+pub fn note_with_key(secret_key: Fr) -> (Fr, Note) {
     // 10_000 LOGOS, enough to pay a transfer at the genesis gas prices.
     let note = Note::new(
         10_000_000_000_000,
