@@ -228,6 +228,8 @@ pub enum Error {
     Mempool(#[source] DynError),
     #[error("Chain service error: {0}")]
     ChainService(#[from] lb_chain_service::api::ApiError),
+    #[error("Could not select uncles: {0}")]
+    SelectUncles(#[source] lb_chain_service::api::ApiError),
     #[error("Ledger state not found for {0:?}")]
     LedgerStateNotFound(HeaderId),
     #[error("Private input generation failed: {0}")]
@@ -857,6 +859,9 @@ where
                     error = %e,
                     "Failed to build leadership proof"
                 );
+            } else if let Error::SelectUncles(_) = e {
+                metrics::consensus_proposals_create_failed("select_uncles");
+                error!(target: LOG_TARGET, ?slot, %e, "Skipping the slot: its uncles cannot be selected");
             } else {
                 metrics::consensus_proposals_create_failed("propose_block");
                 error!(target: LOG_TARGET, "{e}");
@@ -916,11 +921,7 @@ where
             reward_public_key
         )
     )]
-    #[expect(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "Need all args"
-    )]
+    #[expect(clippy::too_many_arguments, reason = "Need all args")]
     async fn propose_block(
         parent: HeaderId,
         slot: Slot,
@@ -940,14 +941,7 @@ where
             .await
             .map_err(Error::FetchBlockTransactions)?;
 
-        let uncles = cryptarchia_api
-            .select_uncles(parent, slot, message_traversal)
-            .await
-            .unwrap_or_else(|err| {
-                error!(target: LOG_TARGET, ?slot, %err, "failed to select uncles");
-                // A proposal without uncles is still valid
-                Uncles::empty()
-            });
+        let uncles = select_uncles(cryptarchia_api, parent, slot, message_traversal).await?;
 
         // The witness proves the note unspent in the note sets of the parent.
         let wallet_inputs = winning.wallet_inputs;
@@ -1177,6 +1171,20 @@ where
 
     BlockTransactions::try_new(selected_txs, max_transactions)
         .expect("No more transactions than the era allows are selected.")
+}
+
+/// The uncles a block extending `parent` at `slot` must carry. A block whose
+/// uncles cannot be selected is not proposed.
+async fn select_uncles<CryptarchiaService: CryptarchiaServiceData<Tx: Send>>(
+    cryptarchia_api: &CryptarchiaServiceApi<CryptarchiaService>,
+    parent: HeaderId,
+    slot: Slot,
+    message_traversal: u64,
+) -> Result<Uncles, Error> {
+    cryptarchia_api
+        .select_uncles(parent, slot, message_traversal)
+        .await
+        .map_err(Error::SelectUncles)
 }
 
 #[cfg(test)]
@@ -1460,6 +1468,78 @@ mod tests {
         .await;
 
         assert_eq!(*published.lock().unwrap(), [Slot::new(1)]);
+    }
+
+    struct Chain;
+
+    impl ServiceData for Chain {
+        type Settings = ();
+        type State = overwatch::services::state::NoState<()>;
+        type StateOperator = overwatch::services::state::NoOperator<Self::State>;
+        type Message = lb_chain_service::ConsensusMsg<()>;
+    }
+
+    /// How the chain service answers the query for uncles.
+    enum Answer {
+        /// The service is gone before the query is sent.
+        Gone,
+        /// The service takes the query and drops it unanswered.
+        Dropped,
+        Replied(Result<Uncles, lb_chain_service::Error>),
+    }
+
+    /// [`select_uncles`] through a chain service that answers as `answer`.
+    async fn uncles_from(answer: Answer) -> Result<Uncles, Error> {
+        let overwatch::services::relay::Relay {
+            inbound_relay: mut chain,
+            outbound_relay: chain_relay,
+            ..
+        } = overwatch::services::relay::Relay::new(1);
+        let api = CryptarchiaServiceApi::<Chain>::new(chain_relay);
+        let chain = async move {
+            let reply = match answer {
+                Answer::Gone => return drop(chain),
+                Answer::Dropped => None,
+                Answer::Replied(reply) => Some(reply),
+            };
+            if let Some(lb_chain_service::ConsensusMsg::Query(
+                lb_chain_service::Query::SelectUncles { reply_channel, .. },
+            )) = chain.recv().await
+                && let Some(reply) = reply
+            {
+                drop(reply_channel.send(reply));
+            }
+        };
+        let ((), uncles) = tokio::join!(
+            chain,
+            select_uncles(&api, HeaderId::from([1; 32]), Slot::new(2), 0)
+        );
+        uncles
+    }
+
+    /// A proposal carries `select_uncles(B)`: the slot is skipped when the
+    /// selection fails, and a selection of no uncles is proposed.
+    #[tokio::test]
+    async fn a_slot_whose_uncles_cannot_be_selected_is_not_built() {
+        let parent_not_in_tree = lb_chain_service::Error::ParentNotInTree(HeaderId::from([1; 32]));
+
+        for answer in [
+            Answer::Gone,
+            Answer::Dropped,
+            Answer::Replied(Err(parent_not_in_tree)),
+        ] {
+            assert!(matches!(
+                uncles_from(answer).await,
+                Err(Error::SelectUncles(_))
+            ));
+        }
+        assert_eq!(
+            uncles_from(Answer::Replied(Ok(Uncles::empty())))
+                .await
+                .expect("a selection of no uncles is proposed")
+                .len(),
+            0
+        );
     }
 
     #[derive(Clone)]

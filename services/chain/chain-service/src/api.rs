@@ -563,7 +563,8 @@ where
     }
 
     /// Selects uncles for a new block extending `parent` at `slot`, with
-    /// `message_traversal` as `T_M` in slots.
+    /// `message_traversal` as `T_M` in slots. Fails if `parent` is not in the
+    /// block tree.
     pub async fn select_uncles(
         &self,
         parent: HeaderId,
@@ -587,9 +588,11 @@ where
                 ApiError::CommsFailure(format!("{error} while sending SelectUncles"))
             })?;
 
-        rx.await.map_err(|relay_error| {
-            ApiError::CommsFailure(format!("{relay_error} while receiving SelectUncles"))
-        })
+        rx.await
+            .map_err(|relay_error| {
+                ApiError::CommsFailure(format!("{relay_error} while receiving SelectUncles"))
+            })?
+            .map_err(|error| ApiError::Unexpected(error.to_string()))
     }
 
     /// Verifies a block header through the chain service.

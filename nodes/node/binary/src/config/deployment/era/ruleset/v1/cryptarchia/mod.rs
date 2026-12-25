@@ -63,13 +63,14 @@ pub fn slots_until_a_win(f: SlotActivationCoeff, limit: u64) -> Option<u64> {
     Some(n)
 }
 
-/// Whether the chance that fewer than `n` blocks fit in `finality_window`
-/// slots is at most `ε`, as Finality Floor computes it.
+/// Whether the chance that the chain holds fewer than `n` occupied slots in
+/// `finality_window` slots is at most `ε`, as `slots_short` of Finality Floor
+/// computes it.
 ///
-/// Each slot is won with chance `f`, and each block is delivered
-/// `message_traversal` slots late. `n` blocks fit only if the slots left after
-/// `n` delays hold at least `n` wins. `ln C(slots, i)` is built term by term,
-/// in place of `lgamma`. The sum stops once it exceeds `ε`.
+/// Each slot is won with chance `f`, and every slot won counts. The last
+/// `message_traversal` slots do not count. `n` slots cannot be held when fewer
+/// than `n` slots count. `ln C(slots, i)` is built term by term, in place of
+/// `lgamma`. The sum stops once it exceeds `ε`.
 #[expect(
     clippy::suboptimal_flops,
     reason = "The specification's arithmetic, in its order."
@@ -79,13 +80,13 @@ pub fn slots_until_a_win(f: SlotActivationCoeff, limit: u64) -> Option<u64> {
     reason = "The slot counts are at most `K`, which no check keeps below 2^53 (`K` is bounded \
               only by the waiting phases, `validate_finality_window`). A count above 2^53 \
               rounds to the nearest `f64`, a relative error below 2^-53, and the loop takes one \
-              step per counted block, so no such `K` reaches it in practice."
+              step per counted slot, so no such `K` reaches it in practice."
 )]
-fn blocks_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> bool {
-    let Some(slots) = n
-        .checked_mul(message_traversal)
-        .and_then(|delays| finality_window.checked_sub(delays))
-    else {
+fn slots_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> bool {
+    if n == 0 {
+        return true;
+    }
+    let Some(slots) = finality_window.checked_sub(message_traversal) else {
         return false;
     };
     if slots < n {
@@ -104,23 +105,24 @@ fn blocks_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> b
     true
 }
 
-/// `⌊K/(T_M + 1)⌋`: the largest `φ` Finality Floor can derive.
+/// `K − T_M`: the largest `φ` Finality Floor can derive.
 ///
-/// `K` is `finality_window` and `T_M` is `message_traversal`. `n` blocks, each
-/// delivered `T_M` slots late, fit in `K` slots only if `n·(T_M + 1) ≤ K`.
-/// [`finality_floor`] searches no higher, and validation refuses a record
-/// whose `φ` is above it.
+/// `K` is `finality_window` and `T_M` is `message_traversal`. The last `T_M`
+/// slots do not count, so at most `K − T_M` slots count, and none if `T_M` is
+/// `K` or more. [`finality_floor`] searches no higher, and validation refuses
+/// a record whose `φ` is above it.
 #[must_use]
 pub const fn finality_floor_limit(finality_window: u64, message_traversal: u64) -> u64 {
-    finality_window / message_traversal.saturating_add(1)
+    finality_window.saturating_sub(message_traversal)
 }
 
 /// `finality_floor()` of Finality Floor: the largest `n` for which
-/// [`blocks_fit`] holds.
+/// [`slots_fit`] holds.
 ///
-/// [`blocks_fit`] holds at 0 and fails above [`finality_floor_limit`]. It
-/// fails for every `n` above one where it fails, so a binary search finds the
-/// `n` the specification's linear search finds.
+/// [`slots_fit`] holds at 0 and fails above [`finality_floor_limit`], the
+/// `K − T_M` slots that count. It fails for every `n` above one where it
+/// fails, so a binary search finds the `n` the specification's linear search
+/// finds.
 ///
 /// A helper for a record's author. Validation does not call it.
 #[must_use]
@@ -131,7 +133,7 @@ pub fn finality_floor(finality_window: u64, f: f64, message_traversal: u64) -> u
     );
     while fails - holds > 1 {
         let n = holds + (fails - holds) / 2;
-        if blocks_fit(finality_window, f, message_traversal, n) {
+        if slots_fit(finality_window, f, message_traversal, n) {
             holds = n;
         } else {
             fails = n;
@@ -369,7 +371,7 @@ impl Settings {
     }
 
     /// `φ` as Finality Floor derives it from the era's `K` and `f`, with
-    /// each block delivered `message_traversal` slots late. A helper for a
+    /// the last `message_traversal` slots not counted. A helper for a
     /// record's author. Validation does not call it.
     #[must_use]
     pub fn derived_finality_floor(&self, message_traversal: u64) -> u64 {

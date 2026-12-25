@@ -901,7 +901,7 @@ mod tests {
         // Snapshot and Lottery Constants Finalization phases, and `φ` is the
         // value Finality Floor derives at `T_M = 17` slots.
         for (name, k, f, phases, slots_per_epoch, uncle_window, finality) in [
-            ("cucumber_fixture", 8, (1, 2), (5, 3, 5), 208, 12, (79, 2)),
+            ("cucumber_fixture", 8, (1, 2), (5, 3, 5), 208, 12, (79, 9)),
             ("fast_repro", 3, (1, 10), (8, 1, 8), 510, 12, (239, 1)),
             (
                 "testnet_representative",
@@ -910,7 +910,7 @@ mod tests {
                 (3, 3, 4),
                 3_000,
                 12,
-                (899, 3),
+                (899, 4),
             ),
         ] {
             let parameter_set = CucumberParameterSet::from_name(name)

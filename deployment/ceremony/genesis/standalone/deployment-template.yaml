@@ -23,17 +23,17 @@
   cryptarchia:
     # The least equal first and last entries whose phases exceed K.
     epoch_config:
-      epoch_stake_distribution_stabilization: 41
+      epoch_stake_distribution_stabilization: 33
       epoch_period_nonce_buffer: 3
-      epoch_period_nonce_stabilization: 41
+      epoch_period_nonce_stabilization: 33
     security_param: 30
     slot_activation_coeff:
       numerator: 1
       denominator: 30
     # K: the least whole number of hours meeting the Finality Window's displacement condition.
-    finality_window_in_slots: 36000
+    finality_window_in_slots: 28800
     # φ: Finality Floor, derived from K, f and T_M.
-    finality_floor_in_slots: 869
+    finality_floor_in_slots: 783
     learning_rate:
       numerator: 1
       denominator: 2
@@ -80,7 +80,7 @@
         # rho = rate_num / rate_den, the share of the pool paid per epoch:
         # 1 - 0.03^(epoch seconds / 1,209,600), to the nearest thousandth, so
         # that 97% of the pool is paid across two weeks.
-        rate_num: 199
+        rate_num: 165
         rate_den: 1000
         # `pow_share / share_den` of the fees each block collects is
         # credited to the pow reward pool by that block.

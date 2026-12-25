@@ -332,11 +332,11 @@ mod tests {
                 u32::try_from(single_claim_tx_size()).unwrap();
         })
         .unwrap();
-        // 76,500 rounds shared by 2 nodes, 27 blending operations per message:
-        // 1,032,750 of the 1,048,575 a `Quota` holds. `T_M` is then 83 slots,
+        // 62,100 rounds shared by 2 nodes, 33 blending operations per message:
+        // 1,024,650 of the 1,048,575 a `Quota` holds. `T_M` is then 101 slots,
         // within the 3,600 that 120 blocks span.
         validate(|parameters| {
-            parameters.blend.common.num_blend_layers = NonZero::new(27).unwrap();
+            parameters.blend.common.num_blend_layers = NonZero::new(33).unwrap();
             parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(120).unwrap();
             fit_finality_floor(parameters);
         })
@@ -369,12 +369,12 @@ mod tests {
 
     #[test]
     fn a_core_quota_past_the_poq_circuit_is_refused() {
-        // 76,500 rounds shared by 2 nodes, 28 blending operations per message.
+        // 62,100 rounds shared by 2 nodes, 34 blending operations per message.
         let reason = rejection(|parameters| {
-            parameters.blend.common.num_blend_layers = NonZero::new(28).unwrap();
+            parameters.blend.common.num_blend_layers = NonZero::new(34).unwrap();
         });
         assert!(
-            reason.contains("value 1071000 does not fit in 20 bits"),
+            reason.contains("value 1055700 does not fit in 20 bits"),
             "{reason}"
         );
     }
@@ -428,14 +428,14 @@ mod tests {
 
     #[test]
     fn an_uncle_reference_window_beyond_the_lottery_constants_finalization_phase_is_refused() {
-        // 1,231 blocks span 36,930 slots at f = 1/30.
+        // 991 blocks span 29,730 slots at f = 1/30.
         let reason = rejection(|parameters| {
-            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(1_231).unwrap();
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(991).unwrap();
         });
         assert!(
             reason.contains(
-                "window of 36930 slots is longer than the era's Lottery Constants Finalization \
-                 phase, 36900 slots"
+                "window of 29730 slots is longer than the era's Lottery Constants Finalization \
+                 phase, 29700 slots"
             ),
             "{reason}"
         );
@@ -444,16 +444,16 @@ mod tests {
     #[test]
     fn an_uncle_reference_window_beyond_the_previous_lottery_constants_finalization_phase_is_refused()
      {
-        // Within the era's own phase of 49,200 slots, but not the previous
+        // Within the era's own phase of 39,600 slots, but not the previous
         // era's.
-        let reason = parameters_with(60, 20, 1_231)
+        let reason = parameters_with(60, 20, 991)
             .validate(Some(&parameters_with(30, 20, 12)))
             .unwrap_err()
             .to_string();
         assert!(
             reason.contains(
-                "window of 24620 slots is longer than the previous era's Lottery Constants \
-                 Finalization phase, 24600 slots"
+                "window of 19820 slots is longer than the previous era's Lottery Constants \
+                 Finalization phase, 19800 slots"
             ),
             "{reason}"
         );
@@ -461,16 +461,16 @@ mod tests {
 
     #[test]
     fn the_same_uncle_reference_window_is_refused_at_a_lower_f() {
-        // 616 blocks span 12,320 slots at f = 1/20, but 24,640 at f = 1/40.
-        parameters_with(30, 20, 616)
+        // 496 blocks span 9,920 slots at f = 1/20, but 19,840 at f = 1/40.
+        parameters_with(30, 20, 496)
             .validate(Some(&parameters_with(30, 20, 12)))
             .unwrap();
-        let reason = parameters_with(30, 40, 616)
+        let reason = parameters_with(30, 40, 496)
             .validate(Some(&parameters_with(30, 20, 12)))
             .unwrap_err()
             .to_string();
         assert!(
-            reason.contains("window of 24640 slots is longer than the previous era's"),
+            reason.contains("window of 19840 slots is longer than the previous era's"),
             "{reason}"
         );
     }
@@ -712,8 +712,8 @@ mod tests {
     }
 
     const REFERENCE_FINALITY: ReferenceFinality = ReferenceFinality {
-        finality_window: 75_600,
-        finality_floor: 1_457,
+        finality_window: 36_000,
+        finality_floor: 1_001,
         f_inverse: 30,
         message_traversal: 17,
     };
@@ -780,7 +780,7 @@ mod tests {
     }
 
     /// `K`, `φ` and the limit on `φ` of every shipped record, in slots.
-    const SHIPPED_FINALITY: (u64, u64, u64) = (36_000, 869, 6_000);
+    const SHIPPED_FINALITY: (u64, u64, u64) = (28_800, 783, 28_795);
 
     /// Each shipped record holds [`SHIPPED_FINALITY`], and its `φ` is the
     /// value Finality Floor derives from its `K`, `f` and `T_M`. Validation
@@ -906,7 +906,7 @@ mod tests {
     #[test]
     fn a_finality_window_as_long_as_a_waiting_phase_is_refused() {
         // k = 30 and f = 1/30: the Stake Distribution Snapshot phase is
-        // 41 · 900 = 36,900 slots, and 42 · 900 = 37,800 slots the Lottery
+        // 33 · 900 = 29,700 slots, and 34 · 900 = 30,600 slots the Lottery
         // Constants Finalization phase.
         let with_finality_window = |slots, nonce_stabilization| {
             validate(|parameters| {
@@ -917,15 +917,15 @@ mod tests {
                 fit_finality_floor(parameters);
             })
         };
-        let reason = with_finality_window(36_900, 42).unwrap_err().to_string();
+        let reason = with_finality_window(29_700, 34).unwrap_err().to_string();
         assert!(
             reason.contains(
-                "The Stake Distribution Snapshot phase of 36900 slots does not last longer than \
-                 the finality window of 36900 slots"
+                "The Stake Distribution Snapshot phase of 29700 slots does not last longer than \
+                 the finality window of 29700 slots"
             ),
             "{reason}"
         );
-        with_finality_window(36_899, 42).unwrap();
+        with_finality_window(29_699, 34).unwrap();
         // The Lottery Constants Finalization phase is then 2 · 900 = 1,800
         // slots.
         let reason = with_finality_window(1_800, 2).unwrap_err().to_string();
