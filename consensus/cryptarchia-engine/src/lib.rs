@@ -1200,6 +1200,7 @@ where
     ///
     /// The LIB candidate of `block` is the block Commit makes the LIB with
     /// `block` as the local chain.
+    #[cfg(test)]
     pub fn blocks_down_to_lib_candidate<'a>(
         &'a self,
         block: &'a Branch<Id>,
@@ -1210,6 +1211,7 @@ where
     }
 
     /// Returns the blocks from every tip down to its LIB candidate.
+    #[cfg(test)]
     pub fn blocks_down_to_lib_candidates(&self) -> HashSet<Id> {
         self.branches
             .branches()
@@ -1220,9 +1222,10 @@ where
     /// Returns `block` and its ancestors down to the base candidate of
     /// `block`, or nothing if the chain of `block` does not contain the LIB.
     ///
-    /// The base candidate is the newest ancestor at least `w(LIB candidate)`
-    /// slots before the LIB candidate ([`Self::blocks_down_to_lib_candidate`]):
-    /// the block that would then be the base of the nullifier DB.
+    /// The LIB candidate of `block` is the block Commit makes the LIB with
+    /// `block` as the local chain. The base candidate is the newest ancestor at
+    /// least `w(LIB candidate)` slots before the LIB candidate: the block that
+    /// would then be the base of the nullifier DB.
     pub fn blocks_down_to_base_candidate<'a>(
         &'a self,
         block: &'a Branch<Id>,
@@ -1241,6 +1244,7 @@ where
     }
 
     /// Returns the blocks from every tip down to its base candidate.
+    #[cfg(test)]
     pub fn blocks_down_to_base_candidates(&self) -> HashSet<Id> {
         self.branches
             .branches()
@@ -1786,8 +1790,11 @@ pub mod tests {
     /// Commit makes the block `k` below the tip the LIB.
     ///
     /// Its `s_gen` of `⌊10k/4⌋` breaks `2·s_gen ≤ K` (fork-choice.md,
-    /// Definitions): a test of the density rule of the Bootstrap fork
-    /// choice uses values that meet it.
+    /// Definitions), which the engine does not enforce. `test_fork_choice` and
+    /// `fork_choice_compares_chains_under_the_era_of_their_common_ancestor`
+    /// check the arithmetic of the density comparison at these values.
+    /// `the_bootstrap_rule_measures_the_age_of_a_fork_from_the_later_tip`
+    /// covers values that meet the rule.
     #[must_use]
     pub fn config_with(security_param: u32) -> Config {
         Config::new(
@@ -1803,6 +1810,7 @@ pub mod tests {
     }
 
     /// [`config_with`] with `W = window`: at `f = 1/10`, `10·window` slots.
+    /// It breaks `2·s_gen ≤ K` as [`config_with`] does.
     #[must_use]
     pub fn config_with_window(security_param: u32, window: u32) -> Config {
         Config::new(
@@ -2482,9 +2490,11 @@ pub mod tests {
         //               b101(31) - b102(32) - b103(45) - b104(47)
         //                             \
         //                              b201(33)
+        //                             \
+        //                              b301(42)
         // b104 keeps b104, b103 and b102, the first block at least 10 slots
         // before it. b201 keeps b201, b102 and b101, stopping above the fork
-        // point b30.
+        // point b30. b301 keeps b301 and b102, exactly 10 slots before it.
         let mut cryptarchia =
             create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
         for (id, parent, slot) in [
@@ -2493,6 +2503,7 @@ pub mod tests {
             (103, 102, 45),
             (104, 103, 47),
             (201, 102, 33),
+            (301, 102, 42),
         ] {
             cryptarchia
                 .receive_block(hash(&id), hash(&parent), slot.into(), &[])
@@ -2506,6 +2517,7 @@ pub mod tests {
         };
         assert_eq!(kept(104), [104u64, 103, 102].map(|id| hash(&id)));
         assert_eq!(kept(201), [201u64, 102, 101].map(|id| hash(&id)));
+        assert_eq!(kept(301), [301u64, 102].map(|id| hash(&id)));
         assert_eq!(
             kept(49),
             cryptarchia
@@ -2514,10 +2526,22 @@ pub mod tests {
         );
         assert_eq!(
             cryptarchia.blocks_with_kept_states_of_tips(),
-            [kept(49), kept(104), kept(201)]
+            [kept(49), kept(104), kept(201), kept(301)]
                 .concat()
                 .into_iter()
                 .collect()
+        );
+
+        // A LIB moved to b40 without pruning leaves the fork point b30 10
+        // slots below it: a child of the fork fails rule 7, so the fork keeps
+        // nothing. Only a move of the LIB without pruning reaches this state.
+        let mut cryptarchia = cryptarchia;
+        cryptarchia.branches.lib = hash(&40u64);
+        let fork_tip = cryptarchia.branches.get(&hash(&104u64)).unwrap();
+        assert!(!cryptarchia.admits_child_of(fork_tip));
+        assert_eq!(
+            cryptarchia.blocks_with_kept_states(fork_tip),
+            Vec::<[u8; 32]>::new()
         );
     }
 
@@ -3194,12 +3218,12 @@ mod uncle_tests {
 
     #[test]
     fn commit_stops_where_the_slots_after_the_child_fall_below_the_floor() {
-        // K = 2 slots and φ = 3.
+        // K = 4 slots and φ = 3.
         // g(0) - b1(1) - b2(2) - b3(10) - b4(11)
-        // b2 lies K slots below b4, but only slots 10 and 11 are occupied
-        // after it, so Commit stops at b1.
+        // b2 lies more than K slots below b4, but only slots 10 and 11 are
+        // occupied after it, so Commit stops at b1.
         let engine = build_tree_over(
-            single_era(config_with_finality(10, TEST_MAX_UNCLES, 2, 3)),
+            single_era(config_with_finality(10, TEST_MAX_UNCLES, 4, 3)),
             0,
             [
                 (1, 0, 1.into()),
@@ -3213,7 +3237,7 @@ mod uncle_tests {
 
     #[test]
     fn the_floor_counts_the_slots_of_valid_entries_only() {
-        // K = 2 slots, φ = 3 and a window of 10 slots.
+        // K = 4 slots, φ = 3 and a window of 10 slots.
         // g(0) - b1(1) - b2(2) - b3(10) - b4(11)
         //                   \
         //                    u(5)
@@ -3248,7 +3272,7 @@ mod uncle_tests {
             ),
         ] {
             let engine = build_tree_with_uncle_slots_over(
-                single_era(config_with_finality(10, TEST_MAX_UNCLES, 2, 3)),
+                single_era(config_with_finality(10, TEST_MAX_UNCLES, 4, 3)),
                 0,
                 [
                     (1, 0, 1.into(), vec![]),
@@ -4214,19 +4238,22 @@ mod uncle_tests {
     fn config_with_max_uncles(uncle_reference_window_in_slot: u32, max_uncles: u8) -> Config {
         // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
         // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
-        // allows. `K = k` slots and `φ = k`, as in `tests::config_with`.
+        // allows. `k = 10` and `φ = 10`. `K` is 10 slots, or `2·s_gen` where
+        // that is more, so that `2·s_gen ≤ K` (fork-choice.md, Definitions).
         let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot + 2).unwrap();
-
-        Config::new(
-            NonZero::new(10).unwrap(),
-            SlotActivationCoeff::new(3, f_denominator).unwrap(),
-            NonZero::new(10).unwrap(),
-            10,
-            PositiveU32Ratio::ONE,
-            NonZeroU32::MIN,
-            max_uncles,
-        )
-        .unwrap()
+        let config = |finality_window: u64| {
+            Config::new(
+                NonZero::new(10).unwrap(),
+                SlotActivationCoeff::new(3, f_denominator).unwrap(),
+                NonZero::new(finality_window).unwrap(),
+                10,
+                PositiveU32Ratio::ONE,
+                NonZeroU32::MIN,
+                max_uncles,
+            )
+            .unwrap()
+        };
+        config(10.max(2 * config(10).s_gen().get()))
     }
 
     /// [`config_with_max_uncles`] with `k = 1`, `K = finality_window` slots and

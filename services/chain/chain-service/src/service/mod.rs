@@ -2349,7 +2349,8 @@ mod tests {
         sync::config::BlockProviderConfig,
         tests::{
             LeaderWallet, genesis_block_with, genesis_cryptarchia, genesis_cryptarchia_on,
-            ledger_config, note, single_era, spawn_storage_service, try_build_block, uncle_entry,
+            ledger_config, note, note_with_key, single_era, spawn_storage_service, try_build_block,
+            uncle_entry,
         },
     };
 
@@ -2918,7 +2919,11 @@ mod tests {
     /// in a row on top of genesis, and the chain with them applied, which
     /// still holds Commit.
     fn held_online_chain(count: usize) -> (Cryptarchia, Vec<TestBlock>, Cryptarchia) {
-        let (secret_key, note) = note();
+        // A fixed key, so that the blocks win the same slots on every run. The
+        // blocks are built with the genesis aged path, which holds only for
+        // wins before slot 200. Key 1's 12 wins all fall before then,
+        // the last at slot 117.
+        let (secret_key, note) = note_with_key(Fr::from(1u64));
         let (start, _) = genesis_cryptarchia_on(
             note,
             single_era(ledger_config(core::num::NonZero::<u32>::MIN)),
