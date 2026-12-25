@@ -42,7 +42,10 @@ Feature: Mempool lifecycle
       | node_name | account_index | wallet_name | connected_to |
       | NODE_1    | 1             | WALLET_A    |              |
       | NODE_1    | 2             | WALLET_B    |              |
-    When node "NODE_1" is at height 2 in 360 seconds
+    # The node holds nearly all the stake, so the lottery's threshold gives it a
+    # win in about half the slots, below f. 600 seconds hold at least 9 slots,
+    # and fewer than 2 wins in 9 slots has a chance of about 2 %.
+    When node "NODE_1" is at height 2 in 600 seconds
     And I prepare transfer transaction "TX_PENDING_RESTART" of 100 LOGOS from wallet "WALLET_A" to wallet "WALLET_B"
     And I submit prepared transaction "TX_PENDING_RESTART" to nodes:
       | node_name |
