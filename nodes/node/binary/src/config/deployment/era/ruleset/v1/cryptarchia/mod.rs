@@ -105,17 +105,32 @@ fn slots_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> bo
     true
 }
 
+/// `K − T_M`: the largest `φ` Finality Floor can derive.
+///
+/// `K` is `finality_window` and `T_M` is `message_traversal`. The last `T_M`
+/// slots do not count, so at most `K − T_M` slots count, and none if `T_M` is
+/// `K` or more. [`finality_floor`] searches no higher, and validation refuses
+/// a record whose `φ` is above it.
+#[must_use]
+pub const fn finality_floor_limit(finality_window: u64, message_traversal: u64) -> u64 {
+    finality_window.saturating_sub(message_traversal)
+}
+
 /// `finality_floor()` of Finality Floor: the largest `n` for which
 /// [`slots_fit`] holds.
 ///
-/// [`slots_fit`] holds at 0 and fails above `K − T_M`, the slots that count.
-/// It fails for every `n` above one where it fails, so a binary search finds
-/// the `n` the specification's linear search finds.
+/// [`slots_fit`] holds at 0 and fails above [`finality_floor_limit`], the
+/// `K − T_M` slots that count. It fails for every `n` above one where it
+/// fails, so a binary search finds the `n` the specification's linear search
+/// finds.
 ///
 /// A helper for a record's author. Validation does not call it.
 #[must_use]
 pub fn finality_floor(finality_window: u64, f: f64, message_traversal: u64) -> u64 {
-    let (mut holds, mut fails) = (0, finality_window.saturating_sub(message_traversal) + 1);
+    let (mut holds, mut fails) = (
+        0,
+        finality_floor_limit(finality_window, message_traversal) + 1,
+    );
     while fails - holds > 1 {
         let n = holds + (fails - holds) / 2;
         if slots_fit(finality_window, f, message_traversal, n) {
@@ -135,7 +150,8 @@ pub struct Settings {
     /// `K`, the finality window, in slots.
     pub finality_window_in_slots: NonZeroU64,
     /// `φ`, the finality floor, in occupied slots, as the record's author sets
-    /// it. [`Settings::derived_finality_floor`] gives the value Finality Floor
+    /// it, at most [`finality_floor_limit`].
+    /// [`Settings::derived_finality_floor`] gives the value Finality Floor
     /// derives from `K`, `f` and `T_M`.
     pub finality_floor_in_slots: u64,
     pub learning_rate: LearningRate,
