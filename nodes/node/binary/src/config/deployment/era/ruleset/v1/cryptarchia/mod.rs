@@ -110,6 +110,8 @@ fn blocks_fit(finality_window: u64, f: f64, message_traversal: u64, n: u64) -> b
 /// [`blocks_fit`] holds at 0 and fails once `n` blocks no longer fit, above
 /// `⌊K/(T_M + 1)⌋`. It fails for every `n` above one where it fails, so a
 /// binary search finds the `n` the specification's linear search finds.
+///
+/// A helper for a record's author. Validation does not call it.
 #[must_use]
 pub fn finality_floor(finality_window: u64, f: f64, message_traversal: u64) -> u64 {
     let (mut holds, mut fails) = (0, finality_window / message_traversal.saturating_add(1) + 1);
@@ -124,21 +126,6 @@ pub fn finality_floor(finality_window: u64, f: f64, message_traversal: u64) -> u
     holds
 }
 
-/// Whether `finality_floor` is the value [`finality_floor`] returns, checked
-/// at `finality_floor` and the value above it alone.
-#[must_use]
-pub fn is_finality_floor(
-    finality_window: u64,
-    f: f64,
-    message_traversal: u64,
-    finality_floor: u64,
-) -> bool {
-    blocks_fit(finality_window, f, message_traversal, finality_floor)
-        && finality_floor
-            .checked_add(1)
-            .is_none_or(|above| !blocks_fit(finality_window, f, message_traversal, above))
-}
-
 #[derive(Serialize, Deserialize, Debug, Clone, BinaryEncode)]
 pub struct Settings {
     pub epoch_config: EpochConfig,
@@ -146,7 +133,8 @@ pub struct Settings {
     pub slot_activation_coeff: SlotActivationCoeff,
     /// `K`, the finality window, in slots.
     pub finality_window_in_slots: NonZeroU64,
-    /// `φ`, the finality floor, in occupied slots: the value Finality Floor
+    /// `φ`, the finality floor, in occupied slots, as the record's author sets
+    /// it. [`Settings::derived_finality_floor`] gives the value Finality Floor
     /// derives from `K`, `f` and `T_M`.
     pub finality_floor_in_slots: u64,
     pub learning_rate: LearningRate,
@@ -366,25 +354,14 @@ impl Settings {
     }
 
     /// `φ` as Finality Floor derives it from the era's `K` and `f`, with
-    /// each block delivered `message_traversal` slots late.
+    /// each block delivered `message_traversal` slots late. A helper for a
+    /// record's author. Validation does not call it.
     #[must_use]
     pub fn derived_finality_floor(&self, message_traversal: u64) -> u64 {
         finality_floor(
             self.finality_window_in_slots.get(),
             self.slot_activation_chance(),
             message_traversal,
-        )
-    }
-
-    /// Whether the era's `φ` is the value Finality Floor derives from its `K`
-    /// and `f`, with each block delivered `message_traversal` slots late.
-    #[must_use]
-    pub fn finality_floor_is_derived(&self, message_traversal: u64) -> bool {
-        is_finality_floor(
-            self.finality_window_in_slots.get(),
-            self.slot_activation_chance(),
-            message_traversal,
-            self.finality_floor_in_slots,
         )
     }
 
