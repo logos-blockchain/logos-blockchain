@@ -310,6 +310,7 @@ pub unsafe extern "C" fn show_config(config_path: *const c_char) -> FfiShowConfi
 mod test {
     use std::{ffi::CString, path::Path};
 
+    use serial_test::serial;
     use tempfile::TempDir;
 
     use super::*;
@@ -407,6 +408,7 @@ mod test {
     }
 
     #[test]
+    #[serial]
     fn show_config_fills_in_the_defaults_and_redacts_the_secrets() {
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let config_path = temp_dir.path().join("user_config.yaml");
