@@ -1790,8 +1790,11 @@ pub mod tests {
     /// Commit makes the block `k` below the tip the LIB.
     ///
     /// Its `s_gen` of `⌊10k/4⌋` breaks `2·s_gen ≤ K` (fork-choice.md,
-    /// Definitions): a test of the density rule of the Bootstrap fork
-    /// choice uses values that meet it.
+    /// Definitions), which the engine does not enforce. `test_fork_choice` and
+    /// `fork_choice_compares_chains_under_the_era_of_their_common_ancestor`
+    /// check the arithmetic of the density comparison at these values.
+    /// `the_bootstrap_rule_measures_the_age_of_a_fork_from_the_later_tip`
+    /// covers values that meet the rule.
     #[must_use]
     pub fn config_with(security_param: u32) -> Config {
         Config::new(
@@ -1807,6 +1810,7 @@ pub mod tests {
     }
 
     /// [`config_with`] with `W = window`: at `f = 1/10`, `10·window` slots.
+    /// It breaks `2·s_gen ≤ K` as [`config_with`] does.
     #[must_use]
     pub fn config_with_window(security_param: u32, window: u32) -> Config {
         Config::new(
