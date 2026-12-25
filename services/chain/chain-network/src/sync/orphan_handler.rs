@@ -15,7 +15,7 @@ use tracing::{debug, error, warn};
 
 use crate::{
     metrics,
-    network::{BoxedStream, NetworkAdapter},
+    network::{BoxedStream, NetworkAdapter, ended_with_its_era},
     sync::{LOG_TARGET, rejected_blocks::RejectedBlocks},
 };
 
@@ -268,24 +268,33 @@ where
     ) -> Result<ActiveDownload<NetAdapter::Block>, DynError> {
         // `request_blocks_from_peers` fans out to multiple peers in parallel.
         // So, we don't do retry. A single try with multiple peers is enough.
-        // It's better to drain the orphan queue quicker.
-        match network
-            .request_blocks_from_peers(
-                orphan_info.orphan_id,
-                orphan_info.tip,
-                orphan_info.lib,
-                known_blocks,
-            )
-            .await
-        {
-            Ok(stream) => Ok(ActiveDownload::new(
-                orphan_info,
-                stream,
-                download_started_at,
-            )),
-            Err(err) => {
-                metrics::orphan_observe_parent_fetch_err();
-                Err(err)
+        // It's better to drain the orphan queue quicker. A request dropped at
+        // the end of its era has not failed: it is sent again, under the era
+        // in force.
+        loop {
+            match network
+                .request_blocks_from_peers(
+                    orphan_info.orphan_id,
+                    orphan_info.tip,
+                    orphan_info.lib,
+                    known_blocks.clone(),
+                )
+                .await
+            {
+                Ok(stream) => {
+                    return Ok(ActiveDownload::new(
+                        orphan_info,
+                        stream,
+                        download_started_at,
+                    ));
+                }
+                Err(err) if ended_with_its_era(&err) => {
+                    debug!(target: LOG_TARGET, ?orphan_info, "the orphan request ended with its era; sending it again");
+                }
+                Err(err) => {
+                    metrics::orphan_observe_parent_fetch_err();
+                    return Err(err);
+                }
             }
         }
     }
@@ -425,6 +434,28 @@ where
                         cx.waker().wake_by_ref();
                         Poll::Ready(Some(block))
                     }
+                    Poll::Ready(Some(Err(e))) if ended_with_its_era(&e) => {
+                        // Not a failed download: it goes on from the last
+                        // block received, under the era in force.
+                        let orphan_info = download.orphan_info.clone();
+                        let known_blocks = download
+                            .last_block_id
+                            .map_or_else(AdditionalBlocks::empty, AdditionalBlocks::from);
+                        let download_started_at = download.download_started_at;
+                        debug!(target: LOG_TARGET, ?orphan_info, "the orphan download ended with its era; requesting again");
+
+                        let request_blocks_stream_fut = Self::request_blocks_stream(
+                            self.network_adapter.clone(),
+                            orphan_info,
+                            known_blocks,
+                            download_started_at,
+                        );
+                        self.state =
+                            DownloaderState::Requesting(Box::pin(request_blocks_stream_fut));
+
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
                     Poll::Ready(Some(Err(e))) => {
                         error!(target: LOG_TARGET, "Error while fetching blocks: {e}");
 
@@ -502,14 +533,17 @@ pub enum OrphanEnqueueError {
 mod tests {
     use std::{
         pin,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
 
     use futures::stream;
-    use lb_cryptarchia_sync::TipResponse;
+    use lb_cryptarchia_sync::{ChainSyncError, ChainSyncErrorKind, TipResponse};
     use lb_network_service::{
-        backends::mock::Mock,
+        backends::{libp2p::PeerId, mock::Mock},
         message::{BackendNetworkMsg, ChainSyncEvent},
     };
     use overwatch::services::relay::OutboundRelay;
@@ -624,10 +658,22 @@ mod tests {
         known_block: Option<HeaderId>,
     }
 
+    /// A response item that ends its response with its era.
+    const ERA_ENDED: &str = "era ended";
+
+    fn era_ended() -> DynError {
+        Box::new(ChainSyncError::new(
+            PeerId::random(),
+            ChainSyncErrorKind::EraEnded,
+        ))
+    }
+
     #[derive(Clone)]
     struct MockNetworkAdapter {
         requests: Arc<Mutex<Vec<Request>>>,
         responses: Arc<Mutex<HashMap<ResponseKey, OrphanResults>>>,
+        /// How many requests, first, end with their era.
+        era_ended_requests: Arc<AtomicUsize>,
     }
 
     impl Unpin for MockNetworkAdapter {}
@@ -637,6 +683,7 @@ mod tests {
             Self {
                 requests: Arc::new(Mutex::new(Vec::new())),
                 responses: Arc::new(Mutex::new(HashMap::new())),
+                era_ended_requests: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -717,6 +764,13 @@ mod tests {
             };
 
             self.requests.lock().unwrap().push(request);
+            if self
+                .era_ended_requests
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(era_ended());
+            }
 
             let key = ResponseKey {
                 orphan_id: target_block,
@@ -727,7 +781,15 @@ mod tests {
                 return Err("No response for this request".into());
             };
             let stream = stream::iter(blocks)
-                .map(|result| result.map(|block| (block, block)).map_err(Into::into))
+                .map(|result| {
+                    result.map(|block| (block, block)).map_err(|error| {
+                        if error == ERA_ENDED {
+                            era_ended()
+                        } else {
+                            error.into()
+                        }
+                    })
+                })
                 .boxed();
             Ok(Box::new(stream))
         }
@@ -1051,6 +1113,59 @@ mod tests {
             &[chain[5..=6].to_vec(), chain[0..=1].to_vec()].concat()
         };
         assert_eq!(&received_blocks, expected);
+    }
+
+    /// A request dropped at the end of its era is sent again, for the same
+    /// orphan.
+    #[tokio::test]
+    async fn a_request_that_ends_with_its_era_is_sent_again() {
+        let chain = create_chain(3);
+        let network = MockNetworkAdapter::new().with_stream(
+            chain[2],
+            None,
+            vec![Ok(chain[0]), Ok(chain[1]), Ok(chain[2])],
+        );
+        network.era_ended_requests.store(1, Ordering::SeqCst);
+        let requests = Arc::clone(&network.requests);
+        let mut downloader: OrphanBlocksDownloader<_, usize> =
+            OrphanBlocksDownloader::new(network, ORPHAN_CACHE_SIZE, REJECTED_CACHE_SIZE);
+        downloader
+            .enqueue_orphan(chain[2], None, TEST_TIP.into(), TEST_LIB.into())
+            .unwrap();
+
+        let mut downloader = pin::pin!(downloader);
+        let received_blocks = collect_next_blocks(&mut downloader, 3).await;
+
+        assert_eq!(received_blocks, chain);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    /// A download dropped at the end of its era goes on from the last block it
+    /// received.
+    #[tokio::test]
+    async fn a_download_that_ends_with_its_era_goes_on() {
+        let chain = create_chain(5);
+        let network = MockNetworkAdapter::new()
+            .with_stream(
+                chain[4],
+                None,
+                vec![Ok(chain[0]), Ok(chain[1]), Err(ERA_ENDED.to_owned())],
+            )
+            .with_stream(
+                chain[4],
+                Some(chain[1]),
+                vec![Ok(chain[2]), Ok(chain[3]), Ok(chain[4])],
+            );
+        let mut downloader: OrphanBlocksDownloader<_, usize> =
+            OrphanBlocksDownloader::new(network, ORPHAN_CACHE_SIZE, REJECTED_CACHE_SIZE);
+        downloader
+            .enqueue_orphan(chain[4], None, TEST_TIP.into(), TEST_LIB.into())
+            .unwrap();
+
+        let mut downloader = pin::pin!(downloader);
+        let received_blocks = collect_next_blocks(&mut downloader, 5).await;
+
+        assert_eq!(received_blocks, chain);
     }
 
     #[tokio::test]

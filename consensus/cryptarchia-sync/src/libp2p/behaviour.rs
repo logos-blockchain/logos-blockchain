@@ -27,6 +27,7 @@ use crate::{
     libp2p::{
         behaviour::old_era::OldEra,
         downloader::Downloader,
+        era_end::{EraEnding, Reply},
         errors::ChainSyncError,
         messages::{AdditionalBlocks, RequestMessage, max_blocks_response_size},
         provider::{Provider, ReceivedRequest},
@@ -63,14 +64,14 @@ type ToSwarmEvent = ToSwarm<
 pub struct BlocksResponseReader {
     pub peer_id: PeerId,
     pub stream: Libp2pStream,
-    pub reply_channel: oneshot::Sender<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
+    pub reply_channel: Reply<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
 }
 
 impl BlocksResponseReader {
     pub const fn new(
         peer_id: PeerId,
         stream: Stream,
-        reply_channel: oneshot::Sender<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
+        reply_channel: Reply<BoxedStream<Result<SerialisedBlock, ChainSyncError>>>,
     ) -> Self {
         Self {
             peer_id,
@@ -85,14 +86,14 @@ impl BlocksResponseReader {
 pub struct TipResponseReader {
     pub peer_id: PeerId,
     pub stream: Libp2pStream,
-    pub reply_channel: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
+    pub reply_channel: Reply<Result<TipResponse, ChainSyncError>>,
 }
 
 impl TipResponseReader {
     pub const fn new(
         peer_id: PeerId,
         stream: Stream,
-        reply_channel: oneshot::Sender<Result<TipResponse, ChainSyncError>>,
+        reply_channel: Reply<Result<TipResponse, ChainSyncError>>,
     ) -> Self {
         Self {
             peer_id,
@@ -152,6 +153,9 @@ struct SyncProtocolState {
     ongoing_requests: OngoingRequests,
     /// Protocol name.
     protocol_name: StreamProtocol,
+    /// Ends the requests sent over the protocol, at the end of its era's
+    /// transition period.
+    ending: EraEnding,
 }
 
 /// The requests and responses under way on one protocol, in either direction.
@@ -257,11 +261,17 @@ impl Behaviour {
     }
 
     /// Ends the transition period of the old era: the requests and responses
-    /// still under way on its protocol are dropped. The connections stay open,
-    /// since the new era's chain sync and the other protocols run over them
-    /// too.
+    /// still under way on its protocol are dropped. Each request not yet
+    /// answered is answered with [`ChainSyncErrorKind::EraEnded`], and each
+    /// response handed over and still being read ends with it. The
+    /// connections stay open, since the new era's chain sync and the other
+    /// protocols run over them too.
+    ///
+    /// [`ChainSyncErrorKind::EraEnded`]: crate::ChainSyncErrorKind::EraEnded
     pub fn finish_era_transition(&mut self) {
-        self.old_era = None;
+        if let Some(old_era) = self.old_era.take() {
+            old_era.end();
+        }
     }
 
     pub fn request_tip(
@@ -307,6 +317,7 @@ impl SyncProtocolState {
             incoming_streams,
             ongoing_requests: OngoingRequests::new(config, max_blocks_response_size),
             protocol_name,
+            ending: EraEnding::new(),
         }
     }
 
@@ -317,6 +328,7 @@ impl SyncProtocolState {
     ) {
         let mut control = self.control.clone();
         let protocol_name = self.protocol_name.clone();
+        let reply_sender = Reply::new(reply_sender, peer_id, self.ending.signal());
 
         self.ongoing_requests.sending_tip_requests.push(
             async move {
@@ -346,6 +358,7 @@ impl SyncProtocolState {
             additional_blocks,
         );
         let protocol_name = self.protocol_name.clone();
+        let reply_sender = Reply::new(reply_sender, peer_id, self.ending.signal());
 
         self.ongoing_requests.sending_blocks_requests.push(
             Downloader::send_blocks_request(peer_id, control, request, protocol_name, reply_sender)
@@ -1155,6 +1168,337 @@ mod tests {
 
         assert_eq!(blocks.len(), 0);
         assert_eq!(errors.len(), 1);
+    }
+
+    /// The era the tests' chain sync moves to.
+    const NEXT_ERA_PROTOCOL: StreamProtocol = StreamProtocol::new("/tests/chain-sync/next");
+
+    type Command = Box<dyn FnOnce(&mut Behaviour) + Send>;
+
+    /// Polls `swarm`, and runs each command sent on the returned channel on
+    /// its behaviour, until the channel is dropped. The swarm is dropped then,
+    /// as at a shutdown.
+    fn drive(mut swarm: Swarm<Behaviour>) -> mpsc::UnboundedSender<(Command, oneshot::Sender<()>)> {
+        let (commands, mut received) = mpsc::unbounded_channel::<(Command, oneshot::Sender<()>)>();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = swarm.select_next_some() => {}
+                    command = received.recv() => {
+                        let Some((command, done)) = command else {
+                            return;
+                        };
+                        command(swarm.behaviour_mut());
+                        done.send(()).unwrap();
+                    }
+                }
+            }
+        });
+        commands
+    }
+
+    /// Runs `command` on the behaviour of a swarm [`drive`] polls.
+    async fn run_on(
+        commands: &mpsc::UnboundedSender<(Command, oneshot::Sender<()>)>,
+        command: impl FnOnce(&mut Behaviour) + Send + 'static,
+    ) {
+        let (done, ran) = oneshot::channel();
+        commands.send((Box::new(command), done)).unwrap();
+        ran.await.unwrap();
+    }
+
+    /// Starts the next era, and ends the transition period of the era before.
+    async fn end_the_era(commands: &mpsc::UnboundedSender<(Command, oneshot::Sender<()>)>) {
+        run_on(commands, |behaviour| {
+            behaviour.start_new_era(NEXT_ERA_PROTOCOL);
+            behaviour.finish_era_transition();
+        })
+        .await;
+    }
+
+    /// A provider that serves 10 blocks, one every 200 ms, and its tip after
+    /// 3 s.
+    async fn run_slow_provider(mut provider_swarm: Swarm<Behaviour>) {
+        while let Some(event) = provider_swarm.next().await {
+            match event {
+                SwarmEvent::Behaviour(Event::BlocksRequest { reply_sender, .. }) => {
+                    let response: BlocksProviderResponse = ProviderResponse::Available(
+                        futures::stream::iter(0..10)
+                            .then(async |_| {
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                Ok(Bytes::from_static(&[0; 32]))
+                            })
+                            .boxed(),
+                    );
+                    tokio::spawn(async move { reply_sender.send(response).await.unwrap() });
+                }
+                SwarmEvent::Behaviour(Event::TipRequest { reply_sender }) => {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        // The requester may have dropped the request by now.
+                        drop(
+                            reply_sender
+                                .send(StandardProvider { blocks_count: 0 }.handle_tip_request())
+                                .await,
+                        );
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn era_end_config() -> Config {
+        Config {
+            peer_response_timeout: Duration::from_secs(5),
+            max_inbound_requests: 4.try_into().unwrap(),
+            inbound_download_stream_timeout: Duration::from_secs(120),
+        }
+    }
+
+    fn request_all_blocks(
+        downloader_swarm: &mut Swarm<Behaviour>,
+        provider_peer_id: PeerId,
+    ) -> oneshot::Receiver<BoxedStream<Result<SerialisedBlock, ChainSyncError>>> {
+        request_blocks(
+            downloader_swarm,
+            1,
+            HeaderId::from([0; 32]),
+            HeaderId::from([0; 32]),
+            HeaderId::from([0; 32]),
+            &AdditionalBlocks::empty(),
+            provider_peer_id,
+        )
+        .pop()
+        .unwrap()
+    }
+
+    /// Reads `stream` to its end: the blocks it delivers, and its errors.
+    async fn read_to_end(
+        stream: &mut BoxedStream<Result<SerialisedBlock, ChainSyncError>>,
+    ) -> (usize, Vec<ChainSyncError>) {
+        let mut blocks = 0;
+        let mut errors = Vec::new();
+        while let Some(item) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("the stream ends or yields within 10 s")
+        {
+            match item {
+                Ok(_) => blocks += 1,
+                Err(error) => errors.push(error),
+            }
+        }
+        (blocks, errors)
+    }
+
+    #[tokio::test]
+    async fn a_response_still_read_ends_with_its_era() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        tokio::spawn(run_slow_provider(provider_swarm));
+        let reply = request_all_blocks(&mut downloader_swarm, provider_peer_id);
+        let commands = drive(downloader_swarm);
+        let mut stream = reply.await.expect("the response is handed over");
+        for _ in 0..2 {
+            assert!(matches!(stream.next().await, Some(Ok(_))));
+        }
+
+        end_the_era(&commands).await;
+        let (blocks, errors) = read_to_end(&mut stream).await;
+
+        assert!(blocks < 8, "{blocks} more blocks were read");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].is_era_ended(), "{:?}", errors[0].kind);
+    }
+
+    #[tokio::test]
+    async fn a_blocks_request_not_answered_ends_with_its_era() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        tokio::spawn(run_slow_provider(provider_swarm));
+        let reply = request_all_blocks(&mut downloader_swarm, provider_peer_id);
+        // Before the swarm sends the request.
+        downloader_swarm
+            .behaviour_mut()
+            .start_new_era(NEXT_ERA_PROTOCOL);
+        downloader_swarm.behaviour_mut().finish_era_transition();
+        let _commands = drive(downloader_swarm);
+
+        let mut stream = reply.await.expect("the request is answered");
+        let (blocks, errors) = read_to_end(&mut stream).await;
+
+        assert_eq!(blocks, 0);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].is_era_ended(), "{:?}", errors[0].kind);
+    }
+
+    #[tokio::test]
+    async fn a_tip_request_not_answered_ends_with_its_era() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        tokio::spawn(run_slow_provider(provider_swarm));
+        let mut reply = request_tip(&mut downloader_swarm, provider_peer_id);
+        let commands = drive(downloader_swarm);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(reply.try_recv().is_err(), "the tip comes after 3 s");
+
+        end_the_era(&commands).await;
+        let error = reply
+            .await
+            .expect("the request is answered")
+            .expect_err("the era ended");
+
+        assert!(error.is_era_ended(), "{:?}", error.kind);
+    }
+
+    /// A shutdown drops the requests under way as before: their channels
+    /// close.
+    #[tokio::test]
+    async fn a_request_not_answered_at_a_shutdown_is_dropped() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        tokio::spawn(run_slow_provider(provider_swarm));
+        let mut reply = request_tip(&mut downloader_swarm, provider_peer_id);
+        let commands = drive(downloader_swarm);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(reply.try_recv().is_err(), "the tip comes after 3 s");
+
+        drop(commands);
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), reply)
+                .await
+                .expect("the channel closes")
+                .is_err()
+        );
+    }
+
+    /// A provider that serves 10 blocks, one every 200 ms, and runs the
+    /// commands it receives.
+    fn run_commanded_provider(
+        mut provider_swarm: Swarm<Behaviour>,
+    ) -> mpsc::UnboundedSender<(Command, oneshot::Sender<()>)> {
+        let (provider_commands, mut received) =
+            mpsc::unbounded_channel::<(Command, oneshot::Sender<()>)>();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    event = provider_swarm.select_next_some() => {
+                        if let SwarmEvent::Behaviour(Event::BlocksRequest { reply_sender, .. }) = event {
+                            let response: BlocksProviderResponse = ProviderResponse::Available(
+                                futures::stream::iter(0..10)
+                                    .then(async |_| {
+                                        tokio::time::sleep(Duration::from_millis(200)).await;
+                                        Ok(Bytes::from_static(&[0; 32]))
+                                    })
+                                    .boxed(),
+                            );
+                            tokio::spawn(async move { reply_sender.send(response).await.unwrap() });
+                        }
+                    }
+                    Some((command, done)) = received.recv() => {
+                        command(provider_swarm.behaviour_mut());
+                        done.send(()).unwrap();
+                    }
+                }
+            }
+        });
+        provider_commands
+    }
+
+    /// The provider ending its era's transition period first, while the
+    /// requester's is open, ends the response with its era.
+    #[tokio::test]
+    async fn a_response_the_provider_ends_first_ends_with_its_era() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        let provider_commands = run_commanded_provider(provider_swarm);
+        let reply = request_all_blocks(&mut downloader_swarm, provider_peer_id);
+        let commands = drive(downloader_swarm);
+        let mut stream = reply.await.expect("the response is handed over");
+        for _ in 0..2 {
+            assert!(matches!(stream.next().await, Some(Ok(_))));
+        }
+
+        run_on(&commands, |behaviour| {
+            behaviour.start_new_era(NEXT_ERA_PROTOCOL);
+        })
+        .await;
+        end_the_era(&provider_commands).await;
+        let (blocks, errors) = read_to_end(&mut stream).await;
+
+        assert!(blocks < 8, "{blocks} more blocks were read");
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].is_era_ended(), "{:?}", errors[0].kind);
+
+        // Sent again, it goes over the new era's protocol, the only one the
+        // provider still serves.
+        let (resend, resent) = oneshot::channel();
+        run_on(&commands, move |behaviour| {
+            behaviour.request_blocks(
+                provider_peer_id,
+                HeaderId::from([0; 32]),
+                HeaderId::from([0; 32]),
+                HeaderId::from([0; 32]),
+                AdditionalBlocks::empty(),
+                resend,
+            );
+        })
+        .await;
+        let mut stream = resent.await.expect("the response is handed over");
+        let (blocks, errors) = read_to_end(&mut stream).await;
+
+        assert_eq!(blocks, 10);
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// A tip request that times out while the requester's transition period is
+    /// open ended with its era.
+    #[tokio::test]
+    async fn a_tip_request_that_times_out_in_the_transition_ends_with_its_era() {
+        let config = Config {
+            peer_response_timeout: Duration::from_secs(1),
+            ..era_end_config()
+        };
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(config).await;
+        tokio::spawn(run_slow_provider(provider_swarm));
+        let reply = request_tip(&mut downloader_swarm, provider_peer_id);
+        let commands = drive(downloader_swarm);
+        run_on(&commands, |behaviour| {
+            behaviour.start_new_era(NEXT_ERA_PROTOCOL);
+        })
+        .await;
+
+        let error = tokio::time::timeout(Duration::from_secs(10), reply)
+            .await
+            .expect("the request ends within 10 s")
+            .expect("the request is answered")
+            .expect_err("the tip comes after 3 s");
+
+        assert!(error.is_era_ended(), "{:?}", error.kind);
+    }
+
+    /// A response that stops while the requester's era is in force has failed,
+    /// whatever ended it.
+    #[tokio::test]
+    async fn a_response_that_stops_in_its_era_fails() {
+        let (provider_swarm, provider_peer_id, mut downloader_swarm) =
+            connect_provider_and_downloader(era_end_config()).await;
+        let provider_commands = run_commanded_provider(provider_swarm);
+        let reply = request_all_blocks(&mut downloader_swarm, provider_peer_id);
+        let _commands = drive(downloader_swarm);
+        let mut stream = reply.await.expect("the response is handed over");
+        for _ in 0..2 {
+            assert!(matches!(stream.next().await, Some(Ok(_))));
+        }
+
+        end_the_era(&provider_commands).await;
+        let (blocks, errors) = read_to_end(&mut stream).await;
+
+        assert!(blocks < 8, "{blocks} more blocks were read");
+        assert_eq!(errors.len(), 1);
+        assert!(!errors[0].is_era_ended(), "{:?}", errors[0].kind);
     }
 
     #[tokio::test]
