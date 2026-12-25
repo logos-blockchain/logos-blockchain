@@ -93,6 +93,12 @@ impl Settings {
         let rounds_per_observation_window = self.try_rounds_per_observation_window()?;
         let epoch_transition_period =
             self.try_epoch_transition_period(slots_per_block, slot_duration_in_seconds)?;
+        let handshake_deadline = self.core.core_handshake_deadline_in_rounds.get();
+        ensure!(
+            duration_of_slots(slot_duration_in_seconds, handshake_deadline).is_some(),
+            "`T_H`, {handshake_deadline} rounds of {slot_duration_in_seconds} seconds, overflows \
+             a `u64` number of seconds."
+        );
 
         let num_blend_layers = self.common.num_blend_layers;
         let data_replication_factor = self.common.data_replication_factor;

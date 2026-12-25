@@ -100,7 +100,7 @@ mod tests {
     use lb_cryptarchia_engine::SlotActivationCoeff;
     use lb_groth16::ModulusShift;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio};
+    use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
     use super::{
         DerivedParameters, Parameters,
@@ -540,6 +540,40 @@ mod tests {
             reason.contains("`T_E`, 18446744073709551615 rounds of 2 seconds, overflows"),
             "{reason}"
         );
+    }
+
+    #[test]
+    fn a_blend_core_handshake_deadline_beyond_a_u64_number_of_seconds_is_refused() {
+        // 2⁶⁴ − 1 rounds of 2 seconds.
+        let reason = rejection(|parameters| {
+            parameters.time.slot_duration_in_seconds = NonZero::new(2).unwrap();
+            parameters.blend.core.core_handshake_deadline_in_rounds =
+                RoundCount::new(NonZero::<u64>::MAX);
+        });
+        assert!(
+            reason.contains("`T_H`, 18446744073709551615 rounds of 2 seconds, overflows"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_minimum_emission_rate_not_below_the_maximum_is_refused() {
+        let with_min_emission_rate = |numerator, denominator| {
+            move |parameters: &mut Parameters| {
+                let block_rewards = &mut parameters.cryptarchia.block_rewards;
+                block_rewards.max_emission_rate =
+                    ProperU32Fraction::new(1, NonZero::new(100).unwrap()).unwrap();
+                block_rewards.min_emission_rate = ratio(numerator, denominator);
+            }
+        };
+        for (numerator, denominator) in [(1, 100), (1, 50)] {
+            let reason = rejection(with_min_emission_rate(numerator, denominator));
+            assert!(
+                reason.contains("must be below the maximum emission rate `I_max`, 1/100."),
+                "{reason}"
+            );
+        }
+        validate(with_min_emission_rate(99, 10_000)).unwrap();
     }
 
     /// The reference Blend values, `β_max = 3`, `F_C = 1`, `R_C = 0`, `R_D =

@@ -163,6 +163,23 @@ impl Settings {
             "The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, {base_difficulty} = {base}, \
              must be at least 2^16 and at most p - 1."
         );
+
+        // Otherwise the reserve releases its maximum at every stake up to the
+        // stake target, and the pool pays nothing there.
+        let NonNegativeU32Ratio {
+            numerator: min_numerator,
+            denominator: min_denominator,
+        } = self.block_rewards.min_emission_rate;
+        let NonNegativeU32Ratio {
+            numerator: max_numerator,
+            denominator: max_denominator,
+        } = self.block_rewards.max_emission_rate.get();
+        ensure!(
+            u64::from(min_numerator) * u64::from(max_denominator.get())
+                < u64::from(max_numerator) * u64::from(min_denominator.get()),
+            "The minimum emission rate `I_min`, {min_numerator}/{min_denominator}, must be below \
+             the maximum emission rate `I_max`, {max_numerator}/{max_denominator}."
+        );
         Ok(blend_payload_body_size)
     }
 
