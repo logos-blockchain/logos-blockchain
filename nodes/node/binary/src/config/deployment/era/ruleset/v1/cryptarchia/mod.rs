@@ -163,9 +163,14 @@ impl Settings {
             "The Blend PoW base difficulty `BLEND_DIFFICULTY_BASE`, {base_difficulty} = {base}, \
              must be at least 2^16 and at most p - 1."
         );
+        self.validate_emission_rates()?;
+        Ok(blend_payload_body_size)
+    }
 
-        // Otherwise the reserve releases its maximum at every stake up to the
-        // stake target, and the pool pays nothing there.
+    /// Checks that the minimum emission rate is below the maximum. Otherwise
+    /// the reserve releases its maximum at every stake up to the stake
+    /// target, and the pool pays nothing there.
+    fn validate_emission_rates(&self) -> Result<(), InvalidDeployment> {
         let NonNegativeU32Ratio {
             numerator: min_numerator,
             denominator: min_denominator,
@@ -180,7 +185,7 @@ impl Settings {
             "The minimum emission rate `I_min`, {min_numerator}/{min_denominator}, must be below \
              the maximum emission rate `I_max`, {max_numerator}/{max_denominator}."
         );
-        Ok(blend_payload_body_size)
+        Ok(())
     }
 
     /// Checks that an epoch of the era spans fewer than `2^64` slots: its
