@@ -142,13 +142,12 @@ impl SystemMonitorShared {
     /// of the new output.
     fn register_output(&self, path: &Path) -> bool {
         let event = SystemEvent::output_registered(path);
-        {
-            let mut outputs = self.outputs.lock().expect("system monitor lock poisoned");
-            if !outputs.register(path) {
-                return false;
-            }
-            outputs.append(&SystemMonitorRecord::Event(event.clone()));
+        let mut outputs = self.outputs.lock().expect("system monitor lock poisoned");
+        if !outputs.register(path) {
+            return false;
         }
+        outputs.append(&SystemMonitorRecord::Event(event.clone()));
+        drop(outputs);
 
         self.record_event(event);
         true
