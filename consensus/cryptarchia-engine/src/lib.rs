@@ -1200,6 +1200,7 @@ where
     ///
     /// The LIB candidate of `block` is the block Commit makes the LIB with
     /// `block` as the local chain.
+    #[cfg(test)]
     pub fn blocks_down_to_lib_candidate<'a>(
         &'a self,
         block: &'a Branch<Id>,
@@ -1210,6 +1211,7 @@ where
     }
 
     /// Returns the blocks from every tip down to its LIB candidate.
+    #[cfg(test)]
     pub fn blocks_down_to_lib_candidates(&self) -> HashSet<Id> {
         self.branches
             .branches()
@@ -1220,9 +1222,10 @@ where
     /// Returns `block` and its ancestors down to the base candidate of
     /// `block`, or nothing if the chain of `block` does not contain the LIB.
     ///
-    /// The base candidate is the newest ancestor at least `w(LIB candidate)`
-    /// slots before the LIB candidate ([`Self::blocks_down_to_lib_candidate`]):
-    /// the block that would then be the base of the nullifier DB.
+    /// The LIB candidate of `block` is the block Commit makes the LIB with
+    /// `block` as the local chain. The base candidate is the newest ancestor at
+    /// least `w(LIB candidate)` slots before the LIB candidate: the block that
+    /// would then be the base of the nullifier DB.
     pub fn blocks_down_to_base_candidate<'a>(
         &'a self,
         block: &'a Branch<Id>,
@@ -1241,6 +1244,7 @@ where
     }
 
     /// Returns the blocks from every tip down to its base candidate.
+    #[cfg(test)]
     pub fn blocks_down_to_base_candidates(&self) -> HashSet<Id> {
         self.branches
             .branches()
@@ -2482,9 +2486,11 @@ pub mod tests {
         //               b101(31) - b102(32) - b103(45) - b104(47)
         //                             \
         //                              b201(33)
+        //                             \
+        //                              b301(42)
         // b104 keeps b104, b103 and b102, the first block at least 10 slots
         // before it. b201 keeps b201, b102 and b101, stopping above the fork
-        // point b30.
+        // point b30. b301 keeps b301 and b102, exactly 10 slots before it.
         let mut cryptarchia =
             create_canonical_chain(50.try_into().unwrap(), Some(config_with_window(10, 1)));
         for (id, parent, slot) in [
@@ -2493,6 +2499,7 @@ pub mod tests {
             (103, 102, 45),
             (104, 103, 47),
             (201, 102, 33),
+            (301, 102, 42),
         ] {
             cryptarchia
                 .receive_block(hash(&id), hash(&parent), slot.into(), &[])
@@ -2506,6 +2513,7 @@ pub mod tests {
         };
         assert_eq!(kept(104), [104u64, 103, 102].map(|id| hash(&id)));
         assert_eq!(kept(201), [201u64, 102, 101].map(|id| hash(&id)));
+        assert_eq!(kept(301), [301u64, 102].map(|id| hash(&id)));
         assert_eq!(
             kept(49),
             cryptarchia
@@ -2514,10 +2522,22 @@ pub mod tests {
         );
         assert_eq!(
             cryptarchia.blocks_with_kept_states_of_tips(),
-            [kept(49), kept(104), kept(201)]
+            [kept(49), kept(104), kept(201), kept(301)]
                 .concat()
                 .into_iter()
                 .collect()
+        );
+
+        // A LIB moved to b40 without pruning leaves the fork point b30 10
+        // slots below it: a child of the fork fails rule 7, so the fork keeps
+        // nothing. Only a move of the LIB without pruning reaches this state.
+        let mut cryptarchia = cryptarchia;
+        cryptarchia.branches.lib = hash(&40u64);
+        let fork_tip = cryptarchia.branches.get(&hash(&104u64)).unwrap();
+        assert!(!cryptarchia.admits_child_of(fork_tip));
+        assert_eq!(
+            cryptarchia.blocks_with_kept_states(fork_tip),
+            Vec::<[u8; 32]>::new()
         );
     }
 
