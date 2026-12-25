@@ -3214,12 +3214,12 @@ mod uncle_tests {
 
     #[test]
     fn commit_stops_where_the_slots_after_the_child_fall_below_the_floor() {
-        // K = 2 slots and φ = 3.
+        // K = 4 slots and φ = 3.
         // g(0) - b1(1) - b2(2) - b3(10) - b4(11)
-        // b2 lies K slots below b4, but only slots 10 and 11 are occupied
-        // after it, so Commit stops at b1.
+        // b2 lies more than K slots below b4, but only slots 10 and 11 are
+        // occupied after it, so Commit stops at b1.
         let engine = build_tree_over(
-            single_era(config_with_finality(10, TEST_MAX_UNCLES, 2, 3)),
+            single_era(config_with_finality(10, TEST_MAX_UNCLES, 4, 3)),
             0,
             [
                 (1, 0, 1.into()),
@@ -3233,7 +3233,7 @@ mod uncle_tests {
 
     #[test]
     fn the_floor_counts_the_slots_of_valid_entries_only() {
-        // K = 2 slots, φ = 3 and a window of 10 slots.
+        // K = 4 slots, φ = 3 and a window of 10 slots.
         // g(0) - b1(1) - b2(2) - b3(10) - b4(11)
         //                   \
         //                    u(5)
@@ -3268,7 +3268,7 @@ mod uncle_tests {
             ),
         ] {
             let engine = build_tree_with_uncle_slots_over(
-                single_era(config_with_finality(10, TEST_MAX_UNCLES, 2, 3)),
+                single_era(config_with_finality(10, TEST_MAX_UNCLES, 4, 3)),
                 0,
                 [
                     (1, 0, 1.into(), vec![]),
@@ -4121,19 +4121,22 @@ mod uncle_tests {
     fn config_with_max_uncles(uncle_reference_window_in_slot: u32, max_uncles: u8) -> Config {
         // A window of one block at an `f` of `3/(3w + 2)` spans `⌊w + 2/3⌋ = w`
         // slots, at an `f` of at most 3/5, below the `1 - 1/e` the lottery
-        // allows. `K = k` slots and `φ = k`, as in `tests::config_with`.
+        // allows. `k = 10` and `φ = 10`. `K` is 10 slots, or `2·s_gen` where
+        // that is more, so that `2·s_gen ≤ K` (fork-choice.md, Definitions).
         let f_denominator = NonZeroU32::new(3 * uncle_reference_window_in_slot + 2).unwrap();
-
-        Config::new(
-            NonZero::new(10).unwrap(),
-            SlotActivationCoeff::new(3, f_denominator).unwrap(),
-            NonZero::new(10).unwrap(),
-            10,
-            PositiveU32Ratio::ONE,
-            NonZeroU32::MIN,
-            max_uncles,
-        )
-        .unwrap()
+        let config = |finality_window: u64| {
+            Config::new(
+                NonZero::new(10).unwrap(),
+                SlotActivationCoeff::new(3, f_denominator).unwrap(),
+                NonZero::new(finality_window).unwrap(),
+                10,
+                PositiveU32Ratio::ONE,
+                NonZeroU32::MIN,
+                max_uncles,
+            )
+            .unwrap()
+        };
+        config(10.max(2 * config(10).s_gen().get()))
     }
 
     /// [`config_with_max_uncles`] with `k = 1`, `K = finality_window` slots and
