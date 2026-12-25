@@ -1633,7 +1633,7 @@ mod tests {
             provider_swarm,
             LargeBlocksProvider {
                 blocks_count: 60,
-                block_size: BLOCK_LIMITS.max_transactions_size as usize,
+                block_size: BLOCK_LIMITS.max_transactions_size,
             },
         ));
         let request = |swarm: &mut Swarm<Behaviour>| {

@@ -1798,10 +1798,7 @@ where
     let Some(branch) = cryptarchia.consensus.branches().get(&block) else {
         return Ok(());
     };
-    let window_len = cryptarchia
-        .consensus
-        .blocks_down_to_lib_candidate(branch)
-        .count();
+    let window_len = cryptarchia.consensus.blocks_with_kept_states(branch).len();
 
     let mut blocks_to_replay = Vec::new();
     let mut ancestor = block;
@@ -3866,12 +3863,12 @@ mod tests {
         let source_lib_id = HeaderId::from([2; 32]);
         let mut tracker = EpochStateQuerySourceTracker::default();
 
-        for requested_slot in 0..=MAX_QUERY_SOURCES_PER_TIP {
+        for requested_slot in (0u32..).take(MAX_QUERY_SOURCES_PER_TIP + 1) {
             tracker.record(
                 source_tip_id,
                 EpochStateQuerySource {
-                    requested_epoch: Epoch::new(requested_slot as u32),
-                    requested_slot: (requested_slot as u64).into(),
+                    requested_epoch: Epoch::new(requested_slot),
+                    requested_slot: u64::from(requested_slot).into(),
                     source_tip_slot: 10.into(),
                     source_lib_id,
                     source_lib_slot: 9.into(),

@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use lb_blend::message::encap::MessageLayout;
 use lb_blend_service::{
     broadcast::settings::{BroadcastServiceEraSettings, BroadcastServiceSettings},
@@ -85,13 +87,12 @@ impl ServiceConfig {
             let (deployment, cryptarchia_deployment, time_deployment) =
                 (&parameters.blend, &parameters.cryptarchia, &parameters.time);
             let slots_per_epoch = cryptarchia_deployment.slots_per_epoch();
-            let slots_per_block = cryptarchia_deployment.average_slots_per_block();
-            let slot_duration = time_deployment.slot_duration();
+            let derived = definition.derived.blend();
             let num_blend_layers = deployment.common.num_blend_layers;
-            let payload_body_size = definition.ruleset.blend_payload_body_size();
-            let minimum_network_size = deployment.common.minimum_network_size.into();
-            let time = deployment.timing_settings(slots_per_epoch, slots_per_block, &slot_duration);
-            let data_replication_factor = deployment.common.data_replication_factor;
+            let payload_body_size = definition.derived.blend_payload_body_size();
+            let minimum_network_size = NonZeroUsize::from(deployment.common.minimum_network_size);
+            let time = deployment.timing_settings(derived, slots_per_epoch, time_deployment);
+            let data_message_quotas = derived.data_message_quotas();
             let epoch_transition_period = time.epoch_transition_period;
 
             let core = CoreServiceEraSettings {
@@ -121,7 +122,7 @@ impl ServiceConfig {
                 num_blend_layers,
                 payload_body_size,
                 minimum_network_size,
-                data_replication_factor,
+                data_message_quotas,
                 activity_threshold_sensitivity: deployment.core.activity_threshold_sensitivity,
             };
             let edge = EdgeServiceEraSettings {
@@ -130,7 +131,7 @@ impl ServiceConfig {
                 payload_body_size,
                 minimum_network_size,
                 cover: core.scheduler.cover.clone(),
-                data_replication_factor,
+                data_message_quotas,
                 max_blend_delay_in_rounds: core.scheduler.delayer.maximum_release_delay_in_rounds,
                 backend: Libp2pEdgeBlendBackendEraSettings {
                     protocol_name: protocol_name.clone(),
@@ -150,13 +151,12 @@ impl ServiceConfig {
                     epoch_transition_period,
                 },
                 core_backend: Libp2pCoreBlendBackendEraSettings {
-                    target_peering_degree: deployment.core.target_peering_degree,
-                    connection_share_per_round: deployment.connection_share_per_round(),
-                    edge_node_connection_timeout: deployment
-                        .edge_node_connection_timeout(&slot_duration),
-                    max_edge_node_incoming_connections: deployment
+                    target_peering_degree: deployment.core.target_peering_degree.get(),
+                    connection_share_per_round: derived.connection_share_per_round(),
+                    edge_node_connection_timeout: derived.edge_node_connection_timeout(),
+                    max_edge_node_incoming_connections: derived
                         .maximum_concurrent_edge_connections(),
-                    accepted_edge_connections_per_round: deployment
+                    accepted_edge_connections_per_round: derived
                         .accepted_edge_connections_per_round(),
                     protocol_name,
                     minimum_network_size,

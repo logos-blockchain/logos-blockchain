@@ -1,13 +1,11 @@
 use std::num::NonZeroUsize;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct SyncConfig {
     pub block_provider: BlockProviderConfig,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone)]
 pub struct BlockProviderConfig {
     /// Upper bound on blocks returned per blocks request handled by
     /// the `BlockProvider`.

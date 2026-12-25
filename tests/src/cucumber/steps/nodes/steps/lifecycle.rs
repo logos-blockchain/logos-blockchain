@@ -309,15 +309,14 @@ async fn step_start_mining_nodes_with_wallet_resources(
             *node_mining_wallet_count
                 .entry(node_name.clone())
                 .or_insert(0) += 1;
-            let account =
-                WalletAccount::deterministic(wallet_start_info.account_index as u64, 0, true)
-                    .map_err(|source| StepError::InvalidArgument {
-                        message: format!(
-                            "Step `{}` error: failed to derive mining wallet public key for \
+            let account = WalletAccount::deterministic(wallet_start_info.account_index, 0, true)
+                .map_err(|source| StepError::InvalidArgument {
+                    message: format!(
+                        "Step `{}` error: failed to derive mining wallet public key for \
                             `{}`: {source}",
-                            step.value, wallet_start_info.wallet_name
-                        ),
-                    })?;
+                        step.value, wallet_start_info.wallet_name
+                    ),
+                })?;
             world
                 .mining_claim_addresses
                 .insert(node_name.clone(), account.public_key());

@@ -1,4 +1,4 @@
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 use std::{
     collections::VecDeque,
     fmt::{Debug, Display},
@@ -595,7 +595,6 @@ where
                 membership_info,
             )| {
                 let config = configs.at_epoch(epoch).parameters;
-                let membership_size = membership_info.membership.size();
                 let zk_path = membership_info
                     .zk
                     .as_ref()
@@ -604,6 +603,7 @@ where
                 let ModeMembership::Core(CoreMembership {
                     membership,
                     zk_root,
+                    size: membership_size,
                 }) = ModeMembership::resolve(membership_info, config.minimum_network_size)
                 else {
                     return CoreEpochStateInfo::NotCore {
@@ -627,7 +627,7 @@ where
                         poq_leadership_public_inputs: LeaderInputs {
                             pol_eligible_aged: aged,
                             pol_epoch_nonce: nonce,
-                            message_quota: config.epoch_leadership_quota(),
+                            message_quota: config.data_message_quotas.leadership(),
                             lottery_0,
                             lottery_1,
                             pol_window_first_slot: first_slot.into_inner(),
@@ -635,7 +635,7 @@ where
                         },
                         poq_pow_public_inputs: PowInputs {
                             pow_blend_difficulty: pow_difficulty,
-                            pow_quota: config.epoch_pow_quota(),
+                            pow_quota: config.data_message_quotas.pow(),
                         },
                     },
                     core_poq_generator,
@@ -697,11 +697,14 @@ where
 
             let current_epoch_reward_info = reward::EpochInfo::new(
                 current_epoch_public_info.epoch,
-                &current_epoch_public_info.poq_leadership_public_inputs.pol_epoch_nonce,
-                current_epoch_public_info.membership.size() as u64,
+                &current_epoch_public_info
+                    .poq_leadership_public_inputs
+                    .pol_epoch_nonce,
+                NonZeroUsize::new(current_epoch_public_info.membership.size())
+                    .expect("The membership of an epoch a node runs is never empty."),
                 current_epoch_public_info.poq_core_public_inputs.quota,
                 blend_config.activity_threshold_sensitivity,
-            ).expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
 
             // Everything else in a stale state belongs to the epoch it was
             // saved under, but a transaction still waiting for a `PoW` solution
@@ -754,8 +757,7 @@ where
     }
     let current_recovery_checkpoint = state_updater.commit_changes();
 
-    let epoch_core_quota =
-        blend_config.epoch_core_quota(current_epoch_public_info.membership.size());
+    let epoch_core_quota = current_epoch_public_info.poq_core_public_inputs.quota;
     let spent_core_quota = current_recovery_checkpoint.spent_quota();
 
     let crypto_processor = CurrentEpochCryptographicProcessor::<
@@ -1278,9 +1280,7 @@ where
             )
         }
         ServiceMessage::Blend(DataPayload::BlockProposal(proposal)) => {
-            let copies = NonZeroU64::new(blend_config.data_replication_factor.strict_add(1))
-                .expect("A block proposal is always sent at least once.");
-            pending_proposals.queue(proposal, copies);
+            pending_proposals.queue(proposal, blend_config.data_message_quotas.copies());
             recovery_checkpoint
         }
         ServiceMessage::GetNetworkInfo { reply } => {
@@ -1855,11 +1855,11 @@ where
             let new_reward_epoch_info = reward::EpochInfo::new(
                 new_epoch_info.epoch,
                 &new_epoch_info.poq_leadership_public_inputs.pol_epoch_nonce,
-                new_epoch_info.membership.size() as u64,
+                NonZeroUsize::new(new_epoch_info.membership.size())
+                    .expect("The membership of an epoch a node runs is never empty."),
                 new_epoch_info.poq_core_public_inputs.quota,
                 settings.activity_threshold_sensitivity,
-            )
-                .expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
             let (new_epoch_blending_token_collector, old_epoch_blending_token_collector) =
                 current_epoch_blending_token_collector.rotate_epoch(&new_reward_epoch_info);
 
@@ -1880,7 +1880,7 @@ where
                 .await;
 
             let new_scheduler_epoch_info = SchedulerEpochInfo {
-                core_quota: settings.epoch_core_quota(new_epoch_info.membership.size()),
+                core_quota: new_epoch_info.poq_core_public_inputs.quota,
                 epoch: new_epoch_info.epoch,
             };
 
@@ -1951,11 +1951,12 @@ where
             let new_reward_epoch_info = reward::EpochInfo::new(
                 epoch,
                 &epoch_nonce,
-                0,
+                // No token of the epoch is evaluated: the node leaves core
+                // mode with a zero quota.
+                NonZeroUsize::MIN,
                 Quota::ZERO,
                 settings.activity_threshold_sensitivity,
-            )
-                .expect("Reward epoch info must be created successfully. Panicking since the service cannot continue with this epoch");
+            );
             let (_, old_epoch_blending_token_collector) =
                 current_epoch_blending_token_collector.rotate_epoch(&new_reward_epoch_info);
             HandleEpochEventOutput::Retiring {
@@ -2155,10 +2156,7 @@ where
         }
         DecapsulatedMessageType::Incompleted(remaining_encapsulated_message) => {
             tracing::trace!(target: LOG_TARGET, "Locally generated data message had the outermost {} layers addressed to this same node. Propagating only the remaining encapsulated layers.", blending_tokens.len());
-            // Locally-generated message, so we know it's valid.
-            let remaining = EncapsulatedMessageWithVerifiedPublicHeader::from_message_unchecked(
-                *remaining_encapsulated_message,
-            );
+            let remaining = *remaining_encapsulated_message;
             // What goes out is the remaining layers, so that is the form whose
             // release starts the deadline.
             if let Some(failure_detector) = failure_detector {
@@ -2231,7 +2229,6 @@ where
             output,
             scheduler,
             current_recovery_checkpoint,
-            cryptographic_processor,
         )
     } else if let Some(old_cryptographic_processor) = old_epoch_cryptographic_processor
         && epoch == old_cryptographic_processor.epoch()
@@ -2245,7 +2242,6 @@ where
             old_epoch_scheduler
                 .expect("Old epoch scheduler should be available when old epoch crypto processor is available"),
             current_recovery_checkpoint,
-            old_cryptographic_processor,
         )
     } else {
         tracing::debug!(target: LOG_TARGET, "Received message for epoch {epoch} that is not currently handled. Ignoring...");
@@ -2297,8 +2293,7 @@ fn handle_incoming_blend_message_from_old_epoch<Rng, ProofsVerifier>(
     ) else {
         return;
     };
-    let (_, blending_tokens) =
-        schedule_decapsulated_incoming_message(output, scheduler, cryptographic_processor);
+    let (_, blending_tokens) = schedule_decapsulated_incoming_message(output, scheduler);
     for blending_token in blending_tokens {
         blending_token_collector.collect(blending_token);
     }
@@ -2313,7 +2308,6 @@ fn handle_decapsulated_incoming_message_from_current_epoch<
     Rng,
     BackendSettings,
     NetworkSettings,
-    ProofsVerifier,
 >(
     multi_layer_decapsulation_output: MultiLayerDecapsulationOutput,
     scheduler: &mut EpochMessageScheduler<
@@ -2322,18 +2316,11 @@ fn handle_decapsulated_incoming_message_from_current_epoch<
         EncapsulatedMessageWithVerifiedPublicHeader,
     >,
     current_recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
-    cryptographic_processor: &ReceiverCryptographicProcessor<ProofsVerifier>,
-) -> ServiceState<BackendSettings, NetworkSettings>
-where
-    ProofsVerifier: ProofsVerifierTrait,
-{
+) -> ServiceState<BackendSettings, NetworkSettings> {
     let mut state_updater = current_recovery_checkpoint.start_updating();
 
-    let (maybe_processed_message, blending_tokens) = schedule_decapsulated_incoming_message(
-        multi_layer_decapsulation_output,
-        scheduler,
-        cryptographic_processor,
-    );
+    let (maybe_processed_message, blending_tokens) =
+        schedule_decapsulated_incoming_message(multi_layer_decapsulation_output, scheduler);
 
     if let Some(processed_message) = maybe_processed_message
         && state_updater
@@ -2354,12 +2341,7 @@ where
 /// and collects the blending tokens obtained from the decapsulation.
 ///
 /// It updates the recovery checkpoint by storing the collected tokens.
-fn handle_decapsulated_incoming_message_from_old_epoch<
-    Rng,
-    BackendSettings,
-    NetworkSettings,
-    ProofsVerifier,
->(
+fn handle_decapsulated_incoming_message_from_old_epoch<Rng, BackendSettings, NetworkSettings>(
     multi_layer_decapsulation_output: MultiLayerDecapsulationOutput,
     scheduler: &mut OldEpochMessageScheduler<
         Rng,
@@ -2367,16 +2349,9 @@ fn handle_decapsulated_incoming_message_from_old_epoch<
         EncapsulatedMessageWithVerifiedPublicHeader,
     >,
     recovery_checkpoint: ServiceState<BackendSettings, NetworkSettings>,
-    old_cryptographic_processor: &OldEpochCryptographicProcessor<ProofsVerifier>,
-) -> ServiceState<BackendSettings, NetworkSettings>
-where
-    ProofsVerifier: ProofsVerifierTrait,
-{
-    let (_, blending_tokens) = schedule_decapsulated_incoming_message(
-        multi_layer_decapsulation_output,
-        scheduler,
-        old_cryptographic_processor,
-    );
+) -> ServiceState<BackendSettings, NetworkSettings> {
+    let (_, blending_tokens) =
+        schedule_decapsulated_incoming_message(multi_layer_decapsulation_output, scheduler);
 
     let mut state_updater = recovery_checkpoint.start_updating();
     state_updater
@@ -2393,17 +2368,13 @@ where
     clippy::cognitive_complexity,
     reason = "TODO: address this in a dedicated refactor"
 )]
-fn schedule_decapsulated_incoming_message<ProofsVerifier>(
+fn schedule_decapsulated_incoming_message(
     multi_layer_decapsulation_output: MultiLayerDecapsulationOutput,
     scheduler: &mut impl ProcessedMessageScheduler<ProcessedMessage>,
-    cryptographic_processor: &ReceiverCryptographicProcessor<ProofsVerifier>,
 ) -> (
     Option<ProcessedMessage>,
     impl Iterator<Item = BlendingToken>,
-)
-where
-    ProofsVerifier: ProofsVerifierTrait,
-{
+) {
     let (blending_tokens, decapsulated_message_type) =
         multi_layer_decapsulation_output.into_components();
     tracing::trace!(
@@ -2441,13 +2412,7 @@ where
                 target: LOG_TARGET,
                 "Processed encapsulated message: {remaining_encapsulated_message:?}"
             );
-            let Ok(validated_message) =
-                cryptographic_processor.validate_message_header(*remaining_encapsulated_message)
-            else {
-                tracing::debug!(target: LOG_TARGET, "Failed to validate the header of the remaining encapsulated message after decapsulation. Dropping...");
-                return (None, blending_tokens.into_iter());
-            };
-            let processed_message = ProcessedMessage::from(validated_message);
+            let processed_message = ProcessedMessage::from(*remaining_encapsulated_message);
 
             crate::metrics::mix_packets_processed_total();
 
@@ -2768,7 +2733,7 @@ where
         .expect("Should not fail to generate new cover message");
     // Each message consumes `num_blend_layers` indices.
     state_updater.consume_core_quota(
-        Quota::try_new(cryptographic_processor.num_blend_layers().get())
+        Quota::try_new(cryptographic_processor.num_blend_layers().get() as u64)
             .expect("Number of blend layers must fit within the `PoQ` quota width."),
     );
     let self_decapsulation_output = cryptographic_processor
@@ -2789,7 +2754,7 @@ where
         // decapsulated a cover message, we don't do anything.
         DecapsulatedMessageType::Completed(_) => None,
         DecapsulatedMessageType::Incompleted(remaining_encapsulated_message) => {
-            Some(*remaining_encapsulated_message)
+            Some((*remaining_encapsulated_message).into())
         }
     }
 }

@@ -166,7 +166,7 @@ fn runtime_blend_locator(hostname: &str, port: u16) -> Locator {
 mod tests {
     use std::num::NonZeroU32;
 
-    use lb_utils::math::ProperFraction;
+    use lb_utils::math::ProperU32Fraction;
 
     use super::*;
     use crate::{
@@ -205,7 +205,7 @@ mod tests {
             20
         );
         let expected_coefficient =
-            ProperFraction::new(1, NonZeroU32::new(2).expect("two is non-zero"))
+            ProperU32Fraction::new(1, NonZeroU32::new(2).expect("two is non-zero"))
                 .expect("a half is a proper fraction");
         assert_eq!(
             local

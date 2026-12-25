@@ -55,7 +55,7 @@ use crate::{
         },
         channel::get_channel_state,
         config::{GenerateConfigArgs, generate_user_config, participate, show_config},
-        cryptarchia::{free_cryptarchia_info, get_cryptarchia_info, get_fork_digest},
+        cryptarchia::{free_cryptarchia_info, get_cryptarchia_info, get_fork_digest, get_limits},
         free_cstring,
         keys::{KeyType, add_key, generate_key, remove_key},
         lifecycle::{shutdown_node, start_lb_node},
@@ -76,8 +76,9 @@ use crate::{
         },
         wallet::{
             ChannelDepositArguments, TransferFundsArguments, ZkChannelDepositArguments,
-            channel_deposit, free_known_addresses, free_leader_aged_notes, free_wallet_notes,
-            get_balance, get_known_addresses, get_leader_aged_notes, get_wallet_notes,
+            channel_deposit, free_known_addresses, free_known_addresses_labeled,
+            free_leader_aged_notes, free_wallet_notes, get_balance, get_known_addresses,
+            get_known_addresses_labeled, get_leader_aged_notes, get_wallet_notes,
             submit_signed_transaction, transfer_funds, wallet_fund_tx, zk_channel_deposit,
         },
     },
@@ -219,6 +220,7 @@ mod no_node {
             assert_eq!(code(get_time_info(node)), np);
             assert_eq!(code(get_open_metrics(node)), np);
             assert_eq!(code(get_cryptarchia_info(node)), np);
+            assert_eq!(code(get_limits(node, ptr::null())), np);
             assert_eq!(code(get_block_events(node, &raw const id)), np);
             assert_eq!(code(get_block(node, &raw const id)), np);
             assert_eq!(code(get_transaction(node, &raw const id)), np);
@@ -233,6 +235,7 @@ mod no_node {
             assert_eq!(code(subscribe_to_processed_blocks(node, None)), np);
             assert_eq!(code(subscribe_to_lib_blocks(node, None)), np);
             assert_eq!(code(get_known_addresses(node)), np);
+            assert_eq!(code(get_known_addresses_labeled(node)), np);
             assert_eq!(code(get_balance(node, id.as_ptr(), ptr::null())), np);
             assert_eq!(code(get_wallet_notes(node, id.as_ptr(), ptr::null())), np);
             assert_eq!(code(get_leader_aged_notes(node, ptr::null())), np);
@@ -822,6 +825,15 @@ mod with_node {
                 "get_channel_state(zero)",
                 get_channel_state(node, zero.as_ptr()),
             );
+            assert_eq!(
+                string_result("get_limits(current)", get_limits(node, ptr::null())),
+                OperationStatusCode::Ok
+            );
+            let slot = 0u64;
+            assert_eq!(
+                string_result("get_limits(0)", get_limits(node, &raw const slot)),
+                OperationStatusCode::Ok
+            );
 
             // ---- wallet ----
             let result = get_known_addresses(node);
@@ -857,6 +869,20 @@ mod with_node {
                 freed(free_wallet_notes(notes));
             }
             assert!(free_known_addresses(addresses).is_ok());
+
+            let FfiResult {
+                value: labeled,
+                error,
+            } = get_known_addresses_labeled(node);
+            assert_eq!(
+                log("get_known_addresses_labeled", error),
+                OperationStatusCode::Ok
+            );
+            for index in 0..labeled.len {
+                let address = *labeled.addresses.add(index);
+                eprintln!("AUDIT   labeled[{index}] kind = {:?}", address.kind);
+            }
+            freed(free_known_addresses_labeled(labeled));
 
             assert_ne!(
                 log(

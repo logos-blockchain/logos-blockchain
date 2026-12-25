@@ -354,7 +354,7 @@ pub fn decode_stored_block<Tx>(bytes: &[u8]) -> Result<Block<Tx>, DecodeError>
 where
     Tx: BinaryDecode<Context = u32> + Hashable<Hash = TxHash> + StorageSize,
 {
-    Block::decode_all(bytes, &(u8::MAX, u32::MAX, (u16::MAX, u32::MAX)))
+    Block::decode_all(bytes, &(u8::MAX, usize::MAX, (u16::MAX, u32::MAX)))
 }
 
 impl<Tx: Serialize + Hashable<Hash = TxHash>> StorageApi<Tx> {

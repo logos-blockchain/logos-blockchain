@@ -1,23 +1,25 @@
 mod current_epoch;
 mod target_epoch;
 
-use std::{fmt::Debug, num::NonZeroU64, ops::RangeInclusive};
+use core::num::NonZeroUsize;
+use std::{fmt::Debug, ops::RangeInclusive};
 
 use lb_blend_message::{
     encap::ProofsVerifier as ProofsVerifierTrait, reward::BlendingTokenEvaluation,
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_blend_proofs::quota::{
     Quota,
     inputs::prove::public::{LeaderInputs, PowInputs},
 };
 use lb_core::{
-    blend::core_quota,
+    blend::{DataMessageQuotas, core_quota},
     mantle::{Value, notes::Note},
     sdp::{ActivityMetadata, ProviderId, ServiceParameters},
 };
 use lb_cryptarchia_engine::Slot;
 use lb_log_targets::ledger;
-use lb_utils::math::PositiveRatio;
+use lb_utils::math::PositiveU32Ratio;
 pub use target_epoch::{Network, RewardEstimate};
 use tracing::debug;
 
@@ -263,42 +265,36 @@ impl<ProofsVerifier> Rewards<ProofsVerifier> {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RewardsParameters {
-    pub rounds_per_epoch: NonZeroU64,
-    pub message_frequency_per_round: PositiveRatio,
-    pub cover_replication_factor: u64,
-    pub num_blend_layers: NonZeroU64,
-    pub data_replication_factor: u64,
-    pub minimum_network_size: NonZeroU64,
-    pub activity_threshold_sensitivity: u64,
+    pub rounds_per_epoch: RoundCount,
+    pub message_frequency_per_round: PositiveU32Ratio,
+    pub cover_replication_factor: usize,
+    pub num_blend_layers: NonZeroUsize,
+    pub data_message_quotas: DataMessageQuotas,
+    pub minimum_network_size: NonZeroUsize,
+    pub activity_threshold_sensitivity: usize,
 }
 
 impl RewardsParameters {
     fn core_quota_and_token_evaluation(
         &self,
-        num_core_nodes: u64,
-    ) -> Result<(Quota, BlendingTokenEvaluation), lb_blend_message::reward::Error> {
+        num_core_nodes: NonZeroUsize,
+    ) -> (Quota, BlendingTokenEvaluation) {
         let core_quota = core_quota(
             self.rounds_per_epoch,
             self.message_frequency_per_round,
             self.num_blend_layers,
             self.cover_replication_factor,
-            num_core_nodes as usize,
+            num_core_nodes,
         )
         .expect("The deployment checks that the Core Quota fits the `PoQ` circuit.");
-        Ok((
+        (
             core_quota,
             BlendingTokenEvaluation::new(
                 core_quota,
                 num_core_nodes,
                 self.activity_threshold_sensitivity,
-            )?,
-        ))
-    }
-
-    fn encapsulations_per_message(&self) -> Quota {
-        let num_blend_layers = self.num_blend_layers.get();
-        Quota::try_new(num_blend_layers + (num_blend_layers * self.data_replication_factor))
-            .expect("Quota must fit within the width the `PoQ` circuit allows.")
+            ),
+        )
     }
 
     fn leader_inputs(
@@ -309,7 +305,7 @@ impl RewardsParameters {
         LeaderInputs {
             pol_eligible_aged: epoch_state.eligible_root(),
             pol_epoch_nonce: epoch_state.nonce,
-            message_quota: self.encapsulations_per_message(),
+            message_quota: self.data_message_quotas.leadership(),
             lottery_0: epoch_state.lottery_0,
             lottery_1: epoch_state.lottery_1,
             pol_window_first_slot: epoch_slots.start().into_inner(),
@@ -319,19 +315,10 @@ impl RewardsParameters {
 
     /// The epoch's proof of work public inputs: the threshold the chain fixed
     /// for this epoch, and `Q_W = ß_max`, so one solution buys one message.
-    ///
-    /// `Q_W` is `ß_max` alone, unlike the leadership quota, which the spec
-    /// defines as `ß_D + ß_D · R_D`. Every `PoQ` carries the `PoW` inputs as
-    /// public inputs whichever branch it proves, so a verifier that computed
-    /// this differently from the provers would reject every proof — including
-    /// core-branch activity proofs — wherever the replication factor is
-    /// non-zero.
-    fn pow_inputs(&self, epoch_state: &EpochState) -> PowInputs {
-        let pow_quota = Quota::try_new(self.num_blend_layers.get())
-            .expect("PoW Quota must fit within the width the `PoQ` circuit allows.");
+    const fn pow_inputs(&self, epoch_state: &EpochState) -> PowInputs {
         PowInputs {
             pow_blend_difficulty: epoch_state.blend_pow_difficulty,
-            pow_quota,
+            pow_quota: self.data_message_quotas.pow(),
         }
     }
 }
@@ -366,15 +353,15 @@ mod tests {
 
     fn create_blend_rewards_params(
         rounds_per_epoch: u64,
-        minimum_network_size: u64,
+        minimum_network_size: usize,
     ) -> RewardsParameters {
         RewardsParameters {
-            rounds_per_epoch: rounds_per_epoch.try_into().unwrap(),
-            message_frequency_per_round: PositiveRatio::new(1, NonZeroU32::MIN).unwrap(),
+            rounds_per_epoch: RoundCount::new(rounds_per_epoch.try_into().unwrap()),
+            message_frequency_per_round: PositiveU32Ratio::new(1, NonZeroU32::MIN).unwrap(),
             cover_replication_factor: 0,
-            num_blend_layers: NonZeroU64::new(3).unwrap(),
+            num_blend_layers: NonZeroUsize::new(3).unwrap(),
             minimum_network_size: minimum_network_size.try_into().unwrap(),
-            data_replication_factor: 0,
+            data_message_quotas: DataMessageQuotas::new(NonZeroUsize::new(3).unwrap(), 0).unwrap(),
             activity_threshold_sensitivity: 1,
         }
     }

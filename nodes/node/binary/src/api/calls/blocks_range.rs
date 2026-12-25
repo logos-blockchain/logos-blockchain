@@ -33,13 +33,7 @@ pub async fn stream(
     let ResolvedBlocksStreamWindow { slot_from, slot_to } =
         resolve_blocks_stream_window(&request, &chain_info)?;
 
-    let first_chunk_limit = NonZeroUsize::new(
-        request
-            .server_batch_size
-            .get()
-            .min(request.blocks_limit.get()),
-    )
-    .expect("chunk size min blocks limit should be non-zero");
+    let first_chunk_limit = request.server_batch_size.min(request.blocks_limit);
 
     let first_chunk = get_blocks_in_slot_range_with_snapshot(
         handle,
@@ -100,12 +94,12 @@ impl TryFrom<BlocksStreamQuery> for BlocksStreamRequest {
     // applying defaults where necessary.
     fn try_from(query: BlocksStreamQuery) -> Result<Self, Self::Error> {
         if let Some(blocks_limit) = query.blocks_limit
-            && blocks_limit.get() > MAX_BLOCKS_STREAM_BLOCKS
+            && blocks_limit > MAX_BLOCKS_STREAM_BLOCKS
         {
             return Err(BlocksStreamRequestError::BlocksLimitTooLarge(blocks_limit));
         }
         if let Some(server_batch_size) = query.server_batch_size
-            && server_batch_size.get() > MAX_BLOCKS_STREAM_CHUNK_SIZE
+            && server_batch_size > MAX_BLOCKS_STREAM_CHUNK_SIZE
         {
             return Err(BlocksStreamRequestError::ServerBatchSizeTooLarge(
                 server_batch_size,
@@ -114,15 +108,15 @@ impl TryFrom<BlocksStreamQuery> for BlocksStreamRequest {
 
         let blocks_limit = query.blocks_limit.unwrap_or_else(|| {
             if query.slot_from.is_some() && query.slot_to.is_some() {
-                NonZeroUsize::new(MAX_BLOCKS_STREAM_BLOCKS).unwrap()
+                MAX_BLOCKS_STREAM_BLOCKS
             } else {
-                NonZeroUsize::new(DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM).unwrap()
+                DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM
             }
         });
 
         let server_batch_size = query
             .server_batch_size
-            .unwrap_or(NonZeroUsize::new(DEFAULT_BLOCKS_STREAM_CHUNK_SIZE).unwrap());
+            .unwrap_or(DEFAULT_BLOCKS_STREAM_CHUNK_SIZE);
 
         if let (Some(slot_from), Some(slot_to)) = (query.slot_from, query.slot_to)
             && slot_from > slot_to
@@ -399,17 +393,11 @@ mod tests {
         })
         .expect("query without explicit range should parse");
 
-        assert_eq!(
-            request.blocks_limit,
-            NonZeroUsize::new(DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM).unwrap()
-        );
+        assert_eq!(request.blocks_limit, DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM);
         assert_eq!(request.slot_from, None);
         assert_eq!(request.slot_to, None);
         assert!(request.descending);
-        assert_eq!(
-            request.server_batch_size,
-            NonZeroUsize::new(DEFAULT_BLOCKS_STREAM_CHUNK_SIZE).unwrap()
-        );
+        assert_eq!(request.server_batch_size, DEFAULT_BLOCKS_STREAM_CHUNK_SIZE);
         assert!(!request.immutable_only);
     }
 
@@ -441,10 +429,7 @@ mod tests {
         })
         .expect("query with explicit slot range should parse");
 
-        assert_eq!(
-            request.blocks_limit,
-            NonZeroUsize::new(MAX_BLOCKS_STREAM_BLOCKS).unwrap()
-        );
+        assert_eq!(request.blocks_limit, MAX_BLOCKS_STREAM_BLOCKS);
         assert_eq!(request.slot_from, Some(10));
         assert_eq!(request.slot_to, Some(20));
         assert!(request.descending);

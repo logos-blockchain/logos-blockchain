@@ -1,5 +1,3 @@
-use std::num::NonZeroU64;
-
 use lb_config::preparation::PreparedNetwork;
 use lb_libp2p::identity::{Keypair, ed25519};
 use testing_framework_core::scenario::DynError;
@@ -63,18 +61,12 @@ fn shared_inputs(
         .as_ref()
         .map(|genesis| deployment_settings_for_topology(genesis, config));
     let deployment_yaml = settings.as_ref().map(serde_yaml::to_string).transpose()?;
-    let slots_per_epoch = settings
-        .as_ref()
-        .map(|settings| {
-            NonZeroU64::new(
-                settings
-                    .genesis_era_parameters()
-                    .cryptarchia
-                    .slots_per_epoch(),
-            )
-            .ok_or("shared deployment has zero slots per epoch")
-        })
-        .transpose()?;
+    let slots_per_epoch = settings.as_ref().map(|settings| {
+        settings
+            .genesis_era_parameters()
+            .cryptarchia
+            .slots_per_epoch()
+    });
 
     Ok(SharedDeployment::from_parts(
         deployment_yaml,
@@ -179,7 +171,7 @@ mod tests {
                 expected.public().into()
             );
             assert_eq!(
-                shared.slots_per_epoch().unwrap().get(),
+                shared.slots_per_epoch().unwrap(),
                 config
                     .deployment
                     .genesis_era_parameters()

@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use lb_blend_primitives::time::RoundCount;
 use lb_common_http_client::Slot;
 use lb_key_management_system_service::keys::ZkPublicKey;
 use lb_node::config::{RunConfig, deployment::era::ruleset::v1::cryptarchia::EpochConfig};
@@ -14,7 +15,7 @@ use lb_testing_framework::{
     record_system_monitor_event, register_system_monitor_output_file,
     unregister_system_monitor_output_file,
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use lb_wallet::SPEND_ROOT_DEPTH;
 use reqwest::Url;
 use tempfile::TempDir;
@@ -196,7 +197,7 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
             parameters.time.slot_duration_in_seconds = NonZero::new(2).expect("nonzero");
             parameters.cryptarchia.security_param = NonZero::new(3).expect("nonzero");
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 2.try_into().expect("nonzero"))
+                NonNegativeU32Ratio::new(1, 2.try_into().expect("nonzero"))
                     .try_into()
                     .expect("1/2 is a valid slot activation coefficient");
             // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
@@ -212,8 +213,9 @@ fn fast_chain_config(mut config: RunConfig) -> RunConfig {
                 .core
                 .scheduler
                 .delayer
-                .maximum_release_delay_in_rounds = 1.try_into().expect("nonzero");
-            parameters.blend.common.network_absorption_in_rounds = 1.try_into().expect("nonzero");
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().expect("nonzero"));
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(1.try_into().expect("nonzero"));
             parameters.cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: 7.try_into().expect("nonzero"),
                 epoch_period_nonce_buffer: 3.try_into().expect("nonzero"),

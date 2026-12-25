@@ -23,8 +23,9 @@ pub fn create_epoch_state(
 ) -> EpochState {
     let entries: HashMap<DeclarationId, Declaration> = provider_ids
         .iter()
+        .zip((0..=u8::MAX).cycle())
         .enumerate()
-        .map(|(i, provider_id)| {
+        .map(|(i, (provider_id, id_byte))| {
             let declaration = Declaration {
                 service_type,
                 provider_id: *provider_id,
@@ -39,7 +40,7 @@ pub fn create_epoch_state(
                 withdraw_at: None,
                 nonce: lb_core::sdp::Nonce::new(0.into(), 0),
             };
-            (DeclarationId([i as u8; 32]), declaration)
+            (DeclarationId([id_byte; 32]), declaration)
         })
         .collect();
 

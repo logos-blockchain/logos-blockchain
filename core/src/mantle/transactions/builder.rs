@@ -37,6 +37,13 @@ pub enum TxBuilderError {
     GasOverflow(#[from] GasOverflow),
     #[error("Funded transaction has negative net balance: {net_balance}")]
     NegativeNetBalance { net_balance: i128 },
+    #[error(
+        "Funded transaction's net balance {net_balance} exceeds the largest fee, {}",
+        Value::MAX
+    )]
+    NetBalanceAboveMaxValue { net_balance: i128 },
+    #[error("Change {change} exceeds the largest note value, {}", Value::MAX)]
+    ChangeAboveMaxValue { change: i128 },
     #[error("The funding transfer creates notes but spends none")]
     FundingWithoutInputs,
 }
@@ -218,7 +225,11 @@ impl MantleTxBuilder {
                 Ok(None)
             }
             Ordering::Equal | Ordering::Greater => {
-                let change = u64::try_from(available_change).expect("change must fit in u64");
+                let change = Value::try_from(available_change).map_err(|_| {
+                    TxBuilderError::ChangeAboveMaxValue {
+                        change: available_change,
+                    }
+                })?;
                 let tx_with_change =
                     self.add_ledger_output(Note::new(change, change_nonce, change_pk))?;
 
@@ -257,10 +268,18 @@ impl MantleTxBuilder {
     /// transfer). `Transfer` ops pushed directly carry note ids whose values
     /// are unknown to the builder and are not priced.
     pub fn tx_fee(&self) -> Result<GasCost, TxBuilderError> {
+        self.net_balance_value().map(GasCost::new)
+    }
+
+    /// The net balance as a token amount: the funding Transfer's excess
+    /// value, which the transaction pays as its fee.
+    fn net_balance_value(&self) -> Result<Value, TxBuilderError> {
         let net_balance = self.net_balance();
-        u64::try_from(net_balance)
-            .map(GasCost::new)
-            .map_err(|_| TxBuilderError::NegativeNetBalance { net_balance })
+        if net_balance < 0 {
+            return Err(TxBuilderError::NegativeNetBalance { net_balance });
+        }
+        Value::try_from(net_balance)
+            .map_err(|_| TxBuilderError::NetBalanceAboveMaxValue { net_balance })
     }
 
     /// Predicts the minimum gas cost of the transaction once signed.
@@ -399,9 +418,7 @@ impl MantleTxBuilder {
         if self.funding_inputs.is_empty() && !self.funding_outputs.is_empty() {
             return Err(TxBuilderError::FundingWithoutInputs);
         }
-        let net_balance = self.net_balance();
-        let excess_value = Value::try_from(net_balance)
-            .map_err(|_| TxBuilderError::NegativeNetBalance { net_balance })?;
+        let excess_value = self.net_balance_value()?;
         self.ops_with_funding(fork_digest, excess_value)
     }
 

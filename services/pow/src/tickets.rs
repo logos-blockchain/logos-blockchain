@@ -35,6 +35,7 @@ use lb_groth16::fr_from_mod_bytes;
 use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_ledger::LedgerState;
 use lb_log_targets::pow;
+use lb_utils::num::LosslessFrom as _;
 use rand::RngExt as _;
 use rayon::ThreadPool;
 use serde::{Deserialize, Serialize};
@@ -242,9 +243,7 @@ fn block_ticket_limit(reward_pool: Value, epoch_reward: Value, outstanding: usiz
     let Some(claims_affordable) = reward_pool.checked_div(epoch_reward) else {
         return 0;
     };
-    usize::try_from(claims_affordable)
-        .unwrap_or(usize::MAX)
-        .saturating_sub(outstanding)
+    usize::lossless_from(claims_affordable).saturating_sub(outstanding)
 }
 
 /// Enriches a raw processed-block event with its epoch and ledger state.
