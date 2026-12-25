@@ -95,12 +95,12 @@ mod tests {
     use lb_cryptarchia_engine::SlotActivationCoeff;
     use lb_groth16::ModulusShift;
     use lb_pow_service::single_claim_tx_size;
-    use lb_utils::math::NonNegativeU32Ratio;
+    use lb_utils::math::{NonNegativeU32Ratio, ProperU32Fraction};
 
     use super::{
         DerivedParameters, Parameters,
         blend::{MinimumNetworkSize, TargetPeeringDegree},
-        cryptarchia::LearningRate,
+        cryptarchia::{LearningRate, MaxGasPerBlock},
     };
     use crate::config::{DeploymentSettings, deployment::InvalidDeployment};
 
@@ -209,6 +209,15 @@ mod tests {
             })
             .unwrap();
         }
+        // A block may consume 2^61 gas at a base fee adjustment rate of 1/8:
+        // 2^64.
+        validate(|parameters| {
+            parameters.cryptarchia.execution_market.max_gas_per_block =
+                MaxGasPerBlock::new(1 << 61).unwrap();
+            parameters.cryptarchia.execution_market.fee_adjustment_rate =
+                ProperU32Fraction::new(1, NonZeroU32::new(8).unwrap()).unwrap();
+        })
+        .unwrap();
         // An Operation may cost as much as a block consumes.
         validate(|parameters| {
             let max_gas_per_block = parameters.cryptarchia.execution_market.max_gas_per_block;
@@ -403,6 +412,23 @@ mod tests {
         });
         assert!(
             reason.contains("The execution gas of an SDP activity"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn a_block_gas_limit_times_the_fee_rate_denominator_above_2_to_the_64_is_refused() {
+        let reason = rejection(|parameters| {
+            parameters.cryptarchia.execution_market.max_gas_per_block =
+                MaxGasPerBlock::new((1 << 61) + 1).unwrap();
+            parameters.cryptarchia.execution_market.fee_adjustment_rate =
+                ProperU32Fraction::new(1, NonZeroU32::new(8).unwrap()).unwrap();
+        });
+        assert!(
+            reason.contains(
+                "The execution gas a block may consume, 2305843009213693953, times the \
+                 denominator of the base fee adjustment rate, 8, exceeds 2^64"
+            ),
             "{reason}"
         );
     }

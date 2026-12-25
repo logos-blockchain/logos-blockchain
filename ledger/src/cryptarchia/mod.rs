@@ -452,11 +452,17 @@ impl LedgerState {
         market: &ExecutionMarketConfig,
     ) -> Self {
         // First update the `average_execution_gas`:
-        // `G_avg[s] = (1 - q)·G[s] + q·G_avg[s - 1]`.
+        // `G_avg[s] = (1 - q)·G[s] + q·min(G_avg[s - 1], G_max)`, with the
+        // `G_max` of the era of the block, so that an era that lowers
+        // `max_gas_per_block` does not read an average carried from before.
         let (q_numerator, q_denominator) = ratio_parts(market.ema_smoothing_factor);
+        let previous_average = self
+            .average_execution_gas
+            .into_inner()
+            .min(u64::from(market.max_gas_per_block));
         let avg_numerator = (q_denominator.get() - q_numerator)
             * u128::from(block_execution_gas_consumed.into_inner())
-            + q_numerator * u128::from(self.average_execution_gas.into_inner());
+            + q_numerator * u128::from(previous_average);
         let new_average_execution_gas: Gas = average_value(avg_numerator / q_denominator).into();
 
         // Then update the `execution_base_fee` using the new average:
@@ -2911,6 +2917,27 @@ pub mod tests {
         assert_eq!(
             (ledger.execution_base_fee, ledger.average_execution_gas),
             (30_362.into(), 1_720_000.into())
+        );
+    }
+
+    #[test]
+    fn execution_market_caps_the_previous_average_at_the_gas_limit() {
+        // An era that lowers `max_gas_per_block` to 1_000_000 below an average
+        // of 3_000_000 carried from the era before.
+        let market = ExecutionMarketConfig {
+            max_gas_per_block: crate::config::MaxGasPerBlock::new(1_000_000).unwrap(),
+            ..config().execution_market
+        };
+        let mut ledger = LedgerState::from_notes([], &config(), &genesis_parameters());
+        ledger.execution_base_fee = 10_000.into();
+        ledger.average_execution_gas = 3_000_000.into();
+
+        // G_avg = (1_000_000 + 9*1_000_000)/10 = 1_000_000
+        // price = ceil(10_000 * (7*500_000 + 1_000_000) / (8*500_000)) = 11_250
+        ledger = ledger.update_execution_market(1_000_000.into(), &market);
+        assert_eq!(
+            (ledger.execution_base_fee, ledger.average_execution_gas),
+            (11_250.into(), 1_000_000.into())
         );
     }
 
