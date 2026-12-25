@@ -13,7 +13,7 @@ use lb_binary_codec::{
 use lb_blend_primitives::time::RoundCount;
 use lb_chain_service::{ConsensusMsg, CryptarchiaInfo, PhaseTag, Query, Slot, State};
 use lb_core::{
-    block::{BlockTransactions, UncleHeaders},
+    block::{BlockTransactions, Uncles},
     era::{AcceptedForkDigests, ForkFingerprint},
     events::{BlockEvent, Event},
     mantle::{
@@ -926,7 +926,7 @@ fn create_block(parent: HeaderId, slot: u64) -> Block<TestTx> {
         parent,
         Slot::new(slot),
         ForkFingerprint::new([0; 2]),
-        UncleHeaders::empty(),
+        Uncles::empty(),
         Groth16LeaderProof::genesis(),
         BlockTransactions::empty(),
         usize::MAX,
@@ -1223,7 +1223,7 @@ fn ledger_config() -> lb_ledger::Config {
         5.try_into().unwrap(),
         lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
         PositiveU32Ratio::ONE,
-        12,
+        NonZeroU32::new(12).unwrap(),
         4,
     )
     .unwrap();

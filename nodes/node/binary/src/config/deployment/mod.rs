@@ -379,6 +379,7 @@ mod tests {
     use core::num::NonZero;
     use std::collections::{BTreeMap, BTreeSet};
 
+    use lb_blend::primitives::time::RoundCount;
     use lb_chain_service::TipEra;
     use lb_core::era::{AcceptedForkDigests, ForkDigest};
     use lb_time::{Epoch, Era, Slot, era::EpochLength as _};
@@ -446,7 +447,11 @@ mod tests {
                 NonNegativeU32Ratio::new(1, NonZero::new(2).unwrap())
                     .try_into()
                     .unwrap();
-            cryptarchia.uncle_reference_window_in_block = 1;
+            // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
+            // Lottery Constants Finalization phase.
+            cryptarchia.uncle_reference_window_in_block = NonZero::new(2).unwrap();
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(NonZero::new(1).unwrap());
             cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: NonZero::new(1).unwrap(),
                 epoch_period_nonce_buffer: NonZero::new(1).unwrap(),
@@ -458,6 +463,35 @@ mod tests {
             (10, short_epochs.clone()),
             (third_era_epoch, short_epochs),
         ])
+    }
+
+    /// The leader takes `T_M` in each era from that era's Blend record.
+    #[test]
+    fn the_leader_reads_the_message_traversal_time_of_each_era() {
+        let traversal = |ruleset: &EraRuleset| {
+            let EraRuleset::V1(parameters) = ruleset;
+            parameters.blend.message_traversal_rounds()
+        };
+        let genesis = ruleset(|_| ());
+        let slower = ruleset(|parameters| {
+            let delayer = &mut parameters.blend.core.scheduler.delayer;
+            delayer.maximum_release_delay_in_rounds = RoundCount::new(
+                NonZero::new(delayer.maximum_release_delay_in_rounds.get() + 1).unwrap(),
+            );
+        });
+        assert_ne!(traversal(&genesis), traversal(&slower));
+        let deployment = deployment([(0, genesis.clone()), (10, slower.clone())]).unwrap();
+
+        let per_era =
+            crate::config::cryptarchia::message_traversal_per_era(deployment.era_schedule());
+
+        assert_eq!(
+            per_era
+                .iter()
+                .map(|era| *era.parameters)
+                .collect::<Vec<_>>(),
+            [traversal(&genesis), traversal(&slower)]
+        );
     }
 
     #[test]

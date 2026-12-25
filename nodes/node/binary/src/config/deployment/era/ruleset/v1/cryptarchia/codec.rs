@@ -23,7 +23,7 @@ pub fn fixture_settings() -> Settings {
         security_param: NonZeroU32::new(15).unwrap(),
         slot_activation_coeff: SlotActivationCoeff::new(16, NonZeroU32::new(17).unwrap()).unwrap(),
         learning_rate: fixture_learning_rate(),
-        uncle_reference_window_in_block: 19,
+        uncle_reference_window_in_block: NonZeroU32::new(19).unwrap(),
         max_uncles: 24,
         max_transactions: NonZero::new(52).unwrap(),
         max_transactions_size: 71,

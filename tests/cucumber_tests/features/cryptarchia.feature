@@ -83,6 +83,8 @@ Feature: Cryptarchia
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "1"
     And I have deployment config override "eras.0.cryptarchia.slot_activation_coeff.numerator" as "6"
     And I have user config override "cryptarchia.service.bootstrap.offline_grace_period.grace_period" as "seconds(0)"
+    And I have deployment config override "eras.0.blend.common.num_blend_layers" as "1"
+    And I have deployment config override "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds" as "1"
     And I start nodes with wallet resources:
       | node_name | account_index | wallet_name | connected_to |
       | NODE_A    | 1             | WALLET_A    |              |

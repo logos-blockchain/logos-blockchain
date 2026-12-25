@@ -405,8 +405,11 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
                 NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(1.try_into().unwrap());
+            // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
+            // Lottery Constants Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
             parameters.cryptarchia.epoch_config = EpochConfig {
                 epoch_stake_distribution_stabilization: 1.try_into().unwrap(),
                 epoch_period_nonce_buffer: 1.try_into().unwrap(),
@@ -433,4 +436,14 @@ fn patch_sdp_manual_cluster_config(mut config: RunConfig) -> RunConfig {
         .expect("The changed deployment must be valid.");
 
     config
+}
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = patch_sdp_manual_cluster_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window("sdp_ops", &config);
 }

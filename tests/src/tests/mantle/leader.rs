@@ -3,6 +3,7 @@ use std::{num::NonZero, path::PathBuf, time::Duration};
 use lb_api_common::bodies::wallet::{
     balance::WalletBalanceResponseBody, transfer_funds::WalletTransferFundsRequestBody,
 };
+use lb_blend_primitives::time::RoundCount;
 use lb_config::consensus::LEPTA_PER_LOGOS;
 use lb_groth16::fr_to_bytes;
 use lb_key_management_system_service::keys::ZkPublicKey;
@@ -133,8 +134,18 @@ fn test_config(mut config: RunConfig, leader_funding_pk: ZkPublicKey) -> RunConf
                 NonNegativeU32Ratio::new(1, 2.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            parameters.blend.common.num_blend_layers = 1.try_into().unwrap();
+            parameters
+                .blend
+                .core
+                .scheduler
+                .delayer
+                .maximum_release_delay_in_rounds = RoundCount::new(1.try_into().unwrap());
+            parameters.blend.common.network_absorption_in_rounds =
+                RoundCount::new(1.try_into().unwrap());
+            // 4 slots: above `T_M = 1 · (1 + 1) + 1 = 3`, and within the 4-slot
+            // Lottery Constants Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
         })
         .expect("The changed deployment must be valid.");
     config.user.cryptarchia.leader.wallet.funding_pk = leader_funding_pk;
@@ -191,4 +202,15 @@ fn leader_funding_wallet_config() -> (WalletConfig, ZkPublicKey, ZkPublicKey) {
         .collect();
 
     (WalletConfig::new(accounts), funding_pk, payer_pk)
+}
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = test_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+        leader_funding_wallet_config().1,
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window("leader", &config);
 }

@@ -159,9 +159,11 @@ impl ManualNodeConfigOverrides {
                     cryptarchia.security_param = security_param;
                     // A lower `k` narrows the widest uncle reference window the
                     // era allows.
-                    cryptarchia.uncle_reference_window_in_block = cryptarchia
-                        .uncle_reference_window_in_block
-                        .min(cryptarchia.widest_uncle_reference_window());
+                    cryptarchia.uncle_reference_window_in_block =
+                        cryptarchia.uncle_reference_window_in_block.min(
+                            core::num::NonZeroU32::new(cryptarchia.widest_uncle_reference_window())
+                                .unwrap_or(core::num::NonZeroU32::MIN),
+                        );
                 })
                 .expect("The changed deployment must be valid.");
         }

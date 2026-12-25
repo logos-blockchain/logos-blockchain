@@ -100,8 +100,9 @@ fn snapshot(backlog_size: usize) -> Snapshot {
     let state = ledger.state(&lib).unwrap().clone();
     LibState {
         lib,
-        state,
         info: 0,
+        base: lib,
+        base_state: state,
     }
 }
 
@@ -110,8 +111,9 @@ fn repeated_snapshots(backlog_size: usize) -> Vec<Snapshot> {
     (1..=REPEATED_LIB_ADVANCEMENTS)
         .map(|advancement| Snapshot {
             lib: [advancement; 32],
-            state: base.state.clone(),
             info: advancement,
+            base: base.base,
+            base_state: base.base_state.clone(),
         })
         .collect()
 }
@@ -173,7 +175,7 @@ fn config() -> Config {
         NonZero::new(1).unwrap(),
         lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
         PositiveU32Ratio::ONE,
-        12,
+        NonZero::new(12).unwrap(),
         4,
     )
     .unwrap();

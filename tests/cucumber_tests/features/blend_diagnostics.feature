@@ -52,7 +52,7 @@ Feature: Blend diagnostics
     And the cluster uses SDP funding of 10000000 per provider split across 5 notes
 
     And the cluster uses cryptarchia security parameter <k>
-    # W is the widest that k allows, floor(0.6k), to reduce pruning-related instability while retaining uncle activity.
+    # W is floor(0.6k), to reduce pruning-related instability while retaining uncle activity.
     And I have deployment config override "eras.0.cryptarchia.uncle_reference_window_in_block" as "<uncle_window>"
     And I have deployment config override "eras.0.time.slot_duration_in_seconds" as "1"
     And I have deployment config override "eras.0.cryptarchia.epoch_config.epoch_stake_distribution_stabilization" as "<p1>"

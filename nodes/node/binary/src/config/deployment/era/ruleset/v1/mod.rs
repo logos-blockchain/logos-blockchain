@@ -3,7 +3,7 @@ use core::time::Duration;
 use lb_ledger::mantle::sdp::rewards::blend::RewardsParameters;
 use serde::{Deserialize, Serialize};
 
-use crate::config::deployment::InvalidDeployment;
+use crate::config::deployment::{InvalidDeployment, ensure};
 
 pub mod blend;
 pub mod cryptarchia;
@@ -44,6 +44,18 @@ impl Parameters {
             self.time.slot_duration_in_seconds,
         )?;
         self.mempool.validate()?;
+
+        // Uncle selection waits `T_M` slots for a candidate, so a window of at
+        // most `T_M` slots holds none. A Blend round
+        // lasts a slot (`blend_round_duration`), so `T_M` in rounds is `T_M` in
+        // slots.
+        let window = self.cryptarchia.uncle_reference_window_in_slot();
+        let message_traversal = self.blend.message_traversal_rounds();
+        ensure!(
+            window > message_traversal,
+            "The uncle reference window of {window} slots is not longer than the message \
+             traversal time T_M, {message_traversal} slots."
+        );
         Ok(DerivedParameters {
             blend,
             blend_payload_body_size,
@@ -138,14 +150,14 @@ mod tests {
         let cryptarchia = &mut parameters.cryptarchia;
         cryptarchia.security_param = NonZero::new(security_param).unwrap();
         cryptarchia.slot_activation_coeff = coeff(1, f_inverse);
-        cryptarchia.uncle_reference_window_in_block = window;
+        cryptarchia.uncle_reference_window_in_block = NonZero::new(window).unwrap();
         parameters
     }
 
     /// The default parameters with `k`, `f = 1/f_inverse` and every epoch
-    /// phase replaced, and a `W` of 0.
+    /// phase replaced, and a `W` of 1.
     fn parameters_with_epoch(security_param: u32, f_inverse: u32, phases: [u8; 3]) -> Parameters {
-        let mut parameters = parameters_with(security_param, f_inverse, 0);
+        let mut parameters = parameters_with(security_param, f_inverse, 1);
         let epoch_config = &mut parameters.cryptarchia.epoch_config;
         let [stabilization, buffer, nonce_stabilization] =
             phases.map(|phase| NonZero::new(phase).unwrap());
@@ -190,9 +202,16 @@ mod tests {
 
     #[test]
     fn values_at_the_bounds_are_accepted() {
+        // k = 30 and f = 1/30: the Lottery Constants Finalization phase is
+        // 4 · 900 = 3,600 slots, which 120 blocks span.
         validate(|parameters| {
-            parameters.cryptarchia.security_param = NonZero::new(30).unwrap();
-            parameters.cryptarchia.uncle_reference_window_in_block = 18;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(120).unwrap();
+        })
+        .unwrap();
+        // At f = 1/6, one block spans 6 slots, one more than `T_M`.
+        validate(|parameters| {
+            parameters.cryptarchia.slot_activation_coeff = coeff(1, 6);
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(1).unwrap();
         })
         .unwrap();
         // The largest `f` of a denominator of 1000 below `1 - 1/e`.
@@ -215,17 +234,17 @@ mod tests {
             parameters.cryptarchia.gas_profile.sdp_active = Gas::from(max_gas_per_block);
         })
         .unwrap();
-        // 1,373 bytes with 4 uncles, then 16 per transaction: 65,533 bytes.
+        // 437 bytes with 4 uncles, then 16 per transaction: 65,525 bytes.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions = NonZero::new(4_010).unwrap();
+            parameters.cryptarchia.max_transactions = NonZero::new(4_068).unwrap();
         })
         .unwrap();
-        // 1,373 bytes with 4 uncles besides the transactions, in a response
+        // 437 bytes with 4 uncles besides the transactions, in a response
         // framed by 1 more: 16 MiB.
         validate(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_842;
+            parameters.cryptarchia.max_transactions_size = 16_776_778;
         })
         .unwrap();
         // A block may hold a PoW reward claim and nothing more.
@@ -235,9 +254,11 @@ mod tests {
         })
         .unwrap();
         // 9,000 rounds shared by 2 nodes, 233 blending operations per message:
-        // 1,048,500 of the 1,048,575 a `Quota` holds.
+        // 1,048,500 of the 1,048,575 a `Quota` holds. `T_M` is then 699 slots,
+        // within the 3,600 that 120 blocks span.
         validate(|parameters| {
             parameters.blend.common.num_blend_layers = NonZero::new(233).unwrap();
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(120).unwrap();
         })
         .unwrap();
         // At a peering degree of 4, `⌊2V/3⌋` reaches 5.
@@ -246,10 +267,9 @@ mod tests {
             parameters.blend.core.verification_rate_per_second = NonZero::new(8).unwrap();
         })
         .unwrap();
-        // k = 10 and f = 1/20: s = 600 slots, a fifth of which is 120 slots, 6
-        // blocks of the next era at its f of 1/20.
-        parameters_with(30, 20, 6)
-            .validate(Some(&parameters_with(10, 20, 6)))
+        // The previous era's phase is 2,400 slots, which 120 blocks span.
+        parameters_with(60, 20, 120)
+            .validate(Some(&parameters_with(30, 20, 12)))
             .unwrap();
         // p/2^237 = 99,106, the smallest base difficulty of at least 2^16.
         validate(|parameters| {
@@ -326,52 +346,34 @@ mod tests {
             .unwrap();
     }
 
-    /// `⌊3k/5⌋`, up to the widest `k`, whose `3k` overflows a `u32`.
     #[test]
-    fn the_widest_uncle_reference_window_is_three_fifths_of_k_rounded_down() {
-        for (security_param, widest) in [
-            (1, 0),
-            (2, 1),
-            (3, 1),
-            (4, 2),
-            (5, 3),
-            (10, 6),
-            (30, 18),
-            (120, 72),
-            (u32::MAX, 2_576_980_377),
-        ] {
-            let mut parameters = parameters();
-            parameters.cryptarchia.security_param = NonZero::new(security_param).unwrap();
-            assert_eq!(
-                parameters.cryptarchia.widest_uncle_reference_window(),
-                widest,
-                "k = {security_param}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_uncle_reference_window_wider_than_three_fifths_of_k_is_refused() {
+    fn an_uncle_reference_window_beyond_the_lottery_constants_finalization_phase_is_refused() {
+        // 121 blocks span 3,630 slots at f = 1/30.
         let reason = rejection(|parameters| {
-            parameters.cryptarchia.security_param = NonZero::new(30).unwrap();
-            parameters.cryptarchia.uncle_reference_window_in_block = 19;
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(121).unwrap();
         });
-        assert!(reason.contains("of 19 blocks is wider than"), "{reason}");
+        assert!(
+            reason.contains(
+                "window of 3630 slots is longer than the era's Lottery Constants Finalization \
+                 phase, 3600 slots"
+            ),
+            "{reason}"
+        );
     }
 
     #[test]
-    fn an_uncle_reference_window_wider_than_a_fifth_of_the_previous_finalization_window_is_refused()
-    {
-        // k = 10 and f = 1/20: s = 600 slots, a fifth of which is 120 slots, 6
-        // blocks of the next era at its f of 1/20. Its 7 blocks span 140.
-        let reason = parameters_with(30, 20, 7)
-            .validate(Some(&parameters_with(10, 20, 6)))
+    fn an_uncle_reference_window_beyond_the_previous_lottery_constants_finalization_phase_is_refused()
+     {
+        // Within the era's own phase of 4,800 slots, but not the previous
+        // era's.
+        let reason = parameters_with(60, 20, 121)
+            .validate(Some(&parameters_with(30, 20, 12)))
             .unwrap_err()
             .to_string();
         assert!(
             reason.contains(
-                "window of 140 slots is wider than a fifth of the previous era's finalization \
-                 window, 600 slots"
+                "window of 2420 slots is longer than the previous era's Lottery Constants \
+                 Finalization phase, 2400 slots"
             ),
             "{reason}"
         );
@@ -379,19 +381,59 @@ mod tests {
 
     #[test]
     fn the_same_uncle_reference_window_is_refused_at_a_lower_f() {
-        // The 6 blocks that span a fifth of the previous era's 600 slots at an
-        // f of 1/20 span 240 at the next era's f of 1/40.
-        let reason = parameters_with(30, 40, 6)
-            .validate(Some(&parameters_with(10, 20, 6)))
+        // 61 blocks span 1,220 slots at f = 1/20, but 2,440 at f = 1/40.
+        parameters_with(30, 20, 61)
+            .validate(Some(&parameters_with(30, 20, 12)))
+            .unwrap();
+        let reason = parameters_with(30, 40, 61)
+            .validate(Some(&parameters_with(30, 20, 12)))
             .unwrap_err()
             .to_string();
         assert!(
+            reason.contains("window of 2440 slots is longer than the previous era's"),
+            "{reason}"
+        );
+    }
+
+    #[test]
+    fn an_uncle_reference_window_within_the_message_traversal_time_is_refused() {
+        // `T_M = 1 · (2 + 1) + 2 = 5`, and one block spans 5 slots at f = 1/5.
+        let reason = rejection(|parameters| {
+            parameters.cryptarchia.slot_activation_coeff = coeff(1, 5);
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(1).unwrap();
+        });
+        assert!(
             reason.contains(
-                "window of 240 slots is wider than a fifth of the previous era's finalization \
-                 window, 600 slots"
+                "window of 5 slots is not longer than the message traversal time T_M, 5 slots"
             ),
             "{reason}"
         );
+    }
+
+    /// `W` is at least 1 by its type, so a record with `W = 0` does not parse.
+    #[test]
+    fn a_zero_uncle_reference_window_is_refused() {
+        let with_window = |window: u32| {
+            let mut record = serde_yaml::to_value(parameters()).unwrap();
+            record["cryptarchia"]["uncle_reference_window_in_block"] = window.into();
+            serde_yaml::from_value::<Parameters>(record)
+        };
+        assert!(with_window(0).is_err());
+        assert!(with_window(1).is_ok());
+    }
+
+    #[test]
+    fn the_widest_uncle_reference_window_is_the_widest_accepted() {
+        for (numerator, denominator) in [(1, 20), (1, 30), (3, 40), (2, 7)] {
+            let mut parameters = parameters();
+            parameters.cryptarchia.slot_activation_coeff = coeff(numerator, denominator);
+            let widest = parameters.cryptarchia.widest_uncle_reference_window();
+            parameters.cryptarchia.uncle_reference_window_in_block = NonZero::new(widest).unwrap();
+            parameters.validate(None).unwrap();
+            parameters.cryptarchia.uncle_reference_window_in_block =
+                NonZero::new(widest + 1).unwrap();
+            parameters.validate(None).unwrap_err();
+        }
     }
 
     #[test]
@@ -409,27 +451,27 @@ mod tests {
 
     #[test]
     fn a_largest_proposal_beyond_a_blend_payload_is_refused() {
-        // 1,373 bytes with 4 uncles, then 16 per transaction: 65,549 bytes.
+        // 437 bytes with 4 uncles, then 16 per transaction: 65,541 bytes.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions = NonZero::new(4_011).unwrap();
+            parameters.cryptarchia.max_transactions = NonZero::new(4_069).unwrap();
         });
         assert!(
-            reason.contains("65549 bytes with 4 uncles and 4011 transactions"),
+            reason.contains("65541 bytes with 4 uncles and 4069 transactions"),
             "{reason}"
         );
     }
 
     #[test]
     fn a_largest_block_beyond_a_chain_sync_message_is_refused() {
-        // 1,373 bytes with 4 uncles besides the transactions, in a response
+        // 437 bytes with 4 uncles besides the transactions, in a response
         // framed by 1 more: 16 MiB and a byte.
         let reason = rejection(|parameters| {
             parameters.cryptarchia.max_uncles = 4;
-            parameters.cryptarchia.max_transactions_size = 16_775_843;
+            parameters.cryptarchia.max_transactions_size = 16_776_779;
         });
         assert!(
-            reason.contains("16777216 bytes with 4 uncles and 16775843 bytes of transactions"),
+            reason.contains("16777216 bytes with 4 uncles and 16776779 bytes of transactions"),
             "{reason}"
         );
     }

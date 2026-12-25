@@ -41,12 +41,14 @@ tracing               = { workspace = true }
 
 [dev-dependencies]
 lb-blend-primitives = { workspace = true }
+lb-chain-service    = { features = ["test-utils"], workspace = true }
 lb-core             = { workspace = true }
 lb-groth16          = { workspace = true }
 lb-network-service  = { workspace = true }
 lb-time             = { workspace = true }
 lb-utils            = { workspace = true }
 time                = { workspace = true }
+tokio               = { features = ["test-util"], workspace = true }
 
 [features]
 tokio-task-names = ["lb-utils/tokio-task-names"]

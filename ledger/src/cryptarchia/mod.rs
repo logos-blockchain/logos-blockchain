@@ -1278,6 +1278,13 @@ pub mod tests {
 
     #[must_use]
     pub fn config() -> Config {
+        config_with_window(NonZero::new(12).unwrap())
+    }
+
+    /// [`config`] with the uncle window `W = window`: at `f = 1/10`,
+    /// `10·window` slots.
+    #[must_use]
+    pub fn config_with_window(window: NonZero<u32>) -> Config {
         let mut service_params = std::collections::HashMap::new();
         service_params.insert(
             ServiceType::BlendNetwork,
@@ -1295,7 +1302,7 @@ pub mod tests {
             NonZero::new(1).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 10.try_into().unwrap()).unwrap(),
             PositiveU32Ratio::ONE,
-            12,
+            window,
             4,
         )
         .unwrap();
@@ -2454,7 +2461,7 @@ pub mod tests {
                 NonZero::new(4).unwrap(),
                 lb_cryptarchia_engine::SlotActivationCoeff::new(1, 5.try_into().unwrap()).unwrap(),
                 PositiveU32Ratio::new(1, 2.try_into().unwrap()).unwrap(),
-                12,
+                NonZero::new(12).unwrap(),
                 4,
             )
             .unwrap(),

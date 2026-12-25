@@ -7,6 +7,8 @@ use lb_binary_codec::canonical::{BinaryEncode, codec_fixtures};
 use lb_pol::LotteryConstants;
 use lb_utils::math::{NonNegativeU32Ratio, PositiveU32Ratio, ProperU32Fraction};
 
+use crate::{EraSchedule, Slot};
+
 /// `f`, the slot activation coefficient.
 ///
 /// Above 0, so that some slots are occupied, and below 1, so that the lottery's
@@ -131,8 +133,10 @@ pub struct Config {
     /// `β`, the learning rate of the total stake inference.
     stake_inference_learning_rate: PositiveU32Ratio,
     /// `W`, the width of the uncle reference window in expected
-    /// block-intervals.
-    uncle_reference_window_in_block: u32,
+    /// block-intervals. At least 1, so that `w(B) ≥ 1`: with `w(B) = 0`, rule
+    /// 7 of Block Header Validation would refuse every block, a child of the
+    /// LIB included, and fork pruning would prune the forks from the LIB.
+    uncle_reference_window_in_block: NonZero<u32>,
     /// The most uncles a block may reference.
     max_uncles: u8,
     /// `s = 3⌊k/f⌋`, which [`Config::new`] refuses to pass `u64::MAX`.
@@ -156,7 +160,7 @@ impl<'de> serde::Deserialize<'de> for Config {
             security_param: NonZeroU32,
             slot_activation_coeff: SlotActivationCoeff,
             stake_inference_learning_rate: PositiveU32Ratio,
-            uncle_reference_window_in_block: u32,
+            uncle_reference_window_in_block: NonZero<u32>,
             max_uncles: u8,
         }
 
@@ -181,7 +185,7 @@ impl Config {
         security_param: NonZeroU32,
         slot_activation_coeff: SlotActivationCoeff,
         stake_inference_learning_rate: PositiveU32Ratio,
-        uncle_reference_window_in_block: u32,
+        uncle_reference_window_in_block: NonZero<u32>,
         max_uncles: u8,
     ) -> Result<Self, InvalidConsensusConfig> {
         let slot_security_param = base_period_length(security_param, slot_activation_coeff)
@@ -222,15 +226,26 @@ impl Config {
     }
 
     /// `⌊W/f⌋`, the maximum number of slots by which the parent of a
-    /// referenced uncle may precede the block referencing it.
-    ///
-    /// Zero when `W` is zero, which disables uncle references.
+    /// referenced uncle may precede the block referencing it. At least `W`, as
+    /// `f < 1`.
     #[must_use]
     pub const fn uncle_reference_window_in_slot(&self) -> u64 {
         slots_for_blocks(
-            self.uncle_reference_window_in_block,
+            self.uncle_reference_window_in_block.get(),
             self.slot_activation_coeff,
         )
+    }
+
+    /// Whether `slots` is `W * f^-1` or more, compared without rounding.
+    #[must_use]
+    pub const fn reaches_uncle_reference_window(&self, slots: u64) -> bool {
+        let NonNegativeU32Ratio {
+            numerator,
+            denominator,
+        } = self.slot_activation_coeff.ratio();
+        let window_times_denominator =
+            self.uncle_reference_window_in_block.get() as u128 * denominator.get() as u128;
+        slots as u128 * numerator as u128 >= window_times_denominator
     }
 
     #[must_use]
@@ -331,6 +346,24 @@ const fn slots_for_blocks(num_blocks: u32, slot_activation_coeff: SlotActivation
     num_blocks as u64 * denominator.get() as u64 / numerator as u64
 }
 
+/// `w(B)` of a block `B` of `slot`: the largest uncle reference window, in
+/// slots, over the era of `slot` and every later era of `era_schedule`.
+/// `config` reads the consensus config of an era.
+#[must_use]
+pub fn widest_uncle_window<Parameters>(
+    era_schedule: &EraSchedule<Parameters>,
+    slot: Slot,
+    config: impl Fn(&Parameters) -> &Config,
+) -> u64 {
+    let first_slot = era_schedule.at_slot(slot).first_slot;
+    era_schedule
+        .iter()
+        .filter(|era| era.first_slot >= first_slot)
+        .map(|era| config(era.parameters).uncle_reference_window_in_slot())
+        .max()
+        .expect("The era of `slot` is in the schedule.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,8 +377,14 @@ mod tests {
 
     #[test]
     fn test_config() {
-        let config =
-            Config::new(NonZero::new(10).unwrap(), coeff(1, 5), LEARNING_RATE, 12, 4).unwrap();
+        let config = Config::new(
+            NonZero::new(10).unwrap(),
+            coeff(1, 5),
+            LEARNING_RATE,
+            NonZero::new(12).unwrap(),
+            4,
+        )
+        .unwrap();
         assert_eq!(config.security_param(), NonZero::new(10).unwrap());
         assert_eq!(config.base_period_length(), NonZero::new(50).unwrap());
         assert_eq!(config.slot_security_param(), NonZero::new(150).unwrap());
@@ -367,7 +406,7 @@ mod tests {
                 NonZero::new(security_param).unwrap(),
                 coeff(1, f_inverse),
                 LEARNING_RATE,
-                12,
+                NonZero::new(12).unwrap(),
                 4,
             )
             .unwrap();
@@ -388,7 +427,13 @@ mod tests {
     #[test]
     fn an_empty_genesis_density_window_is_refused() {
         assert_eq!(
-            Config::new(NonZero::new(1).unwrap(), coeff(1, 2), LEARNING_RATE, 0, 4),
+            Config::new(
+                NonZero::new(1).unwrap(),
+                coeff(1, 2),
+                LEARNING_RATE,
+                NonZero::new(12).unwrap(),
+                4
+            ),
             Err(InvalidConsensusConfig::EmptyGenesisDensityWindow {
                 security_param: NonZero::new(1).unwrap(),
                 slot_activation_coeff: coeff(1, 2),
@@ -405,14 +450,20 @@ mod tests {
             NonZero::new(3_570_783_445).unwrap(),
             coeff(1, 1_722_007_169),
             LEARNING_RATE,
-            0,
+            NonZero::new(12).unwrap(),
             4,
         )
         .unwrap();
         assert_eq!(config.slot_security_param().get(), u64::MAX);
 
         assert_eq!(
-            Config::new(NonZeroU32::MAX, coeff(1, u32::MAX), LEARNING_RATE, 0, 4),
+            Config::new(
+                NonZeroU32::MAX,
+                coeff(1, u32::MAX),
+                LEARNING_RATE,
+                NonZero::new(12).unwrap(),
+                4
+            ),
             Err(InvalidConsensusConfig::FinalizationWindowOverflow {
                 security_param: NonZeroU32::MAX,
                 slot_activation_coeff: coeff(1, u32::MAX),
@@ -451,12 +502,5 @@ mod tests {
             base_period_length(NonZeroU32::MAX, coeff(1, u32::MAX)).get(),
             u64::from(u32::MAX) * u64::from(u32::MAX)
         );
-    }
-
-    #[test]
-    fn test_zero_uncle_reference_window() {
-        let config =
-            Config::new(NonZero::new(10).unwrap(), coeff(1, 5), LEARNING_RATE, 0, 4).unwrap();
-        assert_eq!(config.uncle_reference_window_in_slot(), 0);
     }
 }

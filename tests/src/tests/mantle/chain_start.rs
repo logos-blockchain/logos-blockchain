@@ -110,10 +110,21 @@ fn test_config(mut config: RunConfig) -> RunConfig {
                 NonNegativeU32Ratio::new(1, 10.try_into().unwrap())
                     .try_into()
                     .unwrap();
-            // The widest uncle reference window k allows, ⌊0.6k⌋.
-            parameters.cryptarchia.uncle_reference_window_in_block = 1;
+            // `⌊W·f⁻¹⌋` slots above `T_M` and within the Lottery Constants
+            // Finalization phase.
+            parameters.cryptarchia.uncle_reference_window_in_block = 2.try_into().unwrap();
         })
         .expect("The changed deployment must be valid.");
 
     config
+}
+
+#[test]
+fn its_deployment_is_valid() {
+    let config = test_config(
+        logos_blockchain_tests::common::deployment_check::first_node_run_config(
+            lb_testing_framework::TopologyConfig::with_node_numbers(1),
+        ),
+    );
+    logos_blockchain_tests::common::deployment_check::print_uncle_window("chain_start", &config);
 }

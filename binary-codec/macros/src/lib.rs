@@ -56,12 +56,12 @@ pub fn derive_binary_encode(input: TokenStream) -> TokenStream {
 /// then takes that field's context and passes it down.
 ///
 /// ```ignore
-/// // Takes the context of `UncleHeaders`, a `u8`.
+/// // Takes the context of `Uncles`, a `u8`.
 /// #[derive(BinaryEncode, BinaryDecode)]
 /// struct Proposal {
 ///     header: Header,
 ///     #[context]
-///     uncle_headers: UncleHeaders,
+///     uncles: Uncles,
 ///     signature: Ed25519Signature,
 /// }
 /// ```

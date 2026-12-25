@@ -38,6 +38,8 @@ Feature: Mempool lifecycle
     And I have user config override "cryptarchia.service.bootstrap.prolonged_bootstrap_period" as "seconds(0)"
     And I have a cluster with capacity of 1 nodes
     And no nodes are declared as blend providers
+    And I have deployment config override "eras.0.blend.common.num_blend_layers" as "1"
+    And I have deployment config override "eras.0.blend.core.scheduler.delayer.maximum_release_delay_in_rounds" as "1"
     And I start nodes with wallet resources:
       | node_name | account_index | wallet_name | connected_to |
       | NODE_1    | 1             | WALLET_A    |              |

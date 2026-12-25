@@ -1,4 +1,5 @@
 pub mod chain;
+pub mod deployment_check;
 pub mod fee_spec;
 pub mod mantle_channel;
 pub mod mantle_inscription;

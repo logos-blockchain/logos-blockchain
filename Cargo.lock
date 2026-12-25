@@ -4423,6 +4423,7 @@ dependencies = [
  "logos-blockchain-time-service",
  "logos-blockchain-tracing",
  "logos-blockchain-utils",
+ "logos-blockchain-wallet",
  "overwatch",
  "rand 0.10.4",
  "serde",

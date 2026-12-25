@@ -1369,7 +1369,7 @@ mod tests {
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
             PositiveU32Ratio::ONE,
-            12,
+            NonZero::new(12).unwrap(),
             4,
         )
         .unwrap();
@@ -1478,7 +1478,7 @@ mod tests {
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
             PositiveU32Ratio::ONE,
-            12,
+            NonZero::new(12).unwrap(),
             4,
         )
         .unwrap();
@@ -1605,7 +1605,7 @@ mod tests {
             NonZero::new(5).unwrap(),
             lb_cryptarchia_engine::SlotActivationCoeff::new(1, 2.try_into().unwrap()).unwrap(),
             PositiveU32Ratio::ONE,
-            12,
+            NonZero::new(12).unwrap(),
             4,
         )
         .unwrap();

@@ -84,6 +84,10 @@ where
                         self.apply_block(*block, reply_channel);
                     }
                     ConsensusMsg::ChainSync(event) => reject_chain_sync_event(event).await,
+                    ConsensusMsg::MarkBroadcast {
+                        block,
+                        reply_channel,
+                    } => self.mark_broadcast(block, reply_channel),
                     ConsensusMsg::IbdCompleted => {
                         debug!(target: LOG_TARGET, "ignoring IbdCompleted: already in {:?} phase", self.phase);
                     }

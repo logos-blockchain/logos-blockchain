@@ -36,6 +36,7 @@ use lb_api_common::{
 pub use lb_chain_broadcast_service::BlockInfo;
 pub use lb_chain_service::{ChainServiceInfo, CryptarchiaInfo, PhaseTag, Slot, State};
 use lb_core::{
+    block::UncleReference,
     era::{ForkDigest, ForkFingerprint},
     header::{ContentId, HeaderId},
     mantle::{
@@ -83,7 +84,7 @@ pub struct ApiHeader {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ApiBlock {
     pub header: ApiHeader,
-    pub uncle_headers: Vec<ApiHeader>,
+    pub uncles: Vec<UncleReference>,
     pub transactions: Vec<SignedOps<Unverified, StandardMode>>,
 }
 
