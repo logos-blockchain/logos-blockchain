@@ -73,7 +73,7 @@ const EPOCH_PERIOD_NONCE_STABILIZATION: u8 = 4;
 // 600 slots, the widest the waiting phases allow.
 const FINALITY_WINDOW_IN_SLOTS: NonZeroU64 = NonZeroU64::new(599).unwrap();
 // `φ`: the value Finality Floor derives from `K`, `f` and `T_M = 3·(3 + 2) + 2
-// = 17` slots. The deployment's validation refuses any other value.
+// = 17` slots.
 const FINALITY_FLOOR_IN_SLOTS: u64 = 20;
 
 const SDP_INACTIVITY_PERIOD: NumberOfEpochs = NumberOfEpochs::new(2);

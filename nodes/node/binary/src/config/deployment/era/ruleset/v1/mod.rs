@@ -57,13 +57,6 @@ impl Parameters {
              traversal time T_M, {message_traversal} slots."
         );
 
-        let finality_floor = self.cryptarchia.finality_floor_in_slots;
-        ensure!(
-            self.cryptarchia
-                .finality_floor_is_derived(message_traversal),
-            "The finality floor of {finality_floor} slots is not the value that Finality Floor \
-             derives from the finality window, f and T_M."
-        );
         Ok(DerivedParameters {
             blend,
             blend_payload_body_size,
@@ -72,6 +65,9 @@ impl Parameters {
 
     /// `φ` as Finality Floor derives it from the era's `K`, `f` and `T_M`. A
     /// Blend round lasts a slot, so `T_M` in rounds is `T_M` in slots.
+    ///
+    /// A helper for a record's author. Validation does not call it, and
+    /// leaves `φ` to the record.
     #[must_use]
     pub fn derived_finality_floor(&self) -> u64 {
         self.cryptarchia
@@ -771,12 +767,17 @@ mod tests {
             cryptarchia::finality_floor(finality_window, f, message_traversal),
             finality_floor
         );
-        assert_only_floor_accepted(finality_window, f, message_traversal, finality_floor);
     }
 
-    /// A round lasts one slot, so `T_M` in rounds is `T_M` in slots.
+    /// `K` and `φ` of every shipped record, in slots.
+    const SHIPPED_FINALITY: (u64, u64) = (28_800, 783);
+
+    /// Each shipped record holds [`SHIPPED_FINALITY`], and its `φ` is the
+    /// value Finality Floor derives from its `K`, `f` and `T_M`. Validation
+    /// leaves `φ` to the record, so this test is what keeps the shipped `φ`
+    /// derived. A round lasts one slot, so `T_M` in rounds is `T_M` in slots.
     #[test]
-    fn each_shipped_finality_floor_follows_from_its_record() {
+    fn each_shipped_record_holds_the_pinned_finality_window_and_floor() {
         for (file, record) in shipped_records() {
             let NonNegativeU32Ratio {
                 numerator,
@@ -789,11 +790,15 @@ mod tests {
                 record.cryptarchia.finality_floor_in_slots,
             );
             assert_eq!(
+                (finality_window, finality_floor),
+                SHIPPED_FINALITY,
+                "{file}"
+            );
+            assert_eq!(
                 cryptarchia::finality_floor(finality_window, f, message_traversal),
                 finality_floor,
                 "{file}"
             );
-            assert_only_floor_accepted(finality_window, f, message_traversal, finality_floor);
         }
     }
 
@@ -850,40 +855,6 @@ mod tests {
                 thousandths * f64::from(u32::try_from(rate_den).unwrap()),
                 "{file}"
             );
-        }
-    }
-
-    /// Asserts that the two-point check accepts `finality_floor` and refuses
-    /// the values next to it.
-    fn assert_only_floor_accepted(
-        finality_window: u64,
-        f: f64,
-        message_traversal: u64,
-        finality_floor: u64,
-    ) {
-        let accepts = |n| cryptarchia::is_finality_floor(finality_window, f, message_traversal, n);
-        let case = format!("K {finality_window}, f {f}, T_M {message_traversal}");
-        assert!(accepts(finality_floor), "{case}: φ {finality_floor}");
-        assert!(!accepts(finality_floor + 1), "{case}: φ + 1");
-        if let Some(below) = finality_floor.checked_sub(1) {
-            assert!(!accepts(below), "{case}: φ − 1");
-        }
-    }
-
-    #[test]
-    fn the_two_point_check_accepts_exactly_the_derived_finality_floor() {
-        for finality_window in [100, 1_000, 10_000, 36_000, 75_600] {
-            for f_inverse in [2, 20, 30] {
-                for message_traversal in [3, 5, 17] {
-                    let f = 1.0 / f64::from(f_inverse);
-                    assert_only_floor_accepted(
-                        finality_window,
-                        f,
-                        message_traversal,
-                        cryptarchia::finality_floor(finality_window, f, message_traversal),
-                    );
-                }
-            }
         }
     }
 
@@ -980,25 +951,20 @@ mod tests {
         }
     }
 
+    /// A `φ` next to the derived one, on either side, is accepted.
     #[test]
-    fn a_finality_floor_other_than_the_derived_one_is_refused() {
+    fn validation_leaves_the_finality_floor_to_the_record() {
         let mut parameters = parameters();
         let derived = parameters.derived_finality_floor();
         assert!(
             derived > 0,
             "the default record derives a floor of {derived} slots"
         );
-        parameters.validate(None).unwrap();
         for finality_floor in [derived - 1, derived + 1] {
             parameters.cryptarchia.finality_floor_in_slots = finality_floor;
-            let reason = parameters.validate(None).unwrap_err().to_string();
-            assert!(
-                reason.contains(&format!(
-                    "The finality floor of {finality_floor} slots is not the value that Finality \
-                     Floor derives from the finality window, f and T_M."
-                )),
-                "{reason}"
-            );
+            parameters
+                .validate(None)
+                .unwrap_or_else(|error| panic!("φ {finality_floor}: {error}"));
         }
     }
 }
