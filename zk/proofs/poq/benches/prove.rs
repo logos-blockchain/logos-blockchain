@@ -15,7 +15,7 @@ fn main() {
 }
 
 #[divan::bench]
-fn bench_prove_core_node(bencher: divan::Bencher) {
+fn bench_prove_core_node(bencher: divan::Bencher<'_, '_>) {
     let inputs = common::core_node_inputs(KEY_INDEX);
     bencher
         .with_inputs(|| inputs.clone())
@@ -23,7 +23,7 @@ fn bench_prove_core_node(bencher: divan::Bencher) {
 }
 
 #[divan::bench]
-fn bench_prove_leader(bencher: divan::Bencher) {
+fn bench_prove_leader(bencher: divan::Bencher<'_, '_>) {
     let inputs = common::leader_inputs(KEY_INDEX);
     bencher
         .with_inputs(|| inputs.clone())

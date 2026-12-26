@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZeroU64, NonZeroU128, NonZeroUsize},
+    num::{NonZeroU64, NonZeroUsize},
     pin::Pin,
     time::Duration,
 };
@@ -30,7 +30,6 @@ use lb_key_management_system_service::keys::UnsecuredEd25519Key;
 use lb_libp2p::{Protocol, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, Swarm, core::transport::ListenerId, identity::Keypair};
 use libp2p_swarm_test::SwarmExt as _;
-use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use tokio::{
     sync::{broadcast, mpsc},
@@ -133,7 +132,7 @@ pub fn build_membership(
 pub struct SwarmBuilder {
     identity: Keypair,
     public_info: BackendEpochInfo<PeerId, TestProofsVerifier>,
-    max_dial_attempts: Option<NonZeroU64>,
+    max_dial_attempts: Option<NonZeroUsize>,
     peering_degree_check_clock: Option<Pin<Box<dyn Stream<Item = ()> + Send>>>,
 }
 
@@ -152,7 +151,7 @@ impl SwarmBuilder {
         }
     }
 
-    pub fn with_max_dial_attempts(mut self, max_dial_attempts: NonZeroU64) -> Self {
+    pub fn with_max_dial_attempts(mut self, max_dial_attempts: NonZeroUsize) -> Self {
         self.max_dial_attempts = Some(max_dial_attempts);
         self
     }
@@ -179,9 +178,9 @@ impl SwarmBuilder {
             swarm_message_receiver,
             incoming_message_sender,
             self.public_info,
-            ChaCha20Rng::from_entropy(),
+            rand::make_rng::<ChaCha20Rng>(),
             self.max_dial_attempts
-                .unwrap_or_else(|| 3u64.try_into().unwrap()),
+                .unwrap_or_else(|| 3usize.try_into().unwrap()),
             1usize.try_into().unwrap(),
             self.peering_degree_check_clock
                 .unwrap_or_else(|| Box::pin(pending())),
@@ -203,7 +202,7 @@ pub struct BlendBehaviourBuilder {
     peer_id: PeerId,
     membership: Membership<PeerId>,
     peering_degree: Option<NonZeroUsize>,
-    liveness_window_in_rounds: Option<NonZeroU128>,
+    liveness_window_in_rounds: Option<RoundCount>,
     proofs_verifier: TestProofsVerifier,
 }
 
@@ -224,7 +223,7 @@ impl BlendBehaviourBuilder {
         self
     }
 
-    pub fn with_liveness_window_in_rounds(mut self, window_in_rounds: NonZeroU128) -> Self {
+    pub fn with_liveness_window_in_rounds(mut self, window_in_rounds: RoundCount) -> Self {
         self.liveness_window_in_rounds = Some(window_in_rounds);
         self
     }
@@ -244,20 +243,20 @@ impl BlendBehaviourBuilder {
                         round_duration_in_seconds: 1.try_into().unwrap(),
                     },
                     with_core: CoreToCoreConfig {
-                        connection_share_per_round: NonZeroU64::new(1_000).unwrap(),
-                        send_deadline_in_rounds: RoundCount::new(NonZeroU128::new(2).unwrap()),
-                        handshake_deadline_in_rounds: RoundCount::new(NonZeroU128::new(2).unwrap()),
+                        connection_share_per_round: NonZeroUsize::new(1_000).unwrap(),
+                        send_deadline_in_rounds: RoundCount::new(NonZeroU64::new(2).unwrap()),
+                        handshake_deadline_in_rounds: RoundCount::new(NonZeroU64::new(2).unwrap()),
                         target_peering_degree: peering_degree,
                         // Long enough that no connection in a test goes stale
                         // by accident.
-                        liveness_window_in_rounds: self
-                            .liveness_window_in_rounds
-                            .unwrap_or_else(|| u128::from(u32::MAX).try_into().unwrap()),
+                        liveness_window_in_rounds: self.liveness_window_in_rounds.unwrap_or_else(
+                            || RoundCount::new(u64::from(u32::MAX).try_into().unwrap()),
+                        ),
                     },
                     with_edge: CoreToEdgeConfig {
                         connection_timeout: Duration::from_secs(1),
-                        max_incoming_connections: 300,
-                        accepted_connections_per_round: NonZeroU64::new(1_000).unwrap(),
+                        max_incoming_connections: NonZeroUsize::new(300).unwrap(),
+                        accepted_connections_per_round: NonZeroUsize::new(1_000).unwrap(),
                     },
                 },
                 (self.membership, 1.into()),

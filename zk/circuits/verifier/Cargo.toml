@@ -12,5 +12,9 @@ version     = { workspace = true }
 [dependencies]
 rust-rapidsnark = { features = ["static-rapidsnark"], workspace = true }
 
+# Fails the build on targets that are not 64-bit.
+[target.'cfg(not(target_pointer_width = "64"))'.dependencies]
+lb-target-guard = { workspace = true }
+
 [lints]
 workspace = true

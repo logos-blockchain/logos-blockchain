@@ -3,6 +3,7 @@
 use std::{
     env,
     num::{NonZeroU64, NonZeroUsize},
+    ops::{Deref, DerefMut},
     time::Duration,
 };
 
@@ -26,13 +27,12 @@ use testing_framework_core::{
     },
 };
 use testing_framework_runner_compose::ComposeProvisioner;
-use testing_framework_runner_k8s::K8sClusterProvisioner;
 use testing_framework_runner_local::ManualCluster;
 
 use crate::{
     FailureDiagnosticsExpectation, LbcClusterApp, NodeHttpClient, config,
     config::{
-        deployment::{DeploymentBuilder, TopologyConfig},
+        deployment::{DeploymentBuilder, NodeBinaryProfile, TopologyConfig},
         postprocess,
         wallet::WalletConfig,
     },
@@ -47,7 +47,6 @@ const DEFAULT_PAYLOAD_BYTES: usize = 128;
 pub type ScenarioBuilderWith = ScenarioBuilder;
 
 pub type LbcManualCluster = ManualCluster<LbcEnv>;
-pub type LbcK8sManualCluster = testing_framework_runner_k8s::ManualCluster<LbcEnv>;
 
 /// Scenario over the application host environment hosting the Logos cluster.
 pub type LbcScenario = Scenario<AppHostEnv>;
@@ -55,13 +54,34 @@ pub type LbcScenario = Scenario<AppHostEnv>;
 #[derive(Clone)]
 pub struct LbcEnv;
 
+/// Run configuration paired with the binary selected for its deployment.
+#[derive(Clone)]
+pub struct LbcNodeConfig {
+    pub run_config: RunConfig,
+    pub binary_profile: NodeBinaryProfile,
+}
+
+impl Deref for LbcNodeConfig {
+    type Target = RunConfig;
+
+    fn deref(&self) -> &Self::Target {
+        &self.run_config
+    }
+}
+
+impl DerefMut for LbcNodeConfig {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.run_config
+    }
+}
+
 #[async_trait]
 impl Application for LbcEnv {
     type Deployment = DeploymentPlan;
 
     type NodeClient = NodeHttpClient;
 
-    type NodeConfig = RunConfig;
+    type NodeConfig = LbcNodeConfig;
 
     fn external_node_client(source: &ExternalNodeSource) -> Result<Self::NodeClient, DynError> {
         let endpoint = Url::parse(source.endpoint())?;
@@ -80,7 +100,7 @@ impl Application for LbcEnv {
 
     fn node_readiness_probe() -> ReadinessProbe {
         ReadinessProbe::Http {
-            path: lb_http_api_common::paths::CRYPTARCHIA_INFO,
+            path: lb_api_common::paths::CRYPTARCHIA_INFO,
         }
     }
 }
@@ -105,6 +125,7 @@ pub enum LbcClusterBackend {
     #[default]
     Local,
     Compose,
+    #[cfg(feature = "k8s")]
     K8s,
 }
 
@@ -201,7 +222,10 @@ impl ScenarioBuilder {
         match backend {
             LbcClusterBackend::Local => inner.with_app(app),
             LbcClusterBackend::Compose => inner.with_app_using(app, ComposeProvisioner::default()),
-            LbcClusterBackend::K8s => inner.with_app_using(app, K8sClusterProvisioner),
+            #[cfg(feature = "k8s")]
+            LbcClusterBackend::K8s => {
+                inner.with_app_using(app, testing_framework_runner_k8s::K8sClusterProvisioner)
+            }
         }
         .build()
     }

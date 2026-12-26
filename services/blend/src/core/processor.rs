@@ -82,7 +82,7 @@ impl<NodeId, CorePoQGenerator, ProofsGenerator, ProofsVerifier> DerefMut
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU64;
+    use core::num::NonZeroUsize;
     use std::sync::Arc;
 
     use lb_blend::{
@@ -130,11 +130,13 @@ mod tests {
                 zk_root: ZkHash::ZERO,
             },
             leader: LeaderInputs {
-                pol_ledger_aged: ZkHash::ZERO,
+                pol_eligible_aged: ZkHash::ZERO,
                 pol_epoch_nonce: ZkHash::ZERO,
                 message_quota: Quota::ONE,
                 lottery_0: Fr::ZERO,
                 lottery_1: Fr::ZERO,
+                pol_window_first_slot: 0,
+                pol_window_last_slot: 0,
             },
             pow: PowInputs::disabled(),
         }
@@ -298,7 +300,7 @@ mod tests {
             &inputs,
             PayloadType::Cover,
             PaddedPayloadBody::try_new(b"", PAYLOAD_BODY_SIZE).unwrap(),
-            3,
+            NonZeroUsize::new(3).unwrap(),
         )
         .unwrap()
     }
@@ -307,7 +309,7 @@ mod tests {
         EpochCryptographicProcessorSettings {
             non_ephemeral_encryption_key: key(local_id).0.derive_x25519(),
             message_layout: MessageLayout {
-                num_blend_layers: NonZeroU64::new(1).unwrap(),
+                num_blend_layers: NonZeroUsize::MIN,
                 payload_body_size: PAYLOAD_BODY_SIZE,
             },
             pow_mining_pool: Arc::new(ThreadPoolBuilder::new().build().unwrap()),

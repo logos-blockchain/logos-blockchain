@@ -1,4 +1,4 @@
-use rand::{RngCore as _, SeedableRng as _};
+use rand::{Rng as _, SeedableRng as _};
 use rand_chacha::ChaCha20Rng;
 
 use crate::chacha20_seed;
@@ -29,9 +29,20 @@ impl Cipher {
         self.encrypt(data); // encryption and decryption are symmetric.
     }
 
+    /// The next `len` bytes of the keystream, to apply XOR to any part of it by
+    /// offset.
+    ///
+    /// Consumes the [`Cipher`], so that the whole keystream is taken in one
+    /// call. Separate calls would not be contiguous because
+    /// [`ChaCha20Rng`] truncates unused bytes at the end of each call.
+    #[must_use]
+    pub fn keystream(mut self, len: usize) -> Keystream {
+        Keystream(self.next_pseudo_random_bytes(len))
+    }
+
     /// XORs two byte slices in-place.
     fn xor_in_place(a: &mut [u8], b: &[u8]) {
-        assert_eq!(a.len(), b.len());
+        assert_eq!(a.len(), b.len(), "XOR operands must have the same length");
         a.iter_mut().zip(b.iter()).for_each(|(x1, &x2)| *x1 ^= x2);
     }
 
@@ -40,6 +51,21 @@ impl Cipher {
         let mut buf = vec![0u8; size];
         self.0.fill_bytes(&mut buf);
         buf
+    }
+}
+
+/// A part of a [`Cipher`]'s stream drawn at once.
+pub struct Keystream(Vec<u8>);
+
+impl Keystream {
+    /// Encrypts or decrypts `data` in place with the bytes of the stream from
+    /// `offset`.
+    ///
+    /// # Panics
+    ///
+    /// If `data` runs past the end of the stream.
+    pub fn apply_at(&self, offset: usize, data: &mut [u8]) {
+        Cipher::xor_in_place(data, &self.0[offset..offset + data.len()]);
     }
 }
 
@@ -87,6 +113,22 @@ mod tests {
         assert_eq!(&data2, b"world");
     }
 
+    // Parts applied by offset continue each other, as one encryption does, even
+    // where an offset is not a multiple of the generator's 4-byte word.
+    #[test]
+    fn keystream_applied_by_offset_matches_one_encryption() {
+        let mut expected = [7u8; 3 * 289];
+        Cipher::new(TEST_DOMAIN, b"test-seed").encrypt(&mut expected);
+
+        let keystream = Cipher::new(TEST_DOMAIN, b"test-seed").keystream(3 * 289);
+        let mut data = [7u8; 3 * 289];
+        for (index, part) in data.chunks_mut(289).enumerate() {
+            keystream.apply_at(index * 289, part);
+        }
+
+        assert_eq!(data, expected);
+    }
+
     #[test]
     fn cipher_encrypt_decrypt_with_different_seed() {
         let mut data1 = b"hello".to_vec();
@@ -121,8 +163,8 @@ mod tests {
         // because `Cipher` advances PRNG at each encryption.
         assert_ne!(xor_two_ciphers, xor_two_plains);
 
-        // Even if someone knows `plain1` "somehow" (while not knowing the seed),
-        // he can't recover `plain2` in the following way.
+        // Even if someone knows `plain1` "somehow" (while not knowing the
+        // seed), he can't recover `plain2` in the following way.
         let leaked_plain2 = xor(&plain1, &xor_two_ciphers);
         assert_ne!(leaked_plain2, plain2);
     }

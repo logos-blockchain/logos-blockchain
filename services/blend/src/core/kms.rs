@@ -66,7 +66,7 @@ impl<RuntimeServiceId> CoreProofOfQuotaGenerator
     for PreloadKMSBackendCorePoQGenerator<RuntimeServiceId>
 where
     RuntimeServiceId:
-        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync + 'static,
+        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync,
 {
     fn generate_poq(
         &self,
@@ -107,23 +107,21 @@ async fn generate_kms_poq<RuntimeServiceId>(
     core_path_and_selectors: &CorePathAndSelectors,
 ) -> Result<(VerifiedProofOfQuota, ZkHash), quota::Error>
 where
-    RuntimeServiceId:
-        AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Send + Sync + 'static,
+    RuntimeServiceId: AsServiceId<PreloadKmsService<RuntimeServiceId>> + Debug + Display + Sync,
 {
     let (result_sender, result_receiver) = oneshot::channel();
 
-    kms_api
-        .execute(
-            key_id,
-            KeyOperators::Zk(Box::new(PoQOperator::new(
-                *core_path_and_selectors,
-                *public_inputs,
-                key_index,
-                result_sender,
-            ))),
-        )
-        .await
-        .map_err(|error| quota::Error::InvalidInput(Box::new(error)))?;
+    Box::pin(kms_api.execute(
+        key_id,
+        KeyOperators::Zk(Box::new(PoQOperator::new(
+            *core_path_and_selectors,
+            *public_inputs,
+            key_index,
+            result_sender,
+        ))),
+    ))
+    .await
+    .map_err(|error| quota::Error::InvalidInput(Box::new(error)))?;
 
     result_receiver
         .await

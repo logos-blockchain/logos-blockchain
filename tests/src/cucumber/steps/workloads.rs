@@ -1,10 +1,10 @@
 use cucumber::given;
 
-use crate::cucumber::{error::StepResult, world::CucumberWorld};
+use crate::cucumber::{error::StepResult, utils::logos_to_lepta, world::CucumberWorld};
 
 #[given(expr = "wallets total funds is {int} split across {int} users")]
 fn wallets_total_funds(world: &mut CucumberWorld, total_funds: u64, users: usize) -> StepResult {
-    world.set_wallets(total_funds, users)
+    world.set_wallets(logos_to_lepta(total_funds), users)
 }
 
 #[given(expr = "run duration is {int} seconds")]

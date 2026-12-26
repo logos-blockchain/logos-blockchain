@@ -5,20 +5,21 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     use ed25519_dalek::{Signature, Signer as _, SigningKey};
-    #[cfg(target_arch = "x86_64")]
-    use rand::rngs::OsRng;
 
     #[cfg(target_arch = "x86_64")]
     #[expect(
         clippy::undocumented_unsafe_blocks,
         reason = "This test is just to measure cpu and should be run manually"
     )]
+    #[expect(
+        unsafe_code,
+        reason = "Reads the CPU's cycle counter, with the `_rdtsc` intrinsic."
+    )]
     #[test]
     fn bench_verify_cycles() {
         let iters = 1000u64;
 
-        let mut csprng = OsRng;
-        let signing_key: SigningKey = SigningKey::generate(&mut csprng);
+        let signing_key = SigningKey::from_bytes(&[7; 32]);
         let message: &[u8] = b"Logos blockchain will rule the world someday.";
         let signature: Signature = signing_key.sign(message);
 

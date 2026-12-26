@@ -244,6 +244,26 @@ impl<Parameters> EraSchedule<Parameters> {
         }
     }
 
+    /// [`Self::map`] with a `map_fn` that may fail: the first error it returns,
+    /// in schedule order, if any.
+    pub fn try_map<MapFn, Mapped, Error>(
+        &self,
+        mut map_fn: MapFn,
+    ) -> Result<EraSchedule<Mapped>, Error>
+    where
+        MapFn: FnMut(EraEntryView<'_, Parameters>) -> Result<Mapped, Error>,
+    {
+        let genesis = map_era_values(self.genesis(), map_fn(self.genesis())?);
+        let after_genesis = self
+            .eras_after_genesis()
+            .map(|(first_epoch, era)| Ok((first_epoch, map_era_values(era, map_fn(era)?))))
+            .collect::<Result<_, _>>()?;
+        Ok(EraSchedule {
+            genesis,
+            after_genesis,
+        })
+    }
+
     /// The era `slot` belongs to.
     #[must_use]
     pub fn at_slot(&self, slot: Slot) -> EraEntryView<'_, Parameters> {
@@ -310,14 +330,31 @@ where
     #[must_use]
     pub fn starting_slot_for_epoch(&self, epoch: Epoch) -> Slot {
         let era_at_epoch = self.at_epoch(epoch);
-        let elapsed_era_epochs = self.elapsed_epochs_since_era_start(epoch);
-        let elapsed_era_slots =
-            elapsed_era_epochs.strict_mul(era_at_epoch.parameters.epoch_length().get());
+        let first_slot = self
+            .elapsed_epochs_since_era_start(epoch)
+            .checked_mul(era_at_epoch.parameters.epoch_length().get())
+            .and_then(|elapsed_era_slots| {
+                era_at_epoch
+                    .first_slot
+                    .into_inner()
+                    .checked_add(elapsed_era_slots)
+            })
+            .expect("The first slot of an epoch fits a `u64`: no epoch runs ahead of the clock.");
+        Slot::new(first_slot)
+    }
+
+    /// The last slot of `epoch`, counted in the epoch length of its era.
+    ///
+    /// # Panics
+    ///
+    /// If the slot does not fit a [`Slot`].
+    #[must_use]
+    pub fn last_slot_for_epoch(&self, epoch: Epoch) -> Slot {
+        let epoch_length = self.at_epoch(epoch).parameters.epoch_length().get();
         Slot::new(
-            era_at_epoch
-                .first_slot
+            self.starting_slot_for_epoch(epoch)
                 .into_inner()
-                .strict_add(elapsed_era_slots),
+                .strict_add(epoch_length - 1),
         )
     }
 
@@ -329,12 +366,13 @@ where
     #[must_use]
     pub fn epoch_for_slot(&self, slot: Slot) -> Epoch {
         let era_at_slot = self.at_slot(slot);
-        let elapsed_era_epochs = slot
-            .into_inner()
-            .strict_sub(era_at_slot.first_slot.into_inner())
-            / era_at_slot.parameters.epoch_length().get();
-        let epoch = u64::from(era_at_slot.first_epoch.into_inner()).strict_add(elapsed_era_epochs);
-        Epoch::new(u32::try_from(epoch).expect("the epoch of a slot must fit an epoch number"))
+        let elapsed_era_epochs =
+            self.elapsed_slots_since_era_start(slot) / era_at_slot.parameters.epoch_length();
+        let epoch = u64::from(era_at_slot.first_epoch.into_inner())
+            .checked_add(elapsed_era_epochs)
+            .and_then(|epoch| u32::try_from(epoch).ok())
+            .expect("The epoch of a slot fits a `u32`: no slot runs ahead of the clock.");
+        Epoch::new(epoch)
     }
 }
 
@@ -353,15 +391,16 @@ where
         let era_at_time = self.last_started(|era| era.start_time <= time)?;
         let since_start = u128::try_from((time - era_at_time.start_time).whole_nanoseconds())
             .expect("Non-negative time delta when genesis era starts after the provided time.");
-        let elapsed_era_slots =
-            u64::try_from(since_start / era_at_time.parameters.slot_duration().as_nanos())
-                .expect("the slot in progress must fit a slot number");
-        Some(Slot::new(
-            era_at_time
-                .first_slot
-                .into_inner()
-                .strict_add(elapsed_era_slots),
-        ))
+        let slot = u64::try_from(since_start / era_at_time.parameters.slot_duration().as_nanos())
+            .ok()
+            .and_then(|elapsed_era_slots| {
+                era_at_time
+                    .first_slot
+                    .into_inner()
+                    .checked_add(elapsed_era_slots)
+            })
+            .expect("The slot in progress fits a `u64`.");
+        Some(Slot::new(slot))
     }
 
     /// When `slot` starts, counted in the slot duration of its era.
@@ -571,6 +610,20 @@ mod tests {
             let start = eras.starting_slot_for_epoch(epoch);
             assert_eq!(eras.epoch_for_slot(start), epoch);
             assert_eq!(eras.at_epoch(epoch).era, eras.at_slot(start).era);
+        }
+    }
+
+    #[test]
+    fn every_epoch_ends_where_the_next_one_starts() {
+        let eras = four_eras();
+        for epoch in (0..=7).map(Epoch::new) {
+            let last_slot = eras.last_slot_for_epoch(epoch);
+            assert_eq!(eras.epoch_for_slot(last_slot), epoch);
+            let next_epoch = Epoch::new(epoch.into_inner() + 1);
+            assert_eq!(
+                last_slot.into_inner() + 1,
+                eras.starting_slot_for_epoch(next_epoch).into_inner()
+            );
         }
     }
 

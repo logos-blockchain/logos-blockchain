@@ -1,6 +1,6 @@
 //! The epoch this node is blending under, and what belongs to it alone.
 
-use core::{hash::Hash, num::NonZeroU64};
+use core::{hash::Hash, num::NonZeroUsize};
 
 use lb_blend::{
     message::{
@@ -74,7 +74,7 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 
     /// Queues a proposal to be sent `copies` times, to go out under this epoch
     /// or not at all.
-    pub fn queue_proposal(&mut self, proposal: Vec<u8>, copies: NonZeroU64) {
+    pub fn queue_proposal(&mut self, proposal: Vec<u8>, copies: NonZeroUsize) {
         self.awaiting_mut().proposals.queue(proposal, copies);
     }
 
@@ -115,7 +115,7 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     CurrentEpoch<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId>,
-    NodeId: Clone + Send + Eq + Hash + 'static,
+    NodeId: Clone,
     ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// A new epoch, which by definition has no handler yet: one needs secret
@@ -214,7 +214,7 @@ where
                 quota: settings.cover.epoch_core_quota(
                     settings.num_blend_layers,
                     &settings.time,
-                    awaiting.membership.membership.size(),
+                    awaiting.membership.size,
                 ),
                 zk_root: awaiting.membership.zk_root,
             },
@@ -222,12 +222,14 @@ where
                 lottery_0: awaiting.info.lottery_0,
                 lottery_1: awaiting.info.lottery_1,
                 pol_epoch_nonce: awaiting.info.nonce,
-                pol_ledger_aged: awaiting.info.aged,
-                message_quota: settings.epoch_leadership_quota(),
+                pol_eligible_aged: awaiting.info.aged,
+                message_quota: settings.data_message_quotas.leadership(),
+                pol_window_first_slot: awaiting.info.first_slot.into_inner(),
+                pol_window_last_slot: awaiting.info.last_slot.into_inner(),
             },
             pow: PowInputs {
                 pow_blend_difficulty: awaiting.info.pow_difficulty,
-                pow_quota: settings.epoch_pow_quota(),
+                pow_quota: settings.data_message_quotas.pow(),
             },
         };
 
@@ -251,8 +253,8 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     Blending<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId> + Sync,
-    NodeId: Clone + core::fmt::Debug + Eq + Hash + Send + Sync + 'static,
-    ProofsGenerator: LeaderAndPowProofsGenerator + Send,
+    NodeId: Clone + Eq + Hash,
+    ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// Encapsulates one locally-originated message, once proofs back it.
     ///
@@ -305,8 +307,8 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     CurrentEpoch<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId> + Sync,
-    NodeId: Clone + core::fmt::Debug + Eq + Hash + Send + Sync + 'static,
-    ProofsGenerator: LeaderAndPowProofsGenerator + Send,
+    NodeId: Clone + Eq + Hash,
+    ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// Encapsulates one locally-originated message, if this epoch can mint at
     /// all yet.

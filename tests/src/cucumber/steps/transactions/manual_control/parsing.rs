@@ -5,7 +5,7 @@ use crate::cucumber::{
     steps::transactions::utils::{WalletOutputState, parse_wallet_output_state},
 };
 
-#[cfg_attr(test, derive(strum_macros::EnumCount))]
+#[cfg_attr(test, derive(strum::EnumCount))]
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ManualCommand {
     CreateSnapshotAllNodes {

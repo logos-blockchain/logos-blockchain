@@ -2,9 +2,10 @@
 //! backend.
 //!
 //! The tree stores leaf hashes at positions of a binary tree of fixed height
-//! ([`TREE_HEIGHT_EXCEPT_ROOT`]). Insertions fill the lowest available position
-//! (reusing positions freed by removals), so a leaf's index is stable for the
-//! lifetime of the tree and membership proofs have a constant length.
+//! (`HEIGHT`, [`TREE_HEIGHT_EXCEPT_ROOT`] by default). Insertions fill the
+//! lowest available position (reusing positions freed by removals), so a leaf's
+//! index is stable for the lifetime of the tree and membership proofs have a
+//! constant length.
 //!
 //! The value/hash type and hashing operations are supplied by a
 //! [`MerkleHasher`] implementation, which the tree is parameterized over. How a
@@ -13,7 +14,13 @@
 //! [`empty_subtree_root`] macro to derive the cached
 //! [`MerkleHasher::empty_subtree_root`] method for a concrete hash type.
 
-use std::{fmt, marker::PhantomData, sync::Arc};
+use std::{
+    fmt,
+    marker::PhantomData,
+    sync::{Arc, OnceLock},
+};
+
+use ::serde::{Deserialize, Deserializer, Serialize, Serializer, ser::Error as _};
 
 /// Abstraction over the hash type and hashing operations a
 /// [`DynamicMerkleTree`] needs.
@@ -42,6 +49,9 @@ pub trait MerkleHasher {
 /// and the base-2 logarithm of the tree's leaf capacity (`2^32` items).
 pub const TREE_HEIGHT_EXCEPT_ROOT: usize = 32;
 
+/// Largest supported tree height, bounding the cached empty subtree roots.
+pub const MAX_TREE_HEIGHT: usize = 40;
+
 /// Generates a cached [`MerkleHasher::empty_subtree_root`] implementation for a
 /// concrete `Hash` type.
 ///
@@ -62,16 +72,16 @@ macro_rules! empty_subtree_root {
     ($hash:ty) => {
         fn empty_subtree_root(height: usize) -> $hash {
             static PRECOMPUTED_EMPTY_ROOTS: ::std::sync::OnceLock<
-                [$hash; $crate::TREE_HEIGHT_EXCEPT_ROOT + 1],
+                [$hash; $crate::MAX_TREE_HEIGHT + 1],
             > = ::std::sync::OnceLock::new();
             assert!(
-                height <= $crate::TREE_HEIGHT_EXCEPT_ROOT,
+                height <= $crate::MAX_TREE_HEIGHT,
                 "Height{height} must be <={}",
-                $crate::TREE_HEIGHT_EXCEPT_ROOT
+                $crate::MAX_TREE_HEIGHT
             );
             PRECOMPUTED_EMPTY_ROOTS.get_or_init(|| {
-                let mut hashes = [Self::EMPTY_VALUE; $crate::TREE_HEIGHT_EXCEPT_ROOT + 1];
-                for i in 1..=$crate::TREE_HEIGHT_EXCEPT_ROOT {
+                let mut hashes = [Self::EMPTY_VALUE; $crate::MAX_TREE_HEIGHT + 1];
+                for i in 1..=$crate::MAX_TREE_HEIGHT {
                     hashes[i] = Self::compress(&hashes[i - 1], &hashes[i - 1]);
                 }
                 hashes
@@ -80,13 +90,57 @@ macro_rules! empty_subtree_root {
     };
 }
 
+/// The hash of an inner node, computed from its children the first time it is
+/// read.
+///
+/// A mutation rebuilds the nodes on the path from its leaf to the root. With
+/// hashes computed as the nodes are built, each of several mutations between
+/// two reads of the root would hash its whole path, though the nodes their
+/// paths share are replaced by the next one before anything reads them. Left
+/// to the first read, a node that is replaced unread is never hashed.
+#[derive(Clone, Debug)]
+struct LazyHash<Hash>(OnceLock<Hash>);
+
+impl<Hash> LazyHash<Hash> {
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+}
+
+/// The hash follows from the children of its node, which are compared with it.
+impl<Hash> PartialEq for LazyHash<Hash> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<Hash> Eq for LazyHash<Hash> {}
+
+/// Serializes as the hash itself, which is to be computed before: see
+/// [`serde`]'s `Serialize` of [`DynamicMerkleTree`].
+impl<Hash: Serialize> Serialize for LazyHash<Hash> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0
+            .get()
+            .ok_or_else(|| S::Error::custom("inner node hash was not computed"))?
+            .serialize(serializer)
+    }
+}
+
+/// A deserialized hash is not trusted: it is read and left to be computed.
+impl<'de, Hash: Deserialize<'de>> Deserialize<'de> for LazyHash<Hash> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Hash::deserialize(deserializer).map(|_| Self::new())
+    }
+}
+
 #[derive(::serde::Serialize, ::serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 enum Node<Hash> {
     Inner {
         left: Arc<Self>,
         right: Arc<Self>,
         // Hash is bound to a value, not to confuse with Hasher
-        value: Hash,
+        value: LazyHash<Hash>,
         right_subtree_size: usize,
         left_subtree_size: usize,
         height: usize,
@@ -163,39 +217,36 @@ impl<Hash: Copy> Node<Hash> {
     /// children. Fully empty sibling subtrees are collapsed into a single
     /// empty parent. Invalid subtree heights or mismatched sibling heights
     /// are rejected.
-    fn rebuild_and_validate<H>(node: &Arc<Self>) -> Result<Arc<Self>, &'static str>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn rebuild_and_validate<H>(
+        node: &Arc<Self>,
+        tree_height: usize,
+    ) -> Result<Arc<Self>, &'static str> {
         let node = match node.as_ref() {
             Self::Empty { height } => {
-                if *height > TREE_HEIGHT_EXCEPT_ROOT {
+                if *height > tree_height {
                     return Err("empty subtree height exceeds tree height");
                 }
                 return Ok(Arc::clone(node));
             }
             Self::Leaf { .. } => return Ok(Arc::clone(node)),
             Self::Inner { left, right, .. } => {
-                let left = Self::rebuild_and_validate::<H>(left)?;
-                let right = Self::rebuild_and_validate::<H>(right)?;
+                let left = Self::rebuild_and_validate::<H>(left, tree_height)?;
+                let right = Self::rebuild_and_validate::<H>(right, tree_height)?;
                 // Malformed serialized input must be rejected as a serde
                 // error; `new_inner`'s assertion is for internal misuse.
                 if left.height() != right.height() {
                     return Err("sibling subtrees have different heights");
                 }
-                Self::new_inner::<H>(left, right)
+                Self::new_inner(left, right)
             }
         };
-        if node.height() > TREE_HEIGHT_EXCEPT_ROOT {
+        if node.height() > tree_height {
             return Err("tree height exceeds fixed tree height");
         }
         Ok(Arc::new(node))
     }
 
-    fn new_inner<H>(left: Arc<Self>, right: Arc<Self>) -> Self
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn new_inner(left: Arc<Self>, right: Arc<Self>) -> Self {
         if let (
             Self::Empty {
                 height: left_height,
@@ -223,7 +274,7 @@ impl<Hash: Copy> Node<Hash> {
             right_subtree_size: right.size(),
             left_subtree_size: left.size(),
             height: left.height() + 1,
-            value: hash::<H>(&left, &right),
+            value: LazyHash::new(),
             left,
             right,
         }
@@ -233,10 +284,7 @@ impl<Hash: Copy> Node<Hash> {
         self: &Arc<Self>,
         index: usize,
         f: F,
-    ) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    ) -> Arc<Self> {
         match self.as_ref() {
             Self::Inner { left, right, .. } => {
                 assert!(
@@ -248,13 +296,13 @@ impl<Hash: Copy> Node<Hash> {
 
                 if index < left.capacity() {
                     // modify the left subtree
-                    Arc::new(Self::new_inner::<H>(
+                    Arc::new(Self::new_inner(
                         left.insert_or_modify::<H, _>(index, f),
                         Arc::clone(right),
                     ))
                 } else {
                     // modify the right subtree
-                    Arc::new(Self::new_inner::<H>(
+                    Arc::new(Self::new_inner(
                         Arc::clone(left),
                         right.insert_or_modify::<H, _>(index - left.capacity(), f),
                     ))
@@ -266,7 +314,7 @@ impl<Hash: Copy> Node<Hash> {
                     index == 0,
                     "Cannot expand an empty subtree more than one node at a time",
                 );
-                Arc::new(Self::new_inner::<H>(
+                Arc::new(Self::new_inner(
                     Arc::new(Self::Empty { height: height - 1 }).insert_or_modify::<H, _>(index, f),
                     Arc::new(Self::Empty { height: height - 1 }),
                 ))
@@ -281,10 +329,7 @@ impl<Hash: Copy> Node<Hash> {
         }
     }
 
-    fn insert_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn insert_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self> {
         self.insert_or_modify::<H, _>(index, |node| match node {
             Self::Empty { .. } => Self::new(value),
             Self::Leaf { .. } => panic!("Cannot insert into a non-empty leaf node"),
@@ -292,30 +337,55 @@ impl<Hash: Copy> Node<Hash> {
         })
     }
 
-    fn remove_at<H>(self: &Arc<Self>, index: usize) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn remove_at<H>(self: &Arc<Self>, index: usize) -> Arc<Self> {
         self.insert_or_modify::<H, _>(index, move |node| match node {
             Self::Leaf { .. } => Self::Empty { height: 0 },
             _ => panic!("Cannot remove from a empty / non-leaf node"),
         })
     }
 
-    fn update_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self>
-    where
-        H: MerkleHasher<Hash = Hash>,
-    {
+    fn update_at<H>(self: &Arc<Self>, index: usize, value: Hash) -> Arc<Self> {
         self.insert_or_modify::<H, _>(index, |node| match node {
             Self::Leaf { .. } => Self::new(value),
             _ => panic!("Cannot update an empty / non-leaf node"),
         })
     }
 
+    // Writes the leaf hashes of `items`, sorted by index and within the subtree
+    // starting at `subtree_start`, rebuilding each node above them once.
+    fn set_batch<H>(self: &Arc<Self>, items: &[(usize, Hash)], subtree_start: usize) -> Arc<Self>
+    where
+        H: MerkleHasher<Hash = Hash>,
+    {
+        if items.is_empty() {
+            return Arc::clone(self);
+        }
+        let (left, right) = match self.as_ref() {
+            Self::Inner { left, right, .. } => (Arc::clone(left), Arc::clone(right)),
+            Self::Empty { height } if *height > 0 => {
+                let half = Arc::new(Self::Empty { height: height - 1 });
+                (Arc::clone(&half), half)
+            }
+            Self::Leaf { .. } | Self::Empty { .. } => {
+                assert!(
+                    items.len() == 1 && items[0].0 == subtree_start,
+                    "indices must be strictly increasing"
+                );
+                return Arc::new(Self::new(items[0].1));
+            }
+        };
+        let midpoint = subtree_start + left.capacity();
+        let split = items.partition_point(|(index, _)| *index < midpoint);
+        Arc::new(Self::new_inner(
+            left.set_batch::<H>(&items[..split], subtree_start),
+            right.set_batch::<H>(&items[split..], midpoint),
+        ))
+    }
+
     /// Computes the Merkle path for the item at the given index.
     /// The path is ordered from leaf to root (excluded).
     /// Returns `None` if the index does not exist or has been removed.
-    fn path<H>(self: &Arc<Self>, index: usize) -> Option<Vec<MerkleNode<Hash>>>
+    fn path<H>(self: &Arc<Self>, index: usize, tree_height: usize) -> Option<Vec<MerkleNode<Hash>>>
     where
         H: MerkleHasher<Hash = Hash>,
     {
@@ -330,16 +400,16 @@ impl<Hash: Copy> Node<Hash> {
 
                 if index < left.capacity() {
                     // Going down left subtree, store right sibling hash
-                    let mut path = left.path::<H>(index)?;
-                    if path.len() >= TREE_HEIGHT_EXCEPT_ROOT {
+                    let mut path = left.path::<H>(index, tree_height)?;
+                    if path.len() >= tree_height {
                         return None;
                     }
                     path.push(MerkleNode::Right(right.value::<H>()));
                     Some(path)
                 } else {
                     // Going down right subtree, store left sibling hash
-                    let mut path = right.path::<H>(index - left.capacity())?;
-                    if path.len() >= TREE_HEIGHT_EXCEPT_ROOT {
+                    let mut path = right.path::<H>(index - left.capacity(), tree_height)?;
+                    if path.len() >= tree_height {
                         return None;
                     }
                     path.push(MerkleNode::Left(left.value::<H>()));
@@ -356,7 +426,10 @@ impl<Hash: Copy> Node<Hash> {
         H: MerkleHasher<Hash = Hash>,
     {
         match self {
-            Self::Inner { value, .. } | Self::Leaf { value } => *value,
+            Self::Inner {
+                value, left, right, ..
+            } => *value.0.get_or_init(|| hash::<H>(left, right)),
+            Self::Leaf { value } => *value,
             Self::Empty { height } => H::empty_subtree_root(*height),
         }
     }
@@ -371,12 +444,12 @@ impl<Hash: Copy> Node<Hash> {
 /// canonical structure. Compared to a MPT, the height of this tree is
 /// predictable and bounded by the number of items, for example allowing for
 /// efficient and simple proof of memberships for `PoL`.
-pub struct DynamicMerkleTree<H: MerkleHasher> {
+pub struct DynamicMerkleTree<H: MerkleHasher, const HEIGHT: usize = TREE_HEIGHT_EXCEPT_ROOT> {
     root: Arc<Node<H::Hash>>,
     _hasher: PhantomData<H>,
 }
 
-impl<H: MerkleHasher> Clone for DynamicMerkleTree<H> {
+impl<H: MerkleHasher, const HEIGHT: usize> Clone for DynamicMerkleTree<H, HEIGHT> {
     fn clone(&self) -> Self {
         Self {
             root: Arc::clone(&self.root),
@@ -385,7 +458,7 @@ impl<H: MerkleHasher> Clone for DynamicMerkleTree<H> {
     }
 }
 
-impl<H: MerkleHasher> fmt::Debug for DynamicMerkleTree<H>
+impl<H: MerkleHasher, const HEIGHT: usize> fmt::Debug for DynamicMerkleTree<H, HEIGHT>
 where
     H::Hash: fmt::Debug,
 {
@@ -396,18 +469,16 @@ where
     }
 }
 
-impl<H: MerkleHasher> Default for DynamicMerkleTree<H> {
+impl<H: MerkleHasher, const HEIGHT: usize> Default for DynamicMerkleTree<H, HEIGHT> {
     fn default() -> Self {
         Self {
-            root: Arc::new(Node::Empty {
-                height: TREE_HEIGHT_EXCEPT_ROOT,
-            }),
+            root: Arc::new(Node::Empty { height: HEIGHT }),
             _hasher: PhantomData,
         }
     }
 }
 
-impl<H: MerkleHasher> DynamicMerkleTree<H> {
+impl<H: MerkleHasher, const HEIGHT: usize> DynamicMerkleTree<H, HEIGHT> {
     /// Creates a new, empty tree.
     #[must_use]
     pub fn new() -> Self {
@@ -433,7 +504,7 @@ impl<H: MerkleHasher> DynamicMerkleTree<H> {
     /// # Panics
     ///
     /// Panics if the tree is already at full capacity
-    /// (`2^TREE_HEIGHT_EXCEPT_ROOT` items).
+    /// (`2^HEIGHT` items).
     pub fn insert(&self, value: H::Hash) -> (Self, usize) {
         assert!(
             self.size() < self.root.capacity(),
@@ -496,17 +567,49 @@ impl<H: MerkleHasher> DynamicMerkleTree<H> {
         }
     }
 
+    /// Writes each leaf hash of `items` at its index, replacing the leaf there
+    /// or filling the free position, and returns the updated tree.
+    ///
+    /// The result is the tree that writing the leaves one by one with
+    /// [`update`](Self::update) and [`insert`](Self::insert) would give when
+    /// each insertion lands on the index written, but each node above the
+    /// written leaves is hashed once instead of once per leaf below it. The
+    /// original tree is left unchanged.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the indices are not strictly increasing or an index is out of
+    /// bounds.
+    #[must_use]
+    pub fn set_batch(&self, items: &[(usize, H::Hash)]) -> Self {
+        assert!(
+            items.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "indices must be strictly increasing"
+        );
+        assert!(
+            items
+                .last()
+                .is_none_or(|(index, _)| *index < self.root.capacity()),
+            "Index out of bounds"
+        );
+
+        let root = self.root.set_batch::<H>(items, 0);
+        Self {
+            root,
+            _hasher: PhantomData,
+        }
+    }
+
     /// Returns the Merkle root of the tree.
     ///
     /// An empty tree yields the empty-subtree root for the full height.
     #[must_use]
     pub fn root(&self) -> H::Hash {
         match self.root.as_ref() {
-            Node::Inner { value, .. } => *value,
             Node::Leaf { .. } => {
                 panic!("Cannot get root from a leaf node, expected an inner node or empty node");
             }
-            Node::Empty { .. } => H::empty_subtree_root(self.root.height()),
+            Node::Inner { .. } | Node::Empty { .. } => self.root.value::<H>(),
         }
     }
 
@@ -514,8 +617,8 @@ impl<H: MerkleHasher> DynamicMerkleTree<H> {
     /// The path is ordered from leaf to root (excluded).
     /// Returns `None` if the index does not exist or has been removed.
     #[must_use]
-    pub fn path(&self, index: usize) -> Option<MerklePath<H::Hash>> {
-        self.root.path::<H>(index)?.try_into().ok()
+    pub fn path(&self, index: usize) -> Option<MerklePath<H::Hash, HEIGHT>> {
+        self.root.path::<H>(index, HEIGHT)?.try_into().ok()
     }
 
     /// Rebuilds a tree placing each leaf hash at its given index, representing
@@ -534,7 +637,7 @@ impl<H: MerkleHasher> DynamicMerkleTree<H> {
     #[must_use]
     pub fn from_sorted_items(items: impl IntoIterator<Item = (usize, H::Hash)>) -> Self {
         let mut items = items.into_iter().peekable();
-        let root = Self::build_sparse_subtree(&mut items, 0, TREE_HEIGHT_EXCEPT_ROOT);
+        let root = Self::build_sparse_subtree(&mut items, 0, HEIGHT);
         assert!(
             items.next().is_none(),
             "all indices must be within tree capacity"
@@ -597,17 +700,17 @@ impl<H: MerkleHasher> DynamicMerkleTree<H> {
         } else {
             Arc::new(Node::Empty { height: height - 1 })
         };
-        Arc::new(Node::new_inner::<H>(left, right))
+        Arc::new(Node::new_inner(left, right))
     }
 }
 
-impl<H: MerkleHasher> PartialEq for DynamicMerkleTree<H> {
+impl<H: MerkleHasher, const HEIGHT: usize> PartialEq for DynamicMerkleTree<H, HEIGHT> {
     fn eq(&self, other: &Self) -> bool {
         self.root() == other.root()
     }
 }
 
-impl<H: MerkleHasher> Eq for DynamicMerkleTree<H> {}
+impl<H: MerkleHasher, const HEIGHT: usize> Eq for DynamicMerkleTree<H, HEIGHT> {}
 
 /// [`serde`](::serde) support for [`DynamicMerkleTree`].
 ///
@@ -629,7 +732,7 @@ pub mod serde {
         root: Arc<super::Node<Hash>>,
     }
 
-    impl<H> Serialize for super::DynamicMerkleTree<H>
+    impl<H, const HEIGHT: usize> Serialize for super::DynamicMerkleTree<H, HEIGHT>
     where
         H: MerkleHasher,
         H::Hash: Serialize,
@@ -638,13 +741,16 @@ pub mod serde {
         where
             S: Serializer,
         {
+            // The hashes of the inner nodes are serialized, and computed on
+            // their first read only.
+            let _root = self.root.value::<H>();
             let mut state = serializer.serialize_struct("DynamicMerkleTree", 1)?;
             state.serialize_field("root", &self.root)?;
             state.end()
         }
     }
 
-    impl<'de, H> Deserialize<'de> for super::DynamicMerkleTree<H>
+    impl<'de, H, const HEIGHT: usize> Deserialize<'de> for super::DynamicMerkleTree<H, HEIGHT>
     where
         H: MerkleHasher,
         H::Hash: Deserialize<'de>,
@@ -654,11 +760,9 @@ pub mod serde {
             D: Deserializer<'de>,
         {
             let raw = Raw::<H::Hash>::deserialize(deserializer)?;
-            let root = super::Node::rebuild_and_validate::<H>(&raw.root)
+            let root = super::Node::rebuild_and_validate::<H>(&raw.root, HEIGHT)
                 .map_err(serde::de::Error::custom)?;
-            if root.height() != super::TREE_HEIGHT_EXCEPT_ROOT
-                || matches!(root.as_ref(), super::Node::Leaf { .. })
-            {
+            if root.height() != HEIGHT || matches!(root.as_ref(), super::Node::Leaf { .. }) {
                 return Err(serde::de::Error::custom(
                     "dynamic Merkle tree root has an invalid shape",
                 ));
@@ -690,18 +794,20 @@ impl<T> MerkleNode<T> {
 }
 
 /// A Merkle path consisting of sibling nodes from leaf to root (excluded).
-pub type MerklePath<T> = [MerkleNode<T>; TREE_HEIGHT_EXCEPT_ROOT];
+pub type MerklePath<T, const HEIGHT: usize = TREE_HEIGHT_EXCEPT_ROOT> = [MerkleNode<T>; HEIGHT];
 
 #[cfg(test)]
 mod test_fr {
     use ark_ff::AdditiveGroup;
     use lb_poseidon2::{Digest, Fr, Poseidon2Bn254Hasher};
     use num_bigint::BigUint;
-    use rand::RngCore;
 
     use crate::MerkleHasher;
 
-    pub fn fr_from_rng<Rng: RngCore>(rng: &mut Rng) -> Fr {
+    pub fn fr_from_rng<Rng>(rng: &mut Rng) -> Fr
+    where
+        Rng: rand::Rng,
+    {
         BigUint::from(rng.next_u64()).into()
     }
 
@@ -749,7 +855,7 @@ mod tests {
     #[test]
     fn test_free_position_management() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let a = fr_from_rng(&mut rng);
         let b = fr_from_rng(&mut rng);
         let c = fr_from_rng(&mut rng);
@@ -769,7 +875,7 @@ mod tests {
     #[test]
     fn test_root_consistency() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let a = fr_from_rng(&mut rng);
         let b = fr_from_rng(&mut rng);
         let (tree1, _) = tree.insert(a);
@@ -786,7 +892,7 @@ mod tests {
 
     #[test]
     fn test_deterministic_root() {
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let a = fr_from_rng(&mut rng);
         let b = fr_from_rng(&mut rng);
         let tree1: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
@@ -804,14 +910,14 @@ mod tests {
     #[should_panic(expected = "Index out of bounds")]
     fn test_remove_out_of_bounds() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
         let _tree = tree.remove(1 << 32);
     }
 
     #[test]
     fn test_single_insert() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let item = fr_from_rng(&mut rand::thread_rng());
+        let item = fr_from_rng(&mut rand::rng());
         let (tree_with_item, index) = tree.insert(item);
 
         assert_eq!(tree_with_item.size(), 1);
@@ -824,9 +930,9 @@ mod tests {
     fn test_multiple_inserts() {
         let mut tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
         let items = [
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
         ];
 
         for (i, item) in items.iter().enumerate() {
@@ -960,6 +1066,60 @@ mod tests {
         assert_canonical(&recovered.root);
     }
 
+    /// The nodes that mutations replace before the root is read are never
+    /// hashed: adjacent leaves share all of their path but its lowest nodes.
+    #[test]
+    fn test_inner_nodes_are_hashed_on_the_first_read_of_the_root() {
+        use std::cell::Cell;
+
+        thread_local! {
+            static COMPRESSIONS: Cell<usize> = const { Cell::new(0) };
+        }
+
+        struct CountingHasher;
+
+        impl MerkleHasher for CountingHasher {
+            type Hash = Fr;
+
+            const EMPTY_VALUE: Fr = TestHasher::EMPTY_VALUE;
+
+            fn compress(left: &Fr, right: &Fr) -> Fr {
+                COMPRESSIONS.set(COMPRESSIONS.get() + 1);
+                TestHasher::compress(left, right)
+            }
+
+            fn empty_subtree_root(height: usize) -> Fr {
+                TestHasher::empty_subtree_root(height)
+            }
+        }
+
+        const LEAVES: usize = 16;
+        let mut tree = DynamicMerkleTree::<CountingHasher>::new();
+        for value in 0..LEAVES {
+            tree = tree.insert(fr_from_usize(value)).0;
+        }
+        assert_eq!(COMPRESSIONS.get(), 0);
+
+        let root = tree.root();
+        // The 15 inner nodes over the 16 leaves, and the nodes from them up to
+        // the root.
+        assert_eq!(
+            COMPRESSIONS.get(),
+            (LEAVES - 1) + (TREE_HEIGHT_EXCEPT_ROOT - 4)
+        );
+        let rebuilt = DynamicMerkleTree::<TestHasher>::from_sorted_items(
+            (0..LEAVES).map(|value| (value, fr_from_usize(value))),
+        );
+        assert_eq!(root, rebuilt.root());
+
+        // A second read hashes nothing.
+        assert_eq!(tree.root(), root);
+        assert_eq!(
+            COMPRESSIONS.get(),
+            (LEAVES - 1) + (TREE_HEIGHT_EXCEPT_ROOT - 4)
+        );
+    }
+
     #[test]
     fn test_direct_serde_roundtrip_preserves_canonical_structure() {
         let items = [
@@ -1005,7 +1165,7 @@ mod tests {
     #[test]
     fn test_remove_single_item() {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let item = fr_from_rng(&mut rand::thread_rng());
+        let item = fr_from_rng(&mut rand::rng());
         let (tree_with_item, _) = tree.insert(item);
 
         let tree_after_removal = tree_with_item.remove(0);
@@ -1017,9 +1177,9 @@ mod tests {
     fn test_remove_and_reinsert() {
         let mut tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
         let items = vec![
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
-            fr_from_rng(&mut rand::thread_rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
+            fr_from_rng(&mut rand::rng()),
         ];
 
         for item in &items {
@@ -1030,8 +1190,7 @@ mod tests {
         let tree_after_removal = tree.remove(1);
         assert_eq!(tree_after_removal.size(), 2);
 
-        let (tree_after_reinsert, index) =
-            tree_after_removal.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree_after_reinsert, index) = tree_after_removal.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(tree_after_reinsert.size(), 3);
         assert_eq!(index, 1);
     }
@@ -1039,8 +1198,8 @@ mod tests {
     #[test]
     fn test_structural_sharing() {
         let tree1: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
-        let (tree2, _) = tree1.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree3, _) = tree2.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree2, _) = tree1.insert(fr_from_rng(&mut rand::rng()));
+        let (tree3, _) = tree2.insert(fr_from_rng(&mut rand::rng()));
 
         assert_eq!(tree1.size(), 0);
         assert_eq!(tree2.size(), 1);
@@ -1056,28 +1215,30 @@ mod tests {
         let tree: DynamicMerkleTree<TestHasher> = DynamicMerkleTree::new();
 
         // Insert items at positions 0, 1, 2, 3, 4
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
-        let (tree, _) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
+        let (tree, _) = tree.insert(fr_from_rng(&mut rand::rng()));
 
-        // Remove items at positions 3, 1, 4 (creating free positions in that order)
+        // Remove items at positions 3, 1, 4 (creating free positions in that
+        // order)
         let tree = tree.remove(3);
         let tree = tree.remove(1);
         let tree = tree.remove(4);
 
         // Now we have free positions at 1, 3, 4. The smallest free position
         // should be selected first (position 1).
-        let (tree, index1) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (tree, index1) = tree.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(index1, 1, "Should select smallest free position first");
 
-        // Next insertion should use the next smallest free position (position 3)
-        let (tree, index2) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        // Next insertion should use the next smallest free position (position
+        // 3)
+        let (tree, index2) = tree.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(index2, 3, "Should select next smallest free position");
 
         // Final insertion should use the last free position (position 4)
-        let (_, index3) = tree.insert(fr_from_rng(&mut rand::thread_rng()));
+        let (_, index3) = tree.insert(fr_from_rng(&mut rand::rng()));
         assert_eq!(index3, 4, "Should select remaining free position");
     }
 
@@ -1101,8 +1262,9 @@ mod tests {
         // Verify the path can reconstruct the root
         verify_path(item, &path, tree.root());
 
-        // For a single item at index 0, we go down the left subtree at every level
-        // So all siblings should be Right nodes with empty subtree hashes
+        // For a single item at index 0, we go down the left subtree at every
+        // level So all siblings should be Right nodes with empty
+        // subtree hashes
         for (height, node) in path.iter().enumerate() {
             assert!(matches!(node, MerkleNode::Right(_)));
             let sibling_hash = TestHasher::empty_subtree_root(height);
@@ -1139,11 +1301,13 @@ mod tests {
         assert_eq!(path0.len(), TREE_HEIGHT_EXCEPT_ROOT);
         verify_path(item0, &path0, tree.root());
 
-        // Test path for idx1 (second item, right sibling of idx0 at the leaf level)
+        // Test path for idx1 (second item, right sibling of idx0 at the leaf
+        // level)
         let path1 = tree.path(idx1).unwrap();
         assert_eq!(path1.len(), TREE_HEIGHT_EXCEPT_ROOT);
         verify_path(item1, &path1, tree.root());
-        // For idx1, the first sibling (at leaf level) should be idx0 (left sibling)
+        // For idx1, the first sibling (at leaf level) should be idx0 (left
+        // sibling)
         assert!(matches!(path1.first().unwrap(), MerkleNode::Left(_)));
         assert_eq!(*path1.first().unwrap().item(), item0);
 
@@ -1151,6 +1315,123 @@ mod tests {
         let path2 = tree.path(idx2).unwrap();
         assert_eq!(path2.len(), TREE_HEIGHT_EXCEPT_ROOT);
         verify_path(item2, &path2, tree.root());
+    }
+
+    #[test]
+    fn test_height_40_root_and_path() {
+        let tree = DynamicMerkleTree::<TestHasher, 40>::new();
+        assert_eq!(tree.root(), TestHasher::empty_subtree_root(40));
+        let (tree, index) = tree.insert(fr_from_usize(7));
+        assert_eq!(index, 0);
+        let path = tree.path(0).unwrap();
+        assert_eq!(path.len(), 40);
+        let mut node = fr_from_usize(7);
+        for sibling in &path {
+            node = match sibling {
+                MerkleNode::Left(left) => TestHasher::compress(left, &node),
+                MerkleNode::Right(right) => TestHasher::compress(&node, right),
+            };
+        }
+        assert_eq!(node, tree.root());
+    }
+
+    #[test]
+    fn test_set_batch_matches_leaf_by_leaf_writes() {
+        use std::collections::BTreeMap;
+
+        use rand::RngExt as _;
+
+        let mut rng = rand::rng();
+        for _ in 0..200 {
+            let mut eager = DynamicMerkleTree::<TestHasher, 8>::new();
+            let mut leaves = BTreeMap::new();
+            for _ in 0..rng.random_range(0..40) {
+                let value = fr_from_rng(&mut rng);
+                let (tree, index) = eager.insert(value);
+                eager = tree;
+                leaves.insert(index, value);
+            }
+            // a batch of updates of occupied positions and appends after the
+            // last one
+            let mut writes = BTreeMap::new();
+            let mut len = leaves.len();
+            for _ in 0..rng.random_range(0..40) {
+                if len > 0 && rng.random_bool(0.5) {
+                    writes.insert(rng.random_range(0..len), fr_from_rng(&mut rng));
+                } else if len < 1 << 8 {
+                    writes.insert(len, fr_from_rng(&mut rng));
+                    len += 1;
+                }
+            }
+            let items: Vec<(usize, Fr)> = writes.into_iter().collect();
+            let batched = eager.set_batch(&items);
+            for (index, value) in &items {
+                if leaves.contains_key(index) {
+                    eager = eager.update(*index, *value);
+                } else {
+                    let (tree, inserted) = eager.insert(*value);
+                    assert_eq!(inserted, *index);
+                    eager = tree;
+                }
+                leaves.insert(*index, *value);
+            }
+
+            assert_eq!(batched.root, eager.root);
+            assert_eq!(batched.root(), eager.root());
+            assert_canonical(&batched.root);
+            for (index, value) in &leaves {
+                let path = batched.path(*index).unwrap();
+                verify_path_8(*value, &path, eager.root());
+            }
+        }
+    }
+
+    #[test]
+    fn test_set_batch_fills_free_positions_anywhere() {
+        let tree = DynamicMerkleTree::<TestHasher>::from_sorted_items([
+            (3, fr_from_usize(3)),
+            (1usize << 20, fr_from_usize(20)),
+        ]);
+        let items = [
+            (0, fr_from_usize(100)),
+            (3, fr_from_usize(103)),
+            (9, fr_from_usize(109)),
+            ((1usize << 32) - 1, fr_from_usize(132)),
+        ];
+        let batched = tree.set_batch(&items);
+        let expected = DynamicMerkleTree::<TestHasher>::from_sorted_items([
+            (0, fr_from_usize(100)),
+            (3, fr_from_usize(103)),
+            (9, fr_from_usize(109)),
+            (1usize << 20, fr_from_usize(20)),
+            ((1usize << 32) - 1, fr_from_usize(132)),
+        ]);
+        assert_eq!(batched.root, expected.root);
+        assert_eq!(batched.size(), 5);
+        assert_eq!(tree.set_batch(&[]).root, tree.root);
+        assert_canonical(&batched.root);
+    }
+
+    #[test]
+    #[should_panic(expected = "strictly increasing")]
+    fn test_set_batch_rejects_unsorted_indices() {
+        let tree = DynamicMerkleTree::<TestHasher>::new();
+        let _tree = tree.set_batch(&[(1, fr_from_usize(1)), (1, fr_from_usize(2))]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Index out of bounds")]
+    fn test_set_batch_rejects_out_of_bounds() {
+        let tree = DynamicMerkleTree::<TestHasher, 8>::new();
+        let _tree = tree.set_batch(&[(1 << 8, fr_from_usize(1))]);
+    }
+
+    fn verify_path_8(item: Fr, path: &MerklePath<Fr, 8>, expected_root: Fr) {
+        let root = path.iter().fold(item, |node, sibling| match sibling {
+            MerkleNode::Left(left) => TestHasher::compress(left, &node),
+            MerkleNode::Right(right) => TestHasher::compress(&node, right),
+        });
+        assert_eq!(root, expected_root);
     }
 
     /// Verifies a Merkle path by recomputing the root hash from the leaf value
@@ -1231,12 +1512,12 @@ mod tests {
         match node.as_ref() {
             Node::Inner { left, right, .. } => {
                 if index < left.capacity() {
-                    Arc::new(Node::new_inner::<TestHasher>(
+                    Arc::new(Node::new_inner(
                         insert_at_any_position(left, index, value),
                         Arc::clone(right),
                     ))
                 } else {
-                    Arc::new(Node::new_inner::<TestHasher>(
+                    Arc::new(Node::new_inner(
                         Arc::clone(left),
                         insert_at_any_position(right, index - left.capacity(), value),
                     ))
@@ -1247,12 +1528,12 @@ mod tests {
                 let left = Arc::new(Node::Empty { height: height - 1 });
                 let right = Arc::new(Node::Empty { height: height - 1 });
                 if index < half {
-                    Arc::new(Node::new_inner::<TestHasher>(
+                    Arc::new(Node::new_inner(
                         insert_at_any_position(&left, index, value),
                         right,
                     ))
                 } else {
-                    Arc::new(Node::new_inner::<TestHasher>(
+                    Arc::new(Node::new_inner(
                         left,
                         insert_at_any_position(&right, index - half, value),
                     ))
@@ -1275,7 +1556,7 @@ mod tests {
         };
         let right = Arc::new(Node::Empty { height: height - 1 });
         Arc::new(Node::Inner {
-            value: hash::<H>(&left, &right),
+            value: LazyHash(OnceLock::from(hash::<H>(&left, &right))),
             left_subtree_size: left.size(),
             right_subtree_size: right.size(),
             height,

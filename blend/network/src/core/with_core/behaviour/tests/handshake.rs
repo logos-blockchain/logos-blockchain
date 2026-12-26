@@ -1,4 +1,4 @@
-use core::{num::NonZeroU128, time::Duration};
+use core::{num::NonZeroU64, time::Duration};
 
 use futures::StreamExt as _;
 use lb_blend_primitives::time::RoundCount;
@@ -20,7 +20,7 @@ use crate::core::{
     },
 };
 
-const HANDSHAKE_DEADLINE_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU128::new(2).unwrap());
+const HANDSHAKE_DEADLINE_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(2).unwrap());
 
 /// `T_H`: a handshake in progress holds a degree slot, so one that never
 /// completes would hold it for the rest of the epoch. A peer that connects and

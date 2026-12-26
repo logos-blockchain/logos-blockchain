@@ -5,7 +5,9 @@ use std::{
 };
 
 use bytes::Bytes;
-use lb_key_management_system_service::keys::ZkPublicKey;
+use lb_core::sdp::{ProviderId, ServiceType};
+use lb_key_management_system_service::keys::{Ed25519Key, Key, ZkKey, ZkPublicKey, kdf_public_key};
+use lb_sdp_service::ProviderIdentity;
 use lb_services_utils::overwatch::RecoveryData;
 use lb_tracing::logging::local::TextKind;
 use lb_utils::yaml::{OnUnknownKeys, deserialize_from_value, deserialize_value_at_path};
@@ -13,13 +15,14 @@ use tracing::Level;
 
 use crate::{
     UserConfig,
-    cli::{CliArgs, InitArgs, build_run_config_from_env},
+    cli::{CliArgs, InitArgs, build_run_config, build_run_config_from_env},
     config::{
         DeploymentSettings, RequiredValues as ConfigRequiredValues,
         blend::{
             ServiceConfig as BlendServiceConfig,
             serde::{Config as BlendConfig, RequiredValues as BlendRequiredValues},
         },
+        check_leader_funding_key, check_pow_claim_targets,
         cryptarchia::serde::{
             Config as CryptarchiaConfig, RequiredValues as CryptarchiaRequiredValues,
         },
@@ -28,13 +31,14 @@ use crate::{
         migrations::ConfigVersion,
         network::serde::nat,
         parse_log_filter_layer,
+        pow::serde::ClaimTarget,
         sdp::{
             ServiceConfig as SdpServiceConfig,
             serde::{Config as SdpConfig, RequiredValues as SdpRequiredValues},
         },
         storage::{
             ServiceConfig as StorageServiceConfig,
-            serde::{Config as StorageConfig, RocksDbSettings},
+            serde::{Config as StorageConfig, RocksDbSettings, STATE_VERSION},
         },
         tracing::serde::{
             console::{Layer as ConsoleLayer, TokioConfig},
@@ -146,7 +150,7 @@ fn parse_config_path() {
 
 /// Builds a minimal, valid [`UserConfig`] for override tests.
 fn minimal_user_config() -> UserConfig {
-    UserConfig::with_required_values(ConfigRequiredValues {
+    let mut config = UserConfig::with_required_values(ConfigRequiredValues {
         blend: BlendConfig::with_required_values(BlendRequiredValues {
             non_ephemeral_signing_key_id: "non_ephemeral_signing_key_id".into(),
             secret_key_kms_id: "secret_key_kms_id".into(),
@@ -160,7 +164,58 @@ fn minimal_user_config() -> UserConfig {
         wallet: WalletConfig::with_required_values(WalletRequiredValues {
             voucher_master_key_id: "voucher_master_key_id".into(),
         }),
-    })
+    });
+    config
+        .wallet
+        .known_keys
+        .insert("funding_key_id".into(), ZkPublicKey::zero());
+    config
+}
+
+#[test]
+fn blend_provider_identity_uses_the_quota_public_key() {
+    let mut config = minimal_user_config();
+    let quota_key = ZkKey::new(7u64.into());
+    let quota_id = kdf_public_key(quota_key.as_fr());
+    assert_ne!(quota_id, quota_key.to_public_key());
+    config.kms.backend.keys.insert(
+        "non_ephemeral_signing_key_id".into(),
+        Key::Ed25519(Ed25519Key::from_bytes(&[1; 32])),
+    );
+    config
+        .kms
+        .backend
+        .keys
+        .insert("secret_key_kms_id".into(), Key::Zk(quota_key));
+
+    assert_eq!(config.blend_provider_identity().unwrap().zk_id, quota_id);
+}
+
+#[test]
+fn a_leader_funding_key_the_wallet_does_not_track_is_refused() {
+    let mut config = minimal_user_config();
+    assert!(check_leader_funding_key(&config).is_ok());
+
+    config.wallet.known_keys.clear();
+    let error = check_leader_funding_key(&config).unwrap_err().to_string();
+    assert!(error.contains("wallet.known_keys"), "{error}");
+    // in the hex encoding the config and the CLI use
+    assert!(error.contains(&"0".repeat(64)), "{error}");
+}
+
+#[test]
+fn a_pow_claim_target_the_wallet_does_not_track_is_refused() {
+    let mut config = minimal_user_config();
+    config.pow.auto_claim.targets = vec![ClaimTarget {
+        public_key: ZkPublicKey::zero(),
+        threshold: 1,
+    }];
+    assert!(check_pow_claim_targets(&config).is_ok());
+
+    config.wallet.known_keys.clear();
+    let error = check_pow_claim_targets(&config).unwrap_err().to_string();
+    assert!(error.contains("pow.auto_claim.targets"), "{error}");
+    assert!(error.contains(&"0".repeat(64)), "{error}");
 }
 
 /// Environment variables applied on top of the YAML config must reach the
@@ -168,12 +223,17 @@ fn minimal_user_config() -> UserConfig {
 /// c-bindings reuse via `build_run_config_from_env`).
 #[test]
 #[serial_test::serial]
+#[expect(
+    unsafe_code,
+    reason = "Setting environment variables is unsafe since Rust 2024."
+)]
 fn build_run_config_from_env_applies_environment_overrides() {
     let http_host = "127.0.0.1:8080";
     let state_path = "/tmp/env-override-test-state";
 
     // SAFETY: The test is serialized via `#[serial]`, and the variables are
-    // removed again before any assertion runs, so no other thread observes them.
+    // removed again before any assertion runs, so no other thread observes
+    // them.
     unsafe { std::env::set_var("HTTP_HOST", http_host) };
     // SAFETY: see above.
     unsafe { std::env::set_var("STATE_PATH", state_path) };
@@ -278,7 +338,14 @@ fn service_settings_receive_recovery_data() {
     let sdp_service_settings = SdpServiceConfig {
         user: user_config.sdp.clone(),
     }
-    .into_sdp_service_settings(recovery_data);
+    .into_sdp_service_settings(
+        ProviderIdentity {
+            service_type: ServiceType::BlendNetwork,
+            provider_id: ProviderId(Ed25519Key::from_bytes(&[0; 32]).public_key()),
+            zk_id: ZkPublicKey::zero(),
+        },
+        recovery_data,
+    );
     assert_eq!(
         sdp_service_settings
             .recovery_data
@@ -291,10 +358,9 @@ fn service_settings_receive_recovery_data() {
         user: user_config.storage.clone(),
     }
     .into_rocks_backend_settings(&user_config.state);
-    assert!(
-        storage_service_settings
-            .db_path
-            .starts_with(Path::new(STATE_PATH).join("db"))
+    assert_eq!(
+        storage_service_settings.db_path,
+        Path::new(STATE_PATH).join(format!("db-v{STATE_VERSION}"))
     );
 }
 
@@ -524,6 +590,37 @@ fn standalone_deployment_config_deserializes() {
     );
 }
 
+// Parsing the arguments also reads the override flags' environment variables,
+// which `build_run_config_from_env_applies_environment_overrides` sets while
+// it runs.
+#[test]
+#[serial_test::serial]
+fn standalone_configs_pass_check_config() {
+    use clap::Parser as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let user_config_path = dir.path().join("standalone-node-config.yaml");
+    // Copy the config so that in case of a migration run on load, the original
+    // is not modified.
+    std::fs::copy(
+        repo_file("../standalone-node-config.yaml"),
+        &user_config_path,
+    )
+    .unwrap();
+    let deployment_path = repo_file("../standalone-deployment-config.yaml");
+
+    let args = CliArgs::try_parse_from([
+        "logos-blockchain-node",
+        user_config_path.to_str().unwrap(),
+        "--check-config",
+        "--deployment",
+        deployment_path.to_str().unwrap(),
+    ])
+    .unwrap();
+    let user_config = UserConfig::load(args.user_config_path()).unwrap();
+    build_run_config(user_config, args).unwrap();
+}
+
 #[test]
 fn partial_blend_backend_keeps_the_peering_degree_check_default() {
     let backend: crate::config::blend::serde::core::BackendConfig =
@@ -532,4 +629,68 @@ fn partial_blend_backend_keeps_the_peering_degree_check_default() {
         backend.peering_degree_check_interval,
         Some(std::time::Duration::from_mins(1))
     );
+}
+
+const V0_3_2: &str = include_str!("migrations/v0_3_2.yaml");
+
+fn load_with_keystore(
+    config: &str,
+    keystore: &str,
+    keystore_mode: rustix::fs::Mode,
+) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("user_config.yaml");
+    std::fs::write(&path, config).unwrap();
+    let keystore_path = dir.path().join("keystore.yaml");
+    std::fs::write(&keystore_path, keystore).unwrap();
+    rustix::fs::chmod(&keystore_path, keystore_mode).unwrap();
+
+    UserConfig::load(&path).unwrap();
+
+    let mode = rustix::fs::Mode::from_raw_mode(rustix::fs::stat(&keystore_path).unwrap().st_mode);
+    assert_eq!(mode, keystore_mode);
+    let loaded = std::fs::read_to_string(&keystore_path).unwrap();
+    (keystore.to_owned(), loaded)
+}
+
+#[test]
+fn load_brings_the_public_keys_of_a_0_3_2_keystore_up_to_date() {
+    let (old_config, keystore) = V0_3_2.split_once("\n---\n").unwrap();
+    let current_config = format!("version: {}\n", ConfigVersion::current());
+
+    for config in [old_config, "version: 0.3.2\n", &current_config] {
+        let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+        let (before, after) = load_with_keystore(config, keystore, mode);
+        let keystore: Keystore = serde_yaml::from_str(&after).unwrap();
+        let before: serde_yaml::Value = serde_yaml::from_str(&before).unwrap();
+        let after: serde_yaml::Value = serde_yaml::from_str(&after).unwrap();
+
+        assert_eq!(after["secret_keys"], before["secret_keys"]);
+        for title in KeyTitle::PREDEFINED_ZK {
+            let public_key = &after["public_keys"][title];
+            assert_eq!(public_key.as_str(), Some(&*keystore.get(title).unwrap().0));
+            assert_ne!(public_key, &before["public_keys"][title]);
+        }
+        for title in KeyTitle::PREDEFINED_ED25519 {
+            assert_eq!(after["public_keys"][title], before["public_keys"][title]);
+        }
+    }
+}
+
+#[test]
+fn load_leaves_an_up_to_date_keystore_unwritten() {
+    let keystore = format!(
+        "# Not kept by a rewrite.\n{}",
+        serde_yaml::to_string(&Keystore::default()).unwrap()
+    );
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    let (before, after) = load_with_keystore("", &keystore, mode);
+    assert_eq!(after, before);
+}
+
+#[test]
+fn load_does_not_fail_on_a_keystore_that_cannot_be_written() {
+    let (_, keystore) = V0_3_2.split_once("\n---\n").unwrap();
+    let (before, after) = load_with_keystore("", keystore, rustix::fs::Mode::RUSR);
+    assert_eq!(after, before);
 }

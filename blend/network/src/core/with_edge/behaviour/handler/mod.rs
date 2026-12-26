@@ -68,7 +68,7 @@ impl ConnectionState {
         }
     }
 
-    fn on_connection_event(self, event: ConnectionEvent) -> Self {
+    fn on_connection_event(self, event: ConnectionEvent<'_>) -> Self {
         match self {
             Self::Starting(s) => s.on_connection_event(event),
             Self::ReadyToReceive(s) => s.on_connection_event(event),
@@ -96,7 +96,7 @@ trait StateTrait: Into<ConnectionState> {
         self.into()
     }
 
-    fn on_connection_event(self, _event: ConnectionEvent) -> ConnectionState {
+    fn on_connection_event(self, _event: ConnectionEvent<'_>) -> ConnectionState {
         self.into()
     }
 
@@ -158,10 +158,10 @@ impl libp2p::swarm::ConnectionHandler for ConnectionHandler {
     }
 
     // We need this override because the Swarm is configured with a keepalive
-    // timeout of `0`, which causes connections with edge nodes to be dropped before
-    // there is even an active stream. So we manage the keepalive state ourselves,
-    // by marking the connection as stale if the connection handler is dropped for
-    // any reason.
+    // timeout of `0`, which causes connections with edge nodes to be dropped
+    // before there is even an active stream. So we manage the keepalive
+    // state ourselves, by marking the connection as stale if the connection
+    // handler is dropped for any reason.
     fn connection_keep_alive(&self) -> bool {
         !matches!(self.state, Some(ConnectionState::Dropped(_)))
     }
@@ -171,7 +171,7 @@ impl libp2p::swarm::ConnectionHandler for ConnectionHandler {
         self.state = Some(state.on_behaviour_event(event));
     }
 
-    fn on_connection_event(&mut self, event: ConnectionEvent) {
+    fn on_connection_event(&mut self, event: ConnectionEvent<'_>) {
         let state = self.state.take().expect("Inconsistent state");
         self.state = Some(state.on_connection_event(event));
     }

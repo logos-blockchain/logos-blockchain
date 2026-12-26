@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use lb_binary_codec::canonical::BinaryEncode;
-use rand_core::CryptoRngCore;
+use rand_core::CryptoRng;
 use serde::Deserialize;
 use zeroize::ZeroizeOnDrop;
 
@@ -39,7 +39,7 @@ impl Ed25519Key {
 
     pub fn generate<Rng>(rng: &mut Rng) -> Self
     where
-        Rng: CryptoRngCore,
+        Rng: CryptoRng,
     {
         Self(UnsecuredEd25519Key::generate(rng))
     }

@@ -48,6 +48,10 @@ async fn run_collectors(feed: BlockFeed, mut collectors: Vec<BoxedBlockFeedColle
         return;
     }
 
+    collect_forever(&feed, &mut collectors).await;
+}
+
+async fn collect_forever(feed: &BlockFeed, collectors: &mut [BoxedBlockFeedCollector]) -> ! {
     let mut after_cycle = 0;
     let mut last_errors = BTreeMap::new();
 
@@ -59,7 +63,7 @@ async fn run_collectors(feed: BlockFeed, mut collectors: Vec<BoxedBlockFeedColle
             after_cycle = observation.cycle();
         }
 
-        collect_all(&feed, &mut collectors, &mut last_errors);
+        collect_all(feed, collectors, &mut last_errors);
     }
 }
 

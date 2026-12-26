@@ -101,7 +101,7 @@ impl From<TxHash> for Bytes {
 impl TxHash {
     /// For testing purposes
     #[cfg(test)]
-    pub fn random(mut rng: impl rand::RngCore) -> Self {
+    pub fn random(mut rng: impl rand::Rng) -> Self {
         let mut bytes = [0u8; 32];
         rng.fill_bytes(&mut bytes);
         Self(bytes)

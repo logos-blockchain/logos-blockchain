@@ -24,7 +24,6 @@ use lb_tx_service::{
     network::NetworkAdapter as MempoolNetworkAdapter, storage::MempoolStorageAdapter,
 };
 use overwatch::services::{AsServiceId, ServiceData, relay::OutboundRelay};
-use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio_stream::wrappers::{BroadcastStream, errors::BroadcastStreamRecvError};
 
@@ -70,7 +69,7 @@ pub struct Libp2pPayloadDispatcher<
 
 /// Settings used to broadcast messages to the network service that uses libp2p
 /// backend, in an era.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Libp2pBroadcastSettings {
     pub topic: String,
     /// The size of the largest block proposal of the era: a larger one is not
@@ -165,7 +164,7 @@ async fn observe_block_proposals<Tx>(
     chain_network_relay: ChainNetworkRelay<Tx>,
 ) -> BoxStream<'static, DataPayload>
 where
-    Tx: Send + 'static,
+    Tx: Send,
 {
     let (result_sender, receiver) = oneshot::channel();
     if let Err(error) = chain_network_relay
@@ -182,8 +181,9 @@ where
 
     observe_items_ignoring_lags(BroadcastStream::new(received), StreamType::Proposals)
         .map(|proposal| {
-            // Encoded the way it was handed to Blend, so that the two are the same
-            // bytes and comparing them is all the sender has to do.
+            // Encoded the way it was handed to Blend, so that the two are the
+            // same bytes and comparing them is all the sender has
+            // to do.
             DataPayload::from_proposal(&proposal)
         })
         .boxed()
@@ -210,7 +210,9 @@ async fn submit_transaction<Item, Key>(
         return;
     };
 
-    let (reply_channel, receiver) = oneshot::channel();
+    // The mempool logs what it refuses, so its answer isn't waited for: the
+    // dispatch goes out with a release round, which has to stay on time.
+    let (reply_channel, _) = oneshot::channel();
     if let Err(error) = mempool_relay
         .send(MempoolMsg::Add {
             key: transaction.hash(),
@@ -220,15 +222,6 @@ async fn submit_transaction<Item, Key>(
         .await
     {
         tracing::error!(target: LOG_TARGET, "Error submitting a blended transaction to the mempool: {error}");
-        return;
-    }
-
-    let outcome = receiver
-        .await
-        .map_err(|e| format!("the mempool dropped the reply: {e}"))
-        .and_then(|added| added.map_err(|e| format!("the mempool refused it: {e}")));
-    if let Err(reason) = outcome {
-        tracing::debug!(target: LOG_TARGET, "Blended transaction was not added to the mempool: {reason}");
     }
 }
 
@@ -237,7 +230,7 @@ async fn observe_transactions<Item, Key>(
 ) -> BoxStream<'static, DataPayload>
 where
     Item: BinaryEncode + Clone + Send + 'static,
-    Key: PrefixedKey<Prefix: Send> + Send + 'static,
+    Key: PrefixedKey<Prefix: Send> + Send,
 {
     let (reply_channel, receiver) = oneshot::channel();
     if let Err(error) = mempool_relay
@@ -254,8 +247,9 @@ where
 
     observe_items_ignoring_lags(BroadcastStream::new(accepted), StreamType::Transactions)
         .map(|transaction| {
-            // Encoded the way it was handed to Blend, so that the two are the same
-            // bytes and comparing them is all the sender has to do.
+            // Encoded the way it was handed to Blend, so that the two are the
+            // same bytes and comparing them is all the sender has
+            // to do.
             DataPayload::from_transaction(&transaction)
         })
         .boxed()

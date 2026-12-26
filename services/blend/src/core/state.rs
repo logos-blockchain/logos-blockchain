@@ -37,10 +37,7 @@ mod serde {
             state_updater: overwatch::services::state::StateUpdater<
                 Option<RecoveryServiceState<BackendSettings, NetworkSettings>>,
             >,
-        ) -> Result<ServiceState<BackendSettings, NetworkSettings>, error::EpochMismatch>
-        where
-            BackendSettings: Clone,
-        {
+        ) -> Result<ServiceState<BackendSettings, NetworkSettings>, error::EpochMismatch> {
             ServiceState::new(
                 self.last_seen_epoch,
                 self.spent_core_quota,
@@ -149,10 +146,7 @@ mod service {
         }
     }
 
-    impl<BackendSettings, NetworkSettings> ServiceState<BackendSettings, NetworkSettings>
-    where
-        BackendSettings: Clone,
-    {
+    impl<BackendSettings, NetworkSettings> ServiceState<BackendSettings, NetworkSettings> {
         // Creates a new instance with the provided fields, and saves it using
         // `state_updater`.
         #[expect(
@@ -174,7 +168,8 @@ mod service {
                 Option<RecoveryServiceState<BackendSettings, NetworkSettings>>,
             >,
         ) -> Result<Self, error::EpochMismatch> {
-            // Check if `current_epoch_token_collector` has the correct epoch number.
+            // Check if `current_epoch_token_collector` has the correct epoch
+            // number.
             let provided_current_epoch = current_epoch_token_collector.epoch();
             if provided_current_epoch != last_seen_epoch {
                 return Err(error::EpochMismatch {
@@ -183,7 +178,8 @@ mod service {
                 });
             }
 
-            // Check if `old_epoch_token_collector` has the correct epoch number.
+            // Check if `old_epoch_token_collector` has the correct epoch
+            // number.
             if let Some(old_epoch_token_collector) = &old_epoch_token_collector {
                 let provided_current_epoch = old_epoch_token_collector.epoch().strict_add(1.into());
                 if provided_current_epoch != last_seen_epoch {
@@ -242,9 +238,7 @@ mod service {
         pub(super) fn save(&self) {
             self.state_updater.update(Some(self.clone().into()));
         }
-    }
 
-    impl<BackendSettings, NetworkSettings> ServiceState<BackendSettings, NetworkSettings> {
         /// Consume `self` to return a [`StateUpdater`], which can be used to
         /// batch changes before they are stored using the underlying
         /// [`overwatch::services::state::StateUpdater`].
@@ -297,7 +291,6 @@ mod service {
             self.old_epoch_token_collector.take()
         }
 
-        #[cfg(test)]
         pub(crate) const fn current_epoch_token_collector(&self) -> &EpochBlendingTokenCollector {
             &self.current_epoch_token_collector
         }
@@ -556,12 +549,7 @@ mod state_updater {
             self.changed = true;
             self.inner.dequeue_transaction(expected_transaction);
         }
-    }
 
-    impl<BackendSettings, NetworkSettings> StateUpdater<BackendSettings, NetworkSettings>
-    where
-        BackendSettings: Clone,
-    {
         pub fn commit_changes(self) -> ServiceState<BackendSettings, NetworkSettings> {
             if self.changed {
                 self.inner.save();

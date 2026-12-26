@@ -1,5 +1,3 @@
-use std::fmt::Debug;
-
 use lb_blend::scheduling::{
     EpochMessageScheduler,
     message_scheduler::{ProcessedMessageScheduler as _, Settings, epoch_info::EpochInfo},
@@ -17,8 +15,6 @@ pub struct SchedulerWrapper<Rng, ProcessedMessage, DataMessage> {
 impl<Rng, ProcessedMessage, DataMessage> SchedulerWrapper<Rng, ProcessedMessage, DataMessage>
 where
     Rng: rand::Rng + Clone + Unpin,
-    ProcessedMessage: Debug + Unpin,
-    DataMessage: Debug + Unpin,
 {
     pub fn new_with_initial_messages<ProcessedMessages, DataMessages>(
         epoch_info: EpochInfo,

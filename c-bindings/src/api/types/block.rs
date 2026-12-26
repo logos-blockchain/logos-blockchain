@@ -1,8 +1,7 @@
 use std::ffi::{CString, c_char};
 
 use lb_core::block::Block as CoreBlock;
-
-use crate::api::subscriptions::TxWithId;
+use lb_node::api::calls::blocks::TxWithId;
 
 #[repr(C)]
 pub struct Block(CString); // JSON representation of a block

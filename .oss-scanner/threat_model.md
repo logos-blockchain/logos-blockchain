@@ -48,7 +48,7 @@ Least:
 The image has the checkout at `/src`, the toolchain from `rust-toolchain.toml` with clippy, and no network.
 Every crate, the circuit artifacts (`~/.cache/logos/blockchain`) and rapidsnark (`$RAPIDSNARK_LIB_DIR`) are already in it, and `CARGO_NET_OFFLINE=true`.
 
-Only the node is prebuilt: `target/release/logos-blockchain-node`, in the release profile with the `testing` feature, also at `$LOGOS_BLOCKCHAIN_NODE_BIN`. `testing` only adds serde derives to `RunConfig`: the node runs production code. Release builds are stripped, so its backtraces carry no symbols. Tests compile on first use, on 2 CPUs, so keep runs narrow, with `RUST_BACKTRACE=1`:
+Only the node is prebuilt: `target/release/logos-blockchain-node`, in the release profile, also at `$LOGOS_BLOCKCHAIN_NODE_BIN`. Release builds are stripped, so its backtraces carry no symbols. Tests compile on first use, on 2 CPUs, so keep runs narrow, with `RUST_BACKTRACE=1`:
 
     cargo test -p <crate> <test name filter>
 
@@ -87,7 +87,7 @@ If an attack needs a large share of the stake or of the Blend nodes, say so and 
 
 ## Anything to leave alone
 
-- Code compiled only for tests or instrumentation: `#[cfg(test)]`, `tests/`, benches, and the features `testing`, `testing-disable-proposal-publish`, `test-utils`, `unsafe-test-functions`, `dhat-heap`, `profiling`, `tokio-console` and `tokio-task-names`. The `unsafe` feature of the KMS crates is the exception: node builds enable it, so the code behind it is in scope.
+- Code compiled only for tests or instrumentation: `#[cfg(test)]`, `tests/`, benches, and the features `test-utils`, `unsafe-test-functions`, `dhat-heap`, `profiling`, `tokio-console` and `tokio-task-names`. The `unsafe` feature of the KMS crates is the exception: node builds enable it, so the code behind it is in scope.
 - Keys and secrets in committed configs (`nodes/node/*.yaml`, `deployment/`, `tests/`): they are test and devnet data.
 - The circuits and rapidsnark, which come from other repositories (how this repository calls them and checks their results is in scope), and bugs in third-party crates, unless this repository uses them wrongly.
 - Panics or errors on invalid local configuration or CLI arguments.

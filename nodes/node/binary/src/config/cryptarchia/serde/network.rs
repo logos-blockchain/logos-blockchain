@@ -15,7 +15,7 @@ pub struct Config {
     pub bootstrap: BootstrapConfig,
     pub sync: SyncConfig,
     pub network: NetworkConfig,
-    pub seen_items_subscription_channel_size: NonZeroU64,
+    pub seen_items_subscription_channel_size: NonZeroUsize,
 }
 
 impl Default for Config {
@@ -24,7 +24,7 @@ impl Default for Config {
             bootstrap: BootstrapConfig::default(),
             sync: SyncConfig::default(),
             network: NetworkConfig::default(),
-            seen_items_subscription_channel_size: NonZeroU64::new(64).unwrap(),
+            seen_items_subscription_channel_size: NonZeroUsize::new(64).unwrap(),
         }
     }
 }
@@ -56,6 +56,8 @@ pub struct IbdConfig {
     /// Delay between IBD rounds.
     #[serde_as(as = "MinimalBoundedDuration<0, MILLI>")]
     pub round_delay: Duration,
+    /// Number of rounds a tip may stay unsynced before IBD gives up on it.
+    pub tip_download_max_attempts: usize,
 }
 
 impl Default for IbdConfig {
@@ -67,6 +69,7 @@ impl Default for IbdConfig {
             tips_fetch_min_delay: Duration::from_millis(250),
             tips_fetch_max_delay: Duration::from_secs(1),
             round_delay: Duration::from_secs(1),
+            tip_download_max_attempts: 10,
         }
     }
 }

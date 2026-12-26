@@ -41,11 +41,6 @@ impl<
 where
     Backend: BlendBackend<NodeId, ChaCha20Rng, ProofsVerifier, RuntimeServiceId>,
     Network: PayloadDispatcher<RuntimeServiceId>,
-    StateStorage: lb_services_utils::overwatch::recovery::RecoveryBackend<
-            RuntimeServiceId,
-            State = crate::core::state::RecoveryServiceState<Backend::Settings, Network::Settings>,
-        > + Send
-        + Sync,
 {
     type PayloadDispatcher = Network;
     type NodeId = NodeId;

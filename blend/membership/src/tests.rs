@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use lb_key_management_system_keys::keys::{Ed25519PublicKey, UnsecuredEd25519Key};
 use multiaddr::Multiaddr;
-use rand::rngs::OsRng;
+use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
 use crate::{Membership, Node};
 
@@ -68,7 +68,7 @@ fn test_choose_remote_nodes() {
     let membership = Membership::new(&nodes, &local_key);
 
     let chosen: HashSet<_> = membership
-        .choose_remote_nodes(&mut OsRng, 2)
+        .choose_remote_nodes(&mut UnwrapErr(SysRng), 2)
         .map(|node| node.id)
         .collect();
     assert_eq!(chosen.len(), 2);
@@ -81,7 +81,7 @@ fn test_choose_remote_nodes_more_than_available() {
     let membership = Membership::new(&nodes, &local_key);
 
     let chosen: HashSet<_> = membership
-        .choose_remote_nodes(&mut OsRng, 5)
+        .choose_remote_nodes(&mut UnwrapErr(SysRng), 5)
         .map(|node| node.id)
         .collect();
     assert_eq!(chosen.len(), 2);
@@ -93,7 +93,7 @@ fn test_choose_remote_nodes_zero() {
     let local_key = key(99);
     let membership = Membership::new(&nodes, &local_key);
 
-    let mut rng = OsRng;
+    let mut rng = UnwrapErr(SysRng);
     let mut chosen = membership.choose_remote_nodes(&mut rng, 0);
     assert!(chosen.next().is_none());
 }
@@ -106,7 +106,7 @@ fn test_filter_and_choose_remote_nodes() {
     let exclude_peers = HashSet::from([3]);
 
     let chosen: HashSet<_> = membership
-        .filter_and_choose_remote_nodes(&mut OsRng, 2, &exclude_peers)
+        .filter_and_choose_remote_nodes(&mut UnwrapErr(SysRng), 2, &exclude_peers)
         .map(|node| node.id)
         .collect();
     assert_eq!(chosen.len(), 2);
@@ -120,7 +120,7 @@ fn test_filter_and_choose_remote_nodes_all_excluded() {
     let exclude_peers = HashSet::from([1, 2]);
 
     let chosen: HashSet<_> = membership
-        .filter_and_choose_remote_nodes(&mut OsRng, 2, &exclude_peers)
+        .filter_and_choose_remote_nodes(&mut UnwrapErr(SysRng), 2, &exclude_peers)
         .map(|node| node.id)
         .collect();
     assert!(chosen.is_empty());

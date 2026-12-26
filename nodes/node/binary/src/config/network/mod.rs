@@ -95,6 +95,7 @@ impl ServiceConfig {
                             .inbound_download_stream_timeout,
                     },
                     nat_config: user.backend.swarm.nat.into(),
+                    connection_limits_config: user.backend.swarm.connection_limits.into(),
                 },
                 era_schedule: eras.map(|era| {
                     let EraRuleset::V1(parameters) = &era.parameters.ruleset;
@@ -161,7 +162,7 @@ mod tests {
         Proposal::max_encoded_size(BlockLimits {
             max_uncles: 4,
             max_transactions: 1024,
-            max_transactions_size: MAX_TRANSACTION_SIZE as u32,
+            max_transactions_size: MAX_TRANSACTION_SIZE,
         })
     }
 
@@ -226,14 +227,12 @@ mod tests {
                 .validation_mode(gossipsub::ValidationMode::None)
                 .build()
                 .unwrap();
-            let mut behaviour = gossipsub::Behaviour::<
-                gossipsub::IdentityTransform,
-                gossipsub::AllowAllSubscriptionFilter,
-            >::new(
-                gossipsub::MessageAuthenticity::Author(author),
-                config.clone(),
-            )
-            .unwrap();
+            let mut behaviour =
+                gossipsub::Behaviour::<
+                    gossipsub::IdentityTransform,
+                    gossipsub::AllowAllSubscriptionFilter,
+                >::new(gossipsub::MessageAuthenticity::Author(author), config)
+                .unwrap();
             assert!(!matches!(
                 behaviour.publish(gossipsub::IdentTopic::new(topic), vec![0; max_payload_size]),
                 Err(gossipsub::PublishError::MessageTooLarge)

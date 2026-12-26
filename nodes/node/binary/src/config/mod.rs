@@ -3,16 +3,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::{Result, anyhow};
 use clap::{Parser, ValueEnum, builder::OsStr};
-use color_eyre::eyre::{Result, bail, eyre};
-use lb_core::sdp::ProviderId;
+use lb_core::sdp::{ProviderId, ServiceType};
 use lb_groth16::fr_from_bytes;
-use lb_http_api_common::settings::{CorsOrigin, HostName};
 use lb_key_management_system_service::{
     backend::preload::KeyId,
-    keys::{Key, UnsecuredZkKey, ZkPublicKey},
+    keys::{Key, UnsecuredZkKey, ZkPublicKey, kdf_public_key},
 };
 use lb_libp2p::{Multiaddr, ed25519::SecretKey};
+use lb_sdp_service::ProviderIdentity;
 use lb_tracing::{
     filter::envfilter::{default_envfilter_config, parse_filter_directives},
     logging::local::{LogFormat, TextKind},
@@ -31,15 +31,18 @@ pub use crate::config::{
     storage::serde::Config as StorageConfig, time::serde::Config as TimeConfig,
     tracing::serde::Config as TracingConfig, wallet::serde::Config as WalletConfig,
 };
-use crate::config::{
-    keystore::Keystore,
-    migrations::{ConfigVersion, VERSION_KEY},
-    network::serde::nat,
-    tracing::serde::{
-        filter::{EnvConfig, Layer},
-        logger::{
-            AppenderType, CompressionType, FileConfig, GelfConfig, RetentionType, RollingConfig,
-            default_compression_threshold, default_max_files,
+use crate::{
+    api::settings::{CorsOrigin, HostName},
+    config::{
+        keystore::Keystore,
+        migrations::{ConfigVersion, VERSION_KEY},
+        network::serde::nat,
+        tracing::serde::{
+            filter::{EnvConfig, Layer},
+            logger::{
+                AppenderType, CompressionType, FileConfig, GelfConfig, RetentionType,
+                RollingConfig, default_compression_threshold, default_max_files,
+            },
         },
     },
 };
@@ -134,57 +137,111 @@ pub struct RequiredValues {
 }
 
 impl UserConfig {
-    /// Loads the user config at `path`. When the keystore (`keystore.yaml`
-    /// next to it, or `kms.keystore`) exists, the node identity, the key ids,
-    /// `wallet` and `kms` are populated from it and the config only overrides
-    /// them; without one the config has to be complete.
+    /// Loads the user config at `path`.
     ///
-    /// A config of an earlier release is upgraded to the current format: the
-    /// original is kept as `<config>.<version>.bak` and the upgraded config
-    /// written in its place.
+    /// If a keystore exists (`keystore.yaml` next to the config, or
+    /// `kms.keystore`), the node identity, the key ids, `wallet` and `kms`
+    /// come from it, and the config only overrides them. Without a
+    /// keystore, the config must be complete.
+    ///
+    /// It also upgrades old files:
+    /// 1. Config: an old config is rewritten in the current format. The
+    ///    original is kept as `<config>.<version>.bak` and the upgraded config,
+    ///    with this build's version, written in its place.
+    /// 2. Keystore: out-of-date public keys are updated.
     pub fn load(path: &Path) -> Result<Self> {
-        let mut overrides = match deserialize_value_at_path(path, OnUnknownKeys::Fail)? {
-            Value::Null => Value::Mapping(Mapping::new()),
-            overrides => overrides,
-        };
-        let upgraded_from = migrations::upgrade(&mut overrides)?;
-        let config = Self::load_overrides(path, overrides)?;
+        let (config, upgraded_from, keystore_path, keystore) = Self::read_upgraded(path)?;
         if let Some(from) = upgraded_from {
             config.save_upgraded(path, from);
+        }
+        if let Some(keystore) = keystore {
+            Self::refresh_keystore(keystore, &keystore_path);
         }
         Ok(config)
     }
 
-    fn load_overrides(path: &Path, overrides: Value) -> Result<Self> {
+    /// Loads the user config at `path` as [`Self::load`] does, upgraded but
+    /// without writing anything.
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(Self::read_upgraded(path)?.0)
+    }
+
+    fn read_upgraded(
+        path: &Path,
+    ) -> Result<(Self, Option<ConfigVersion>, PathBuf, Option<Keystore>)> {
+        let mut overrides = match deserialize_value_at_path(path, OnUnknownKeys::Fail)? {
+            Value::Null => Value::Mapping(Mapping::new()),
+            overrides => overrides,
+        };
+        let (keystore_path, keystore) = Self::keystore(path, &overrides)?;
+        let upgraded_from = migrations::upgrade(&mut overrides, keystore.as_ref())?;
+        let config = Self::load_overrides(path, overrides)?;
+        Ok((config, upgraded_from, keystore_path, keystore))
+    }
+
+    /// The path of the keystore of the config at `path`, and the keystore when
+    /// it exists.
+    fn keystore(path: &Path, overrides: &Value) -> Result<(PathBuf, Option<Keystore>)> {
         let kms = overrides
             .get("kms")
             .cloned()
             .map_or_else(|| Ok(KmsConfig::default()), serde_yaml::from_value)?;
         let keystore_path = kms.keystore_path(path);
+        let keystore = keystore_path
+            .is_file()
+            .then(|| Keystore::load(&keystore_path))
+            .transpose()?;
+        Ok((keystore_path, keystore))
+    }
 
-        let has_keystore = keystore_path.is_file();
-        let mut config = if has_keystore {
-            Keystore::load(&keystore_path)?.config_values()?
-        } else {
-            Value::Mapping(Mapping::new())
+    /// Updates the public keys of the keystore at `path`, if they are out of
+    /// date.
+    ///
+    /// A failure only prints a warning, since the node does not read them.
+    fn refresh_keystore(mut keystore: Keystore, path: &Path) {
+        match keystore.refresh(path) {
+            Ok(true) => eprintln!("Updated the public keys of keystore {}.", path.display()),
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "Warning: the public keys of keystore {} are out of date and could not be \
+                 updated: {error}",
+                path.display(),
+            ),
+        }
+    }
+
+    fn load_overrides(path: &Path, overrides: Value) -> Result<Self> {
+        let (keystore_path, keystore) = Self::keystore(path, &overrides)?;
+        let has_keystore = keystore.is_some();
+        let mut config = match keystore {
+            Some(keystore) => keystore.config_values()?,
+            None => Value::Mapping(Mapping::new()),
         };
         merge(&mut config, overrides);
         deserialize_from_value(config, OnUnknownKeys::Fail).map_err(|error| {
             if has_keystore {
-                eyre!("{error}")
+                anyhow!("{error}")
             } else {
-                eyre!("{error} (no keystore at {})", keystore_path.display())
+                anyhow!("{error} (no keystore at {})", keystore_path.display())
             }
         })
     }
 
     /// Keeps the config at `path`, of version `from`, as `<path>.<from>.bak`
-    /// and writes this config in its place: only what differs from the
-    /// keystore and the defaults, as `config init` writes it, or all of it
-    /// without a keystore. Failing to doesn't stop the node, which already runs
-    /// on the upgraded config; it's retried on the next start.
+    /// (`.bak.<n>` when taken) and writes this config in its place: only what
+    /// differs from the keystore and the defaults, as `config init` writes
+    /// it, or all of it without a keystore. Failing to doesn't stop the
+    /// node, which already runs on the upgraded config; it's retried on the
+    /// next start.
     fn save_upgraded(&self, path: &Path, from: ConfigVersion) {
-        let backup = PathBuf::from(format!("{}.{from}.bak", path.display()));
+        let backup = (0..=u32::MAX)
+            .map(|n| match n {
+                0 => format!("{}.{from}.bak", path.display()),
+                n => format!("{}.{from}.bak.{n}", path.display()),
+            })
+            .map(PathBuf::from)
+            .find(|backup| !backup.exists())
+            .expect("a free backup name");
         match self.write_upgraded(path, &backup) {
             Ok(()) => eprintln!(
                 "Upgraded the {from} config {} to the {} format; the original is kept at {}.",
@@ -201,15 +258,16 @@ impl UserConfig {
     }
 
     fn write_upgraded(&self, path: &Path, backup: &Path) -> Result<()> {
-        if backup.exists() {
-            bail!("{} exists", backup.display());
-        }
         let config = serde_yaml::to_value(self)?;
-        let sparse = match Self::load_overrides(path, Value::Mapping(Mapping::new())) {
-            Ok(defaults) => {
-                changed_values(&serde_yaml::to_value(defaults)?, config).unwrap_or_default()
-            }
-            Err(_) => config,
+        let keystore_path = self.kms.keystore_path(path);
+        let sparse = if keystore_path.is_file() {
+            let defaults: Self = deserialize_from_value(
+                Keystore::load(&keystore_path)?.config_values()?,
+                OnUnknownKeys::Fail,
+            )?;
+            changed_values(&serde_yaml::to_value(defaults)?, config).unwrap_or_default()
+        } else {
+            config
         };
         std::fs::copy(path, backup)?;
         std::fs::write(path, serde_yaml::to_string(&with_version(sparse))?)?;
@@ -279,6 +337,14 @@ impl UserConfig {
         Ok(ProviderId(secret_key.public_key()))
     }
 
+    pub fn blend_provider_identity(&self) -> Result<ProviderIdentity, String> {
+        Ok(ProviderIdentity {
+            service_type: ServiceType::BlendNetwork,
+            provider_id: self.blend_provider_id()?,
+            zk_id: self.blend_zk_id()?,
+        })
+    }
+
     pub fn blend_zk_key(&self) -> Result<(String, ZkPublicKey), String> {
         let key_id = &self.blend.core.zk.secret_key_kms_id;
         let Some(key) = self.kms.backend.keys.get(key_id) else {
@@ -288,6 +354,17 @@ impl UserConfig {
             return Err("Blend ZK signing key must be Zk".to_owned());
         };
         Ok((key_id.to_owned(), secret_key.to_public_key()))
+    }
+
+    /// The `zk_id` of the Blend key, `zkhash(KDF, core_sk)`, which the node
+    /// declares and proves in the Proof of Quota. It is not the public key of
+    /// the notes of the key, which `blend_zk_key` gives.
+    pub fn blend_zk_id(&self) -> Result<ZkPublicKey, String> {
+        let key_id = &self.blend.core.zk.secret_key_kms_id;
+        let Some(Key::Zk(secret_key)) = self.kms.backend.keys.get(key_id) else {
+            return Err(format!("Blend ZK key '{key_id}' not found in KMS"));
+        };
+        Ok(kdf_public_key(secret_key.as_fr()))
     }
 }
 
@@ -513,10 +590,10 @@ pub fn update_tracing(tracing: &mut TracingConfig, tracing_args: LogArgs) -> Res
             LoggerLayerType::Gelf => {
                 tracing.logger.gelf = Some(GelfConfig {
                     addr: addr
-                        .ok_or_else(|| eyre!("Gelf backend requires an address."))?
+                        .ok_or_else(|| anyhow!("Gelf backend requires an address."))?
                         .to_socket_addrs()?
                         .next()
-                        .ok_or_else(|| eyre!("Invalid gelf address"))?,
+                        .ok_or_else(|| anyhow!("Invalid gelf address"))?,
                 });
             }
             LoggerLayerType::File => {
@@ -546,7 +623,7 @@ pub fn update_tracing(tracing: &mut TracingConfig, tracing_args: LogArgs) -> Res
                 };
                 tracing.logger.file = Some(FileConfig {
                     directory: directory
-                        .ok_or_else(|| eyre!("File backend requires a directory."))?,
+                        .ok_or_else(|| anyhow!("File backend requires a directory."))?,
                     prefix,
                     appender_type,
                 });
@@ -579,7 +656,7 @@ pub fn update_tracing_level_and_filter(
     if let Some(level) = level {
         tracing.level = level
             .parse()
-            .map_err(|_| eyre!("Invalid log level provided: {level}"))?;
+            .map_err(|_| anyhow!("Invalid log level provided: {level}"))?;
     }
 
     if let Some(filter) = filter {
@@ -591,7 +668,7 @@ pub fn update_tracing_level_and_filter(
 
 /// Parses CLI/env filter overrides into the typed filter config form.
 fn parse_log_filter_layer(raw: &str) -> Result<Layer> {
-    let filters = parse_filter_directives(raw).map_err(|error| eyre!(error))?;
+    let filters = parse_filter_directives(raw).map_err(|error| anyhow!(error))?;
 
     Ok(Layer::Env(EnvConfig { filters }))
 }
@@ -622,7 +699,7 @@ pub fn update_network(network: &mut NetworkConfig, network_args: NetworkArgs) ->
     if let Some(IpAddr::V4(h)) = host {
         network.backend.swarm.host = h;
     } else if host.is_some() {
-        return Err(eyre!("Unsupported ip version"));
+        return Err(anyhow!("Unsupported ip version"));
     }
 
     if let Some(port) = port {
@@ -683,6 +760,65 @@ pub const fn update_cryptarchia(
     }
 }
 
+/// Refuses a leader funding key the wallet does not track.
+///
+/// Leader rewards are paid to that key, and the wallet records a reward note
+/// only under a key it tracks, so a node without it would lose every slot it
+/// wins. Run on the final config, so that it covers the file, the keystore, the
+/// CLI argument and the environment variable alike.
+pub fn check_leader_funding_key(user_config: &UserConfig) -> Result<()> {
+    let funding_pk = user_config.cryptarchia.leader.wallet.funding_pk;
+    if user_config
+        .wallet
+        .known_keys
+        .values()
+        .any(|known_pk| *known_pk == funding_pk)
+    {
+        return Ok(());
+    }
+    let funding_pk = serde_yaml::to_string(&funding_pk)?;
+    let funding_pk = funding_pk.trim();
+    Err(anyhow!(
+        "the leader funding key {funding_pk} (`cryptarchia.leader.wallet.funding_pk`, \
+         `--cryptarchia-funding-pk` or `CRYPTARCHIA_FUNDING_PK`) is not in `wallet.known_keys`: \
+         leader rewards are paid to it, and the node would lose every slot it wins"
+    ))
+}
+
+/// Refuses a `PoW` auto-claim target that is not a key of the config's wallet.
+///
+/// The wallet reports no balance for a key it does not track, so such a target
+/// would always look furthest below its threshold and absorb every claim. Run
+/// on the final config, like [`check_leader_funding_key`]. A key the wallet
+/// only registers at runtime, such as a reward key, is not in the config and
+/// is refused as well.
+pub fn check_pow_claim_targets(user_config: &UserConfig) -> Result<()> {
+    let untracked = user_config
+        .pow
+        .auto_claim
+        .targets
+        .iter()
+        .map(|target| target.public_key)
+        .filter(|public_key| {
+            !user_config
+                .wallet
+                .known_keys
+                .values()
+                .any(|known_pk| known_pk == public_key)
+        })
+        .map(|public_key| Ok(serde_yaml::to_string(&public_key)?.trim().to_owned()))
+        .collect::<Result<Vec<_>>>()?;
+    if untracked.is_empty() {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "the PoW auto-claim targets {} (`pow.auto_claim.targets`) are not in \
+         `wallet.known_keys`: a target must be a wallet key of the config, since the wallet \
+         reports no balance for any other key and such a target would absorb every claim",
+        untracked.join(", ")
+    ))
+}
+
 pub const fn update_sdp(sdp: &mut SdpConfig, sdp_args: SdpArgs) {
     let SdpArgs {
         sdp_funding_pk: funding_pk,
@@ -723,10 +859,9 @@ pub fn update_state(state: &mut StateConfig, args: StateArgs) {
 
 /// Configuration for a running node. It is the combination of user-provided and
 /// deployment-specific settings.
-#[derive(Debug, Clone)]
-#[cfg_attr(feature = "testing", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RunConfig {
-    #[cfg_attr(feature = "testing", serde(flatten))]
+    #[serde(flatten)]
     pub user: UserConfig,
     pub deployment: DeploymentSettings,
 }

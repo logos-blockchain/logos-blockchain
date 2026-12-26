@@ -282,7 +282,7 @@ fn derive_thresholds(ctx: &RunContext<AppHostEnv>) -> (Duration, Duration, Durat
     };
 
     let deployment = default_e2e_deployment_settings(&genesis_tx);
-    let node_count = ctx.lbc_clients().map_or(0, |clients| clients.len()) as u64;
+    let node_count = ctx.lbc_clients().map_or(0, |clients| clients.len());
 
     (
         propagation_budget(3, node_count, &deployment, 3.0),
@@ -304,7 +304,7 @@ fn derive_thresholds(ctx: &RunContext<AppHostEnv>) -> (Duration, Duration, Durat
 /// progress under the current deployment timing.
 fn propagation_budget(
     num_blocks: u32,
-    blend_network_size: u64,
+    blend_network_size: usize,
     deployment: &DeploymentSettings,
     margin_factor: f64,
 ) -> Duration {
@@ -315,7 +315,7 @@ fn propagation_budget(
         .div_f64(parameters.cryptarchia.slot_activation_coeff.as_f64());
 
     let blend_latency =
-        if blend_network_size < parameters.blend.common.minimum_network_size.into_inner() {
+        if blend_network_size < parameters.blend.common.minimum_network_size.inner().get() {
             Duration::ZERO
         } else {
             deployment.genesis_blend_round_duration().saturating_mul(
@@ -326,9 +326,9 @@ fn propagation_budget(
                     .delayer
                     .maximum_release_delay_in_rounds
                     .get()
-                    * parameters.blend.common.num_blend_layers.get())
-                .try_into()
-                .expect("blend latency multiplier must fit u32"),
+                    * parameters.blend.common.num_blend_layers.get() as u64)
+                    .try_into()
+                    .expect("blend latency multiplier must fit u32"),
             )
         };
 

@@ -123,38 +123,29 @@ impl RocksBackend {
         let parent_value = Bytes::copy_from_slice(&<[u8; 32]>::from(parent_id));
         let events_key = key_bytes(BLOCK_EVENTS_PREFIX, header_bytes);
 
-        let db_transaction = self.txn(move |db| {
+        let batch = {
             let mut batch = WriteBatch::default();
             batch.put(block_key, block);
             batch.put(parent_key, parent_value);
             batch.put(events_key, events);
             insert_immutable_block_ids(&mut batch, immutable_ids);
-            db.write(batch)?;
-            Ok(None)
-        });
-        drop(self.execute(db_transaction)?);
-        Ok(())
+            batch
+        };
+        // The write result must reach the caller: the chain adopts a block only
+        // once it is on disk.
+        self.rocks.write(batch).map_err(Into::into)
     }
 
-    pub fn remove_block(&self, header_id: HeaderId) -> Result<Option<Bytes>, ChainError> {
-        let encoded_header_id: [u8; 32] = header_id.into();
-        let block_key = Bytes::copy_from_slice(&encoded_header_id);
-        let parent_key = key_bytes(BLOCK_PARENT_PREFIX, encoded_header_id);
-        let events_key = key_bytes(BLOCK_EVENTS_PREFIX, encoded_header_id);
-
-        // Load the block first so we can return it.
-        let val = self.load(&block_key)?;
-
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            batch.delete(block_key);
-            batch.delete(parent_key);
-            batch.delete(events_key);
-            db.write(batch)?;
-            Ok(None)
-        });
-        drop(self.execute(db_transaction)?);
-        Ok(val)
+    /// Removes the blocks and all that's stored for them, in one write.
+    pub fn remove_blocks(&self, header_ids: &[HeaderId]) -> Result<(), ChainError> {
+        let mut batch = WriteBatch::default();
+        for header_id in header_ids {
+            let encoded_header_id: [u8; 32] = (*header_id).into();
+            batch.delete(encoded_header_id);
+            batch.delete(key_bytes(BLOCK_PARENT_PREFIX, encoded_header_id));
+            batch.delete(key_bytes(BLOCK_EVENTS_PREFIX, encoded_header_id));
+        }
+        self.rocks.write(batch).map_err(Into::into)
     }
 
     pub fn get_block_parent(&self, header_id: HeaderId) -> Result<Option<HeaderId>, ChainError> {
@@ -175,15 +166,9 @@ impl RocksBackend {
         &self,
         ids: BTreeMap<Slot, HeaderId>,
     ) -> Result<(), ChainError> {
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            insert_immutable_block_ids(&mut batch, ids);
-            db.write(batch)?;
-            Ok(None)
-        });
-        drop(self.execute(db_transaction)?);
-
-        Ok(())
+        let mut batch = WriteBatch::default();
+        insert_immutable_block_ids(&mut batch, ids);
+        self.rocks.write(batch).map_err(Into::into)
     }
 
     pub fn get_immutable_block_id(&self, slot: Slot) -> Result<Option<HeaderId>, ChainError> {
@@ -293,17 +278,11 @@ impl RocksBackend {
     pub fn remove_transactions(&self, tx_hashes: &[TxHash]) -> Result<(), ChainError> {
         let keys: Vec<Bytes> = tx_hashes.iter().map(|&tx_hash| tx_hash.into()).collect();
 
-        let db_transaction = self.txn(move |db| {
-            let mut batch = WriteBatch::default();
-            for key in keys {
-                batch.delete(key);
-            }
-            db.write(batch)?;
-            Ok(None)
-        });
-
-        drop(self.execute(db_transaction)?);
-        Ok(())
+        let mut batch = WriteBatch::default();
+        for key in keys {
+            batch.delete(key);
+        }
+        self.rocks.write(batch).map_err(Into::into)
     }
 }
 
@@ -391,24 +370,26 @@ impl StorageBackend for RocksBackend {
     ) -> Result<Vec<Bytes>, <Self as StorageBackend>::Error> {
         let mut values = Vec::new();
 
-        // NOTE: RocksDB has `prefix_iterator`, which sets `set_prefix_same_as_start`
-        // to `true`. However, it works only if prefix_extractor is non-null for the
-        // column family.
+        // NOTE: RocksDB has `prefix_iterator`, which sets
+        // `set_prefix_same_as_start` to `true`. However, it works only
+        // if prefix_extractor is non-null for the column family.
         // https://docs.rs/rocksdb/latest/rocksdb/struct.ReadOptions.html#method.set_prefix_same_as_start
         //
         // Since the column family is Optional in our
         // `RocksBackendSettings` and we don't configure any prefix extractor,
-        // the `prefix_iterator` works like a regular iterator, which doesn't check
-        // any upper bound.
+        // the `prefix_iterator` works like a regular iterator, which doesn't
+        // check any upper bound.
         //
         // Thus, we use the regular iterator instead for clarity, and check the
         // upper bound manually.
 
-        // Prepare the optional start and end keys by appending them to the prefix.
+        // Prepare the optional start and end keys by appending them to the
+        // prefix.
         let start_key = start_key.map(|k| key_bytes_raw(prefix, k));
         let end_key = end_key.map(|k| key_bytes_raw(prefix, k));
 
-        // Create an iterator starting from the prefix or the start key if provided.
+        // Create an iterator starting from the prefix or the start key if
+        // provided.
         let iter = self.rocks.iterator(IteratorMode::From(
             start_key.as_ref().map_or(prefix, |from| from.as_slice()),
             Direction::Forward,

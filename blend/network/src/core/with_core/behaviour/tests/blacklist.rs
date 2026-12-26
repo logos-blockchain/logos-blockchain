@@ -1,10 +1,11 @@
 use core::{
-    num::{NonZeroU64, NonZeroU128},
+    num::{NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 
 use either::Either;
 use futures::{AsyncWriteExt as _, StreamExt as _};
+use lb_blend_primitives::time::RoundCount;
 use lb_libp2p::SwarmEvent;
 use libp2p::{
     Multiaddr, PeerId, Stream,
@@ -34,9 +35,9 @@ use crate::core::{
 const ROUND: NonZeroU64 = NonZeroU64::new(1).unwrap();
 /// Short enough that a test can outlive an entry without sleeping for long.
 /// The blacklist forgets an offence after the same window liveness uses.
-const WINDOW_IN_ROUNDS: NonZeroU128 = NonZeroU128::new(3).unwrap();
+const WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(3).unwrap());
 /// Long enough that nothing expires while a test is looking at it.
-const LONG_WINDOW_IN_ROUNDS: NonZeroU128 = NonZeroU128::new(1_000).unwrap();
+const LONG_WINDOW_IN_ROUNDS: RoundCount = RoundCount::new(NonZeroU64::new(1_000).unwrap());
 
 /// Drives both swarms until the listener blacklists the offender, and returns
 /// the reason it gave.
@@ -65,15 +66,15 @@ async fn provoke_blacklisting(
     }
 }
 
-fn pair(window_in_rounds: NonZeroU128) -> (TestSwarm<TestBehaviour>, TestSwarm<TestBehaviour>) {
-    pair_with_share(window_in_rounds, NonZeroU64::new(1_000).unwrap())
+fn pair(window_in_rounds: RoundCount) -> (TestSwarm<TestBehaviour>, TestSwarm<TestBehaviour>) {
+    pair_with_share(window_in_rounds, NonZeroUsize::new(1_000).unwrap())
 }
 
 /// A pair whose connections carry at most `share_per_round` messages a round,
 /// so that a backlog can be made to outlast whatever the test is waiting for.
 fn pair_with_share(
-    window_in_rounds: NonZeroU128,
-    share_per_round: NonZeroU64,
+    window_in_rounds: RoundCount,
+    share_per_round: NonZeroUsize,
 ) -> (TestSwarm<TestBehaviour>, TestSwarm<TestBehaviour>) {
     let (mut identities, nodes) = new_nodes_with_empty_address(2);
     let build = |id: &_| {
@@ -130,7 +131,7 @@ async fn a_blacklisting_is_forgotten_once_its_window_has_passed() {
 
     // Let the entry outlive its window. A dial placed before this point is
     // refused once and never retried, so the wait has to come first.
-    let window = Duration::from_secs(u64::try_from(WINDOW_IN_ROUNDS.get()).unwrap() * ROUND.get());
+    let window = Duration::from_secs(WINDOW_IN_ROUNDS.get() * ROUND.get());
     drive_for(
         &mut offender,
         &mut listener,
@@ -239,7 +240,7 @@ async fn closing_a_connection_carrying_traffic_blacklists_nobody() {
     // One message a round against a backlog of many, so the connection still
     // has messages to send when the two give up on each other, rather than
     // having gone quiet long before.
-    let (mut one, mut other) = pair_with_share(WINDOW_IN_ROUNDS, NonZeroU64::new(1).unwrap());
+    let (mut one, mut other) = pair_with_share(WINDOW_IN_ROUNDS, NonZeroUsize::new(1).unwrap());
     other.listen().with_memory_addr_external().await;
     one.connect_and_wait_for_upgrade(&mut other).await;
 
@@ -252,7 +253,7 @@ async fn closing_a_connection_carrying_traffic_blacklists_nobody() {
             .unwrap();
     }
 
-    let window = Duration::from_secs(u64::try_from(WINDOW_IN_ROUNDS.get()).unwrap() * ROUND.get());
+    let window = Duration::from_secs(WINDOW_IN_ROUNDS.get() * ROUND.get());
     let blacklisted = timeout(window + Duration::from_secs(3), async {
         loop {
             select! {
@@ -308,7 +309,7 @@ async fn a_connection_closed_by_the_protocol_blacklists_nobody() {
     other.listen().with_memory_addr_external().await;
     one.connect_and_wait_for_upgrade(&mut other).await;
 
-    let window = Duration::from_secs(u64::try_from(WINDOW_IN_ROUNDS.get()).unwrap() * ROUND.get());
+    let window = Duration::from_secs(WINDOW_IN_ROUNDS.get() * ROUND.get());
     let blacklisted = timeout(window + Duration::from_secs(3), async {
         loop {
             select! {

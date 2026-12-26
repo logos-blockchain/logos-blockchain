@@ -1,4 +1,7 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{
+    num::{NonZeroU64, NonZeroUsize},
+    time::Duration,
+};
 
 use futures::StreamExt as _;
 use lb_libp2p::SwarmEvent;
@@ -18,7 +21,7 @@ use crate::core::{
     },
 };
 
-const ONE_PER_ROUND: NonZeroU64 = NonZeroU64::new(1).unwrap();
+const ONE_PER_ROUND: NonZeroUsize = NonZeroUsize::new(1).unwrap();
 /// Long enough that a test spends its whole life inside one round, so what it
 /// observes is the share running out and never the round turning over.
 const LONG_ROUND: NonZeroU64 = NonZeroU64::new(600).unwrap();
@@ -90,8 +93,8 @@ async fn a_refused_core_peer_does_not_spend_the_edge_allowance() {
     let core_peer_id = PeerId::from(PublicKey::from(core_peer_identity.public()));
     let mut core_peer = TestSwarm::new(&core_peer_identity, |_| StreamBehaviour::new());
     let mut edge = TestSwarm::new_ephemeral(|_| StreamBehaviour::new());
-    // The node under test knows `core_peer` as a core node, so its connection is
-    // refused as such.
+    // The node under test knows `core_peer` as a core node, so its connection
+    // is refused as such.
     let mut core = TestSwarm::new_ephemeral(|_| {
         BehaviourBuilder::new(core_peer_id)
             .with_accepts_per_round(ONE_PER_ROUND)

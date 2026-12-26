@@ -1,4 +1,4 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{num::NonZeroUsize, time::Duration};
 
 use lb_cryptarchia_engine::EraSchedule;
 use lb_key_management_system_service::backend::preload::KeyId;
@@ -19,6 +19,6 @@ pub struct BroadcastServiceSettings<DispatcherSettings> {
 #[derive(Clone, Debug)]
 pub struct BroadcastServiceEraSettings {
     /// The threshold that decides whether broadcast is still the right mode.
-    pub minimum_network_size: NonZeroU64,
+    pub minimum_network_size: NonZeroUsize,
     pub epoch_transition_period: Duration,
 }

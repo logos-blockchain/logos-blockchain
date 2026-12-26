@@ -10,7 +10,10 @@
 use core::fmt::{self, Debug, Formatter};
 
 use blake2::Digest as _;
-use lb_binary_codec::canonical::{BinaryDecode, BinaryEncode, codec_fixtures};
+use lb_binary_codec::{
+    bincode::BoundedSerializeOp,
+    canonical::{BinaryDecode, BinaryEncode, codec_fixtures},
+};
 use lb_time::Epoch;
 pub use lb_time::Era;
 
@@ -89,9 +92,17 @@ impl ForkDigest {
         hasher.update(FORK_DIGEST_V1);
         hasher.update(genesis_id.encode());
         for era in era_digests {
-            hasher.update(era.0);
+            hasher.update(era.encode());
         }
         Self(hasher.finalize().into())
+    }
+
+    /// This fork's fingerprint: the digest's first two bytes, in the order the
+    /// hash outputs them.
+    #[must_use]
+    pub const fn fingerprint(&self) -> ForkFingerprint {
+        let [first, second, ..] = self.0;
+        ForkFingerprint([first, second])
     }
 }
 
@@ -116,6 +127,51 @@ impl From<ForkDigest> for [u8; 32] {
 display_hex_bytes_newtype!(ForkDigest);
 serde_bytes_newtype!(ForkDigest, 32);
 codec_fixtures!(ForkDigest, Self([0x22u8; 32]) => "2222222222222222222222222222222222222222222222222222222222222222");
+
+/// The fingerprint of a fork: the first two bytes of its digest.
+///
+/// A block header carries its proposer's schedule fingerprint: the
+/// fingerprint of the fork of the next era in the proposer's schedule, the
+/// first that has not begun at the block's slot, or of the era of that slot
+/// when the schedule holds no later era. A proposer changes the schedule it
+/// reports from only at the first slot of an epoch, so in the epoch it starts
+/// in, it may report the fingerprint that the schedule it reported from before
+/// gives.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, BinaryEncode, BinaryDecode)]
+pub struct ForkFingerprint([u8; 2]);
+
+impl ForkFingerprint {
+    /// The fingerprint the genesis block carries: two zero bytes, since every
+    /// fork digest hashes the genesis block ID.
+    pub const GENESIS: Self = Self::new([0; 2]);
+    /// The fixed-size canonical representation of a fork fingerprint.
+    pub const CANONICAL_ENCODED_SIZE: usize = 2;
+
+    #[must_use]
+    pub const fn new(fingerprint: [u8; 2]) -> Self {
+        Self(fingerprint)
+    }
+}
+
+impl Debug for ForkFingerprint {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "ForkFingerprint({})", hex::encode(self.0))
+    }
+}
+
+impl AsRef<[u8]> for ForkFingerprint {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl BoundedSerializeOp for ForkFingerprint {
+    type Bytes = [u8; 2];
+}
+
+serde_bytes_newtype!(ForkFingerprint, 2);
+display_hex_bytes_newtype!(ForkFingerprint);
+codec_fixtures!(ForkFingerprint, Self([0x88, 0x99]) => "8899");
 
 /// The fork digests an era accepts on transactions: its own, and those of the
 /// eras before it back to the latest era that refuses the transactions of the

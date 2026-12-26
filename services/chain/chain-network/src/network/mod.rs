@@ -1,11 +1,9 @@
 pub mod adapters;
 
-use std::collections::HashSet;
-
 use futures::Stream;
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Era;
-use lb_cryptarchia_sync::TipResponse;
+use lb_cryptarchia_sync::{AdditionalBlocks, TipResponse};
 use lb_network_service::{
     backends::NetworkBackend,
     message::{BackendNetworkMsg, ChainSyncEvent},
@@ -51,7 +49,7 @@ pub trait NetworkAdapter<RuntimeServiceId> {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
 
     async fn request_blocks_from_peers(
@@ -59,6 +57,6 @@ pub trait NetworkAdapter<RuntimeServiceId> {
         target_block: HeaderId,
         local_tip: HeaderId,
         latest_immutable_block: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError>;
 }

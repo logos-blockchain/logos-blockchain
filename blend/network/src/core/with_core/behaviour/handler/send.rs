@@ -62,8 +62,9 @@ impl SendQueue {
     pub fn enter_new_round_and_refresh_shares(&mut self, new_round: Round) -> usize {
         self.share.refresh(new_round);
 
-        // The queue is FIFO and every message is given the same lifetime, so deadlines
-        // are non-decreasing and the expired ones are exactly the prefix.
+        // The queue is FIFO and every message is given the same lifetime, so
+        // deadlines are non-decreasing and the expired ones are exactly
+        // the prefix.
         let mut discarded = 0usize;
         while self
             .queue
@@ -102,7 +103,7 @@ impl SendQueue {
 
 #[cfg(test)]
 mod tests {
-    use core::num::{NonZeroU64, NonZeroU128};
+    use core::num::{NonZeroU64, NonZeroUsize};
 
     use lb_blend_primitives::time::{Round, RoundCount};
 
@@ -111,8 +112,8 @@ mod tests {
         core::with_core::behaviour::handler::send::{PollOutcome, RoundShare, SendQueue},
     };
 
-    const SHARE: NonZeroU64 = NonZeroU64::new(3).unwrap();
-    const LIFETIME: RoundCount = RoundCount::new(NonZeroU128::new(2).unwrap());
+    const SHARE: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+    const LIFETIME: RoundCount = RoundCount::new(NonZeroU64::new(2).unwrap());
 
     fn payload(byte: u8) -> OutgoingMessage {
         OutgoingMessage::from_bytes([byte])

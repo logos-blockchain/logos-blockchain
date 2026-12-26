@@ -37,6 +37,7 @@ impl_le_integer!(u16);
 impl_le_integer!(u32);
 impl_le_integer!(u64);
 impl_le_integer!(u128);
+impl_le_integer!(usize);
 
 codec_fixtures!(u8, 0x07u8 => "07", 0u8 => "00");
 codec_fixtures!(u16, 1u16 => "0100", 0x0201u16 => "0102");
@@ -46,6 +47,11 @@ codec_fixtures!(
     u128,
     1u128 => "01000000000000000000000000000000",
     0x100f_0e0d_0c0b_0a09_0807_0605_0403_0201u128 => "0102030405060708090a0b0c0d0e0f10"
+);
+codec_fixtures!(
+    usize,
+    1usize => "0100000000000000",
+    0x0807_0605_0403_0201usize => "0102030405060708"
 );
 
 /// `BinaryEncode`/`BinaryDecode` for a non-zero integer: the integer it wraps.
@@ -83,6 +89,7 @@ impl_non_zero!(u16);
 impl_non_zero!(u32);
 impl_non_zero!(u64);
 impl_non_zero!(u128);
+impl_non_zero!(usize);
 
 codec_fixtures!(NonZero<u8>, NonZero::<u8>::new(0x07).unwrap() => "07");
 codec_fixtures!(NonZero<u16>, NonZero::<u16>::new(0x0201).unwrap() => "0102");
@@ -94,6 +101,10 @@ codec_fixtures!(
 codec_fixtures!(
     NonZero<u128>,
     NonZero::<u128>::new(1).unwrap() => "01000000000000000000000000000000"
+);
+codec_fixtures!(
+    NonZero<usize>,
+    NonZero::<usize>::new(0x0807_0605_0403_0201).unwrap() => "0102030405060708"
 );
 
 // A modulus shift: the exponent it wraps.

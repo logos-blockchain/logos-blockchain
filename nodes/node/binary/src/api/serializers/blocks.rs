@@ -1,7 +1,7 @@
-use lb_api_service::http::mantle::BlockWithChainState;
 use lb_chain_service::Slot;
 use lb_core::{
-    block::{Block, SignedHeader},
+    block::Block,
+    era::ForkFingerprint,
     header::{ContentId, Header, HeaderId},
     mantle::{
         SignedOps, ledger::verification_mode::VerificationMode,
@@ -9,16 +9,17 @@ use lb_core::{
     },
     proofs::leader_proof::Groth16LeaderProof,
 };
-use lb_key_management_system_service::keys::Ed25519Signature;
 use serde::Serialize;
 
-use crate::api::serializers::transactions::ApiSignedTransaction;
+use crate::api::{
+    calls::blocks::BlockWithChainState, serializers::transactions::ApiSignedTransaction,
+};
 
 #[derive(Serialize)]
 pub struct ApiBlock<'block> {
     #[serde(with = "ApiHeaderSerializer")]
     header: &'block Header,
-    uncle_headers: Vec<ApiSignedHeader<'block>>,
+    uncle_headers: Vec<ApiUncleHeader<'block>>,
     transactions: Vec<ApiSignedTransaction<'block>>,
 }
 
@@ -45,28 +46,16 @@ impl<'block, State: VerificationState, Mode: VerificationMode>
             .collect();
         Self {
             header: value.header(),
-            uncle_headers: value.uncle_headers().iter().map(Into::into).collect(),
+            uncle_headers: value.uncle_headers().iter().map(ApiUncleHeader).collect(),
             transactions,
         }
     }
 }
 
-/// The signed header of an uncle a block references.
+/// The header of an uncle a block references.
 #[derive(Serialize)]
-pub struct ApiSignedHeader<'block> {
-    #[serde(with = "ApiHeaderSerializer")]
-    header: &'block Header,
-    signature: &'block Ed25519Signature,
-}
-
-impl<'block> From<&'block SignedHeader> for ApiSignedHeader<'block> {
-    fn from(value: &'block SignedHeader) -> Self {
-        Self {
-            header: value.header(),
-            signature: value.signature(),
-        }
-    }
-}
+#[serde(transparent)]
+pub struct ApiUncleHeader<'block>(#[serde(with = "ApiHeaderSerializer")] &'block Header);
 
 #[derive(Serialize)]
 #[serde(transparent)]
@@ -92,6 +81,8 @@ pub struct ApiHeaderSerializer {
     parent_block: HeaderId,
     #[serde(getter = "Header::slot")]
     slot: Slot,
+    #[serde(getter = "Header::schedule_fingerprint")]
+    schedule_fingerprint: ForkFingerprint,
     #[serde(getter = "Header::body_root")]
     body_root: ContentId,
     #[serde(getter = "Header::leader_proof")]

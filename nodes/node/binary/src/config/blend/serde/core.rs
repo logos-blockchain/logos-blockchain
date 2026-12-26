@@ -1,4 +1,4 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{num::NonZeroUsize, time::Duration};
 
 use lb_key_management_system_service::backend::preload::KeyId;
 use lb_libp2p::Multiaddr;
@@ -17,7 +17,7 @@ pub struct Config {
 #[serde(default)]
 pub struct BackendConfig {
     pub listening_address: Multiaddr,
-    pub max_dial_attempts_per_peer: NonZeroU64,
+    pub max_dial_attempts_per_peer: NonZeroUsize,
     // `no_default`: `serde_as` would otherwise default a missing `Option` to
     // `None` instead of the container's `Default`.
     #[serde_as(
@@ -48,7 +48,7 @@ impl Default for BackendConfig {
     fn default() -> Self {
         Self {
             listening_address: Self::default_listening_address(Self::default_port()),
-            max_dial_attempts_per_peer: NonZeroU64::new(3).unwrap(),
+            max_dial_attempts_per_peer: NonZeroUsize::new(3).unwrap(),
             peering_degree_check_interval: Some(Duration::from_mins(1)),
         }
     }

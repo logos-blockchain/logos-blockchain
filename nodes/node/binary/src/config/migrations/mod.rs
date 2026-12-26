@@ -21,9 +21,11 @@ mod v0_3_2;
 use core::{fmt, str::FromStr};
 use std::sync::LazyLock;
 
-use color_eyre::eyre::{Result, WrapErr as _, eyre};
+use anyhow::{Context as _, Result, anyhow};
 use regex::Regex;
 use serde_yaml::Value;
+
+use crate::config::keystore::Keystore;
 
 /// The top-level key holding a config's version.
 pub const VERSION_KEY: &str = "version";
@@ -69,7 +71,7 @@ impl fmt::Display for ConfigVersion {
 }
 
 impl FromStr for ConfigVersion {
-    type Err = color_eyre::Report;
+    type Err = anyhow::Error;
 
     fn from_str(s: &str) -> Result<Self> {
         /// A release tag as the release workflow accepts them, with the
@@ -86,7 +88,7 @@ impl FromStr for ConfigVersion {
         let (_, [major, minor, patch]) = RELEASE
             .captures(s)
             .ok_or_else(|| {
-                eyre!("`{s}` is not a version, expected `<major>.<minor>.<patch>` or `master`")
+                anyhow!("`{s}` is not a version, expected `<major>.<minor>.<patch>` or `master`")
             })?
             .extract();
         Ok(Self::Release(
@@ -102,7 +104,8 @@ pub struct Migration {
     /// The first release with the new format, or [`ConfigVersion::Master`]
     /// while unreleased.
     pub to: ConfigVersion,
-    pub migrate: fn(&mut Value) -> Result<()>,
+    /// Rewrites the config, with the keystore next to it when there is one.
+    pub migrate: fn(&mut Value, Option<&Keystore>) -> Result<()>,
 }
 
 /// Every migration, oldest first. Only the last may be unreleased.
@@ -112,27 +115,26 @@ pub const MIGRATIONS: &[Migration] = &[Migration {
 }];
 
 /// Upgrades `config` to the format of this build and takes its `version` out.
-/// Returns the version it was in if a migration changed it.
-pub fn upgrade(config: &mut Value) -> Result<Option<ConfigVersion>> {
+/// Returns the version it was in unless it already was this build's.
+pub fn upgrade(config: &mut Value, keystore: Option<&Keystore>) -> Result<Option<ConfigVersion>> {
     let current = ConfigVersion::current();
     let from = match config.as_mapping_mut().and_then(|c| c.remove(VERSION_KEY)) {
         None => UNVERSIONED,
         Some(version) => version
             .as_str()
-            .ok_or_else(|| eyre!("the config `{VERSION_KEY}` is not a string"))?
+            .ok_or_else(|| anyhow!("the config `{VERSION_KEY}` is not a string"))?
             .parse()?,
     };
     if from > current {
-        return Err(eyre!(
+        return Err(anyhow!(
             "the config was written by a newer node, {from}; this one is {current}"
         ));
     }
-    let original = config.clone();
     for migration in pending(MIGRATIONS, from, current) {
-        (migration.migrate)(config)
-            .wrap_err_with(|| format!("upgrading the config from {from} to {}", migration.to))?;
+        (migration.migrate)(config, keystore)
+            .with_context(|| format!("upgrading the config from {from} to {}", migration.to))?;
     }
-    Ok((*config != original).then_some(from))
+    Ok((from != current).then_some(from))
 }
 
 /// The migrations that bring a config of version `from` to `current`: those
@@ -152,6 +154,7 @@ mod tests {
     use core::time::Duration;
 
     use ConfigVersion::{Master, Release};
+    use rustix::fs::Mode;
 
     use super::*;
     use crate::UserConfig;
@@ -167,7 +170,11 @@ mod tests {
         let path = dir.path().join("user_config.yaml");
         let (config, keystore) = FIXTURE.split_once("\n---\n").unwrap();
         std::fs::write(&path, config).unwrap();
-        std::fs::write(dir.path().join("keystore.yaml"), keystore).unwrap();
+        let keystore_path = dir.path().join("keystore.yaml");
+        std::fs::write(&keystore_path, keystore).unwrap();
+        // 0.3.2 wrote it with the default mode: its owner has to restrict it
+        // before this release loads it.
+        rustix::fs::chmod(&keystore_path, Mode::RUSR | Mode::WUSR).unwrap();
 
         let loaded = UserConfig::load(&path).unwrap();
         // Everything else 0.3.2 wrote was a default, then or now.
@@ -193,13 +200,37 @@ mod tests {
             Duration::from_hours(24)
         );
         assert_eq!(loaded.api.backend.timeout, Duration::from_secs(30));
-        assert_eq!(loaded.mempool.tx_ttl, Some(Duration::from_hours(1)));
         assert_eq!(loaded.tracing.logger.file.unwrap().prefix, None);
 
         // Upgraded, it loads as it is.
         UserConfig::load(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn an_upgrade_keeps_existing_backups_and_the_keystore_secrets_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("user_config.yaml");
+        let (_, keystore) = FIXTURE.split_once("\n---\n").unwrap();
+        let config = "kms:\n  keystore: custom-keystore.yaml\n";
+        std::fs::write(&path, config).unwrap();
+        let keystore_path = dir.path().join("custom-keystore.yaml");
+        std::fs::write(&keystore_path, keystore).unwrap();
+        rustix::fs::chmod(&keystore_path, Mode::RUSR | Mode::WUSR).unwrap();
+        let taken = dir.path().join("user_config.yaml.0.3.2.bak");
+        std::fs::write(&taken, "taken").unwrap();
+
+        UserConfig::load(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("version: {}\n{config}", ConfigVersion::current())
+        );
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "taken");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("user_config.yaml.0.3.2.bak.1")).unwrap(),
+            config
+        );
     }
 
     #[test]
@@ -210,12 +241,14 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        std::fs::copy(standalone, &path).unwrap();
-        UserConfig::load(&path).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
+        let current = format!(
+            "version: {}\n{}",
+            ConfigVersion::current(),
             std::fs::read_to_string(standalone).unwrap()
         );
+        std::fs::write(&path, &current).unwrap();
+        UserConfig::load(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
@@ -225,11 +258,11 @@ mod tests {
         let migrations = [
             Migration {
                 to: Release(0, 4, 0),
-                migrate: |_| Ok(()),
+                migrate: |_, _| Ok(()),
             },
             Migration {
                 to: Master,
-                migrate: |_| Ok(()),
+                migrate: |_, _| Ok(()),
             },
         ];
         let runs = |from, current| pending(&migrations, from, current).count();

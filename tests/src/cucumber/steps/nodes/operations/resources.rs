@@ -1,17 +1,11 @@
-use super::*;
+use super::{CucumberWorld, HashSet, StepError, StepResult, Table, WalletStartInfo};
+use crate::cucumber::utils::logos_to_lepta;
 
 #[must_use]
-pub fn genesis_block_utxos(genesis_tx: &lb_core::mantle::transactions::GenesisTx) -> Vec<Utxo> {
-    let transfer_signed_operation = genesis_tx.transfer();
-    let transfer_id = transfer_signed_operation.operation().op_id();
-
-    transfer_signed_operation
-        .operation()
-        .outputs
-        .iter()
-        .enumerate()
-        .map(|(idx, note)| Utxo::new(transfer_id, idx, *note))
-        .collect()
+pub fn genesis_block_utxos(
+    genesis_tx: &lb_core::mantle::transactions::GenesisTx,
+) -> crate::common::wallet::GenesisNotes {
+    crate::common::wallet::GenesisNotes::from_genesis_tx(genesis_tx)
 }
 
 const ACCOUNT_INDEX: &str = "account_index";
@@ -58,10 +52,10 @@ pub fn verify_genesis_wallet_resources_table_indexes(
 pub fn parse_genesis_wallet_tokens_row(
     step: &str,
     row: &[String],
-) -> Result<(usize, usize, u64), StepError> {
+) -> Result<(u64, usize, u64), StepError> {
     let account_index =
         row[ACCOUNT_INDEX_IDX_T1]
-            .parse::<usize>()
+            .parse::<u64>()
             .map_err(|_| StepError::InvalidArgument {
                 message: format!("Step `{step}` error: {ACCOUNT_INDEX} must be a valid number"),
             })?;
@@ -77,7 +71,7 @@ pub fn parse_genesis_wallet_tokens_row(
             .map_err(|_| StepError::InvalidArgument {
                 message: format!("Step `{step}` error: {TOKEN_AMOUNT} must be a valid number"),
             })?;
-    Ok((account_index, token_count, token_amount))
+    Ok((account_index, token_count, logos_to_lepta(token_amount)))
 }
 
 const NODE_NAME: &str = "node_name";
@@ -166,7 +160,7 @@ pub fn parse_wallet_resources_table_row(
     }
     let account_index = row[ACCOUNT_INDEX_IDX_T2]
         .trim()
-        .parse::<usize>()
+        .parse::<u64>()
         .map_err(|_| StepError::InvalidArgument {
             message: format!(
                 "Step `{step}` error: {ACCOUNT_INDEX} '{}' must be a valid number",
@@ -251,7 +245,7 @@ pub fn parse_mining_wallet_resources_table_row(
     }
     let account_index = row[ACCOUNT_INDEX_IDX_T2]
         .trim()
-        .parse::<usize>()
+        .parse::<u64>()
         .map_err(|_| StepError::InvalidArgument {
             message: format!(
                 "Step `{step}` error: {ACCOUNT_INDEX} '{}' must be a valid number",

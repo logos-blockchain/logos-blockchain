@@ -26,7 +26,9 @@ use serde::{Serialize, Serializer};
 use crate::bounded::{BoundedError, BoundedLen};
 
 pub mod resizable;
-pub use resizable::{ResizableRuntimeBounded, ResizableRuntimeBoundedVec};
+pub use resizable::{
+    ResizableRuntimeBounded, ResizableRuntimeBoundedVec, ResizableRuntimeBoundedVecDeque,
+};
 pub mod vec;
 pub use vec::{NonEmptyRuntimeBoundedVec, RuntimeBoundedVec, UpperRuntimeBoundedVec};
 
@@ -60,8 +62,7 @@ impl RuntimeMax for u32 {
     const MAX: Self = Self::MAX;
 
     fn to_usize(self) -> usize {
-        self.try_into()
-            .expect("usize should be able to hold u32 on this platform")
+        self as usize
     }
 }
 

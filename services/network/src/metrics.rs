@@ -5,10 +5,7 @@ pub fn network_dial_failures() {
 }
 
 pub fn consensus_peers_connected(peers_connected: usize) {
-    lb_tracing::metric_gauge_u64!(
-        consensus_peers_connected,
-        u64::try_from(peers_connected).unwrap_or(u64::MAX)
-    );
+    lb_tracing::metric_gauge_u64!(consensus_peers_connected, peers_connected);
 }
 
 pub fn consensus_connections(connections: u32) {

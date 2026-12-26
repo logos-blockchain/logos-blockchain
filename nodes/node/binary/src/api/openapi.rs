@@ -7,10 +7,10 @@ use crate::api::routes::api_routes;
 /// Only the `$doc` half of each row is used; the router half is matched and
 /// discarded, so the handler type parameters it names are never resolved here.
 macro_rules! declare_api_doc {
-    ($( $method:ident $path:expr => $doc:path, $handler:expr ; )*) => {
+    ($( $method:ident $path:expr => $handler:path ; )*) => {
         #[derive(utoipa::OpenApi)]
         #[openapi(
-            paths($($doc),*),
+            paths($($handler),*),
             components(schemas(
                 schema::Status,
                 schema::MempoolMetrics,
@@ -18,8 +18,8 @@ macro_rules! declare_api_doc {
                 // Referenced by `BlocksStreamQuery`'s `IntoParams` derive.
                 // utoipa collects schemas reached through request and response
                 // bodies automatically, but not through query parameters.
-                lb_http_api_common::queries::BlockFilter,
-                lb_http_api_common::queries::BlockSortOrder
+                lb_api_common::queries::BlockFilter,
+                lb_api_common::queries::BlockSortOrder
             )),
             tags()
         )]
@@ -150,8 +150,7 @@ mod tests {
         let doc = document();
         let registered: BTreeSet<String> = doc["components"]["schemas"]
             .as_object()
-            .map(|schemas| schemas.keys().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|schemas| schemas.keys().cloned().collect());
 
         let mut referenced = BTreeSet::new();
         collect_refs(&doc, &mut referenced);
@@ -181,8 +180,8 @@ mod tests {
 /// Types whose schema is generated alongside their `serde` impl — the
 /// `serde_bytes_newtype!` family — are covered by `lb-core`'s own tests. What
 /// remains here are the foreign types whose schema is a hand-written claim the
-/// compiler cannot check: `Slot`, `State`, `PeerId`, `Multiaddr`, `Locator`
-/// and `NoteId`.
+/// compiler cannot check: `Slot`, `State`, `PeerId`, `Multiaddr` and
+/// `Locator`.
 ///
 /// Each case starts from a representative JSON instance, so the test asserts
 /// both that the documented shape deserializes into the Rust type and that
@@ -265,16 +264,14 @@ mod schema_conformance_tests {
         );
     }
 
-    /// Covers `Locator` and `NoteId`, both documented as `String`.
+    /// Covers `Locator`, documented as `String`, and the stake amount.
     #[test]
     fn join_blend_request_body_matches_its_schema() {
-        assert_round_trip_matches_component::<
-            lb_http_api_common::bodies::blend::JoinBlendRequestBody,
-        >(
+        assert_round_trip_matches_component::<lb_api_common::bodies::blend::JoinBlendRequestBody>(
             "JoinBlendRequestBody",
             serde_json::json!({
                 "locator": "/ip4/127.0.0.1/tcp/3000",
-                "service_note_id": HASH,
+                "amount": 1000,
             }),
         );
     }
@@ -282,7 +279,7 @@ mod schema_conformance_tests {
     /// Covers `Multiaddr` in a request body.
     #[test]
     fn dial_peer_request_body_matches_its_schema() {
-        assert_round_trip_matches_component::<crate::api::handlers::DialPeerRequestBody>(
+        assert_round_trip_matches_component::<crate::api::handlers::network::DialPeerRequestBody>(
             "DialPeerRequestBody",
             serde_json::json!({ "addr": "/ip4/127.0.0.1/tcp/3000" }),
         );

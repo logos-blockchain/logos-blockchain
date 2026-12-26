@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use color_eyre::eyre::Result;
+use anyhow::Result;
 use lb_libp2p::ed25519;
 use libp2p::PeerId;
 

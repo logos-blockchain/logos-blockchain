@@ -66,12 +66,9 @@ where
     #[cfg(any(test, feature = "unsafe-test-functions"))]
     #[must_use]
     pub fn new_without_local(nodes: &[Node<NodeId>]) -> Self {
-        use lb_key_management_system_keys::keys::ED25519_PUBLIC_KEY_SIZE;
+        use lb_key_management_system_keys::keys::Ed25519Key;
 
-        Self::new(
-            nodes,
-            &Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
-        )
+        Self::new(nodes, &Ed25519Key::from_bytes(&[1; _]).public_key())
     }
 }
 
@@ -104,7 +101,7 @@ where
             .filter(|(index, _)| self.local_node_index != Some(*index))
             // Discard index after it's used.
             .map(|(_, node)| node)
-            .choose_multiple(rng, amount)
+            .sample(rng, amount)
             .into_iter()
             .map(|id| {
                 self.core_nodes

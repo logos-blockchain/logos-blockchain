@@ -1,5 +1,5 @@
 use core::{
-    num::{NonZeroU64, NonZeroU128, NonZeroUsize},
+    num::{NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 
@@ -45,16 +45,16 @@ async fn nodes_that_entered_a_new_era_connect_under_its_protocol() {
         round_duration_in_seconds: NonZeroU64::new(2).unwrap(),
         minimum_network_size: NonZeroUsize::new(1).unwrap(),
         message_layout: MessageLayout {
-            num_blend_layers: NonZeroU64::new(4).unwrap(),
+            num_blend_layers: NonZeroUsize::new(4).unwrap(),
             payload_body_size: PAYLOAD_BODY_SIZE,
         },
     };
     let core = Config {
         target_peering_degree: PEERING_DEGREE,
-        liveness_window_in_rounds: NonZeroU128::new(1_000_000).unwrap(),
-        connection_share_per_round: NonZeroU64::new(1_000).unwrap(),
-        send_deadline_in_rounds: RoundCount::new(NonZeroU128::new(2).unwrap()),
-        handshake_deadline_in_rounds: RoundCount::new(NonZeroU128::new(2).unwrap()),
+        liveness_window_in_rounds: RoundCount::new(NonZeroU64::new(1_000_000).unwrap()),
+        connection_share_per_round: NonZeroUsize::new(1_000).unwrap(),
+        send_deadline_in_rounds: RoundCount::new(NonZeroU64::new(2).unwrap()),
+        handshake_deadline_in_rounds: RoundCount::new(NonZeroU64::new(2).unwrap()),
     };
 
     let (mut identities, nodes) = new_nodes_with_empty_address(2);

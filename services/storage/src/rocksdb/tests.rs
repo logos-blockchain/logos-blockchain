@@ -1,8 +1,10 @@
 use std::iter;
 
 use tempfile::TempDir;
+use tokio::sync::oneshot;
 
 use super::*;
+use crate::StorageMsg;
 
 #[test]
 fn loads_prefix_entries() {
@@ -328,6 +330,129 @@ fn store_block_data_stores_block_and_indexes() {
     );
 }
 
+/// A chain write the database refuses is reported to the caller, which must
+/// not adopt a block that is not on disk.
+#[test]
+fn chain_data_reports_read_only_write_failures() {
+    let directory = TempDir::new().unwrap();
+    let mut settings = RocksBackendSettings {
+        db_path: directory.path().into(),
+        read_only: false,
+        column_family: None,
+    };
+    let backend = RocksBackend::new(settings.clone()).unwrap();
+
+    let existing_id = HeaderId::from([1; 32]);
+    let new_id = HeaderId::from([2; 32]);
+    let existing_block = Bytes::from_static(b"existing block");
+    let slot = Slot::new(7);
+
+    backend
+        .store_block_data(
+            existing_id,
+            HeaderId::from([0; 32]),
+            existing_block.clone(),
+            Bytes::new(),
+            [(slot, existing_id)].into(),
+        )
+        .unwrap();
+
+    drop(backend);
+
+    settings.read_only = true;
+    let read_only = RocksBackend::new(settings).unwrap();
+
+    let (response_tx, mut response_rx) = oneshot::channel();
+    let result = handle_request(
+        StorageMsg::StoreBlockData {
+            header_id: new_id,
+            parent_id: existing_id,
+            block: Bytes::from_static(b"new block"),
+            events: Bytes::new(),
+            immutable_ids: [(slot, new_id)].into(),
+            response_tx,
+        },
+        &read_only,
+    );
+
+    assert!(result.is_err());
+    assert!(
+        response_rx
+            .try_recv()
+            .unwrap()
+            .is_err_and(|reason| reason.contains("RocksDB error"))
+    );
+
+    let (response_tx, mut response_rx) = oneshot::channel();
+    let result = handle_request(
+        StorageMsg::StoreImmutableBlockIds {
+            ids: [(slot, new_id)].into(),
+            response_tx,
+        },
+        &read_only,
+    );
+
+    assert!(result.is_err());
+    assert!(
+        response_rx
+            .try_recv()
+            .unwrap()
+            .is_err_and(|reason| reason.contains("RocksDB error"))
+    );
+
+    assert!(read_only.remove_transactions(&[TxHash::default()]).is_err());
+
+    assert_eq!(
+        read_only.get_block(existing_id).unwrap(),
+        Some(existing_block)
+    );
+    assert_eq!(read_only.get_block(new_id).unwrap(), None);
+    assert_eq!(
+        read_only.get_immutable_block_id(slot).unwrap(),
+        Some(existing_id)
+    );
+}
+
+/// Nothing gets read: these two aren't even blocks.
+#[test]
+fn remove_blocks_removes_all_that_is_stored_for_them() {
+    let temp_dir = TempDir::new().unwrap();
+    let backend = RocksBackend::new(RocksBackendSettings {
+        db_path: temp_dir.path().to_path_buf(),
+        read_only: false,
+        column_family: None,
+    })
+    .unwrap();
+    let parent_id = HeaderId::from([0u8; 32]);
+    let (first, second, kept) = (
+        HeaderId::from([1u8; 32]),
+        HeaderId::from([2u8; 32]),
+        HeaderId::from([3u8; 32]),
+    );
+    for header_id in [first, second, kept] {
+        backend
+            .store_block_data(
+                header_id,
+                parent_id,
+                Bytes::from_static(b"block"),
+                Bytes::from_static(b"events"),
+                BTreeMap::new(),
+            )
+            .unwrap();
+    }
+
+    backend.remove_blocks(&[first, second]).unwrap();
+
+    for header_id in [first, second] {
+        assert_eq!(backend.get_block(header_id).unwrap(), None);
+        assert_eq!(backend.get_block_parent(header_id).unwrap(), None);
+        assert_eq!(backend.get_block_events(header_id).unwrap(), None);
+    }
+    assert!(backend.get_block(kept).unwrap().is_some());
+    assert_eq!(backend.get_block_parent(kept).unwrap(), Some(parent_id));
+    assert!(backend.get_block_events(kept).unwrap().is_some());
+}
+
 #[test]
 fn immutable_block_ids() {
     let temp_dir = TempDir::new().unwrap();
@@ -440,4 +565,49 @@ async fn test_transaction_basic_flow() {
     let empty_stream = backend.get_transactions(iter::once(tx_hash).collect());
     let empty: Vec<_> = empty_stream.collect().await;
     assert_eq!(empty, Vec::<Bytes>::new());
+}
+
+#[tokio::test]
+async fn a_confirmed_store_replies_once_written() {
+    let directory = TempDir::new().unwrap();
+    let settings = RocksBackendSettings {
+        db_path: directory.path().into(),
+        read_only: false,
+        column_family: None,
+    };
+    let backend = RocksBackend::new(settings.clone()).unwrap();
+    let (reply_channel, reply) = oneshot::channel();
+    handle_request(
+        StorageMsg::StoreConfirmed {
+            key: Bytes::from_static(b"key"),
+            value: Bytes::from_static(b"value"),
+            reply_channel,
+        },
+        &backend,
+    )
+    .unwrap();
+    assert_eq!(reply.await.unwrap(), Ok(()));
+    assert_eq!(
+        backend.load(b"key").unwrap(),
+        Some(Bytes::from_static(b"value"))
+    );
+    drop(backend);
+
+    // a write the backend refuses is replied with its error
+    let read_only = RocksBackend::new(RocksBackendSettings {
+        read_only: true,
+        ..settings
+    })
+    .unwrap();
+    let (reply_channel, reply) = oneshot::channel();
+    let handled = handle_request(
+        StorageMsg::StoreConfirmed {
+            key: Bytes::from_static(b"key"),
+            value: Bytes::from_static(b"other"),
+            reply_channel,
+        },
+        &read_only,
+    );
+    assert!(handled.is_err());
+    assert!(reply.await.unwrap().is_err());
 }

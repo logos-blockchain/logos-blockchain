@@ -1,3 +1,5 @@
+use core::num::NonZeroUsize;
+
 use educe::Educe;
 use lb_blend_proofs::selection::inputs::VerifyInputs;
 use lb_cryptarchia_engine::Epoch;
@@ -41,8 +43,8 @@ impl ActivityProof {
     pub fn verify_and_build<ProofsVerifier>(
         proof: &lb_core::sdp::blend::ActivityProof,
         verifier: &ProofsVerifier,
-        node_index: u64,
-        membership_size: u64,
+        node_index: usize,
+        membership_size: NonZeroUsize,
     ) -> Result<Self, ProofsVerifier::Error>
     where
         ProofsVerifier: ProofsVerifierTrait,
@@ -69,19 +71,19 @@ impl ActivityProof {
 /// distance from any blending token in an epoch to the next epoch
 /// randomness.
 pub fn activity_threshold(
-    token_count_bit_len: u64,
-    network_size_bit_len: u64,
+    token_count_bit_len: usize,
+    network_size_bit_len: usize,
     // Sensitivity parameter to control the lottery winning conditions.
-    activity_threshold_sensitivity: u64,
+    activity_threshold_sensitivity: usize,
 ) -> HammingDistance {
     debug!(
         target: LOG_TARGET,
         "Calculating activity threshold: token_count_bit_len={token_count_bit_len}, network_size_repr_bit_len={network_size_bit_len}, activity_threshold_sensitivity={activity_threshold_sensitivity}"
     );
 
-    token_count_bit_len
+    (token_count_bit_len
         .saturating_sub(network_size_bit_len)
-        .saturating_sub(activity_threshold_sensitivity)
+        .saturating_sub(activity_threshold_sensitivity) as u64)
         .into()
 }
 

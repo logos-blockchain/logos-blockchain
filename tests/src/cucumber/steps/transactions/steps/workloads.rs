@@ -11,7 +11,9 @@ use super::{
     execute_mempool_next_wallet_user_wallet, info, parse_wallet_output_state,
     perform_manual_step_control, then, timeout, verify_min_outputs_all_user_wallets, warn, when,
 };
-use crate::cucumber::steps::nodes::diagnostics::BlendDiagnosticEventLogger;
+use crate::cucumber::{
+    steps::nodes::diagnostics::BlendDiagnosticEventLogger, utils::logos_to_lepta,
+};
 
 const CONTINUOUS_LOAD_REFERENCE_NODE: &str = "NODE_9";
 const CONTINUOUS_LOAD_CLOCK_QUERY_TIMEOUT: Duration = Duration::from_millis(1_500);
@@ -68,7 +70,7 @@ async fn step_manual_control_transactions_no_time_out(
 }
 
 #[when(
-    expr = "I perform continuous transactions on user wallets with {int} coin split outputs of {int} LGO, {int} transactions of {int} LGO each for {int} cycles with {int} epochs headroom"
+    expr = "I perform continuous transactions on user wallets with {int} coin split outputs of {int} LOGOS, {int} transactions of {int} LOGOS each for {int} cycles with {int} epochs headroom"
 )]
 #[expect(
     clippy::too_many_arguments,
@@ -93,9 +95,9 @@ async fn step_continuous_user_wallets(
         world,
         &step.value,
         coin_split_outputs,
-        coin_split_value,
+        logos_to_lepta(coin_split_value),
         transactions,
-        value,
+        logos_to_lepta(value),
         cycles,
         epochs_headroom,
     )
@@ -110,7 +112,7 @@ async fn step_continuous_user_wallets(
 }
 
 #[when(
-    expr = "I perform continuous transactions on user wallets with {int} coin split outputs of {int} LGO, {int} transactions of {int} LGO each for {int} cycles and timeout of {int} seconds with {int} epochs headroom"
+    expr = "I perform continuous transactions on user wallets with {int} coin split outputs of {int} LOGOS, {int} transactions of {int} LOGOS each for {int} cycles and timeout of {int} seconds with {int} epochs headroom"
 )]
 #[expect(
     clippy::too_many_arguments,
@@ -149,7 +151,7 @@ async fn step_continuous_user_wallets_with_timeout(
 }
 
 #[when(
-    expr = "I perform {int} coin split transactions for each user wallet with {int} outputs of {int} LGO each"
+    expr = "I perform {int} coin split transactions for each user wallet with {int} outputs of {int} LOGOS each"
 )]
 async fn step_coin_split_transactions_for_each_user_wallet(
     world: &mut CucumberWorld,
@@ -158,11 +160,17 @@ async fn step_coin_split_transactions_for_each_user_wallet(
     outputs: usize,
     value: u64,
 ) -> StepResult {
-    execute_coin_splits_all_user_wallets(world, &step.value, splits_per_wallet, outputs, value)
-        .await
-        .inspect_err(|e| {
-            warn!(target: TARGET, "Step `{}` error: {e}", step.value);
-        })?;
+    execute_coin_splits_all_user_wallets(
+        world,
+        &step.value,
+        splits_per_wallet,
+        outputs,
+        logos_to_lepta(value),
+    )
+    .await
+    .inspect_err(|e| {
+        warn!(target: TARGET, "Step `{}` error: {e}", step.value);
+    })?;
 
     Ok(())
 }
@@ -181,7 +189,7 @@ async fn step_mempool_diagnostic_split_available_funds(
 }
 
 #[when(
-    expr = "I perform {int} independent next-wallet rounds with {int} transactions per wallet at {int} LGO each and {int} epochs fee headroom"
+    expr = "I perform {int} independent next-wallet rounds with {int} transactions per wallet at {int} LOGOS each and {int} epochs fee headroom"
 )]
 async fn step_independent_mempool_next_wallet_rounds(
     world: &mut CucumberWorld,
@@ -204,7 +212,7 @@ async fn step_independent_mempool_next_wallet_rounds(
 }
 
 #[when(
-    expr = "I perform {int} dependent next-wallet rounds with {int} transactions per wallet at {int} LGO each and {int} epochs fee headroom"
+    expr = "I perform {int} dependent next-wallet rounds with {int} transactions per wallet at {int} LOGOS each and {int} epochs fee headroom"
 )]
 async fn step_dependent_mempool_next_wallet_rounds(
     world: &mut CucumberWorld,
@@ -240,7 +248,7 @@ async fn step_mempool_next_wallet_rounds(
         &step.value,
         rounds,
         transactions_per_wallet,
-        value,
+        logos_to_lepta(value),
         epochs_headroom,
         dependent_mode,
     )
@@ -280,7 +288,7 @@ async fn step_verify_each_wallet_minimum_outputs(
 }
 
 #[when(
-    expr = "I perform {int} stress continuous cycles with {int} transactions of {int} LGO to the next user wallet with {int} epochs headroom"
+    expr = "I perform {int} stress continuous cycles with {int} transactions of {int} LOGOS to the next user wallet with {int} epochs headroom"
 )]
 async fn step_perform_stress_continuous_cycles_next_user_wallet(
     world: &mut CucumberWorld,
@@ -296,7 +304,7 @@ async fn step_perform_stress_continuous_cycles_next_user_wallet(
         &ManualCommand::ContinuousNextWalletUserWallets {
             cycles,
             num_transactions,
-            value,
+            value: logos_to_lepta(value),
             epochs_headroom,
         },
     )
@@ -309,7 +317,7 @@ async fn step_perform_stress_continuous_cycles_next_user_wallet(
 }
 
 #[when(
-    expr = "I start continuous next-wallet transaction load with {int} transactions of {int} LGO and {int} epochs headroom"
+    expr = "I start continuous next-wallet transaction load with {int} transactions of {int} LOGOS and {int} epochs headroom"
 )]
 fn step_start_continuous_next_wallet_load(
     world: &mut CucumberWorld,
@@ -322,7 +330,7 @@ fn step_start_continuous_next_wallet_load(
 }
 
 #[when(
-    expr = "I start continuous dependent next-wallet transaction load with {int} transactions of {int} LGO and {int} epochs headroom"
+    expr = "I start continuous dependent next-wallet transaction load with {int} transactions of {int} LOGOS and {int} epochs headroom"
 )]
 fn step_start_continuous_dependent_next_wallet_load(
     world: &mut CucumberWorld,
@@ -370,7 +378,7 @@ fn start_continuous_next_wallet_load(
     let command = ManualCommand::ContinuousNextWalletUserWallets {
         cycles: 1,
         num_transactions,
-        value,
+        value: logos_to_lepta(value),
         epochs_headroom,
     };
     let transactions_per_round = wallet_count * num_transactions;
@@ -385,7 +393,7 @@ fn start_continuous_next_wallet_load(
     info!(
         target: TARGET,
         workload_mode = if dependent_mode { "dependent" } else { "independent" },
-        "Starting background next-wallet transaction load across NODE_9..NODE_12: {num_transactions} transaction(s) per wallet per batch, {value} LGO each, {epochs_headroom} epochs headroom"
+        "Starting background next-wallet transaction load across NODE_9..NODE_12: {num_transactions} transaction(s) per wallet per batch, {value} LOGOS each, {epochs_headroom} epochs headroom"
     );
 
     let progress = ContinuousTransactionLoadProgress::new(transactions_per_round);

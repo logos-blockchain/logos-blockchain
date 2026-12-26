@@ -1,4 +1,4 @@
-use core::{num::NonZeroU64, time::Duration};
+use core::{num::NonZeroUsize, time::Duration};
 use std::time::Instant;
 
 use futures::StreamExt as _;
@@ -16,7 +16,7 @@ use crate::core::{
 };
 
 /// One message per round, so the rounds a batch takes to arrive are countable.
-const SHARE: NonZeroU64 = NonZeroU64::new(1).unwrap();
+const SHARE: NonZeroUsize = NonZeroUsize::new(1).unwrap();
 const ROUND: Duration = Duration::from_secs(1);
 const MESSAGES: u64 = 4;
 

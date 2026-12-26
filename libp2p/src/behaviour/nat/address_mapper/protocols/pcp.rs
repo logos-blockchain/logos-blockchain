@@ -59,7 +59,12 @@ impl PcpProtocol {
 
         let mapping = timeout(
             settings.timeout,
-            active_client.request_mapping(protocol, internal_port, None),
+            active_client.request_mapping(
+                protocol,
+                internal_port,
+                None,
+                settings.lease_duration_seconds,
+            ),
         )
         .await
         .map_err(|_| {

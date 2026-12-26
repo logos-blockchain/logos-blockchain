@@ -2,7 +2,7 @@ use rocksdb::{DB, Options};
 
 const TEMP_ROCKS_PATH: &str = "rocks";
 
-pub fn rocksdb_ro() {
+pub fn rocksdb_ro() -> ! {
     let mut opts = Options::default();
     opts.create_if_missing(true);
 
@@ -12,14 +12,17 @@ pub fn rocksdb_ro() {
     let blocks_cf = db.cf_handle("blocks").unwrap();
     let r = db.get_cf(blocks_cf, b"block1").unwrap().unwrap();
 
-    assert_eq!(r, b"block1data");
+    assert_eq!(
+        r, b"block1data",
+        "the read-only instance must read the block the read-write instance wrote"
+    );
 
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 
-pub fn rocksdb_rw() {
+pub fn rocksdb_rw() -> ! {
     let mut opts = Options::default();
     opts.create_if_missing(true);
     opts.create_missing_column_families(true);
@@ -43,8 +46,7 @@ fn main() {
     if o.is_none() {
         println!("open in read-write mode");
         rocksdb_rw();
-    } else {
-        println!("open in read-only mode");
-        rocksdb_ro();
     }
+    println!("open in read-only mode");
+    rocksdb_ro();
 }

@@ -1,52 +1,58 @@
 use std::{collections::HashMap, sync::Arc};
 
 use futures::{Stream, StreamExt as _, TryStreamExt as _};
+pub use lb_api_common::{EraTiming, TimeInfo};
+use lb_api_common::{
+    MAX_BLOCKS_STREAM_BLOCKS, MAX_BLOCKS_STREAM_CHUNK_SIZE,
+    bodies::{
+        blend::JoinBlendRequestBody,
+        chain::{ChainForkResponseBody, ChainIdResponseBody},
+        channel::{
+            ChannelDepositRequestBody, ChannelPrepareDepositResponseBody, ChannelStepRequestBody,
+            ChannelStepResponseBody, ChannelWithdrawRequestBody, ChannelWithdrawResponseBody,
+        },
+        mantle::{GasPricesResponseBody, LimitsResponseBody},
+        wallet::{
+            aged_notes::LeaderAgedNotesResponseBody,
+            balance::WalletBalanceResponseBody,
+            fund::{WalletFundRequestBody, WalletFundResponseBody},
+            import::WalletImportNoteRequestBody,
+            transfer_funds::{WalletPrepareTransferResponseBody, WalletTransferFundsRequestBody},
+        },
+        zk_channel::{ZkChannelDepositRequestBody, ZkChannelPrepareDepositResponseBody},
+    },
+    default_max_body_size,
+    paths::{
+        BLEND_DISPERSE_TRANSACTION, BLEND_JOIN_NETWORK, BLEND_PENDING_TRANSACTIONS, BLOCK_EVENTS,
+        BLOCKS, BLOCKS_DETAIL, BLOCKS_RANGE_STREAM, BLOCKS_STREAM, CHAIN_FORK, CHAIN_ID, CHANNEL,
+        CHANNEL_PREPARE_DEPOSIT, CHANNEL_STEP, CHANNEL_WITHDRAW, CRYPTARCHIA_INFO,
+        CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES, MANTLE_GAS_PRICES, MANTLE_LIMITS,
+        MANTLE_SDP_FINALIZED_DECLARATION, MANTLE_SDP_FINALIZED_DECLARATIONS, MEMPOOL_ADD_TX,
+        NODE_VERSION, SDP_POST_DECLARATION, TIME_INFO, ZK_CHANNEL_PREPARE_DEPOSIT,
+        wallet::{BALANCE, FUND, IMPORT_NOTE, TRANSACTIONS_PREPARE_TRANSFER_FUNDS},
+    },
+    queries::BlocksStreamQuery,
+};
 pub use lb_chain_broadcast_service::BlockInfo;
 pub use lb_chain_service::{ChainServiceInfo, CryptarchiaInfo, PhaseTag, Slot, State};
 use lb_core::{
-    era::ForkDigest,
+    era::{ForkDigest, ForkFingerprint},
     header::{ContentId, HeaderId},
     mantle::{
         SignedOps, channel::ChannelState, ledger::verification_mode::StandardMode,
         ops::channel::ChannelId, transactions::states::Unverified,
     },
     proofs::leader_proof::Groth16LeaderProof,
-    sdp::{Declaration, DeclarationId, DeclarationMessage, ServiceType},
+    sdp::{Declaration, DeclarationId, ServiceType},
 };
 pub use lb_core::{
     events::{Event, Events, TxEventPayload},
     mantle::transactions::genesis_tx::ChainId,
 };
 use lb_groth16::fr_to_bytes;
-pub use lb_http_api_common::{EraTiming, TimeInfo};
-use lb_http_api_common::{
-    MAX_BLOCKS_STREAM_BLOCKS, MAX_BLOCKS_STREAM_CHUNK_SIZE,
-    bodies::{
-        blend::JoinBlendRequestBody,
-        chain::{ChainForkResponseBody, ChainIdResponseBody},
-        mantle::{GasPricesResponseBody, LimitsResponseBody},
-        wallet::{
-            aged_notes::LeaderAgedNotesResponseBody,
-            balance::WalletBalanceResponseBody,
-            claimable_vouchers::WalletClaimableVouchersResponseBody,
-            fund::{WalletFundRequestBody, WalletFundResponseBody},
-            transfer_funds::{WalletTransferFundsRequestBody, WalletTransferFundsResponseBody},
-        },
-    },
-    paths::{
-        BLEND_DISPERSE_TRANSACTION, BLEND_JOIN_NETWORK, BLEND_PENDING_TRANSACTIONS, BLOCK_EVENTS,
-        BLOCKS, BLOCKS_DETAIL, BLOCKS_RANGE_STREAM, BLOCKS_STREAM, CHAIN_FORK, CHAIN_ID, CHANNEL,
-        CRYPTARCHIA_INFO, CRYPTARCHIA_LIB_STREAM, LEADER_AGED_NOTES, LEADER_CLAIM_VOUCHERS,
-        MANTLE_GAS_PRICES, MANTLE_LIMITS, MANTLE_SDP_FINALIZED_DECLARATION,
-        MANTLE_SDP_FINALIZED_DECLARATIONS, MEMPOOL_ADD_TX, NODE_VERSION, SDP_POST_DECLARATION,
-        TIME_INFO,
-        wallet::{BALANCE, FUND, TRANSACTIONS_TRANSFER_FUNDS},
-    },
-    queries::BlocksStreamQuery,
-    settings::default_max_body_size,
-};
-use lb_key_management_system_keys::keys::{Ed25519Signature, ZkPublicKey};
+use lb_key_management_system_keys::keys::ZkPublicKey;
 use lb_log_targets::http_client;
+use lb_sdp_service::DeclarationRequest;
 pub use lb_sdp_service::SdpSubmission;
 use lb_utils::net::MAX_WIRE_MESSAGE_SIZE;
 use lb_version::BuildVersionInfo;
@@ -67,6 +73,7 @@ pub struct ApiHeader {
     pub id: HeaderId,
     pub parent_block: HeaderId,
     pub slot: Slot,
+    pub schedule_fingerprint: ForkFingerprint,
     pub body_root: ContentId,
     pub proof_of_leadership: Groth16LeaderProof,
 }
@@ -76,16 +83,8 @@ pub struct ApiHeader {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ApiBlock {
     pub header: ApiHeader,
-    pub uncle_headers: Vec<ApiSignedHeader>,
+    pub uncle_headers: Vec<ApiHeader>,
     pub transactions: Vec<SignedOps<Unverified, StandardMode>>,
-}
-
-/// Client-side signed header representation matching the server's
-/// `ApiSignedHeader`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct ApiSignedHeader {
-    pub header: ApiHeader,
-    pub signature: Ed25519Signature,
 }
 
 /// Processed block event from the block stream.
@@ -103,6 +102,10 @@ pub struct ProcessedBlockEvent {
 pub enum Error {
     #[error("Internal server error: {0}")]
     Server(String),
+    /// A status other than success or an internal server error, or a success
+    /// whose body could not be read.
+    #[error("Unexpected response: {0}")]
+    UnexpectedResponse(String),
     #[error("Failed to execute request: {0}")]
     Client(String),
     #[error(transparent)]
@@ -204,11 +207,9 @@ impl CommonHttpClient {
 
         match status {
             StatusCode::OK | StatusCode::CREATED => serde_json::from_str(&body)
-                .map_err(|e| Error::Server(format!("Failed to parse response: {e}"))),
+                .map_err(|e| Error::UnexpectedResponse(format!("failed to parse it: {e}"))),
             StatusCode::INTERNAL_SERVER_ERROR => Err(Error::Server(body)),
-            _ => Err(Error::Server(format!(
-                "Unexpected response [{status}]: {body}",
-            ))),
+            _ => Err(Error::UnexpectedResponse(format!("[{status}]: {body}"))),
         }
     }
 
@@ -219,24 +220,8 @@ impl CommonHttpClient {
         let request_url = base_url
             .join(CRYPTARCHIA_LIB_STREAM.trim_start_matches('/'))
             .map_err(Error::Url)?;
-        let mut request = self.client.get(request_url);
-
-        if let Some(basic_auth) = &self.basic_auth {
-            request = request.basic_auth(&basic_auth.username, basic_auth.password.as_deref());
-        }
-
-        let response = request.send().await.map_err(Error::Request)?;
-        let status = response.status();
-
-        let lib_stream = response.bytes_stream().filter_map(async |item| {
-            let bytes = item.ok()?;
-            serde_json::from_slice::<BlockInfo>(&bytes).ok()
-        });
-        match status {
-            StatusCode::OK => Ok(lib_stream),
-            StatusCode::INTERNAL_SERVER_ERROR => Err(Error::Server("Error".to_owned())),
-            _ => Err(Error::Server(format!("Unexpected response [{status}]"))),
-        }
+        let response = self.send_stream_request(request_url).await?;
+        Ok(ndjson_events(response))
     }
 
     pub async fn get_block_by_id(
@@ -385,7 +370,7 @@ impl CommonHttpClient {
 
     pub async fn post_transaction<Tx>(&self, base_url: Url, transaction: Tx) -> Result<(), Error>
     where
-        Tx: Serialize + Send + Sync + 'static,
+        Tx: Serialize + Send + Sync,
     {
         let request_url = base_url
             .join(MEMPOOL_ADD_TX.trim_start_matches('/'))
@@ -408,7 +393,7 @@ impl CommonHttpClient {
         transaction: Tx,
     ) -> Result<Id, Error>
     where
-        Tx: Serialize + Send + Sync + 'static,
+        Tx: Serialize + Send + Sync,
         Id: for<'de> Deserialize<'de> + Send + Sync,
     {
         let request_url = base_url
@@ -436,7 +421,7 @@ impl CommonHttpClient {
     pub async fn post_declaration(
         &self,
         base_url: Url,
-        declaration: &DeclarationMessage,
+        declaration: &DeclarationRequest,
     ) -> Result<SdpSubmission, Error> {
         let request_url = base_url
             .join(SDP_POST_DECLARATION.trim_start_matches('/'))
@@ -502,10 +487,21 @@ impl CommonHttpClient {
     }
 
     /// Get what a transaction must fit in the era of the node's current slot.
-    pub async fn limits(&self, base_url: Url) -> Result<LimitsResponseBody, Error> {
-        let request_url = base_url
+    /// What a transaction must fit in the era of `slot`, or of the node's
+    /// current slot.
+    pub async fn limits(
+        &self,
+        base_url: Url,
+        slot: Option<Slot>,
+    ) -> Result<LimitsResponseBody, Error> {
+        let mut request_url = base_url
             .join(MANTLE_LIMITS.trim_start_matches('/'))
             .map_err(Error::Url)?;
+        if let Some(slot) = slot {
+            request_url
+                .query_pairs_mut()
+                .append_pair("slot", &u64::from(slot).to_string());
+        }
         self.get::<(), LimitsResponseBody>(request_url, None).await
     }
 
@@ -515,6 +511,40 @@ impl CommonHttpClient {
             .join(TIME_INFO.trim_start_matches('/'))
             .map_err(Error::Url)?;
         self.get::<(), TimeInfo>(request_url, None).await
+    }
+
+    /// Prepare a signed deposit without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_channel_deposit(
+        &self,
+        base_url: Url,
+        body: ChannelDepositRequestBody,
+    ) -> Result<ChannelPrepareDepositResponseBody, Error> {
+        let request_url = base_url
+            .join(CHANNEL_PREPARE_DEPOSIT.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Prepare a signed ZK channel deposit without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_zk_channel_deposit(
+        &self,
+        base_url: Url,
+        body: ZkChannelDepositRequestBody,
+    ) -> Result<ZkChannelPrepareDepositResponseBody, Error> {
+        let request_url = base_url
+            .join(ZK_CHANNEL_PREPARE_DEPOSIT.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
     }
 
     /// Get channel state for a specific channel id.
@@ -577,24 +607,8 @@ impl CommonHttpClient {
         let request_url = base_url
             .join(BLOCKS_STREAM.trim_start_matches('/'))
             .map_err(Error::Url)?;
-        let mut request = self.client.get(request_url);
-
-        if let Some(basic_auth) = &self.basic_auth {
-            request = request.basic_auth(&basic_auth.username, basic_auth.password.as_deref());
-        }
-
-        let response = request.send().await.map_err(Error::Request)?;
-        let status = response.status();
-
-        let blocks_stream = response.bytes_stream().filter_map(async |item| {
-            let bytes = item.ok()?;
-            serde_json::from_slice::<ProcessedBlockEvent>(&bytes).ok()
-        });
-        match status {
-            StatusCode::OK => Ok(blocks_stream),
-            StatusCode::INTERNAL_SERVER_ERROR => Err(Error::Server("Error".to_owned())),
-            _ => Err(Error::Server(format!("Unexpected response [{status}]"))),
-        }
+        let response = self.send_stream_request(request_url).await?;
+        Ok(ndjson_events(response))
     }
 
     /// Build the request URL for the `get_blocks_range_stream` method with the
@@ -610,10 +624,9 @@ impl CommonHttpClient {
         Ok(request_url)
     }
 
-    async fn send_blocks_range_stream_request(
-        &self,
-        request_url: Url,
-    ) -> Result<reqwest::Response, Error> {
+    /// Opens a streaming response at `request_url`; a non-OK status is an
+    /// error carrying the response body.
+    async fn send_stream_request(&self, request_url: Url) -> Result<reqwest::Response, Error> {
         let mut request = self.client.get(request_url);
         if let Some(basic_auth) = &self.basic_auth {
             request = request.basic_auth(&basic_auth.username, basic_auth.password.as_deref());
@@ -646,14 +659,14 @@ impl CommonHttpClient {
         server_batch_size: Option<std::num::NonZero<usize>>,
     ) -> Result<(), Error> {
         if let Some(blocks) = blocks_limit
-            && blocks.get() > MAX_BLOCKS_STREAM_BLOCKS
+            && blocks > MAX_BLOCKS_STREAM_BLOCKS
         {
             return Err(Error::Client(format!(
                 "'blocks_limit' must be <= {MAX_BLOCKS_STREAM_BLOCKS}, got {blocks}"
             )));
         }
         if let Some(size) = server_batch_size
-            && size.get() > MAX_BLOCKS_STREAM_CHUNK_SIZE
+            && size > MAX_BLOCKS_STREAM_CHUNK_SIZE
         {
             return Err(Error::Client(format!(
                 "'server_batch_size' must be <= {MAX_BLOCKS_STREAM_CHUNK_SIZE}, got {size}"
@@ -686,47 +699,8 @@ impl CommonHttpClient {
             params.slot_to,
             params.server_batch_size,
         )?;
-        let response = self.send_blocks_range_stream_request(request_url).await?;
-        Ok(Self::parse_processed_blocks_range_event_stream(response))
-    }
-
-    fn parse_processed_blocks_range_event_stream(
-        response: reqwest::Response,
-    ) -> impl Stream<Item = ProcessedBlockEvent> {
-        // NDJSON event upper bound; margin above max serialized single event
-        // line. The client knows no era, so it allows a block as large as the
-        // largest network message.
-        const MAX_NDJSON_LINE_BYTES: usize = MAX_WIRE_MESSAGE_SIZE * 3 / 2;
-        const LOG_LINE_PREVIEW_CHARS: usize = 256;
-
-        let byte_stream = response.bytes_stream().map_err(std::io::Error::other);
-        let reader = StreamReader::new(byte_stream);
-        let codec = LinesCodec::new_with_max_length(MAX_NDJSON_LINE_BYTES);
-        let lines = FramedRead::new(reader, codec);
-
-        lines.filter_map(async |line_result| match line_result {
-            Ok(line) => {
-                if line.is_empty() {
-                    return None;
-                }
-
-                match serde_json::from_str::<ProcessedBlockEvent>(&line) {
-                    Ok(event) => Some(event),
-                    Err(err) => {
-                        let preview: String = line.chars().take(LOG_LINE_PREVIEW_CHARS).collect();
-                        warn!(
-                            target: LOG_TARGET,
-                            "blocks stream JSON decode failed: {err}; line_preview={preview:?}"
-                        );
-                        None
-                    }
-                }
-            }
-            Err(err) => {
-                warn!(target: LOG_TARGET, "blocks stream line decode failed: {err}");
-                None
-            }
-        })
+        let response = self.send_stream_request(request_url).await?;
+        Ok(ndjson_events(response))
     }
 
     /// Get the balance for a specific `ZkPublicKey`.
@@ -748,26 +722,6 @@ impl CommonHttpClient {
         }
 
         self.get::<(), WalletBalanceResponseBody>(request_url, None)
-            .await
-    }
-
-    /// Get claimable reward vouchers tracked by the wallet.
-    pub async fn get_claimable_vouchers(
-        &self,
-        base_url: Url,
-        tip: Option<HeaderId>,
-    ) -> Result<WalletClaimableVouchersResponseBody, Error> {
-        let mut request_url = base_url
-            .join(LEADER_CLAIM_VOUCHERS.trim_start_matches('/'))
-            .map_err(Error::Url)?;
-
-        if let Some(t) = tip {
-            request_url
-                .query_pairs_mut()
-                .append_pair("tip", &t.to_string());
-        }
-
-        self.get::<(), WalletClaimableVouchersResponseBody>(request_url, None)
             .await
     }
 
@@ -793,14 +747,18 @@ impl CommonHttpClient {
             .await
     }
 
-    /// Post a request to transfer funds.
-    pub async fn transfer_funds(
+    /// Prepare a signed transfer without submitting it.
+    ///
+    /// Durably save the whole reply before publishing its `transaction` with
+    /// [`Self::post_transaction`]. Retry submission with that saved
+    /// transaction.
+    pub async fn prepare_transfer_funds(
         &self,
         base_url: Url,
         body: WalletTransferFundsRequestBody,
-    ) -> Result<WalletTransferFundsResponseBody, Error> {
+    ) -> Result<WalletPrepareTransferResponseBody, Error> {
         let request_url = base_url
-            .join(TRANSACTIONS_TRANSFER_FUNDS.trim_start_matches('/'))
+            .join(TRANSACTIONS_PREPARE_TRANSFER_FUNDS.trim_start_matches('/'))
             .map_err(Error::Url)?;
 
         self.post(request_url, &body).await
@@ -824,6 +782,46 @@ impl CommonHttpClient {
         self.post(request_url, &body).await
     }
 
+    /// Withdraw channel notes the node's wallet holds to the ledger.
+    pub async fn channel_withdraw(
+        &self,
+        base_url: Url,
+        body: ChannelWithdrawRequestBody,
+    ) -> Result<ChannelWithdrawResponseBody, Error> {
+        let request_url = base_url
+            .join(CHANNEL_WITHDRAW.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Request a step built and proven from the notes the node's wallet holds
+    /// in a channel.
+    pub async fn channel_step(
+        &self,
+        base_url: Url,
+        body: ChannelStepRequestBody,
+    ) -> Result<ChannelStepResponseBody, Error> {
+        let request_url = base_url
+            .join(CHANNEL_STEP.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
+    /// Post a note paid to the node's wallet, so that the wallet can spend it.
+    pub async fn import_note(
+        &self,
+        base_url: Url,
+        body: WalletImportNoteRequestBody,
+    ) -> Result<(), Error> {
+        let request_url = base_url
+            .join(IMPORT_NOTE.trim_start_matches('/'))
+            .map_err(Error::Url)?;
+
+        self.post(request_url, &body).await
+    }
+
     /// Post a request via an SDP declaration to join the blend network and
     /// returns its declaration ID and the id of the transaction posted to the
     /// mempool if successful.
@@ -837,5 +835,97 @@ impl CommonHttpClient {
             .map_err(Error::Url)?;
 
         self.post(request_url, &body).await
+    }
+}
+
+/// NDJSON event upper bound; margin above the largest serialized event. The
+/// client knows no era, so it allows a block as large as the largest network
+/// message.
+const MAX_NDJSON_LINE_BYTES: usize = MAX_WIRE_MESSAGE_SIZE * 3 / 2;
+const LOG_LINE_PREVIEW_CHARS: usize = 256;
+
+/// The events of an NDJSON response body, one per line.
+fn ndjson_events<T: DeserializeOwned>(response: reqwest::Response) -> impl Stream<Item = T> {
+    ndjson_lines(response.bytes_stream().map_err(std::io::Error::other))
+}
+
+/// The events of an NDJSON byte stream, one per line, however the bytes are
+/// chunked. A line that fails to decode is logged and skipped.
+fn ndjson_lines<T, B, S>(byte_stream: S) -> impl Stream<Item = T>
+where
+    T: DeserializeOwned,
+    B: tokio_util::bytes::Buf,
+    S: Stream<Item = Result<B, std::io::Error>>,
+{
+    let reader = StreamReader::new(byte_stream);
+    let codec = LinesCodec::new_with_max_length(MAX_NDJSON_LINE_BYTES);
+    let lines = FramedRead::new(reader, codec);
+
+    lines.filter_map(async |line_result| match line_result {
+        Ok(line) => {
+            if line.is_empty() {
+                return None;
+            }
+
+            match serde_json::from_str::<T>(&line) {
+                Ok(event) => Some(event),
+                Err(err) => {
+                    let preview: String = line.chars().take(LOG_LINE_PREVIEW_CHARS).collect();
+                    warn!(
+                        target: LOG_TARGET,
+                        "NDJSON stream JSON decode failed: {err}; line_preview={preview:?}"
+                    );
+                    None
+                }
+            }
+        }
+        Err(err) => {
+            warn!(target: LOG_TARGET, "NDJSON stream line decode failed: {err}");
+            None
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::{StreamExt as _, stream};
+    use serde::Deserialize;
+
+    use super::ndjson_lines;
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    struct Event {
+        n: u32,
+    }
+
+    /// The events decoded from a body delivered in `chunks`.
+    async fn events(chunks: &'static [&'static [u8]]) -> Vec<u32> {
+        ndjson_lines::<Event, _, _>(stream::iter(
+            chunks.iter().map(|chunk| Ok::<_, std::io::Error>(*chunk)),
+        ))
+        .map(|event| event.n)
+        .collect()
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_event_split_across_chunks_is_decoded() {
+        assert_eq!(events(&[b"{\"n\"", b":1}\n"]).await, [1]);
+    }
+
+    #[tokio::test]
+    async fn events_sharing_a_chunk_are_each_decoded() {
+        assert_eq!(
+            events(&[b"{\"n\":1}\n{\"n\":2}\n{\"n\"", b":3}\n"]).await,
+            [1, 2, 3]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_undecodable_line_is_skipped() {
+        assert_eq!(
+            events(&[b"{\"n\":1}\nnot json\n\n{\"n\":2}\n"]).await,
+            [1, 2]
+        );
     }
 }

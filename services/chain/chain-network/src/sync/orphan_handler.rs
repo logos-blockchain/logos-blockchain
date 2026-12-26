@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     num::NonZeroUsize,
     pin::Pin,
     task::{Context, Poll, Waker},
@@ -9,6 +9,7 @@ use std::{
 use futures::{Stream, StreamExt as _};
 use lb_core::header::HeaderId;
 use lb_cryptarchia_engine::Era;
+use lb_cryptarchia_sync::AdditionalBlocks;
 use overwatch::DynError;
 use tracing::{debug, error, warn};
 
@@ -120,8 +121,6 @@ impl<Block> ActiveDownload<Block> {
 impl<NetAdapter, RuntimeServiceId> OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>
 where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Send + Sync + Clone + 'static,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync + 'static,
 {
     pub fn new(
         network_adapter: NetAdapter,
@@ -154,11 +153,6 @@ where
     /// drop it if it surfaces from the queue later.
     pub fn insert_rejected_block(&mut self, block_id: HeaderId) {
         self.rejected_blocks.insert(block_id);
-    }
-
-    #[cfg(test)]
-    pub fn has_rejected_block(&self, block_id: &HeaderId) -> bool {
-        self.rejected_blocks.contains(block_id)
     }
 
     #[expect(
@@ -269,7 +263,7 @@ where
     async fn request_blocks_stream(
         network: NetAdapter,
         orphan_info: OrphanInfo,
-        known_blocks: HashSet<HeaderId>,
+        known_blocks: AdditionalBlocks,
         download_started_at: Instant,
     ) -> Result<ActiveDownload<NetAdapter::Block>, DynError> {
         // `request_blocks_from_peers` fans out to multiple peers in parallel.
@@ -327,7 +321,7 @@ where
         !self.pending_orphans_queue.is_empty() || !matches!(self.state, DownloaderState::Idle)
     }
 
-    fn get_next_stream_input(&mut self) -> Option<(OrphanInfo, HashSet<HeaderId>)> {
+    fn get_next_stream_input(&mut self) -> Option<(OrphanInfo, AdditionalBlocks)> {
         if let DownloaderState::Downloading(ActiveDownload {
             orphan_info,
             last_block_id: Some(last_block_id),
@@ -336,18 +330,17 @@ where
         {
             let orphan_info = orphan_info.clone();
             let last_block_id = *last_block_id;
-            return Some((orphan_info, HashSet::from([last_block_id])));
+            return Some((orphan_info, AdditionalBlocks::from(last_block_id)));
         }
 
         self.dequeue_next_orphan()
-            .map(|orphan_info| (orphan_info, HashSet::new()))
+            .map(|orphan_info| (orphan_info, AdditionalBlocks::empty()))
     }
 }
 
 impl<NetAdapter, RuntimeServiceId> Stream for OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>
 where
     NetAdapter: NetworkAdapter<RuntimeServiceId> + Send + Sync + Clone + 'static,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
     RuntimeServiceId: Send + Sync + 'static,
 {
     type Item = NetAdapter::Block;
@@ -446,7 +439,7 @@ where
 
                         if let Some(last_block_id) = download.last_block_id {
                             let orphan_info = download.orphan_info.clone();
-                            let known_blocks = HashSet::from([last_block_id]);
+                            let known_blocks = AdditionalBlocks::from(last_block_id);
                             let download_started_at = download.download_started_at;
 
                             debug!(
@@ -488,11 +481,8 @@ where
     }
 }
 
-impl<NetAdapter, RuntimeServiceId> Unpin for OrphanBlocksDownloader<NetAdapter, RuntimeServiceId>
-where
-    NetAdapter: NetworkAdapter<RuntimeServiceId>,
-    NetAdapter::Block: Clone + Send + Sync + 'static,
-    RuntimeServiceId: Send + Sync + 'static,
+impl<NetAdapter, RuntimeServiceId> Unpin for OrphanBlocksDownloader<NetAdapter, RuntimeServiceId> where
+    NetAdapter: NetworkAdapter<RuntimeServiceId>
 {
 }
 
@@ -594,7 +584,7 @@ mod tests {
         expected_count: usize,
     ) -> Vec<TestBlock>
     where
-        S: Stream<Item = TestBlock> + Unpin,
+        S: Stream<Item = TestBlock>,
     {
         let mut blocks = Vec::new();
 
@@ -613,7 +603,11 @@ mod tests {
     }
 
     fn create_chain(size: usize) -> Vec<TestBlock> {
-        (0..size).map(|i| HeaderId::from([i as u8; 32])).collect()
+        (0..=u8::MAX)
+            .cycle()
+            .take(size)
+            .map(|i| HeaderId::from([i; 32]))
+            .collect()
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -621,7 +615,7 @@ mod tests {
         target: HeaderId,
         local_tip: HeaderId,
         lib: HeaderId,
-        additional_blocks: HashSet<HeaderId>,
+        additional_blocks: AdditionalBlocks,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -662,7 +656,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl<RuntimeServiceId: Send + Sync> NetworkAdapter<RuntimeServiceId> for MockNetworkAdapter {
+    impl<RuntimeServiceId> NetworkAdapter<RuntimeServiceId> for MockNetworkAdapter {
         type Backend = Mock;
         type Settings = ();
         type PeerId = ();
@@ -703,7 +697,7 @@ mod tests {
             _target_block: HeaderId,
             _local_tip: HeaderId,
             _latest_immutable_block: HeaderId,
-            _additional_blocks: HashSet<HeaderId>,
+            _additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             unimplemented!()
         }
@@ -713,7 +707,7 @@ mod tests {
             target_block: HeaderId,
             local_tip: HeaderId,
             latest_immutable_block: HeaderId,
-            additional_blocks: HashSet<HeaderId>,
+            additional_blocks: AdditionalBlocks,
         ) -> Result<BoxedStream<Result<(HeaderId, Self::Block), DynError>>, DynError> {
             let request = Request {
                 target: target_block,
@@ -729,15 +723,13 @@ mod tests {
                 known_block: additional_blocks.iter().next().copied(),
             };
 
-            self.responses.lock().unwrap().remove(&key).map_or_else(
-                || Err("No response for this request".into()),
-                |blocks| {
-                    let stream = stream::iter(blocks)
-                        .map(|result| result.map(|block| (block, block)).map_err(Into::into))
-                        .boxed();
-                    Ok(Box::new(stream) as BoxedStream<Result<(HeaderId, Self::Block), DynError>>)
-                },
-            )
+            let Some(blocks) = self.responses.lock().unwrap().remove(&key) else {
+                return Err("No response for this request".into());
+            };
+            let stream = stream::iter(blocks)
+                .map(|result| result.map(|block| (block, block)).map_err(Into::into))
+                .boxed();
+            Ok(Box::new(stream))
         }
     }
 
@@ -839,8 +831,11 @@ mod tests {
         let mut downloader = create_downloader();
 
         let mut added_orphans = Vec::new();
-        for i in 0..downloader.max_pending_orphans.get() {
-            let orphan = [i as u8; 32].into();
+        for i in (0..=u8::MAX)
+            .cycle()
+            .take(downloader.max_pending_orphans.get())
+        {
+            let orphan = [i; 32].into();
             downloader
                 .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
                 .unwrap();
@@ -901,8 +896,11 @@ mod tests {
         let mut downloader = create_downloader();
 
         let mut added_orphans = Vec::new();
-        for i in 0..downloader.max_pending_orphans.get() {
-            let orphan: HeaderId = [i as u8; 32].into();
+        for i in (0..=u8::MAX)
+            .cycle()
+            .take(downloader.max_pending_orphans.get())
+        {
+            let orphan: HeaderId = [i; 32].into();
             downloader
                 .enqueue_orphan(orphan, None, TEST_TIP.into(), TEST_LIB.into())
                 .unwrap();

@@ -5,13 +5,13 @@ use libp2p::{
     Multiaddr, PeerId, StreamProtocol,
     kad::{PeerInfo, QueryId, RoutingUpdate},
 };
-use rand::RngCore;
+use rand::SeedableRng;
 
 use crate::behaviour::Behaviour;
 
 const LOG_TARGET: &str = lb_log_targets_libp2p::behaviour::KADEMLIA;
 
-impl<R: Clone + Send + RngCore + 'static> Behaviour<R> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> Behaviour<Rng> {
     pub(crate) fn kademlia_add_address(&mut self, peer_id: PeerId, addr: &Multiaddr) {
         match self.kademlia.add_address(&peer_id, addr.clone()) {
             RoutingUpdate::Success => {
@@ -59,7 +59,7 @@ impl<R: Clone + Send + RngCore + 'static> Behaviour<R> {
         }
     }
 
-    pub(crate) fn kademlia_routing_table_dump(&mut self) -> HashMap<u32, Vec<PeerId>> {
+    pub(crate) fn kademlia_routing_table_dump(&mut self) -> HashMap<usize, Vec<PeerId>> {
         self.kademlia
             .kbuckets()
             .enumerate()
@@ -68,7 +68,6 @@ impl<R: Clone + Send + RngCore + 'static> Behaviour<R> {
                     .iter()
                     .map(|entry| *entry.node.key.preimage())
                     .collect::<Vec<_>>();
-                let bucket_idx: u32 = bucket_idx.try_into().expect("Bucket index to be u32 MAX.");
                 (bucket_idx, peers)
             })
             .collect()

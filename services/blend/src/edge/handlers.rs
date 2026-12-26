@@ -15,7 +15,7 @@ use lb_blend::{
 };
 use lb_chain_service::Epoch;
 use overwatch::overwatch::OverwatchHandle;
-use rand::SeedableRng as _;
+use rand::{SeedableRng as _, rand_core::UnwrapErr, rngs::SysRng};
 use rand_chacha::ChaCha20Rng;
 
 use crate::{
@@ -31,10 +31,6 @@ pub struct MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId> {
 
 impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
-where
-    Backend: BlendBackend<NodeId, RuntimeServiceId>,
-    NodeId: Clone,
-    ProofsGenerator: LeaderAndPowProofsGenerator,
 {
 }
 
@@ -42,7 +38,7 @@ impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
     Backend: BlendBackend<NodeId, RuntimeServiceId>,
-    NodeId: Clone + Send + 'static,
+    NodeId: Clone,
     ProofsGenerator: LeaderAndPowProofsGenerator,
 {
     /// Creates a [`MessageHandler`] with the given membership.
@@ -76,7 +72,7 @@ where
             settings.backend.clone(),
             overwatch_handle,
             membership,
-            ChaCha20Rng::from_entropy(),
+            ChaCha20Rng::from_rng(&mut UnwrapErr(SysRng)),
             runtime_components.non_ephemeral_signing_key.clone(),
         );
         Self {
@@ -90,7 +86,7 @@ where
 impl<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
     MessageHandler<Backend, NodeId, ProofsGenerator, RuntimeServiceId>
 where
-    NodeId: Eq + Hash + Clone + Send + 'static,
+    NodeId: Eq + Hash + Clone,
     Backend: BlendBackend<NodeId, RuntimeServiceId> + Sync,
     ProofsGenerator: LeaderAndPowProofsGenerator,
 {

@@ -4,11 +4,11 @@ use libp2p::{
     Multiaddr, PeerId, StreamProtocol,
     kad::{PeerInfo, QueryId},
 };
-use rand::RngCore;
+use rand::SeedableRng;
 
 use crate::Swarm;
 
-impl<R: Clone + Send + RngCore + 'static> Swarm<R> {
+impl<Rng: rand::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
     pub fn get_closest_peers(&mut self, peer_id: PeerId) -> QueryId {
         self.swarm
             .behaviour_mut()
@@ -31,7 +31,7 @@ impl<R: Clone + Send + RngCore + 'static> Swarm<R> {
             .kademlia_remove_address(peer_id, addr);
     }
 
-    pub fn kademlia_routing_table_dump(&mut self) -> HashMap<u32, Vec<PeerId>> {
+    pub fn kademlia_routing_table_dump(&mut self) -> HashMap<usize, Vec<PeerId>> {
         self.swarm.behaviour_mut().kademlia_routing_table_dump()
     }
 

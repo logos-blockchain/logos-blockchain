@@ -39,6 +39,17 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             );
         }
         StorageMsg::Store { key, value } => return handle_store(backend, key, value),
+        StorageMsg::StoreConfirmed {
+            key,
+            value,
+            reply_channel,
+        } => return handle_store_confirmed(backend, key, value, reply_channel),
+        StorageMsg::BulkStoreConfirmed {
+            items,
+            reply_channel,
+        } => {
+            return handle_bulk_store_confirmed(backend, items, reply_channel);
+        }
         StorageMsg::Remove { key, reply_channel } => {
             return handle_remove(backend, &key, reply_channel);
         }
@@ -69,10 +80,10 @@ pub fn handle_request(msg: StorageMsg, backend: &RocksBackend) -> Result<(), Sto
             response_tx,
         ),
 
-        StorageMsg::RemoveBlock {
-            header_id,
+        StorageMsg::RemoveBlocks {
+            header_ids,
             response_tx,
-        } => handle_remove_block(backend, header_id, response_tx),
+        } => handle_remove_blocks(backend, &header_ids, response_tx),
 
         StorageMsg::GetBlockParent {
             header_id,
@@ -183,6 +194,37 @@ fn handle_store(
         .map_err(|e| StorageServiceError::BackendError(e.into()))
 }
 
+fn handle_store_confirmed(
+    backend: &RocksBackend,
+    key: Bytes,
+    value: Bytes,
+    reply_channel: Sender<Result<(), String>>,
+) -> Result<(), StorageServiceError> {
+    let result = handle_store(backend, key, value);
+    reply_channel
+        .send(result.as_ref().map_err(ToString::to_string).copied())
+        .map_err(|_| StorageServiceError::ReplyError {
+            message: "Store confirmed".to_owned(),
+        })?;
+    result
+}
+
+fn handle_bulk_store_confirmed(
+    backend: &RocksBackend,
+    items: HashMap<Bytes, Bytes>,
+    reply_channel: Sender<Result<(), String>>,
+) -> Result<(), StorageServiceError> {
+    let result = backend
+        .bulk_store(items)
+        .map_err(|error| StorageServiceError::BackendError(error.into()));
+    reply_channel
+        .send(result.as_ref().map_err(ToString::to_string).copied())
+        .map_err(|_| StorageServiceError::ReplyError {
+            message: "Bulk store confirmed".to_owned(),
+        })?;
+    result
+}
+
 /// Handle execute message
 fn handle_execute(
     backend: &RocksBackend,
@@ -230,10 +272,9 @@ fn handle_store_block_data(
     immutable_ids: BTreeMap<Slot, HeaderId>,
     response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
-    let result = backend
-        .store_block_data(header_id, parent_id, block, events, immutable_ids)
-        .map_err(|e| StorageServiceError::BackendError(e.into()));
+    let result = backend.store_block_data(header_id, parent_id, block, events, immutable_ids);
 
+    // The reply carries the backend's own error, for the chain to report.
     let response = result.as_ref().map_err(ToString::to_string).copied();
 
     response_tx
@@ -244,7 +285,7 @@ fn handle_store_block_data(
             ),
         })?;
 
-    result
+    result.map_err(|e| StorageServiceError::BackendError(e.into()))
 }
 
 fn handle_get_block_parent(
@@ -287,21 +328,24 @@ fn handle_get_block_events(
     Ok(())
 }
 
-fn handle_remove_block(
+fn handle_remove_blocks(
     backend: &RocksBackend,
-    header_id: HeaderId,
-    response_tx: Sender<Option<Bytes>>,
+    header_ids: &[HeaderId],
+    response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
     let result = backend
-        .remove_block(header_id)
-        .map_err(|e| StorageServiceError::BackendError(e.into()))?;
+        .remove_blocks(header_ids)
+        .map_err(|e| StorageServiceError::BackendError(e.into()));
+
+    let response = result.as_ref().map_err(ToString::to_string).copied();
+
     response_tx
-        .send(result)
+        .send(response)
         .map_err(|_| StorageServiceError::ReplyError {
-            message: format!(
-                "Failed to send reply for remove block request by header_id: {header_id}"
-            ),
-        })
+            message: "Failed to send reply for remove blocks request".to_owned(),
+        })?;
+
+    result
 }
 
 fn handle_store_immutable_block_ids(
@@ -309,10 +353,9 @@ fn handle_store_immutable_block_ids(
     ids: BTreeMap<Slot, HeaderId>,
     response_tx: Sender<Result<(), String>>,
 ) -> Result<(), StorageServiceError> {
-    let result = backend
-        .store_immutable_block_ids(ids)
-        .map_err(|e| StorageServiceError::BackendError(e.into()));
+    let result = backend.store_immutable_block_ids(ids);
 
+    // The reply carries the backend's own error, for the chain to report.
     let response = result.as_ref().map_err(ToString::to_string).copied();
 
     response_tx
@@ -321,7 +364,7 @@ fn handle_store_immutable_block_ids(
             message: "Failed to send reply for store immutable block ids request".to_owned(),
         })?;
 
-    result
+    result.map_err(|e| StorageServiceError::BackendError(e.into()))
 }
 
 fn handle_get_immutable_block_id(

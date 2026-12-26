@@ -143,7 +143,7 @@ mod test {
     use lb_core::crypto::ZkHash;
     use lb_cryptarchia_engine::Epoch;
     use lb_groth16::{AdditiveGroup as _, Field as _, Fr};
-    use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+    use lb_key_management_system_keys::keys::Ed25519Key;
     use multiaddr::{Multiaddr, PeerId};
     use rayon::ThreadPoolBuilder;
 
@@ -163,9 +163,11 @@ mod test {
         let initial_leader = LeaderInputs {
             message_quota: Quota::ONE,
             pol_epoch_nonce: ZkHash::ZERO,
-            pol_ledger_aged: ZkHash::ZERO,
+            pol_eligible_aged: ZkHash::ZERO,
             lottery_0: Fr::ZERO,
             lottery_1: Fr::ZERO,
+            pol_window_first_slot: 0,
+            pol_window_last_slot: 0,
         };
         let mut processor = EpochCryptographicProcessor::<
             _,
@@ -182,7 +184,7 @@ mod test {
             Membership::new_without_local(&[Node {
                 address: Multiaddr::empty(),
                 id: PeerId::random(),
-                public_key: Ed25519PublicKey::from_bytes(&[1; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+                public_key: Ed25519Key::from_bytes(&[1; _]).public_key(),
             }]),
             PoQVerificationInputsMinusSigningKey {
                 core: CoreInputs {
@@ -199,18 +201,22 @@ mod test {
         assert!(processor.proofs_generator().0.is_none());
 
         let private_inputs = ProofOfLeadershipQuotaInputs {
-            aged_path_and_selectors: [(ZkHash::ONE, true); _],
+            commitment_aged_path_and_selectors: [(ZkHash::ONE, true); _],
             note_value: 42,
-            output_number: 1,
+            note_nonce: ZkHash::ONE,
             slot: 1,
-            secret_key: ZkHash::ONE,
-            transaction_hash: ZkHash::ONE,
+            nullifier_key: ZkHash::ONE,
+            staking_secret_key: ZkHash::ONE,
+            low_leaf_aged_nullifier: ZkHash::ONE,
+            low_leaf_aged_next_nullifier: ZkHash::ONE,
+            low_leaf_aged_path_and_selectors: [(ZkHash::ONE, true); _],
+            set_aged_path_and_selectors: [(ZkHash::ONE, true); _],
         };
 
         processor.set_epoch_private(Box::pin(repeat(private_inputs.clone())), Epoch::new(1));
 
-        // The generator now stores the winning-slot stream; pulling its first item
-        // yields the inputs we provided.
+        // The generator now stores the winning-slot stream; pulling its first
+        // item yields the inputs we provided.
         let first_slot = processor
             .proofs_generator_mut()
             .0

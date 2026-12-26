@@ -179,7 +179,7 @@ where
 impl<WrappedStream, const BUFFER_BYTES: usize, const MAX_ITEMS: usize> Unpin
     for ReadAhead<WrappedStream, BUFFER_BYTES, MAX_ITEMS>
 where
-    WrappedStream: Stream + Unpin,
+    WrappedStream: Stream,
 {
 }
 
@@ -234,7 +234,7 @@ mod tests {
     const BUFFER_SIZE: usize = 5;
 
     async fn async_id(n: usize) -> usize {
-        sleep(Duration::from_millis(n.try_into().unwrap())).await;
+        sleep(Duration::from_millis(n as u64)).await;
         n
     }
 
@@ -359,7 +359,8 @@ mod tests {
         let ([sender_a, sender_b, sender_c], source) = controlled_source();
         let mut buffered = BufferedOrdered::new(source, 3);
 
-        // `c` is done, but `a` and `b` before it are not, so nothing is yielded.
+        // `c` is done, but `a` and `b` before it are not, so nothing is
+        // yielded.
         sender_c.send('c').unwrap();
         assert_eq!(buffered.next().now_or_never(), None);
 

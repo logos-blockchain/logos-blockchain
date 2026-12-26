@@ -24,8 +24,9 @@ use crate::provers::{
 async fn pow_proof_generation() {
     // The `PoW` fixture and the core fixture do not share public inputs, so the
     // generator is built with the former and only its `PoW` branch is exercised
-    // here. Core and leadership generation is covered by the wrapped generator's
-    // own tests; `core_proofs_are_delegated` covers the delegation itself.
+    // here. Core and leadership generation is covered by the wrapped
+    // generator's own tests; `core_proofs_are_delegated` covers the
+    // delegation itself.
     let public_inputs = {
         let mut public_inputs = valid_proof_of_work_inputs(Quota::ONE);
         // The wrapped core generator starts proving as soon as it is built, and
@@ -39,7 +40,7 @@ async fn pow_proof_generation() {
     let mut generator = RealCoreLeaderAndPowProofsGenerator::new(
         ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),
@@ -64,7 +65,7 @@ async fn pow_proof_generation() {
             // Membership of 1 -> only a single index can be included
             expected_node_index: 0,
             key_nullifier: verified_proof_of_quota.key_nullifier(),
-            total_membership_size: 1,
+            total_membership_size: 1.try_into().unwrap(),
         })
         .unwrap();
 }
@@ -84,7 +85,7 @@ async fn core_proofs_are_delegated() {
     let mut generator = RealCoreLeaderAndPowProofsGenerator::new(
         ProofsGeneratorSettings {
             local_node_index: None,
-            membership_size: 1,
+            membership_size: 1.try_into().unwrap(),
             public_inputs,
             encapsulation_layers: 1.try_into().unwrap(),
             epoch: Epoch::new(0),

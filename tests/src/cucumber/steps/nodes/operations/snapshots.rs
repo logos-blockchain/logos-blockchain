@@ -6,7 +6,7 @@ pub struct WalletStartInfo {
     // Logical name of the wallet resource, used for referencing in steps.
     pub wallet_name: String,
     // The account index in the genesis tokens that this resource corresponds to.
-    pub account_index: usize,
+    pub account_index: u64,
 }
 
 /// Saves the current node state of all nodes into a named snapshot location for

@@ -1,11 +1,11 @@
-use std::{cmp::Ordering, collections::HashMap, iter::once, num::NonZeroU64};
+use std::{cmp::Ordering, collections::HashMap, iter::once, num::NonZeroUsize};
 
 use lb_blend_message::{
     encap::ProofsVerifier as ProofsVerifierTrait,
     reward::{BlendingTokenEvaluation, HammingDistance},
 };
 use lb_core::{
-    mantle::{Utxo, Value},
+    mantle::{Value, notes::Note},
     sdp::{ProviderId, ServiceType},
 };
 use lb_cryptarchia_engine::Epoch;
@@ -14,7 +14,7 @@ use rpds::{HashTrieMapSync, HashTrieSetSync};
 use tracing::debug;
 
 use crate::mantle::sdp::rewards::{
-    Error,
+    Error, RewardKeys,
     blend::{LOG_TARGET, current_epoch::CurrentEpochState},
     distribute_rewards,
 };
@@ -26,9 +26,11 @@ pub struct TargetEpochState<ProofsVerifier> {
     /// The target epoch
     epoch: Epoch,
     /// The providers in the target epoch (their public keys and indices).
-    providers: HashTrieMapSync<ProviderId, (ZkPublicKey, u64)>,
+    providers: HashTrieMapSync<ProviderId, (ZkPublicKey, usize)>,
+    /// The keys the rewards of each provider are created under.
+    reward_keys: HashTrieMapSync<ProviderId, RewardKeys>,
     /// The minimum network size of the era the target epoch belongs to.
-    minimum_network_size: NonZeroU64,
+    minimum_network_size: NonZeroUsize,
     /// Parameters for evaluating activity proofs in the target epoch
     token_evaluation: BlendingTokenEvaluation,
     /// Verifier for `PoQ` and `PoSel` in the target epoch.
@@ -40,8 +42,9 @@ pub struct TargetEpochState<ProofsVerifier> {
 impl<ProofsVerifier> TargetEpochState<ProofsVerifier> {
     pub const fn new(
         epoch: Epoch,
-        providers: HashTrieMapSync<ProviderId, (ZkPublicKey, u64)>,
-        minimum_network_size: NonZeroU64,
+        providers: HashTrieMapSync<ProviderId, (ZkPublicKey, usize)>,
+        reward_keys: HashTrieMapSync<ProviderId, RewardKeys>,
+        minimum_network_size: NonZeroUsize,
         token_evaluation: BlendingTokenEvaluation,
         proof_verifier: ProofsVerifier,
         epoch_income: Value,
@@ -49,6 +52,7 @@ impl<ProofsVerifier> TargetEpochState<ProofsVerifier> {
         Self {
             epoch,
             providers,
+            reward_keys,
             minimum_network_size,
             token_evaluation,
             proof_verifier,
@@ -64,15 +68,12 @@ impl<ProofsVerifier> TargetEpochState<ProofsVerifier> {
         self.epoch_income
     }
 
-    pub fn providers(&self) -> impl Iterator<Item = (&ProviderId, &(ZkPublicKey, u64))> {
+    pub fn providers(&self) -> impl Iterator<Item = (&ProviderId, &(ZkPublicKey, usize))> {
         self.providers.iter()
     }
 
-    fn num_providers(&self) -> u64 {
-        self.providers
-            .size()
-            .try_into()
-            .expect("number of providers must fit in u64")
+    fn num_providers(&self) -> usize {
+        self.providers.size()
     }
 }
 
@@ -93,11 +94,9 @@ where
             });
         }
 
-        let num_providers = self.num_providers();
-        assert!(
-            num_providers >= self.minimum_network_size.get(),
-            "number of providers must be >= minimum_network_size"
-        );
+        let num_providers = NonZeroUsize::new(self.num_providers())
+            .filter(|num_providers| *num_providers >= self.minimum_network_size)
+            .expect("number of providers must be >= minimum_network_size");
         let &(zk_id, index) = self
             .providers
             .get(provider_id)
@@ -185,11 +184,62 @@ impl TargetEpochTracker {
         })
     }
 
+    fn base_reward(
+        &self,
+        epoch_income: Value,
+        premium_providers: &HashTrieSetSync<ProviderId>,
+    ) -> Option<Value> {
+        let shares = self.submitted_proofs.size() as u64 + premium_providers.size() as u64;
+        epoch_income.checked_div(shares)
+    }
+
+    /// What `provider_id` would be paid if the target epoch were finalized
+    /// with the proofs submitted so far.
+    #[must_use]
+    pub fn estimate<ProofsVerifier>(
+        &self,
+        target_epoch_state: &TargetEpochState<ProofsVerifier>,
+        provider_id: &ProviderId,
+    ) -> RewardEstimate {
+        let in_activity_epoch = target_epoch_state.providers.contains_key(provider_id);
+        let did_submit_proof = self.submitted_proofs.contains_key(provider_id);
+        let premium_providers = &self.min_hamming_distance.providers;
+        let is_premium = premium_providers.contains(provider_id);
+        let base_reward = self
+            .base_reward(target_epoch_state.epoch_income(), premium_providers)
+            .unwrap_or(0);
+        let estimated_reward = match (did_submit_proof, is_premium) {
+            (false, _) => 0,
+            (true, false) => base_reward,
+            (true, true) => base_reward * 2,
+        };
+
+        let network = Network {
+            size: target_epoch_state.num_providers(),
+            proofs: self.submitted_proofs.size(),
+        };
+
+        RewardEstimate {
+            activity_epoch: target_epoch_state.epoch(),
+            pool: target_epoch_state.epoch_income(),
+            network,
+            in_activity_epoch,
+            did_submit_proof,
+            is_premium,
+            estimated_reward,
+        }
+    }
+
     pub fn finalize<ProofsVerifier>(
         &self,
         target_epoch_state: &TargetEpochState<ProofsVerifier>,
-    ) -> (Self, Vec<Utxo>) {
-        if self.submitted_proofs.is_empty() {
+    ) -> (Self, Vec<Note>) {
+        // Identify premium providers with the minimum Hamming distance
+        let premium_providers = &self.min_hamming_distance.providers;
+
+        let Some(base_reward) =
+            self.base_reward(target_epoch_state.epoch_income(), premium_providers)
+        else {
             debug!(
                 target: LOG_TARGET,
                 target_epoch = %target_epoch_state.epoch(),
@@ -197,14 +247,7 @@ impl TargetEpochTracker {
                 "target epoch tracker finalized with no activity proofs. no rewards to distribute",
             );
             return (Self::new(), vec![]);
-        }
-
-        // Identify premium providers with the minimum Hamming distance
-        let premium_providers = &self.min_hamming_distance.providers;
-
-        // Calculate base reward
-        let base_reward = target_epoch_state.epoch_income()
-            / (self.submitted_proofs.size() as u64 + premium_providers.size() as u64);
+        };
 
         // Calculate reward for each provider
         let mut rewards = HashMap::new();
@@ -214,7 +257,11 @@ impl TargetEpochTracker {
             } else {
                 base_reward
             };
-            rewards.insert(*zk_id, reward);
+            let keys = *target_epoch_state
+                .reward_keys
+                .get(provider_id)
+                .expect("a provider with a proof is a provider of the target epoch");
+            rewards.insert(*zk_id, (reward, keys));
         }
 
         debug!(
@@ -237,6 +284,34 @@ impl TargetEpochTracker {
             ),
         )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Network {
+    /// Number of core nodes in the activity epoch
+    pub size: usize,
+    /// Number of activity proofs submitted
+    pub proofs: usize,
+}
+
+/// A provider's estimated Blend reward for the activity epoch, based on the
+/// proofs submitted so far
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RewardEstimate {
+    /// The epoch the reward is for, when the blending was done
+    pub activity_epoch: Epoch,
+    /// The activity epoch's network
+    pub network: Network,
+    /// Blend income to be split
+    pub pool: Value,
+    /// Whether the provider was in the activity epoch, and so can earn from it
+    pub in_activity_epoch: bool,
+    /// Whether the provider submitted its activity proof
+    pub did_submit_proof: bool,
+    /// Whether the provider earns the double reward
+    pub is_premium: bool,
+    /// What the provider would be paid
+    pub estimated_reward: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

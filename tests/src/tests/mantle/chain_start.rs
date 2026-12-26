@@ -6,7 +6,7 @@ use lb_testing_framework::{
     DeploymentBuilder, NodeHttpClient, TopologyConfig as TfTopologyConfig,
     configs::deployment::NodeBinaryProfile, ensure_node_binary_built,
 };
-use lb_utils::math::NonNegativeRatio;
+use lb_utils::math::NonNegativeU32Ratio;
 use logos_blockchain_tests::{
     common::manual_cluster::{
         ManualNodeLayout, start_local_manual_cluster_with_layout, wait_for_nodes_height,
@@ -22,8 +22,8 @@ const MODE_TIMEOUT_SECS: u64 = 60;
 
 #[tokio::test]
 async fn delayed_chain_start() {
-    // Resolve/build the node binary up front so the genesis-time countdown doesn't
-    // need to account for compilation time
+    // Resolve/build the node binary up front so the genesis-time countdown
+    // doesn't need to account for compilation time
     ensure_node_binary_built(&NodeBinaryProfile::default())
         .await
         .expect("node binary should build or resolve");
@@ -107,7 +107,7 @@ fn test_config(mut config: RunConfig) -> RunConfig {
             };
             parameters.cryptarchia.security_param = NonZero::new(2).unwrap();
             parameters.cryptarchia.slot_activation_coeff =
-                NonNegativeRatio::new(1, 10.try_into().unwrap())
+                NonNegativeU32Ratio::new(1, 10.try_into().unwrap())
                     .try_into()
                     .unwrap();
             // The widest uncle reference window k allows, ⌊0.6k⌋.

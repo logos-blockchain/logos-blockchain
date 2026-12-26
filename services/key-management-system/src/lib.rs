@@ -34,9 +34,6 @@ const LOG_TARGET: &str = kms::SERVICE;
 pub struct KMSService<Backend, RuntimeServiceId>
 where
     Backend: KMSBackend + 'static,
-    Backend::KeyId: Debug,
-    Backend::Key: Debug,
-    Backend::Settings: Clone,
 {
     backend: Backend,
     service_resources_handle: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
@@ -45,9 +42,6 @@ where
 impl<Backend, RuntimeServiceId> ServiceData for KMSService<Backend, RuntimeServiceId>
 where
     Backend: KMSBackend + 'static,
-    Backend::KeyId: Debug,
-    Backend::Key: Debug,
-    Backend::Settings: Clone,
 {
     type Settings = Backend::Settings;
     type State = NoState<Self::Settings>;
@@ -142,7 +136,8 @@ where
                 reply_channel,
             } => {
                 let backend = Arc::clone(backend);
-                // A ZK signature is a Groth16 proof, so it can't hold up the service.
+                // A ZK signature is a Groth16 proof, so it can't hold up the
+                // service.
                 spawn_blocking("logos/kms/sign-blocking", move || {
                     Self::handle_sign(signing_strategy, payload, reply_channel, &backend);
                 });
@@ -271,7 +266,7 @@ mod tests {
     use lb_key_management_system_keys::keys::{
         Ed25519Key, Key, KeyOperators, PayloadEncoding, PublicKeyEncoding, SignatureEncoding,
     };
-    use rand::rngs::OsRng;
+    use rand::{rand_core::UnwrapErr, rngs::SysRng};
 
     use super::*;
     use crate::backend::preload::{
@@ -343,7 +338,7 @@ mod tests {
     #[tokio::test]
     async fn a_signature_in_flight_leaves_the_service_free() {
         let key_id = "key".to_owned();
-        let key = Key::Ed25519(Ed25519Key::generate(&mut OsRng));
+        let key = Key::Ed25519(Ed25519Key::generate(&mut UnwrapErr(SysRng)));
         let (release, stalled) = mpsc::channel();
         let mut backend = Arc::new(StalledSigningBackend::new((
             PreloadKMSBackendSettings {

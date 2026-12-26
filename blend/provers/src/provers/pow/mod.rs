@@ -25,7 +25,7 @@ use lb_utils::tokio::{
     stream::BufferedUnordered,
     task::{CancellableHandle, spawn, spawn_blocking},
 };
-use rand::rngs::OsRng;
+use rand::rngs::StdRng;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use tokio::{sync::oneshot, time::Instant};
 
@@ -119,9 +119,9 @@ fn create_proof_stream(
     // `0..per_solution_quota`. The key nullifier is a function of the (nonce,
     // index) pair, so the proofs of one solution get distinct nullifiers, and
     // successive solutions are mined from independently sampled nonces and
-    // therefore get distinct nullifiers too. How the proofs map onto messages is
-    // the caller's business: a quota below the number of encapsulations in a
-    // message simply means a message spans more than one solution.
+    // therefore get distinct nullifiers too. How the proofs map onto messages
+    // is the caller's business: a quota below the number of encapsulations
+    // in a message simply means a message spans more than one solution.
     Box::pin(
         BufferedUnordered::new(
             stream::repeat_with(move || {
@@ -230,10 +230,11 @@ async fn mine_solution(
         rounds = rounds.saturating_add(1);
         let (round_sender, round_receiver) = oneshot::channel();
         pool.spawn(move || {
+            let mut rng = rand::make_rng::<StdRng>();
             let outcome = solve_puzzle(
                 epoch_nonce,
                 difficulty,
-                &mut OsRng,
+                &mut rng,
                 CANDIDATES_PER_SEARCH_ROUND,
             );
             drop(round_sender.send(outcome));

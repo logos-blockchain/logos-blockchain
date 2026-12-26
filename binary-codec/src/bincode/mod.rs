@@ -140,7 +140,7 @@ mod tests {
         let tmp = String::from("test");
         let size = tmp.bytes_size().unwrap();
         let serialized = tmp.to_bytes().unwrap();
-        assert_eq!(size as usize, serialized.len());
+        assert_eq!(size, serialized.len() as u64);
     }
 
     #[test]

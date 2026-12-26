@@ -88,12 +88,7 @@ pub(super) fn decode_length_prefix<const MAX_LENGTH: usize>(
     match length_prefix_width::<MAX_LENGTH>() {
         NOfBytes::One => u8::decode(input, &()).map(|(rest, len)| (rest, usize::from(len))),
         NOfBytes::Two => u16::decode(input, &()).map(|(rest, len)| (rest, usize::from(len))),
-        NOfBytes::Four => u32::decode(input, &()).map(|(rest, len)| {
-            (
-                rest,
-                len.try_into().expect("usize should be able to hold u32"),
-            )
-        }),
+        NOfBytes::Four => u32::decode(input, &()).map(|(rest, len)| (rest, len as usize)),
     }
 }
 

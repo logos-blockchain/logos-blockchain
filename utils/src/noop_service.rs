@@ -1,7 +1,7 @@
 use overwatch::{
     OpaqueServiceResourcesHandle,
     services::{
-        AsServiceId, ServiceCore, ServiceData,
+        ServiceCore, ServiceData,
         state::{NoOperator, NoState},
     },
 };
@@ -16,10 +16,7 @@ impl ServiceData for NoService {
 }
 
 #[async_trait::async_trait]
-impl<RuntimeServiceId> ServiceCore<RuntimeServiceId> for NoService
-where
-    RuntimeServiceId: AsServiceId<Self>,
-{
+impl<RuntimeServiceId> ServiceCore<RuntimeServiceId> for NoService {
     fn init(
         _: OpaqueServiceResourcesHandle<Self, RuntimeServiceId>,
         _: Self::State,

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ::core::{num::NonZeroU64, pin::Pin};
+use ::core::{num::NonZeroUsize, pin::Pin};
 use futures::Stream;
 use lb_blend_message::crypto::proofs::PoQVerificationInputsMinusSigningKey;
 use lb_blend_proofs::{
@@ -42,9 +42,9 @@ pub struct BlendLayerProof {
 #[derive(Debug, Clone)]
 pub struct ProofsGeneratorSettings {
     pub local_node_index: Option<usize>,
-    pub membership_size: usize,
+    pub membership_size: NonZeroUsize,
     pub public_inputs: PoQVerificationInputsMinusSigningKey,
-    pub encapsulation_layers: NonZeroU64,
+    pub encapsulation_layers: NonZeroUsize,
     pub epoch: Epoch,
     pub pow_mining_pool: Arc<ThreadPool>,
 }

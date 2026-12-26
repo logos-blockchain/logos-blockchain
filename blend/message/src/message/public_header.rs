@@ -50,16 +50,6 @@ impl PublicHeader {
         }
     }
 
-    pub fn verify_proof_of_quota<Verifier>(&self, verifier: &Verifier) -> Result<(), Error>
-    where
-        Verifier: ProofsVerifier,
-    {
-        verifier
-            .verify_proof_of_quota(self.proof_of_quota, &self.signing_pubkey)
-            .map_err(|_| Error::ProofOfQuotaVerificationFailed(quota::Error::InvalidProof))?;
-        Ok(())
-    }
-
     pub const fn signing_pubkey(&self) -> &Ed25519PublicKey {
         &self.signing_pubkey
     }
@@ -244,14 +234,14 @@ impl VerifiedPublicHeader {
 mod tests {
     use lb_binary_codec::bincode::{DeserializeOp as _, SerializeOp as _};
     use lb_blend_proofs::quota::VerifiedProofOfQuota;
-    use lb_key_management_system_keys::keys::{ED25519_PUBLIC_KEY_SIZE, Ed25519PublicKey};
+    use lb_key_management_system_keys::keys::UnsecuredEd25519Key;
 
     use crate::message::{PublicHeader, public_header::VerifiedPublicHeader};
 
     #[test]
     fn serde_verified_and_unverified() {
         let verified_header = VerifiedPublicHeader {
-            signing_pubkey: Ed25519PublicKey::from_bytes(&[200; ED25519_PUBLIC_KEY_SIZE]).unwrap(),
+            signing_pubkey: UnsecuredEd25519Key::from_bytes(&[200; _]).public_key(),
             proof_of_quota: VerifiedProofOfQuota::from_bytes_unchecked([201; _]),
             signature: [202; 64].into(),
         };

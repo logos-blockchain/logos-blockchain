@@ -4,7 +4,7 @@ use axum::{
 };
 use futures::{Stream, StreamExt as _};
 use http::StatusCode;
-use lb_api_service::http::DynError;
+use overwatch::DynError;
 use serde::Serialize;
 
 pub fn from_stream<T>(stream: impl Stream<Item = T> + Send + 'static) -> Response
@@ -12,7 +12,7 @@ where
     T: Serialize,
 {
     let stream = stream.map(|item| {
-        let mut bytes = serde_json::to_vec(&item).map_err(|error| Box::new(error) as DynError)?;
+        let mut bytes = serde_json::to_vec(&item)?;
         bytes.push(b'\n');
         Ok::<_, DynError>(bytes)
     });

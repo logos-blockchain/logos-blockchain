@@ -45,7 +45,7 @@ impl UpnpProtocol {
                 // Request the same port as the local address
                 mapped_port,
                 local_address,
-                settings.lease_duration.as_secs() as u32,
+                settings.lease_duration_seconds.get(),
                 "libp2p UPnP mapping",
             )
             .await?;

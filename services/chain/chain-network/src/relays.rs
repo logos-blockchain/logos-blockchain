@@ -40,7 +40,6 @@ pub struct ChainNetworkRelays<
 > where
     Cryptarchia: CryptarchiaServiceData<Tx: Send>,
     Mempool: RecoverableMempool<BlockId = HeaderId, Key = TxHash> + Send + Sync,
-    MempoolNetAdapter: lb_tx_service::network::NetworkAdapter<RuntimeServiceId>,
     NetworkAdapter: network::NetworkAdapter<RuntimeServiceId>,
 {
     cryptarchia: CryptarchiaServiceApi<Cryptarchia>,
@@ -156,9 +155,5 @@ where
 
     pub const fn mempool_adapter(&self) -> &MempoolAdapter<Mempool::Item> {
         &self.mempool_adapter
-    }
-
-    pub const fn mempool_adapter_mut(&mut self) -> &mut MempoolAdapter<Mempool::Item> {
-        &mut self.mempool_adapter
     }
 }

@@ -1,6 +1,6 @@
 //! Locally-originated messages waiting for the proofs that will back them.
 
-use core::num::NonZeroU64;
+use core::num::NonZeroUsize;
 use std::collections::VecDeque;
 
 use lb_blend::message::{
@@ -108,7 +108,7 @@ pub fn next_local_message<'a>(
 #[derive(Debug)]
 pub struct PendingProposals {
     epoch: Epoch,
-    queued: VecDeque<(Vec<u8>, NonZeroU64)>,
+    queued: VecDeque<(Vec<u8>, NonZeroUsize)>,
 }
 
 impl PendingProposals {
@@ -121,7 +121,7 @@ impl PendingProposals {
     }
 
     /// Queues a proposal to be sent `copies` times.
-    pub fn queue(&mut self, proposal: Vec<u8>, copies: NonZeroU64) {
+    pub fn queue(&mut self, proposal: Vec<u8>, copies: NonZeroUsize) {
         self.queued.push_back((proposal, copies));
     }
 
@@ -141,7 +141,7 @@ impl PendingProposals {
         let Some((_, remaining_copies)) = self.queued.front_mut() else {
             panic!("A proposal copy was reported sent, but none is queued");
         };
-        match NonZeroU64::new(remaining_copies.get() - 1) {
+        match NonZeroUsize::new(remaining_copies.get() - 1) {
             // The copy sent was the last one it owed.
             None => drop(self.queued.pop_front()),
             Some(left) => *remaining_copies = left,
@@ -222,7 +222,7 @@ impl PendingTransactions {
 mod tests {
     use super::*;
 
-    fn proposal(copies: u64) -> PendingProposals {
+    fn proposal(copies: usize) -> PendingProposals {
         let mut proposals = PendingProposals::new(Epoch::new(1));
         proposals.queue(b"proposal".to_vec(), copies.try_into().unwrap());
         proposals

@@ -3,10 +3,11 @@ use core::{
     time::Duration,
 };
 
-use lb_http_api_common::settings::{CorsOrigin, HostName};
 use lb_utils::bounded_duration::{MinimalBoundedDuration, SECOND};
 use serde::{Deserialize, Serialize};
 use serde_with::serde_as;
+
+use crate::api::settings::{CorsOrigin, HostName};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,9 +32,9 @@ pub struct AxumBackendSettings {
     #[serde_as(as = "MinimalBoundedDuration<1, SECOND>")]
     pub timeout: Duration,
     /// Maximum request body size in bytes.
-    pub max_body_size: u64,
+    pub max_body_size: usize,
     /// Maximum number of concurrent requests.
-    pub max_concurrent_requests: u64,
+    pub max_concurrent_requests: usize,
 }
 
 impl AxumBackendSettings {

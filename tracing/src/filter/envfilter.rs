@@ -175,7 +175,6 @@ pub mod serde_validated_filters {
     ) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
-        H: std::hash::BuildHasher,
     {
         value
             .iter()

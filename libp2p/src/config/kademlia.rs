@@ -1,44 +1,36 @@
 use std::{num::NonZeroUsize, time::Duration};
 
 use libp2p::{StreamProtocol, kad};
-use serde::{Deserialize, Serialize};
 
-/// A serializable representation of Kademlia configuration options.
+/// Kademlia configuration options.
 /// When a value is None, the libp2p defaults are used.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Settings {
     /// The timeout for a single query
     /// Default from libp2p: 60 seconds
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_timeout: Option<Duration>,
 
     /// The replication factor to use
     /// Default from libp2p: 20 (`K_VALUE`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replication_factor: Option<NonZeroUsize>,
 
     /// The allowed level of parallelism for iterative queries
     /// Default from libp2p: 3 (`ALPHA_VALUE`)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<NonZeroUsize>,
 
     /// Require iterative queries to use disjoint paths
     /// Default from libp2p: false
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disjoint_query_paths: Option<bool>,
 
     /// Maximum allowed size of individual Kademlia packets
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_packet_size: Option<usize>,
 
     /// The k-bucket insertion strategy
     /// Default from libp2p: "`on_connected`"
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kbucket_inserts: Option<KBucketInserts>,
 
     /// The caching strategy
     /// Default from libp2p: Enabled with `max_peers=1`
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caching: Option<CachingSettings>,
 
     /// The interval for periodic bootstrap
@@ -48,19 +40,16 @@ pub struct Settings {
     /// None means use libp2p default
     /// `Some(Duration::ZERO)` means periodic bootstrap is disabled
     /// Some(x) means periodic bootstrap is enabled with period x
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periodic_bootstrap_interval: Option<Duration>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KBucketInserts {
     OnConnected,
     Manual,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "type", content = "config")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CachingSettings {
     Disabled,
     Enabled { max_peers: u16 },

@@ -1,7 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use cucumber::{gherkin::Step, when};
-use lb_core::mantle::ops::channel::inscribe::Inscription;
+use lb_core::mantle::{ops::channel::inscribe::Inscription, transactions::OpProofs};
 use lb_key_management_system_service::keys::Ed25519Key;
 use tracing::{info, warn};
 
@@ -9,7 +9,7 @@ use crate::{
     common::{
         chain::wait_for_transactions_inclusion,
         mantle_inscription::{
-            build_inscription_tx_builder, channel_id_for_payload_size, inscription_signature_proof,
+            build_inscription_tx_builder, channel_id_for_payload_size, inscription_proofs,
         },
         wallet::WalletTransactionIntent,
     },
@@ -118,7 +118,7 @@ async fn submit_inscription_transaction(
         world,
         &step.value,
         prepared,
-        [inscription_signature_proof(tx_hash, &signing_key)].into(),
+        OpProofs::new_unchecked(inscription_proofs(tx_hash, &signing_key, None)),
         None,
         None,
     )

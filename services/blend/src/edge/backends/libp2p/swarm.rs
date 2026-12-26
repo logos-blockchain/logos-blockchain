@@ -1,7 +1,4 @@
-use core::{
-    num::{NonZeroU64, NonZeroUsize},
-    pin::Pin,
-};
+use core::{num::NonZeroUsize, pin::Pin};
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     time::Duration,
@@ -19,7 +16,6 @@ use libp2p::{
     identity::Keypair,
     swarm::{ConnectionId, dial_opts::PeerCondition},
 };
-use rand::RngCore;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, trace, warn};
 
@@ -30,7 +26,7 @@ pub struct DialAttempt {
     /// Address of peer being dialed.
     address: Multiaddr,
     /// The latest (ongoing) attempt number.
-    attempt_number: NonZeroU64,
+    attempt_number: NonZeroUsize,
     /// The message to send once the peer is successfully dialed.
     message: EncapsulatedMessageWithVerifiedPublicHeader,
 }
@@ -41,7 +37,7 @@ impl DialAttempt {
         &self.address
     }
 
-    pub const fn attempt_number(&self) -> NonZeroU64 {
+    pub const fn attempt_number(&self) -> NonZeroUsize {
         self.attempt_number
     }
 
@@ -82,16 +78,13 @@ enum SendOutcome {
     },
 }
 
-pub(super) struct BlendSwarm<Rng>
-where
-    Rng: RngCore + 'static,
-{
+pub(super) struct BlendSwarm<Rng> {
     swarm: Swarm<libp2p_stream::Behaviour>,
     stream_control: libp2p_stream::Control,
     command_receiver: mpsc::Receiver<Command>,
     membership: Membership<PeerId>,
     rng: Rng,
-    max_dial_attempts_per_connection: NonZeroU64,
+    max_dial_attempts_per_connection: NonZeroUsize,
     pending_dials: HashMap<(PeerId, ConnectionId), DialAttempt>,
     /// Pending retry timers and in-flight stream-open/send futures. Both are
     /// polled off the main `select!` loop so that one unresponsive peer cannot
@@ -112,11 +105,11 @@ pub enum Command {
 
 impl<Rng> BlendSwarm<Rng>
 where
-    Rng: RngCore + 'static,
+    Rng: rand::Rng,
 {
     pub(super) fn new(
-        max_dial_attempts_per_connection: NonZeroU64,
-        replication_factor: NonZeroU64,
+        max_dial_attempts_per_connection: NonZeroUsize,
+        replication_factor: NonZeroUsize,
         protocol_name: StreamProtocol,
         membership: Membership<PeerId>,
         rng: Rng,
@@ -131,8 +124,9 @@ where
             .with_behaviour(|_| libp2p_stream::Behaviour::new())
             .expect("Behaviour should be built")
             .with_swarm_config(|cfg| {
-                // We cannot use zero as that would immediately close a connection with an edge
-                // node before they have a chance to upgrade the stream and send the message.
+                // We cannot use zero as that would immediately close a
+                // connection with an edge node before they have
+                // a chance to upgrade the stream and send the message.
                 cfg.with_idle_connection_timeout(Duration::from_secs(1))
             })
             .build();
@@ -141,7 +135,6 @@ where
 
         let stream_control = swarm.behaviour().new_control();
 
-        let replication_factor: NonZeroUsize = replication_factor.try_into().unwrap();
         let membership_size = membership.size();
 
         if membership_size < replication_factor.get() {
@@ -168,7 +161,7 @@ where
         identity: &Keypair,
         membership: Membership<PeerId>,
         command_receiver: mpsc::Receiver<Command>,
-        max_dial_attempts_per_connection: NonZeroU64,
+        max_dial_attempts_per_connection: NonZeroUsize,
         rng: Rng,
         protocol_name: StreamProtocol,
         replication_factor: NonZeroUsize,
@@ -342,13 +335,14 @@ where
             );
             return;
         }
-        let delay = Duration::from_secs(
-            1u64.checked_shl((new_dial_attempt_number.get() - 1) as u32)
-                .unwrap_or_else(|| {
-                    tracing::warn!(target: LOG_TARGET, "Shift overflow when calculating delay for peer {peer_id:?}. Using maximum delay.");
-                    u64::MAX
-                }),
-        );
+        let delay = {
+            // `2^(n - 1)` seconds before attempt `n`, the delay doubling with
+            // each retry. A delay of 2^63 seconds already means no
+            // retry, so it grows no further and the shift never
+            // overflows.
+            let doublings = (new_dial_attempt_number.get() - 1).min(u64::BITS as usize - 1);
+            Duration::from_secs(1 << doublings)
+        };
         debug!(
             target: LOG_TARGET,
             "Scheduling retry {new_dial_attempt_number} for peer {peer_id:?} in {} seconds",
@@ -517,7 +511,7 @@ where
         self.poll_next_internal().await;
     }
 
-    pub(super) async fn run(mut self) {
+    pub(super) async fn run(mut self) -> ! {
         loop {
             self.poll_next_internal().await;
         }

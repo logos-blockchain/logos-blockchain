@@ -1,6 +1,7 @@
 # Image for Anthropic's OSS scanner (https://github.com/anthropics/oss-scanner).
 
-FROM rust:1.99.0-bookworm
+# Rust 1.100.0 on Debian 12 (debian:bookworm-20261123).
+FROM rust:1.100.0-bookworm@sha256:1b9dc70890ec494e466c87f5ad41ad544bfb30ea6acc99a3e068c47a4ae3f23e
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -25,19 +26,18 @@ RUN set -eu; \
   crate="$(cargo metadata --locked --format-version 1 \
   | jq -r '.packages[] | select(.name == "rust-rapidsnark") | .manifest_path | rtrimstr("/Cargo.toml")')"; \
   host="$(rustc -vV | sed -n 's/^host: //p')"; \
-  OUT_DIR=/opt/rapidsnark TARGET="$host" RAPIDSNARK_VERSION="$(cat "$crate/../RAPIDSNARK_VERSION")" \
-  sh "$crate/download_rapidsnark.sh"; \
-  ln -s "/opt/rapidsnark/rapidsnark/${host%%-*}" /opt/rapidsnark/lib
-ENV RAPIDSNARK_LIB_DIR=/opt/rapidsnark/lib
+  OUT_DIR=/opt/logos-blockchain TARGET="$host" RAPIDSNARK_STATIC=1 sh "$crate/download_rapidsnark.sh"; \
+  mv "/opt/logos-blockchain/rapidsnark/$host" /opt/logos-blockchain/rapidsnark/lib
+ENV RAPIDSNARK_LIB_DIR=/opt/logos-blockchain/rapidsnark/lib
 
 # The circuits' -sys crates download into ~/.cache/logos/blockchain, which every configuration shares. Download it with
 # one of them first: unpacked while the others' build scripts already run, it would look changed to them, and the
 # first cargo command in a scan would rebuild most of the node.
-RUN cargo build --locked --release -p logos-blockchain-circuits-signature-sys
+RUN cargo build --locked --release -p logos-blockchain-circuits-transfer-sys
 
 # Everything cargo needs is fetched. From here on it must not try to reach a registry.
 ENV CARGO_NET_OFFLINE=true
 
-# Build node in release mode with `testing` feature and set e2e env variable
-RUN cargo build --locked --release -p logos-blockchain-node --features testing
+# Build node in release mode and set e2e env variable
+RUN cargo build --locked --release -p logos-blockchain-node
 ENV LOGOS_BLOCKCHAIN_NODE_BIN=/src/target/release/logos-blockchain-node

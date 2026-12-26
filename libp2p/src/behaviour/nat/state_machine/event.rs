@@ -1,6 +1,6 @@
 use libp2p::{
     Multiaddr, autonat,
-    swarm::{FromSwarm, NewListenAddr, behaviour::ExternalAddrConfirmed},
+    swarm::{FromSwarm, NewListenAddr},
 };
 
 use crate::behaviour::nat::address_mapper;
@@ -18,7 +18,6 @@ pub enum Event {
         /// Local address that needs to be re-mapped (if available)
         local_address: Option<Multiaddr>,
     },
-    ExternalAddressConfirmed(Multiaddr),
     LocalAddressChanged(Multiaddr),
     NewListenAddress(Multiaddr),
     NewExternalMappedAddress {
@@ -84,9 +83,6 @@ impl TryFrom<FromSwarm<'_>> for Event {
         match event {
             FromSwarm::NewListenAddr(NewListenAddr { addr, .. }) => {
                 Ok(Self::NewListenAddress(addr.clone()))
-            }
-            FromSwarm::ExternalAddrConfirmed(ExternalAddrConfirmed { addr }) => {
-                Ok(Self::ExternalAddressConfirmed(addr.clone()))
             }
             _ => Err(()),
         }

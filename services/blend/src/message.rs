@@ -5,7 +5,7 @@ use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend::message::encap::validated::EncapsulatedMessageWithVerifiedPublicHeader;
 use lb_core::{
     crypto::{Digest as _, Hasher},
-    mantle::NoteId,
+    mantle::Value,
     sdp::Locator,
 };
 use lb_key_management_system_service::keys::ZkPublicKey;
@@ -32,6 +32,31 @@ pub struct CoreInfo<NodeId> {
     pub old_epoch_peers: Option<Vec<NodeId>>,
 }
 
+/// A core node's Blend status.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CoreStatus {
+    pub epoch_peers: EpochPeers,
+    /// Blending tokens collected in the current epoch.
+    pub tokens_collected_in_current_epoch: usize,
+}
+
+/// The negotiated peers for the current epoch.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct EpochPeers {
+    pub total: usize,
+    pub healthy: usize,
+}
+
+impl<NodeId> From<&CoreInfo<NodeId>> for EpochPeers {
+    fn from(core_info: &CoreInfo<NodeId>) -> Self {
+        let peers = &core_info.current_epoch_peers;
+        Self {
+            total: peers.len(),
+            healthy: peers.iter().filter(|(_, healthy)| *healthy).count(),
+        }
+    }
+}
+
 pub enum ProxyServiceMessage<InnerMessage> {
     Inner(InnerMessage),
     Blend {
@@ -40,7 +65,7 @@ pub enum ProxyServiceMessage<InnerMessage> {
     },
     JoinAsCore {
         locator: Locator,
-        service_note_id: NoteId,
+        amount: Value,
         reply: oneshot::Sender<Result<SdpSubmission, lb_sdp_service::api::Error>>,
     },
     GetZkId {
@@ -70,6 +95,11 @@ pub enum ServiceMessage<NodeId> {
     GetPendingTransactions {
         reply: oneshot::Sender<Vec<Vec<u8>>>,
     },
+    /// Request this node's core status. `None` when the node is not a core
+    /// node.
+    GetCoreStatus {
+        reply: oneshot::Sender<Option<CoreStatus>>,
+    },
 }
 
 impl<NodeId> Debug for ServiceMessage<NodeId> {
@@ -80,6 +110,7 @@ impl<NodeId> Debug for ServiceMessage<NodeId> {
             Self::GetPendingTransactions { .. } => {
                 f.debug_struct("GetPendingTransactions").finish()
             }
+            Self::GetCoreStatus { .. } => f.debug_struct("GetCoreStatus").finish(),
         }
     }
 }

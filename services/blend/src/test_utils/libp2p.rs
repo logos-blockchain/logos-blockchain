@@ -1,5 +1,6 @@
 use core::{
     iter::repeat_with,
+    num::NonZeroUsize,
     ops::{Deref, DerefMut},
     time::Duration,
 };
@@ -22,7 +23,7 @@ use libp2p::{
 pub const PROTOCOL_NAME: StreamProtocol = StreamProtocol::new("/blend/swarm/test");
 
 /// `ß_max` used by the test messages.
-const NUM_BLEND_LAYERS: u64 = 3;
+const NUM_BLEND_LAYERS: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 #[derive(Debug)]
 pub struct TestEncapsulatedMessage(EncapsulatedMessageWithVerifiedPublicHeader);
@@ -34,7 +35,7 @@ impl TestEncapsulatedMessage {
                 &generate_valid_inputs(),
                 PayloadType::BlockProposal,
                 PaddedPayloadBody::try_new(payload, super::PAYLOAD_BODY_SIZE).unwrap(),
-                NUM_BLEND_LAYERS.try_into().unwrap(),
+                NUM_BLEND_LAYERS,
             )
             .unwrap(),
         )
@@ -57,7 +58,7 @@ impl DerefMut for TestEncapsulatedMessage {
 
 fn generate_valid_inputs() -> Vec<EncapsulationInput> {
     repeat_with(UnsecuredEd25519Key::generate_with_chacha_rng)
-        .take(NUM_BLEND_LAYERS as usize)
+        .take(NUM_BLEND_LAYERS.get())
         .map(|recipient_signing_key| {
             let recipient_signing_pubkey = recipient_signing_key.public_key();
             EncapsulationInput::new(

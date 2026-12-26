@@ -18,6 +18,24 @@ Ensure that the following are installed on your system:
 Integration tests involving nodes run the binaries directly by spawning. Local test runs build the node binary through
 the testing framework before nodes are started. CI keeps using the binary built by the workflow before the test step.
 
+## Run integration tests on a pull request
+
+With write access, choose **Cucumber integration tests** or **End-to-end integration tests** in
+**Actions**. Select **Run workflow** and choose the PR's branch in this repository. Drafts work too.
+The self-hosted runners execute that branch's code and workflows, so choose only a trusted branch.
+If the branch predates the manual trigger, update it from `master` first.
+
+From the checked-out PR branch, run either command to test its latest pushed commit.
+
+```bash
+gh workflow run cucumber-integration-tests.yml --ref "$(git branch --show-current)"
+gh workflow run end-to-end-integration-tests.yml --ref "$(git branch --show-current)"
+```
+
+Check the run's commit SHA. Request a new run after pushing changes. **Cucumber manual result**
+and **E2E manual result** pass when one OS completes the suite. Check the individual jobs for
+OS-specific results. The merge queue still runs both suites on the merge commit.
+
 ## Setup and Usage (using Docker)
 
 ### 1. Start `compose.debug.yml`
@@ -60,16 +78,24 @@ Where tests involve spawning node binaries locally, the testing framework uses
 LOGOS_BLOCKCHAIN_NODE_BIN=/path/to/logos-blockchain-node cargo test ...
 ```
 
-If `LOGOS_BLOCKCHAIN_NODE_BIN` is not set, local runs build the testing-featured
-release binary automatically:
+If `LOGOS_BLOCKCHAIN_NODE_BIN` is not set, local runs build the release binary
+automatically:
 
 ```bash
-cargo build --locked --release -p logos-blockchain-node --features testing
+cargo build --locked --release -p logos-blockchain-node
 ```
 
 CI expects `target/release/logos-blockchain-node` to already exist, or
 `LOGOS_BLOCKCHAIN_NODE_BIN` to point at the prebuilt binary. It does not build
 node binaries inside the test process.
+
+Managed Tokio-console builds use a compiler wrapper to enable `--cfg
+tokio_unstable` for dependencies as well as the node. The wrapper composes
+wrappers supplied through `RUSTC_WRAPPER` or `CARGO_BUILD_RUSTC_WRAPPER`, but
+overrides `build.rustc-wrapper` in Cargo configuration files. To use a custom
+Cargo-configured wrapper, prebuild the node with the `tokio-console` feature
+and `--cfg tokio_unstable`, then provide its path through
+`LOGOS_BLOCKCHAIN_NODE_BIN`.
 
 ### 1. Run a specific test
 

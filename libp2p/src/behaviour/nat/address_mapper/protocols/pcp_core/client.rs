@@ -1,4 +1,8 @@
-use std::{net::Ipv4Addr, num::NonZeroU16, time::Duration};
+use std::{
+    net::Ipv4Addr,
+    num::{NonZeroU16, NonZeroU32},
+    time::Duration,
+};
 
 use lb_log_targets::libp2p as lb_log_targets_libp2p;
 use thiserror::Error;
@@ -45,8 +49,6 @@ pub(super) const PCP_PORT: u16 = 5351;
 
 #[derive(Debug, Clone)]
 pub struct PcpConfig {
-    /// Default mapping lifetime
-    pub(super) mapping_lifetime: Duration,
     /// Initial retry delay
     pub(super) initial_retry: Duration,
     /// Maximum retry delay
@@ -60,7 +62,6 @@ pub struct PcpConfig {
 impl Default for PcpConfig {
     fn default() -> Self {
         Self {
-            mapping_lifetime: Duration::from_hours(2),
             initial_retry: Duration::from_millis(250),
             max_retry_delay: Duration::from_secs(1),
             max_retries: 5,
@@ -118,8 +119,8 @@ impl PcpClient {
 
         let request = PcpAnnounceRequest::new(self.client_addr);
 
-        // Discard the response - getting a valid PCP response proves the gateway
-        // is reachable and speaks PCP protocol
+        // Discard the response - getting a valid PCP response proves the
+        // gateway is reachable and speaks PCP protocol
         let _: PcpAnnounceResponse = connection.send_request(&request).await?;
 
         Ok(ActivePcpClient {
@@ -143,8 +144,9 @@ impl PcpClient {
 impl ActivePcpClient {
     /// Requests a port mapping from the PCP server.
     ///
-    /// Creates a mapping for the specified protocol and internal port.
-    /// Optionally accepts a preferred external IP and port.
+    /// Creates a mapping for the specified protocol and internal port,
+    /// requested for `lifetime_seconds`. Optionally accepts a preferred
+    /// external IP and port.
     ///
     /// Returns the server-assigned external endpoint and mapping details.
     pub async fn request_mapping(
@@ -152,6 +154,7 @@ impl ActivePcpClient {
         protocol: Protocol,
         internal_port: NonZeroU16,
         preferred_external: Option<IpPort>,
+        lifetime_seconds: NonZeroU32,
     ) -> Result<Mapping, PcpError> {
         let nonce = generate_nonce();
 
@@ -160,7 +163,7 @@ impl ActivePcpClient {
             protocol,
             internal_port.get(),
             preferred_external.map(|(addr, port)| (addr, port.get())),
-            self.config.mapping_lifetime.as_secs() as u32,
+            lifetime_seconds.get(),
             nonce,
         );
 
@@ -231,6 +234,7 @@ impl ActivePcpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::NatMappingSettings;
 
     /// Run with: `PCP_CLIENT_IP=192.168.1.100 cargo test
     /// test_request_port_mapping -- --ignored`
@@ -250,7 +254,12 @@ mod tests {
 
                 println!("Requesting port mapping...");
                 match active_client
-                    .request_mapping(Protocol::Tcp, NonZeroU16::new(8080).unwrap(), None)
+                    .request_mapping(
+                        Protocol::Tcp,
+                        NonZeroU16::new(8080).unwrap(),
+                        None,
+                        NatMappingSettings::default().lease_duration_seconds,
+                    )
                     .await
                 {
                     Ok(mapping) => {

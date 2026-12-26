@@ -8,7 +8,10 @@ use ::serde::{
 use lb_cryptarchia_engine::Epoch;
 use lb_time::era::EraEntriesAfterGenesis;
 
-use crate::config::deployment::{InvalidDeployment, era::ruleset::EraRuleset};
+use crate::config::deployment::{
+    InvalidDeployment,
+    era::ruleset::{EraRuleset, v1::DerivedParameters},
+};
 
 pub mod ruleset;
 
@@ -58,18 +61,31 @@ impl EraDeclarations {
     }
 
     /// Checks each era's ruleset, alone and against the era before it,
-    /// refusing the first value found invalid, named with its era.
-    pub(super) fn validate(&self) -> Result<(), InvalidDeployment> {
-        let rulesets =
-            iter::once(&self.genesis_era_ruleset).chain(self.eras_after_genesis.values());
-        let mut previous = None;
-        for (era, ruleset) in rulesets.enumerate() {
-            ruleset
-                .validate(previous)
-                .map_err(|reason| InvalidDeployment::new(format!("Era {era}: {reason}")))?;
-            previous = Some(ruleset);
-        }
-        Ok(())
+    /// refusing the first value found invalid, named with its era, and gives
+    /// the values derived from each that only valid rulesets have: the genesis
+    /// era's, then those of the eras after it, in order.
+    pub(super) fn validate(
+        &self,
+    ) -> Result<(DerivedParameters, Vec<DerivedParameters>), InvalidDeployment> {
+        let invalid = |era: usize, reason| InvalidDeployment::new(format!("Era {era}: {reason}"));
+        let genesis = self
+            .genesis_era_ruleset
+            .validate(None)
+            .map_err(|reason| invalid(0, reason))?;
+        let mut previous = &self.genesis_era_ruleset;
+        let after_genesis = self
+            .eras_after_genesis
+            .values()
+            .enumerate()
+            .map(|(index, ruleset)| {
+                let derived = ruleset
+                    .validate(Some(previous))
+                    .map_err(|reason| invalid(index + 1, reason))?;
+                previous = ruleset;
+                Ok(derived)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((genesis, after_genesis))
     }
 }
 

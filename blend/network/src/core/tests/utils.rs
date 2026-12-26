@@ -79,12 +79,12 @@ impl ProofsVerifier for TestProofsVerifier {
 }
 
 /// `ß_max` used by the test messages, matching the `BehaviourBuilder` default.
-const NUM_BLEND_LAYERS: u64 = 3;
+const NUM_BLEND_LAYERS: usize = 3;
 
 /// The size the test messages pad their payload bodies to, the size the
 /// `BehaviourBuilder`s set: the largest block proposal of an era that allows
 /// four uncles, as in the deployments.
-pub const PAYLOAD_BODY_SIZE: u16 = 18_187;
+pub const PAYLOAD_BODY_SIZE: u16 = 18_197;
 
 pub struct TestSwarm<Behaviour>(Swarm<Behaviour>)
 where
@@ -118,7 +118,8 @@ where
         BehaviourConstructor: FnOnce(&ed25519::Keypair) -> Behaviour,
     {
         let peer_id = PeerId::from(PublicKey::from(identity.public()));
-        // Use TCP and Yamus to be compatible with [`Swarm::new_ephemeral_tokio`].
+        // Use TCP and Yamus to be compatible with
+        // [`Swarm::new_ephemeral_tokio`].
         let transport = MemoryTransport::default()
             .or_transport(tcp::tokio::Transport::default())
             .upgrade(Version::V1)
@@ -167,10 +168,8 @@ pub async fn drive_for<One, Other>(
     other: &mut TestSwarm<Other>,
     duration: Duration,
 ) where
-    One: NetworkBehaviour + Send,
-    One::ToSwarm: Debug,
-    Other: NetworkBehaviour + Send,
-    Other::ToSwarm: Debug,
+    One: NetworkBehaviour,
+    Other: NetworkBehaviour,
 {
     let _: Result<(), _> = tokio::time::timeout(duration, async {
         loop {
@@ -272,7 +271,7 @@ fn generate_valid_inputs(epoch: Epoch) -> Vec<EncapsulationInput> {
 
 fn generate_distinct_inputs(epoch: Epoch, nonce: u64) -> Vec<EncapsulationInput> {
     repeat_with(UnsecuredEd25519Key::generate_with_chacha_rng)
-        .take(NUM_BLEND_LAYERS as usize)
+        .take(NUM_BLEND_LAYERS)
         .map(|recipient_signing_key| {
             let proofs = mock_blend_proof(epoch, nonce);
             EncapsulationInput::new(

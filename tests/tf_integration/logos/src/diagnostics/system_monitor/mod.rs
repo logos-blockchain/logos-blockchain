@@ -263,7 +263,7 @@ impl SamplerThread {
             .expect("system monitor thread should start");
     }
 
-    fn run(mut self) {
+    fn run(mut self) -> ! {
         loop {
             self.shared.publish_sample(self.collector.capture());
 

@@ -3,8 +3,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use http::StatusCode;
-use lb_api_service::http::{DynError, blend::JoinError};
 use serde::Serialize;
+
+use crate::api::calls::{self, DynError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
@@ -14,32 +15,26 @@ pub enum ApiError {
     Forbidden(String),
     #[error("{0}")]
     NotFound(String),
-    #[error("Not found")]
-    NotFoundEmpty,
-    #[error("Internal server error")]
-    InternalServerError,
+    #[error(transparent)]
+    Unavailable(DynError),
     #[error(transparent)]
     Internal(#[from] DynError),
 }
 
-impl ApiError {
-    pub fn internal(error: impl std::error::Error + Send + Sync + 'static) -> Self {
-        Self::Internal(Box::new(error))
-    }
-
-    pub fn internal_message(message: impl Into<String>) -> Self {
-        Self::Internal(DynError::from(message.into()))
+impl From<calls::Error> for ApiError {
+    fn from(error: calls::Error) -> Self {
+        match error {
+            calls::Error::NotFound(message) => Self::NotFound(message),
+            calls::Error::InvalidInput(message) => Self::BadRequest(message),
+            calls::Error::Unavailable(error) => Self::Unavailable(error),
+            calls::Error::Internal(error) => Self::Internal(error),
+        }
     }
 }
 
-impl From<JoinError> for ApiError {
-    fn from(error: JoinError) -> Self {
-        match error {
-            JoinError::Internal(error) => Self::Internal(error),
-            error @ (JoinError::KeyNotInWallet(_) | JoinError::NoServiceNote { .. }) => {
-                Self::NotFound(error.to_string())
-            }
-        }
+impl IntoResponse for calls::Error {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
     }
 }
 
@@ -68,9 +63,8 @@ impl IntoResponse for ApiError {
             Self::BadRequest(message) => error_response(StatusCode::BAD_REQUEST, message),
             Self::Forbidden(message) => error_response(StatusCode::FORBIDDEN, message),
             Self::NotFound(message) => error_response(StatusCode::NOT_FOUND, message),
-            error @ Self::NotFoundEmpty => error_response(StatusCode::NOT_FOUND, error.to_string()),
-            error @ Self::InternalServerError => {
-                error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            Self::Unavailable(error) => {
+                error_response(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
             }
             Self::Internal(error) => {
                 error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
@@ -87,63 +81,6 @@ where
     match result {
         Ok(value) => (StatusCode::OK, Json(value)).into_response(),
         Err(error) => error.into().into_response(),
-    }
-}
-
-impl IntoResponse for BlocksStreamRequestError {
-    fn into_response(self) -> Response {
-        ApiError::BadRequest(self.to_string()).into_response()
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum BlocksStreamRequestError {
-    #[error("invalid query: {0}")]
-    Validation(#[from] validator::ValidationErrors),
-    #[error("'slot_from' must be <= 'slot_to', got slot_from={slot_from}, slot_to={slot_to}")]
-    InvalidSlotRange { slot_from: u64, slot_to: u64 },
-}
-
-/// Errors that can occur during resolving the blocks stream window from the
-/// request and chain info.
-#[derive(Debug, thiserror::Error)]
-pub enum BlocksStreamWindowError {
-    #[error("'slot_to' must be <= {anchor}, got slot_to={slot_to}, {anchor}={max_slot_to}")]
-    SlotToAboveAnchor {
-        anchor: &'static str,
-        slot_to: u64,
-        max_slot_to: u64,
-    },
-    #[error("'slot_from' must be <= 'slot_to', got slot_from={slot_from}, slot_to={slot_to}")]
-    SlotFromAboveSlotTo { slot_from: u64, slot_to: u64 },
-}
-
-impl IntoResponse for BlocksStreamWindowError {
-    fn into_response(self) -> Response {
-        ApiError::BadRequest(self.to_string()).into_response()
-    }
-}
-
-/// Error type for blocks stream handler. We need a custom error type to
-/// distinguish between different error cases and return appropriate HTTP status
-/// codes.
-#[derive(Debug, thiserror::Error)]
-pub enum BlocksStreamHandlerError {
-    #[error(transparent)]
-    Query(#[from] BlocksStreamRequestError),
-    #[error(transparent)]
-    InvalidWindow(#[from] BlocksStreamWindowError),
-    #[error(transparent)]
-    Internal(#[from] DynError),
-}
-
-impl IntoResponse for BlocksStreamHandlerError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Query(err) => err.into_response(),
-            Self::InvalidWindow(err) => err.into_response(),
-            Self::Internal(err) => ApiError::Internal(err).into_response(),
-        }
     }
 }
 
@@ -168,11 +105,6 @@ mod tests {
             (
                 ApiError::NotFound("not found".into()),
                 StatusCode::NOT_FOUND,
-            ),
-            (ApiError::NotFoundEmpty, StatusCode::NOT_FOUND),
-            (
-                ApiError::InternalServerError,
-                StatusCode::INTERNAL_SERVER_ERROR,
             ),
         ];
 
@@ -222,38 +154,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generic_internal_error_returns_json_envelope() {
-        let response = ApiError::InternalServerError.into_response();
+    async fn unavailable_error_returns_json_envelope() {
+        let response = calls::Error::unavailable("service readiness wait expired").into_response();
         let (status, envelope) = envelope_of(response).await;
 
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             envelope,
-            serde_json::json!({ "code": 500, "message": "Internal server error" })
+            serde_json::json!({ "code": 503, "message": "service readiness wait expired" })
         );
     }
 
     #[tokio::test]
     async fn internal_error_returns_json_envelope() {
-        let response = ApiError::from(DynError::from("service unavailable")).into_response();
+        let response = calls::Error::internal("storage read failed").into_response();
         let (status, envelope) = envelope_of(response).await;
 
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(
             envelope,
-            serde_json::json!({ "code": 500, "message": "service unavailable" })
-        );
-    }
-
-    #[tokio::test]
-    async fn empty_not_found_returns_json_envelope() {
-        let response = ApiError::NotFoundEmpty.into_response();
-        let (status, envelope) = envelope_of(response).await;
-
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(
-            envelope,
-            serde_json::json!({ "code": 404, "message": "Not found" })
+            serde_json::json!({ "code": 500, "message": "storage read failed" })
         );
     }
 

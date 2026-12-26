@@ -1,8 +1,12 @@
 use blake2::{
-    Blake2bVar,
-    digest::{Update as _, VariableOutput as _},
+    Blake2bVarCore,
+    digest::{
+        Output,
+        block_api::{Buffer, OutputSizeUser, UpdateCore as _, VariableOutputCore as _},
+        typenum::Unsigned as _,
+    },
 };
-use lb_binary_codec::bincode::SerializeOp as _;
+use lb_binary_codec::canonical::BinaryEncode;
 use lb_blend_proofs::{quota::VerifiedProofOfQuota, selection::VerifiedProofOfSelection};
 use lb_key_management_system_keys::keys::Ed25519PublicKey;
 use serde::{Deserialize, Serialize};
@@ -10,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::reward::epoch::EpochRandomness;
 
 /// A blending token consisting of a proof of quota and a proof of selection.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, BinaryEncode)]
 pub struct BlendingToken {
     signing_key: Ed25519PublicKey,
     proof_of_quota: VerifiedProofOfQuota,
@@ -31,22 +35,17 @@ impl BlendingToken {
         }
     }
 
-    /// Computes the Hamming distance between this blending token and the next
-    /// epoch randomness.
+    /// Computes the Hamming distance between this blending token, hashed over
+    /// the selection randomness of its proof of selection, and the next epoch
+    /// randomness, hashed over its canonical encoding.
     #[must_use]
     pub fn hamming_distance(
         &self,
-        token_count_byte_len: u64,
+        token_count_byte_len: usize,
         next_epoch_randomness: EpochRandomness,
     ) -> HammingDistance {
-        let token = self
-            .to_bytes()
-            .expect("BlendingToken should be serializable");
-        let token_hash = hash(&token, token_count_byte_len as usize);
-        let epoch_randomness_hash = hash(
-            &next_epoch_randomness.as_bytes(),
-            token_count_byte_len as usize,
-        );
+        let token_hash = hash(&self.proof_of_selection.encode(), token_count_byte_len);
+        let epoch_randomness_hash = hash(&next_epoch_randomness.encode(), token_count_byte_len);
 
         HammingDistance::new(&token_hash, &epoch_randomness_hash)
     }
@@ -65,19 +64,27 @@ impl BlendingToken {
     }
 }
 
-/// Compute blake-2b hash of `input`, producing `output_size` bytes.
+/// Compute the blake-2b hash of `b"BLENDING_TOKEN_EVALUATION_V1" || input`,
+/// producing `output_size` bytes.
 ///
 /// If `output_size` is greater than the maximum supported size, it will be
 /// reduced to that maximum.
 /// If `output_size` is zero, an empty vector will be returned.
 fn hash(input: &[u8], output_size: usize) -> Vec<u8> {
-    let output_size = output_size.min(Blake2bVar::MAX_OUTPUT_SIZE);
-    let mut hasher = Blake2bVar::new(output_size).expect("output size should be valid");
-    hasher.update(input);
-    let mut output = vec![0u8; output_size];
-    hasher.finalize_variable(&mut output).unwrap();
-    output
+    let output_size = output_size.min(MAX_OUTPUT_SIZE);
+    let mut core = Blake2bVarCore::new_with_params(&[], &[], 0, output_size);
+    let mut buffer = Buffer::<Blake2bVarCore>::default();
+    buffer.digest_blocks(b"BLENDING_TOKEN_EVALUATION_V1", |blocks| {
+        core.update_blocks(blocks);
+    });
+    buffer.digest_blocks(input, |blocks| core.update_blocks(blocks));
+    let mut output = Output::<Blake2bVarCore>::default();
+    core.finalize_variable_core(&mut buffer, &mut output);
+    output[..output_size].to_vec()
 }
+
+/// The output size of BLAKE2b-512, the largest variant, in bytes.
+const MAX_OUTPUT_SIZE: usize = <Blake2bVarCore as OutputSizeUser>::OutputSize::USIZE;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct HammingDistance(u64);
@@ -152,14 +159,24 @@ mod tests {
         assert_eq!(hash(input, 0), b"");
 
         // Output shouldn't be longer than the maximum size.
-        let output = hash(input, Blake2bVar::MAX_OUTPUT_SIZE.checked_add(1).unwrap());
-        assert_eq!(output.len(), Blake2bVar::MAX_OUTPUT_SIZE);
+        let output = hash(input, MAX_OUTPUT_SIZE.checked_add(1).unwrap());
+        assert_eq!(output.len(), MAX_OUTPUT_SIZE);
     }
 
     #[test]
     fn test_blending_token_hamming_distance() {
         let token = blending_token(1, 1, 2);
-        assert_eq!(token.hamming_distance(1, Fr::ONE.into()), 5.into());
+        assert_eq!(token.hamming_distance(1, Fr::ONE.into()), 7.into());
+    }
+
+    #[test]
+    fn test_blending_token_hamming_distance_ignores_key_and_proof_of_quota() {
+        let token = blending_token(1, 1, 2);
+        let other_token = blending_token(3, 4, 2);
+        assert_eq!(
+            token.hamming_distance(32, Fr::ONE.into()),
+            other_token.hamming_distance(32, Fr::ONE.into())
+        );
     }
 
     fn blending_token(

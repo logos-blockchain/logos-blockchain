@@ -43,11 +43,13 @@ impl Default for PoQVerificationInputsMinusSigningKey {
                 quota: Quota::ONE,
             },
             leader: LeaderInputs {
-                pol_ledger_aged: ZkHash::default(),
+                pol_eligible_aged: ZkHash::default(),
                 pol_epoch_nonce: ZkHash::default(),
                 message_quota: Quota::ONE,
                 lottery_0: Fr::ZERO,
                 lottery_1: Fr::ZERO,
+                pol_window_first_slot: 0,
+                pol_window_last_slot: 0,
             },
             pow: PowInputs::disabled(),
         }
@@ -85,8 +87,8 @@ impl ProofsVerifier for RealProofsVerifier {
     ) -> Result<VerifiedProofOfQuota, Self::Error> {
         let PoQVerificationInputsMinusSigningKey { core, leader, pow } = self.current_inputs;
 
-        // Try with current input, and if it fails, try with the previous one, if any
-        // (i.e., within the epoch transition period).
+        // Try with current input, and if it fails, try with the previous one,
+        // if any (i.e., within the epoch transition period).
         tracing::trace!(
             target: LOG_TARGET,
             "Verifying proof of quota with key nullifier {:?}, signing key: {signing_key:?}, public core inputs: {core:?} and leader inputs: {leader:?}.",
