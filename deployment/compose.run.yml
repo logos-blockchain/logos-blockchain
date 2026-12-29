@@ -1,8 +1,5 @@
 version: '3.8'
 
-include:
-  - ./deployment/compose.tracing.yml
-
 services:
 
   explorer:
