@@ -67,7 +67,7 @@ docker compose exec logos-blockchain-node curl -s localhost:8080/cryptarchia/inf
 
 A node answers to `localhost` and to IP addresses. A client that reaches its API by any other host name gets
 `403 Forbidden` until that name is listed in the node's user config, which is what stops a web page from reaching the
-API through DNS rebinding. In `compose.run.yml` the explorer and the faucet both call node 0 by name, so that node needs:
+API through DNS rebinding. In `compose.run.yml` the explorer calls node 0 by name, so that node needs:
 
 ```yaml
 api:
