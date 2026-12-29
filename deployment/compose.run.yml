@@ -1,8 +1,5 @@
 version: '3.8'
 
-include:
-  - ./deployment/compose.tracing.yml
-
 services:
 
   explorer:
@@ -19,18 +16,6 @@ services:
       - NBE_DATABASE_URL=sqlite:////node-data/explorer/sqlite-${EXPLORER_IMAGE_LABEL}-${NODE_IMAGE_LABEL}.db
     ports:
       - "13800:8000/tcp"
-
-  faucet:
-    container_name: faucet
-    image: ghcr.io/logos-blockchain/logos-blockchain:${TOOLS_IMAGE_LABEL}
-    volumes:
-      - node-data:/node-data
-      - ./deployment:/etc/logos-blockchain
-    environment:
-      - FAUCET_PORT=18090
-      - FAUCET_PK=0000000000000000000000000000000000000000000000000000000000000000
-      - NODE_API_ADDR=http://logos_blockchain_node_0:${NODE0_API_PORT}
-    entrypoint: /etc/logos-blockchain/scripts/run_faucet.sh
 
   logos-blockchain-node-0:
     container_name: logos_blockchain_node_0
@@ -120,27 +105,13 @@ services:
       - "127.0.0.1:${NODE3_API_PORT}:18083/tcp"
     entrypoint: /etc/logos-blockchain/scripts/run_node.sh
 
-  filebrowser:
-    container_name: filebrowser
-    image: filebrowser/filebrowser:v2-s6
-    volumes:
-      - ./deployment/tracing/filebrowser.json:/config/settings.json
-      - node-data:/srv
-    environment:
-      - FB_ADDRESS=0.0.0.0
-      - PUID=0
-      - PGID=0
-    restart: on-failure
-
   nginx:
     container_name: nginx
     image: docker.io/library/nginx:stable-trixie-perl
     ports:
       - "127.0.0.1:13000:13000"
-      - "127.0.0.1:13001:13001"
     depends_on:
       - explorer
-      - faucet
     environment:
       - ENV_TITLE_STRING=${ENV_TITLE_STRING}
     volumes:
