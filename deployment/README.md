@@ -6,7 +6,6 @@ The Compose files in this directory:
   (`nodes/node/standalone-node-config.yaml` and `nodes/node/standalone-deployment-config.yaml`).
 - `compose.setup.yml` and `compose.run.yml`: the devnet and testnet stack, from published images, configured by
   the `.env.<env>` files.
-- `compose.tracing.yml`: Loki, Prometheus and an OpenTelemetry collector.
 
 ## Building
 
@@ -202,7 +201,7 @@ never talk to each other. Kademlia and identify are named
 ### 1. Template for all deployments (any type)
 Shared blueprints reused by every deployment type; not edited per release.
 
-- `deployment/compose.yml`, `deployment/compose.run.yml`, `deployment/compose.setup.yml`, `deployment/compose.tracing.yml`
+- `deployment/compose.yml`, `deployment/compose.run.yml`, `deployment/compose.setup.yml`
 - `Dockerfile`, `deployment/Dockerfile`
 - `deployment/nginx/*`, `deployment/scripts/*`, `deployment/systemd/*`
 - the `# TEMPLATE` section (`entropy_sources`, `max_supply`, `pow_reward_pool`, `rewards_reserve`, `storage_gas_price`, `execution_gas_price`) of each `deployment/ceremony/genesis/<env>/inscribe.yaml`

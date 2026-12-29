@@ -39,9 +39,6 @@ node_modules
 # Nix
 result
 
-# Docker
-tempo-data/
-
 # Python
 **.pyc
 

@@ -2,8 +2,8 @@
 
 ## Tests Debugging Setup
 
-This document provides instructions for setting up and using the testing environment, including how to start the Docker 
-setup and run tests with a feature flag.
+This document provides instructions for setting up and using the testing environment, including how to run tests with a 
+feature flag.
 
 ## Prerequisites
 
@@ -35,25 +35,6 @@ gh workflow run end-to-end-integration-tests.yml --ref "$(git branch --show-curr
 Check the run's commit SHA. Request a new run after pushing changes. **Cucumber manual result**
 and **E2E manual result** pass when one OS completes the suite. Check the individual jobs for
 OS-specific results. The merge queue still runs both suites on the merge commit.
-
-## Setup and Usage (using Docker)
-
-### 1. Start `compose.debug.yml`
-
-To start the services defined in `compose.debug.yml` using Docker Compose, run the following command:
-
-```bash
-docker-compose -f compose.debug.yml up -d
-```
-
-This command will:
-    Use the configuration specified in compose.debug.yml.
-    Start all services in detached mode (-d), allowing the terminal to be used for other commands.
-
-To stop the services, you can run:
-```
-docker compose -f compose.debug.yml down   # compose filename needs to be the same
-```
 
 ## Setup and Usage (using `cargo test`)
 
