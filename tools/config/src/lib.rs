@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// Global flag indicating whether debug tracing configuration is enabled to
-/// send traces to local grafana stack.
+/// send traces to local tracing stack.
 pub static IS_DEBUG_TRACING: LazyLock<bool> = LazyLock::new(|| {
     std::env::var("LOGOS_BLOCKCHAIN_TESTS_TRACING")
         .is_ok_and(|val| val.eq_ignore_ascii_case("true"))

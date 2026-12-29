@@ -3,7 +3,7 @@
 ## Tests Debugging Setup
 
 This document provides instructions for setting up and using the testing environment, including how to start the Docker 
-setup, run tests with a feature flag, and access the Grafana dashboard.
+setup and run tests with a feature flag.
 
 ## Prerequisites
 
@@ -54,20 +54,6 @@ To stop the services, you can run:
 ```
 docker compose -f compose.debug.yml down   # compose filename needs to be the same
 ```
-
-### 2. Access the Grafana Dashboard
-> It's important that the test is performed after the docker compose is started
-
-Once the Docker setup is running, you can access the Grafana dashboard to view metrics and logs:
-    Open a browser and navigate to http://localhost:9091.
-
-Use "Explore" tab to select data source: "Loki", "Tempo", "Prometheus". Prometheus source is unusable at the moment in 
-local setup.
-
-- Loki - to kickstart your query, select "host" as label filter, and "nomo-0" or other nodes as value, this will show 
-- all logs for selected host.
-- Tempo - to kickstart your query, enter "{}" as TraceQL query to see all traces.
-
 
 ## Setup and Usage (using `cargo test`)
 

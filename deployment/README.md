@@ -6,7 +6,7 @@ The Compose files in this directory:
   (`nodes/node/standalone-node-config.yaml` and `nodes/node/standalone-deployment-config.yaml`).
 - `compose.setup.yml` and `compose.run.yml`: the devnet and testnet stack, from published images, configured by
   the `.env.<env>` files.
-- `compose.tracing.yml`: Grafana, Loki, Prometheus and an OpenTelemetry collector.
+- `compose.tracing.yml`: Loki, Prometheus and an OpenTelemetry collector.
 
 ## Building
 
