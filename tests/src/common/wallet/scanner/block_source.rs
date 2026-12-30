@@ -24,7 +24,7 @@ pub async fn stream_blocks_range(
     }
 
     let mut stream = client
-        .blocks_range_stream(BlocksStreamQuery {
+        .blocks_range_stream_checked(BlocksStreamQuery {
             slot_from: Some(slot_from),
             slot_to: Some(slot_to),
             order: Some(BlockSortOrder::Ascending),
@@ -38,6 +38,7 @@ pub async fn stream_blocks_range(
     let mut streamed_blocks = 0usize;
 
     while let Some(event) = stream.next().await {
+        let event = event?;
         if event.block.header.parent_block == genesis_parent {
             continue;
         }

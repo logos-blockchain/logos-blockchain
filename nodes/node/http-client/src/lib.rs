@@ -60,7 +60,8 @@ use log::warn;
 use reqwest::{Client, ClientBuilder, RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio_util::{
-    codec::{FramedRead, LinesCodec},
+    bytes::BytesMut,
+    codec::{Decoder, FramedRead, LinesCodec, LinesCodecError},
     io::StreamReader,
 };
 
@@ -677,6 +678,9 @@ impl CommonHttpClient {
 
     /// Stream processed blocks in a slot-bounded window.
     ///
+    /// Legacy lossy decoding; prefer `get_blocks_range_stream_checked` for
+    /// completeness-sensitive consumers.
+    ///
     /// `server_batch_size` lets callers request smaller chunks; the server
     /// still enforces its own upper bound.
     pub async fn get_blocks_range_stream(
@@ -693,6 +697,28 @@ impl CommonHttpClient {
         )?;
         let response = self.send_stream_request(request_url).await?;
         Ok(ndjson_events(response))
+    }
+
+    /// Checked bounded range. Unlike the legacy range adapter, decoding or
+    /// body failures are terminal errors. A consumer must not commit range
+    /// completeness until the stream ends without error.
+    pub async fn get_blocks_range_stream_checked(
+        &self,
+        base_url: Url,
+        params: BlocksStreamQuery,
+    ) -> Result<impl Stream<Item = Result<ProcessedBlockEvent, Error>> + use<>, Error> {
+        let request_url = Self::build_blocks_range_stream_request_url(&base_url, &params)?;
+        Self::verify_inputs(
+            params.blocks_limit,
+            params.slot_from,
+            params.slot_to,
+            params.server_batch_size,
+        )?;
+        let response = self.send_stream_request(request_url).await?;
+        Ok(ndjson_checked_lines(
+            response.bytes_stream().map_err(std::io::Error::other),
+            MAX_NDJSON_LINE_BYTES,
+        ))
     }
 
     /// Get the balance for a specific `ZkPublicKey`.
@@ -878,12 +904,61 @@ where
     })
 }
 
+/// The server terminates every record with a newline. `LinesCodec` otherwise
+/// accepts an unterminated last record at EOF, even if a response was cut off.
+struct CheckedLinesCodec(LinesCodec);
+
+impl Decoder for CheckedLinesCodec {
+    type Item = String;
+    type Error = LinesCodecError;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        self.0.decode(src)
+    }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        match self.decode(src)? {
+            Some(line) => Ok(Some(line)),
+            None if src.is_empty() => Ok(None),
+            None => Err(std::io::Error::other("unterminated NDJSON range record").into()),
+        }
+    }
+}
+
+fn ndjson_checked_lines<T, B, S>(
+    byte_stream: S,
+    max_line_bytes: usize,
+) -> impl Stream<Item = Result<T, Error>>
+where
+    T: DeserializeOwned,
+    B: tokio_util::bytes::Buf,
+    S: Stream<Item = Result<B, std::io::Error>>,
+{
+    let reader = StreamReader::new(byte_stream);
+    let lines = FramedRead::new(
+        reader,
+        CheckedLinesCodec(LinesCodec::new_with_max_length(max_line_bytes)),
+    );
+    let lines = lines.map(|line| {
+        let line =
+            line.map_err(|err| Error::UnexpectedResponse(format!("NDJSON range framing: {err}")))?;
+        serde_json::from_str(&line)
+            .map_err(|err| Error::UnexpectedResponse(format!("NDJSON range JSON: {err}")))
+    });
+    futures::stream::unfold(Some(Box::pin(lines)), async |state| {
+        let mut lines = state?;
+        let item = lines.next().await?;
+        let state = item.is_ok().then_some(lines);
+        Some((item, state))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use futures::{StreamExt as _, stream};
     use serde::Deserialize;
 
-    use super::ndjson_lines;
+    use super::{Error, ndjson_checked_lines, ndjson_lines};
 
     #[derive(Debug, Deserialize, PartialEq, Eq)]
     struct Event {
@@ -898,6 +973,76 @@ mod tests {
         .map(|event| event.n)
         .collect()
         .await
+    }
+
+    async fn checked_events(
+        chunks: Vec<Result<&'static [u8], std::io::Error>>,
+        limit: usize,
+    ) -> Vec<Result<Event, Error>> {
+        ndjson_checked_lines(stream::iter(chunks), limit)
+            .collect()
+            .await
+    }
+
+    #[tokio::test]
+    async fn checked_range_accepts_chunk_splits_and_clean_eof() {
+        let events = checked_events(vec![Ok(b"{\"n\""), Ok(b":1}\n{\"n\":2}\n")], 64).await;
+        assert_eq!(
+            events.into_iter().map(|e| e.unwrap().n).collect::<Vec<_>>(),
+            [1, 2]
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_adapter_silently_completes_prefix_after_transport_error() {
+        let chunks = stream::iter([
+            Ok(b"{\"n\":1}\n".as_slice()),
+            Err(std::io::Error::other("missing next block")),
+        ]);
+        let events = ndjson_lines::<Event, _, _>(chunks)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(events, [Event { n: 1 }]);
+    }
+
+    #[tokio::test]
+    async fn checked_range_reports_terminal_transport_error() {
+        let events = checked_events(
+            vec![
+                Ok(b"{\"n\":1}\n"),
+                Err(std::io::Error::other("missing block")),
+                Ok(b"{\"n\":2}\n"),
+            ],
+            64,
+        )
+        .await;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].as_ref().unwrap().n, 1);
+        assert!(events[1].is_err());
+    }
+
+    #[tokio::test]
+    async fn checked_range_stops_without_polling_source_after_error() {
+        use futures::FutureExt as _;
+        let chunks = stream::iter([Ok(b"bad json\n".as_slice())]).chain(stream::pending());
+        let stream = ndjson_checked_lines::<Event, _, _>(chunks, 64);
+        futures::pin_mut!(stream);
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(stream.next().now_or_never().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn checked_range_rejects_bad_json_overlong_and_unterminated_records() {
+        for (chunk, limit) in [
+            (b"bad json\n{\"n\":2}\n".as_slice(), 64),
+            (b"{\"n\":2222222222}\n".as_slice(), 12),
+            (b"{\"n\":2}".as_slice(), 64),
+        ] {
+            let events = checked_events(vec![Ok(b"{\"n\":1}\n"), Ok(chunk)], limit).await;
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].as_ref().unwrap().n, 1);
+            assert!(events[1].is_err());
+        }
     }
 
     #[tokio::test]

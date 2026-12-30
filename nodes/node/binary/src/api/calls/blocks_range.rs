@@ -288,7 +288,7 @@ struct BlocksStreamState {
 }
 
 #[expect(clippy::too_many_arguments, reason = "Need all args")]
-fn build_blocks_stream(
+pub(super) fn build_blocks_stream(
     handle: Handle,
     chain_info: CryptarchiaInfo,
     first_chunk: Vec<BlockWithChainState<UnvalidatedTx>>,

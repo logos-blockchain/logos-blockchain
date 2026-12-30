@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::stream::{self, StreamExt as _};
+use futures::{
+    TryStreamExt as _,
+    stream::{self, StreamExt as _},
+};
 use lb_api_common::{
     DEFAULT_NUMBER_OF_BLOCKS_TO_STREAM, MAX_BLOCKS_STREAM_BLOCKS, MAX_BLOCKS_STREAM_CHUNK_SIZE,
     paths::BLOCKS_RANGE_STREAM,
@@ -269,13 +272,14 @@ async fn request_stream_events(
     );
 
     let stream = node
-        .blocks_range_stream(params)
+        .blocks_range_stream_checked(params)
         .await
-        .expect("blocks stream request should succeed");
+        .expect("checked blocks stream request should succeed");
 
-    let events = timeout(Duration::from_secs(15), stream.collect::<Vec<_>>())
+    let events = timeout(Duration::from_secs(15), stream.try_collect::<Vec<_>>())
         .await
-        .expect("timed out collecting blocks stream events");
+        .expect("timed out collecting blocks stream events")
+        .expect("bounded range should complete without a terminal error");
     println!(
         ", collected {} events in {:?}",
         events.len(),
