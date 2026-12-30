@@ -145,7 +145,7 @@ pub async fn blocks_range_stream(
     Query(query): Query<BlocksStreamQuery>,
 ) -> Response {
     match blocks_range::stream(&handle, query).await {
-        Ok(stream) => responses::ndjson::from_stream_result(stream.map(|block| {
+        Ok(stream) => responses::ndjson::from_checked_stream(stream.map(|block| {
             block
                 .map(ApiProcessedBlockEventOwned::from)
                 .map_err(DynError::from)

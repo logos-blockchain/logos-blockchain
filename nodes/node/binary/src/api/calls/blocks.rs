@@ -12,12 +12,10 @@ use lb_core::{
         transactions::hash::TxHash,
     },
 };
-use lb_log_targets::api;
 use lb_storage_service::api::StorageApi;
 use lb_utils::num::LosslessFrom as _;
 use serde::Serialize;
 use tokio_stream::wrappers::BroadcastStream;
-use tracing::warn;
 
 use super::{
     DynError, Error, Handle,
@@ -25,8 +23,6 @@ use super::{
     request,
 };
 use crate::{BlockBroadcastService, UnvalidatedTx};
-
-const LOG_TARGET: &str = api::http::MANTLE;
 
 /// A block along with the current chain state (tip and LIB) at the time it was
 /// processed. This allows clients to track the canonical chain without needing
@@ -139,19 +135,23 @@ pub async fn get_new_blocks_stream(
 }
 
 async fn get_immutable_block_ids_in_slot_range(
-    handle: &Handle,
+    storage: &StorageApi<UnvalidatedTx>,
     slot_from: Slot,
     slot_to: Slot,
     limit: NonZeroUsize,
     descending: bool,
 ) -> Result<Vec<HeaderId>, Error> {
-    StorageApi::<()>::from_overwatch_handle(handle)
-        .await?
+    storage
         .scan_immutable_block_ids(slot_from..=slot_to, limit, descending)
         .await
         .map_err(Error::Internal)
 }
 
+/// The blocks of `header_ids`, IDs from the immutable index.
+///
+/// Fails if a block can't be read: a caller can't tell one left out from a slot
+/// with no block. The genesis block is left out, as it's indexed but not kept
+/// in storage.
 async fn load_blocks_with_chain_state_by_ids(
     storage: &StorageApi<UnvalidatedTx>,
     header_ids: Vec<HeaderId>,
@@ -160,12 +160,13 @@ async fn load_blocks_with_chain_state_by_ids(
 ) -> Result<Vec<BlockWithChainState<UnvalidatedTx>>, Error> {
     let mut blocks = Vec::with_capacity(header_ids.len().min(blocks_limit));
     for header_id in header_ids {
-        let Some(block) = storage.get_block(&header_id).await else {
-            warn!(
-                target: LOG_TARGET,
-                "missing block body for indexed header {header_id}, skipping"
-            );
-            continue;
+        let Some(block) = storage.try_get_block(&header_id).await? else {
+            if storage.get_immutable_block_id(Slot::genesis()).await? == Some(header_id) {
+                continue;
+            }
+            return Err(Error::internal(format!(
+                "missing block body for indexed header {header_id}"
+            )));
         };
         blocks.push(BlockWithChainState {
             block,
@@ -299,7 +300,6 @@ async fn fetch_and_load_mutable_blocks(
 }
 
 async fn fetch_and_load_immutable_blocks(
-    handle: &Handle,
     storage: &StorageApi<UnvalidatedTx>,
     chain_info: &CryptarchiaInfo,
     slot_from: Slot,
@@ -310,7 +310,7 @@ async fn fetch_and_load_immutable_blocks(
     let limit = NonZeroUsize::new(remaining.saturating_mul(2).max(1))
         .expect("remaining is positive while fetching immutable blocks");
     let header_ids = get_immutable_block_ids_in_slot_range(
-        handle,
+        storage,
         slot_from,
         immutable_slot_to,
         limit,
@@ -365,7 +365,6 @@ pub(super) async fn get_blocks_in_slot_range_with_snapshot(
         let storage = storage.clone();
         async move {
             fetch_and_load_immutable_blocks(
-                handle,
                 &storage,
                 chain_info,
                 slot_from,
@@ -552,5 +551,389 @@ impl Display for BlockSlotRangeError {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, path::Path};
+
+    use axum::{
+        body::BodyDataStream,
+        response::{IntoResponse as _, Response},
+    };
+    use http::StatusCode;
+    use lb_binary_codec::canonical::BinaryEncode as _;
+    use lb_chain_service::State;
+    use lb_core::{
+        block::{BlockTransactions, UncleHeaders},
+        era::ForkFingerprint,
+        proofs::leader_proof::Groth16LeaderProof,
+    };
+    use lb_storage_service::{StorageService, rocksdb::RocksBackendSettings};
+    use lb_utils::yaml::{OnUnknownKeys, deserialize_value_at_path};
+    use overwatch::{
+        derive_services,
+        overwatch::{Overwatch, OverwatchRunner, Shutdown},
+    };
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{
+        UserConfig,
+        api::{
+            calls::blocks_range::build_blocks_stream, responses::ndjson::from_checked_stream,
+            serializers::blocks::ApiProcessedBlockEventOwned,
+        },
+        config::{DeploymentSettings, RunConfig},
+        run_node_from_config,
+    };
+
+    const GENESIS: [u8; 32] = [0xb0; 32];
+
+    #[derive_services(panic_policy = Shutdown)]
+    struct TestServices {
+        storage: StorageService<RuntimeServiceId>,
+    }
+
+    /// Stores the final chain of a block at each of `slots`, without the bodies
+    /// of those at `lost`, and indexes it as the chain service does.
+    async fn store_chain(
+        storage: &StorageApi<UnvalidatedTx>,
+        slots: &[u64],
+        lost: &[u64],
+    ) -> Vec<(Slot, HeaderId)> {
+        let mut blocks = vec![(Slot::genesis(), HeaderId::from(GENESIS))];
+        for &slot in slots {
+            let parent = blocks.last().unwrap().1;
+            let block = Block::<UnvalidatedTx>::create(
+                parent,
+                slot.into(),
+                ForkFingerprint::new([0; 2]),
+                UncleHeaders::empty(),
+                Groth16LeaderProof::genesis(),
+                BlockTransactions::empty(),
+                usize::MAX,
+            )
+            .unwrap();
+            let id = block.header().id();
+            if !lost.contains(&slot) {
+                storage
+                    .store_block_data(
+                        id,
+                        parent,
+                        block.encode_to_vec().into(),
+                        Events::new().try_into().unwrap(),
+                        BTreeMap::new(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            blocks.push((slot.into(), id));
+        }
+        storage
+            .store_immutable_block_ids(blocks.iter().copied().collect())
+            .await
+            .unwrap();
+        blocks
+    }
+
+    /// A final chain in a storage of its own, indexed as the chain service
+    /// indexes it: genesis too, whose body isn't kept.
+    struct FinalChain {
+        storage: StorageApi<UnvalidatedTx>,
+        blocks: Vec<(Slot, HeaderId)>,
+        _services: Overwatch<RuntimeServiceId>,
+        _db: TempDir,
+    }
+
+    impl FinalChain {
+        /// The chain of a block at each of `slots`, without the bodies of those
+        /// at `lost`.
+        async fn new(slots: &[u64], lost: &[u64]) -> Self {
+            let db = TempDir::new().unwrap();
+            let services = OverwatchRunner::<TestServices>::run(
+                TestServicesServiceSettings {
+                    storage: RocksBackendSettings {
+                        db_path: db.path().join("db"),
+                        read_only: false,
+                        column_family: None,
+                    },
+                },
+                Some(tokio::runtime::Handle::current()),
+            )
+            .unwrap();
+            let handle = services.handle();
+            let ids = handle.retrieve_service_ids().await.unwrap();
+            handle.start_service_sequence(ids).await.unwrap();
+            let storage = StorageApi::new(
+                handle
+                    .relay::<StorageService<RuntimeServiceId>>()
+                    .await
+                    .unwrap(),
+            );
+
+            let blocks = store_chain(&storage, slots, lost).await;
+            Self {
+                storage,
+                blocks,
+                _services: services,
+                _db: db,
+            }
+        }
+
+        /// The slots of the blocks served in the range.
+        async fn read(
+            &self,
+            range: std::ops::RangeInclusive<u64>,
+            limit: usize,
+            descending: bool,
+        ) -> Result<Vec<u64>, Error> {
+            let &(lib_slot, lib) = self.blocks.last().unwrap();
+            let chain_info = CryptarchiaInfo {
+                lib,
+                lib_slot,
+                tip: lib,
+                slot: lib_slot,
+                height: self.blocks.len() as u64,
+                state: State::Online,
+            };
+            let blocks = fetch_and_load_immutable_blocks(
+                &self.storage,
+                &chain_info,
+                (*range.start()).into(),
+                (*range.end()).into(),
+                limit,
+                descending,
+            )
+            .await?;
+            Ok(blocks
+                .iter()
+                .map(|block| block.block.header().slot().into_inner())
+                .collect())
+        }
+    }
+
+    /// A final chain in the storage of the node's own runtime, the only service
+    /// of it that is started: the chunked range reads through the node's
+    /// `Handle`, which only that runtime has.
+    struct NodeChain {
+        handle: Handle,
+        info: CryptarchiaInfo,
+        blocks: Vec<(Slot, HeaderId)>,
+        _node: Overwatch<crate::RuntimeServiceId>,
+        _state: TempDir,
+    }
+
+    impl NodeChain {
+        /// See [`store_chain`].
+        async fn new(slots: &[u64], lost: &[u64]) -> Self {
+            let state = TempDir::new().unwrap();
+            let configs = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+            let mut user: UserConfig = deserialize_value_at_path(
+                &configs.join("standalone-node-config.yaml"),
+                OnUnknownKeys::Fail,
+            )
+            .unwrap();
+            user.state.base_folder = state.path().to_owned();
+            let deployment: DeploymentSettings = deserialize_value_at_path(
+                &configs.join("standalone-deployment-config.yaml"),
+                OnUnknownKeys::Fail,
+            )
+            .unwrap();
+            let chain_id = deployment.chain_id();
+            let fork_digests = deployment.fork_digests();
+            let node = run_node_from_config(
+                RunConfig { user, deployment },
+                Some(tokio::runtime::Handle::current()),
+            )
+            .unwrap();
+            node.handle()
+                .start_service::<crate::StorageService>()
+                .await
+                .unwrap();
+            let handle = Handle::new(node.handle().clone(), chain_id, fork_digests);
+
+            let storage = StorageApi::from_overwatch_handle(&handle).await.unwrap();
+            let blocks = store_chain(&storage, slots, lost).await;
+            let &(lib_slot, lib) = blocks.last().unwrap();
+            Self {
+                handle,
+                info: CryptarchiaInfo {
+                    lib,
+                    lib_slot,
+                    tip: lib,
+                    slot: lib_slot,
+                    height: blocks.len() as u64,
+                    state: State::Online,
+                },
+                blocks,
+                _node: node,
+                _state: state,
+            }
+        }
+
+        fn id_at(&self, slot: u64) -> HeaderId {
+            let (_, id) = self.blocks.iter().find(|(s, _)| *s == slot.into()).unwrap();
+            *id
+        }
+
+        /// The response to a range of slots 10 to 40 in chunks of one block, as
+        /// the handler makes it.
+        async fn respond(&self, descending: bool) -> Response {
+            let (from, to) = (Slot::new(10), Slot::new(40));
+            let first_chunk = match get_blocks_in_slot_range_with_snapshot(
+                &self.handle,
+                from,
+                to,
+                descending,
+                NonZeroUsize::MIN,
+                true,
+                &self.info,
+            )
+            .await
+            {
+                Ok(first_chunk) => first_chunk,
+                Err(error) => return error.into_response(),
+            };
+            assert_eq!(first_chunk.len(), 1);
+            let stream = build_blocks_stream(
+                self.handle.clone(),
+                self.info.clone(),
+                first_chunk,
+                from,
+                to,
+                descending,
+                Some(Slot::new(if descending { 39 } else { 11 })),
+                3,
+                1,
+                true,
+            );
+            from_checked_stream(stream.map(|block| {
+                block
+                    .map(ApiProcessedBlockEventOwned::from)
+                    .map_err(DynError::from)
+            }))
+        }
+    }
+
+    async fn next_id(body: &mut BodyDataStream) -> serde_json::Value {
+        let line = body.next().await.unwrap().unwrap();
+        let mut event: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        event["block"]["header"]["id"].take()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn checked_chunked_storage_range_preserves_errors() {
+        for descending in [false, true] {
+            let mut slots = [10, 20, 30, 40];
+            if descending {
+                slots.reverse();
+            }
+
+            // Whole: every block, in order, then a clean end.
+            let chain = NodeChain::new(&[10, 20, 30, 40], &[]).await;
+            let response = chain.respond(descending).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut body = response.into_body().into_data_stream();
+            for slot in slots {
+                assert_eq!(next_id(&mut body).await, json!(chain.id_at(slot)));
+            }
+            assert!(body.next().await.is_none());
+
+            // A body lost in the first chunk: no headers are out yet, so the
+            // request itself fails.
+            let chain = NodeChain::new(&[10, 20, 30, 40], &[slots[0]]).await;
+            let response = chain.respond(descending).await;
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+            // A body lost in a later chunk: the blocks before it, then an error
+            // in place of a clean end, and nothing after it.
+            for lost in 1..slots.len() {
+                let chain = NodeChain::new(&[10, 20, 30, 40], &[slots[lost]]).await;
+                let response = chain.respond(descending).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let mut body = response.into_body().into_data_stream();
+                for slot in &slots[..lost] {
+                    assert_eq!(next_id(&mut body).await, json!(chain.id_at(*slot)));
+                }
+                let error = body.next().await.unwrap().unwrap_err().to_string();
+                let id = chain.id_at(slots[lost]).to_string();
+                assert!(error.contains(&id), "{error}");
+                assert!(body.next().await.is_none());
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_range_holds_every_block_indexed_in_it() {
+        let chain = FinalChain::new(&[10, 20, 30, 40], &[]).await;
+        assert_eq!(
+            chain.read(10..=40, 100, false).await.unwrap(),
+            [10, 20, 30, 40]
+        );
+        assert_eq!(chain.read(11..=39, 100, false).await.unwrap(), [20, 30]);
+        assert_eq!(
+            chain.read(10..=40, 100, true).await.unwrap(),
+            [40, 30, 20, 10]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_range_with_no_block_is_empty() {
+        // Whatever is lost around it.
+        for lost in [&[][..], &[20, 30]] {
+            let chain = FinalChain::new(&[10, 20, 30, 40], lost).await;
+            assert_eq!(
+                chain.read(21..=29, 100, false).await.unwrap(),
+                Vec::<u64>::new()
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_body_fails_the_ranges_it_is_in() {
+        for lost in [10, 20, 40] {
+            let chain = FinalChain::new(&[10, 20, 30, 40], &[lost]).await;
+            // In the middle, at either end, alone, and in both orders.
+            for range in [1..=40, lost..=40, 10..=lost, lost..=lost] {
+                for descending in [false, true] {
+                    let error = chain
+                        .read(range.clone(), 100, descending)
+                        .await
+                        .unwrap_err();
+                    let id = chain.blocks.iter().find(|(slot, _)| *slot == lost.into());
+                    assert!(
+                        matches!(&error, Error::Internal(error) if error.to_string().contains(&id.unwrap().1.to_string())),
+                        "slot {lost} lost, slots {range:?}: {error:?}"
+                    );
+                }
+            }
+            assert_eq!(chain.read(30..=30, 100, false).await.unwrap(), [30]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_body_lost_past_the_limit_does_not_matter() {
+        let chain = FinalChain::new(&[10, 20, 30, 40], &[30]).await;
+        assert_eq!(chain.read(1..=40, 2, false).await.unwrap(), [10, 20]);
+        assert_eq!(chain.read(1..=40, 1, true).await.unwrap(), [40]);
+        chain.read(1..=40, 3, false).await.unwrap_err();
+        chain.read(1..=40, 2, true).await.unwrap_err();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn genesis_is_left_out_of_a_range() {
+        let chain = FinalChain::new(&[10, 20], &[]).await;
+        for limit in [1, 2, 100] {
+            let expected = &[10, 20][..limit.min(2)];
+            assert_eq!(chain.read(0..=20, limit, false).await.unwrap(), expected);
+        }
+        assert_eq!(chain.read(0..=20, 100, true).await.unwrap(), [20, 10]);
+        assert_eq!(
+            chain.read(0..=0, 100, false).await.unwrap(),
+            Vec::<u64>::new()
+        );
     }
 }

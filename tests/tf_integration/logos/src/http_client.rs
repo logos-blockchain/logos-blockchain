@@ -252,6 +252,23 @@ impl NodeHttpClient {
         Ok(Box::pin(stream))
     }
 
+    /// Opens the bounded range with terminal body and decode errors.
+    pub async fn blocks_range_stream_checked(
+        &self,
+        params: BlocksStreamQuery,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<ProcessedBlockEvent, Error>> + Send + '_>>, Error>
+    {
+        let stream = self
+            .with_timeout(
+                "Checked blocks range stream request",
+                self.http_client
+                    .get_blocks_range_stream_checked(self.base_url.clone(), params),
+            )
+            .await?;
+
+        Ok(Box::pin(stream))
+    }
+
     pub async fn submit_transaction<State>(
         &self,
         tx: &SignedOps<State, StandardMode>,
